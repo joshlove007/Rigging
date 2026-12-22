@@ -228,11 +228,23 @@ public sealed class StatusColumnsTests
     [Theory]
     [InlineData(0, 0, false, "seen by Admins only")]
     [InlineData(1, 0, false, "seen by Admins and Co-Admins")]
+    [InlineData(1, 1, false, "seen by Co-Admins only")]
     [InlineData(4, 0, false, "seen by groups at level 4 or more privileged")]
+    [InlineData(998, 0, false, "seen by everyone signed in")]
     [InlineData(999, 0, false, "seen by everyone, guests included")]
-    [InlineData(4, 2, true, "seen by groups at levels 2 to 4, plus Admins and Co-Admins")]
     [InlineData(4, 4, false, "seen by group level 4 only")]
-    [InlineData(2, 4, false, null)]
+    [InlineData(4, 1, false, "seen by groups at levels 1 to 4")]
+    [InlineData(2, 4, false, "seen by nobody")]
+
+    // AddToAdmin shows the tab to levels 0 and 1 as well (HomePort's TabVisibility.IsVisible), so they merge into a
+    // range that reaches down to level 2, and are named apart only when the range starts lower.
+    [InlineData(0, 0, true, "seen by Admins and Co-Admins")]
+    [InlineData(1, 1, true, "seen by Admins and Co-Admins")]
+    [InlineData(4, 1, true, "seen by groups at level 4 or more privileged")]
+    [InlineData(4, 2, true, "seen by groups at level 4 or more privileged")]
+    [InlineData(4, 3, true, "seen by groups at levels 3 to 4, plus Admins and Co-Admins")]
+    [InlineData(4, 0, true, "seen by groups at level 4 or more privileged")]
+    [InlineData(2, 4, true, "seen by Admins and Co-Admins")]
     public void Who_sees_a_tab_is_said_in_fixed_words(int group, int groupMax, bool addToAdmin, string? text) =>
         Assert.Equal(text, StatusColumns.WhoSees(new Tab("T", "https://t.example.com", null, Group: group, GroupMax: groupMax, AddToAdmin: addToAdmin)));
 

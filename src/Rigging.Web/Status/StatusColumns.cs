@@ -191,32 +191,55 @@ internal static class StatusColumns
     }
 
     /// <summary>
-    /// Who sees a tab, from its group levels (0 Admin, 1 Co-Admin, 999 Guest; a lower level is more privileged), in
-    /// Rigging's own words: group names are HomePort's data and aren't fetched.
+    /// Who sees a tab, from its group levels (0 Admin, 1 Co-Admin, 998 anyone signed in, 999 Guest; a lower level is
+    /// more privileged), in Rigging's own words: group names are HomePort's data and aren't fetched. HomePort shows a
+    /// tab to levels <c>GroupMax..Group</c>, and with <c>AddToAdmin</c> to Admins and Co-Admins too
+    /// (<c>TabVisibility.IsVisible</c>), so those two levels join the range when it reaches down to level 2.
     /// </summary>
     internal static string? WhoSees(Tab tab)
     {
         var most = tab.GroupMax ?? 0;
-        if (tab.Group is not { } least || most < 0 || most > least)
+        if (tab.Group is not { } least || most < 0)
         {
             return null;
+        }
+
+        var empty = most > least;
+        var plusAdmins = false;
+        if (tab.AddToAdmin)
+        {
+            if (empty)
+            {
+                (most, least, empty) = (0, 1, false);
+            }
+            else if (most <= 2)
+            {
+                (most, least) = (0, Math.Max(least, 1));
+            }
+            else
+            {
+                plusAdmins = true;
+            }
+        }
+
+        if (empty)
+        {
+            return "seen by nobody";
         }
 
         var who = (most, least) switch
         {
             (0, 0) => "Admins only",
             (0, 1) => "Admins and Co-Admins",
+            (1, 1) => "Co-Admins only",
+            (0, 998) => "everyone signed in",
             (0, >= 999) => "everyone, guests included",
             (0, _) => $"groups at level {least} or more privileged",
             _ when most == least => $"group level {least} only",
             _ => $"groups at levels {most} to {least}",
         };
-        if (tab.AddToAdmin && most > 1)
-        {
-            who += ", plus Admins and Co-Admins";
-        }
 
-        return $"seen by {who}";
+        return plusAdmins ? $"seen by {who}, plus Admins and Co-Admins" : $"seen by {who}";
     }
 
     /// <summary>Who manages a route or tab, as a suffix: " (managed by Rigging)", or nothing when HomePort didn't say.</summary>
