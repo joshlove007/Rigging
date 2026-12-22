@@ -25,7 +25,9 @@ Rigging is pre-release. Only the latest image (`joshlove007/rigging:latest`) get
   phone (TOTP plus a check code) and later at SHIP with MFA are opt-in modes with smaller guarantees, described in
   `docs/design.md` §5.3. HomePort's own steps (tabs, gate rules) are approved in HomePort.
 - **Host-owned policy.** The agent refuses privileged containers, host networking, socket and device mounts and bind
-  mounts outside allowed folders unless the host's own policy file allows it for that app.
+  mounts outside allowed folders (other than the app's own secrets, read-only) unless the host's own policy file allows
+  it for that app. Nothing, not even the policy file, lets an app mount anything at, inside or above the
+  agent's state or the secrets root, except its own secrets folder read-only.
 - **No plaintext secrets** in responses, plans, logs, events or exports. Secrets are generated on the host and written
-  to root-only files.
+  to files only the app that uses them can read.
 - **Deny by default.** Every route needs a signed-in admin unless it's explicitly public.

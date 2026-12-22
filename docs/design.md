@@ -48,7 +48,7 @@ Rules that hold everywhere:
 2. The agent offers **named operations** (§4), never a Docker API pass-through.
 3. The control plane holds **no host rights and no infrastructure credentials**.
 4. **No secret values** in API responses, plans, MCP results, logs, events or exports. Secrets are generated on the
-   host, written to root-only files, and referred to by name.
+   host, written to files only that app can read, and referred to by name.
 5. **Discovered containers are read-only.** Rigging changes only what it was asked to manage (adoption, §4.3 and §7.2).
 
 ## 3. Data
@@ -57,7 +57,8 @@ Rules that hold everywhere:
 | --- | --- | --- |
 | Control plane `/data/rigging.db` | Hosts (id, name, agent public key, last seen), inventory snapshots, wiring records, plans and their status, audit, admin accounts | SQLite through EF Core, like HomePort |
 | Control plane `/data/keys/` | Its message-signing key (Ed25519), ASP.NET Data Protection keys | Files, owner-only |
-| Agent `/state` (a root-only host folder, by default `/var/lib/rigging-agent`) | `agent.key` (Ed25519 signing, X25519 sealing), `pairing.json` (pinned control-plane key and host id), `policy.yaml` (host-owned rules, §5.4), `approvers.json` (TOTP secrets, §5.3), `secrets/` (credentials and generated app secrets), `journal/` (append-only log of every operation), `state/` (applied plans, undo data) | Files |
+| Agent `/state` (a root-only host folder, by default `/var/lib/rigging-agent`; set as `stateDir` in `policy.yaml`) | `agent.key` (Ed25519 signing, X25519 sealing), `pairing.json` (pinned control-plane key and host id), `policy.yaml` (host-owned rules, §5.4), `approvers.json` (TOTP secrets, §5.3), `secrets/` (the agent's own credentials only: DNS, ACME, push service), `journal/` (append-only log of every operation), `state/` (applied plans, undo data) | Files |
+| App secrets, outside `/state` and outside every allowed root (default `/var/lib/rigging-secrets/<app>/`; on the NAS `/volume1/rigging/secrets/<app>/`; set as `secretsRoot`) | Secrets the agent generates or unseals for an app. Compose mounts them read-only into that app only (`${SECRETS}` in recipes) | One file per secret **per reading user**, mode 0400, owned by the uid that reads it after any privilege drop (the recipe's `readers`, or a uid the person enters when wiring an adopted app, shown in the plan; never guessed from environment variables or the image's `USER`). When the app and its database both need a password, each gets its own copy. Never readable by other apps |
 
 A **wiring record** is the desired state of one app: which containers it is, its host names, route, access rule, sign-in
 kind, tab, health check, backup policy, and which DNS records and certificates Rigging created for it. Apply, drift
@@ -77,6 +78,25 @@ Pairing works like SHIP pairing its broker: a one-time code, no shared long-term
 4. Both sides show the same **6-word fingerprint** of the pair of keys; the agent prints it in the terminal and the UI
    shows it. The admin confirms they match. From then on both keys are pinned. Re-pairing needs a new code and
    replaces the old key (audited, and the agent records it in its own journal).
+
+`pair` only writes the keys, `pairing.json` and (on re-pair) a journal entry to `/state`; it doesn't run the §5.4
+checks. The long-running agent uses the layout §5.4 relies on. On the NAS, with the §13 paths (elsewhere the §3
+defaults):
+
+```yaml
+services:
+  rigging-agent:
+    image: joshlove007/rigging-agent
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /:/host:ro                                        # to resolve host paths and compare identity
+      - /volume1/rigging/agent:/state                     # stateDir in policy.yaml
+      - /volume1/rigging/agent:/volume1/rigging/agent     # also at its host path
+      - /volume1/rigging/secrets:/volume1/rigging/secrets # secretsRoot
+```
+
+The agent refuses to start if `stateDir` and `secretsRoot` in `policy.yaml` don't match these mounts (§5.4).
 
 Pairing trusts the control plane at that moment (like SSH's first connection). That's acceptable because **nothing the
 channel carries can apply a change on its own**: approvals are checked by the agent against something the channel
@@ -100,9 +120,9 @@ can't forge (§5.3).
 | `host.facts` | Read | ✅ | OS, Docker and compose versions, disk free, agent version (lock state from v1) |
 | `inventory.list`, `inventory.get` | Read | ✅ | §6.1. Never environment variables, commands, file contents or secret-looking labels |
 | `stack.adopt` | Write | | Records a discovered project as managed **in the agent's own state** (project, compose snapshot hash). Docker can't relabel a running container, so labels (`io.rigging.*`) are added only when a later approved plan recreates it |
-| `stack.apply`, `stack.stop`, `stack.start`, `stack.remove` | Write | | Managed projects only (§5.4); images pinned by digest when the plan is made, so the hash covers them; `remove` keeps volumes unless the plan says otherwise |
+| `stack.apply`, `stack.stop`, `stack.start`, `stack.remove` | Write | | Managed projects only (§5.4); images pinned by digest when the plan is made, so the hash covers them; `remove` always keeps volumes: deleting volume data isn't offered until a verified backup and restore exists, because no undo can bring it back |
 | `network.isolate`, `network.restore` | Write | | Puts an app on its private network with the edge, and removes the ways around the gate: published ports and shared networks (this recreates the container, and the plan says so). `restore` puts back the original exposure on Unwire |
-| `secret.generate`, `secret.unseal` | Write | | Writes root-only files; unseals SHIP-delivered client secrets sealed to the agent's X25519 key |
+| `secret.generate`, `secret.unseal` | Write | | Writes files in the app's secrets folder (§3), one copy per reading user, never in `/state`; unseals SHIP-delivered client secrets sealed to the agent's X25519 key |
 | `dns.list` | Read | | Records in the allowed zones, with Rigging's ownership marker (v1; status and drift) |
 | `dns.upsert`, `dns.delete` | Write | | Allowed zones only; touches only records Rigging owns (§7.2) |
 | `cert.ensure`, `cert.status` | Write / read | `cert.status` | Watch an existing certificate, or ACME DNS-01 later |
@@ -134,7 +154,7 @@ its arguments, plus the state it was made against.
 | Read | Inventory, status, plans themselves | None |
 | Wire | DNS record, route, tab, health check, generate a secret | An approval (§5.3), bound to the plan hash |
 | Change | Adopt a project, deploy or recreate containers, isolate on a private network (it recreates), unwire, delete DNS | An approval (§5.3), bound to the plan hash, and shown as destructive |
-| Exception | Privileged containers, host network, host mounts outside allowed folders | **Never by approval.** Only the host's own `policy.yaml` can allow them (§5.4) |
+| Exception | Privileged containers, host network, host mounts outside allowed folders (other than the app's own secrets folder, read-only) | **Never by approval.** Only the host's own `policy.yaml` can allow them (§5.4), and never a mount at, inside or above the agent's state or the secrets root |
 
 ### 5.3 How an approval is checked
 
@@ -177,8 +197,11 @@ the threatened parts can't fake**, rendered from the canonical plan by something
 `/state/policy.yaml`, written by a person on the host. The agent reads it; nothing remote can change it.
 
 ```yaml
+stateDir: /volume1/rigging/agent          # required: host paths of the two protected folders (§5.4); NAS values,
+                                          # the §3 defaults elsewhere
+secretsRoot: /volume1/rigging/secrets
 managedOnly: true                 # only adopted projects (agent state) or ones labelled io.rigging.managed=true
-allowedRoots: [/volume1/docker, /volume1/photo]
+allowedRoots: [/volume1/docker, /volume1/photo]   # the agent's state and the secrets root can never be inside one
 allowedZones: [josh-nas.com]
 refuse: [privileged, hostNetwork, hostPid, dockerSocket, devices, capAdd]
 exceptions:                       # per app, only here
@@ -187,6 +210,31 @@ images: { pinDigest: true, registries: [ghcr.io, docker.io, lscr.io] }
 approval: { mode: host-cli, changeMode: host-cli }   # mode can also be totp-checkcode (with push:) or, later, ship (§5.3)
 notify: { service: pushover, keyFile: /state/secrets/pushover }   # applied-plan notes; optional, recommended
 ```
+
+Two folders are **protected**: the agent's state folder and the secrets root (§3). One test decides every mount, at
+apply and again at every container start:
+
+- **Protected folders.** Any mount at, inside or above a protected folder is refused, whatever `allowedRoots` or
+  `exceptions` say. The one exception is an app's **own** secrets folder, read-only, for that app only.
+- **Allowed roots.** Bind sources, and the `device` of bind-type `local` volumes, must be inside an allowed root or a
+  policy exception. An app's own secrets folder (read-only) is allowed as well. Plain named volumes (Docker's own
+  storage) don't need an allowed root.
+- **Volumes.** A `local` volume is allowed only with no `driver_opts`, or with bind options (`o` contains `bind`) whose
+  `device` passes the checks above. A `local` volume that mounts a disk, NFS or CIFS share (any other `type`) and any
+  other volume driver are refused unless the policy names them, and even then can't reach a protected folder.
+- **How paths are checked.** The agent container mounts the host's root read-only at `/host` (it already holds the
+  Docker socket, so this adds no power) and its two protected folders at their host paths (the state folder also at
+  `/state`, the path this document uses). It resolves every host path itself under `/host`, following symlinks the way
+  the host would (absolute targets under `/host` too), then compares **file identity** (device and inode of the folder
+  and each of its parents), not path strings. A host path it can't fully resolve is refused. On Docker Desktop "the
+  host" is Docker's VM, and the same check runs there.
+- **At agent start.** It checks that its own protected mounts have the same identity as the configured paths under
+  `/host`, and that no protected folder overlaps an allowed root or exception in either direction. Otherwise it
+  refuses to start.
+- **At every container start.** Docker follows symlinks each time a container starts, so a folder swapped for a
+  symlink after apply would slip through a one-time check. The agent re-runs the same test on every `start` event of a
+  managed container and stops it, with an alert, if it fails. That still leaves a short window at start; the design
+  says so rather than claiming more.
 
 `rigging-agent lock` makes the agent read-only until someone on the host runs `unlock`.
 
@@ -200,8 +248,8 @@ notify: { service: pushover, keyFile: /state/secrets/pushover }   # applied-plan
 | Compose project, service, working folder, config files, config hash | Command and entrypoint arguments |
 | Published ports (address, host port, container port, protocol) | File contents, including compose files |
 | Networks and aliases; whether a container is on the default `bridge` | Values of labels not on the allow list |
-| Mounts: type, destination, named volume, bind source path, read-only | Secrets, Docker secret contents |
-| Label **keys**, and values for allow-listed prefixes (`com.docker.compose.*`, `org.opencontainers.image.*`, `io.rigging.*`) | Anything from inside a container |
+| Mounts: type, destination, named volume (with its driver and, for `local` volumes with options, the `type` and device path), bind source path, read-only | Secrets, Docker secret contents |
+| Label **keys**, and values only for named keys, each with its own check: `com.docker.compose.project`, `.service`, `.config-hash`, `.project.working_dir` and `.project.config_files` (paths), `org.opencontainers.image.title` and `.version`, and Rigging's own `io.rigging.managed`, `.app` and `.plan` (fixed formats). A value that fails its check is dropped | Anything from inside a container; URLs with credentials (for example in `org.opencontainers.image.source`) |
 | Risk flags: privileged, host network, socket mounted, devices, `cap_add` | |
 
 Names and labels are written by whoever made the container, so they're **untrusted text**: shown as text only, and
@@ -213,15 +261,15 @@ An **app** is a compose project, or a standalone container. For each, the contro
 
 | Column | How it's found (v0) | Shown as |
 | --- | --- | --- |
-| Address | HomePort gate apps whose upstream matches the app's container, port or network alias; the built-in index's suggested name | `photos.josh-nas.com`, or "none" |
+| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
 | DNS | Public resolve of the address (v1 adds an Azure DNS read through the agent, `dns.list`) | ✅ / ⚠️ wrong IP / ❌ |
 | Certificate | TLS probe of the address: issuer, names, expiry | ✅ expires in 61 days / ⚠️ < 14 days / ❌ |
 | Route and gate | HomePort `GET /api/admin/v1/gate/apps` | Gate rule summary ("Admins, and anyone on the LAN") |
 | Tab | HomePort `GET /api/admin/v1/tabs` | Tab name and category |
-| Sign-in | The built-in index's hint plus gate mode: SSO (OIDC), gate only, the app's own | Honest words: "Sign-in: HomePort gate", never "SSO" unless it is |
+| Sign-in | Two separate things: what the app **supports** (built-in index: OIDC, gate only, its own) and what's **configured**, which v0 can't see inside the app and shows as "unknown" (v1 learns it from Rigging's own wiring record) | "Supports OIDC; configured: unknown", "Sign-in: HomePort gate". Never "SSO" unless it's verified |
 | Health | Docker health check, plus HomePort's gate health | ✅ / ❌ / "no check" |
 | Backups | Not known in v0 | "Not set up" (the backup adapter comes after v1) |
-| Exposure | Published on `0.0.0.0`, on the default bridge, risk flags | Warnings, e.g. "reachable from the LAN on port 8989, bypassing the gate" |
+| Exposure | Any published port bound to a non-loopback address (`0.0.0.0`, `::`, or a specific LAN or public address), on the default bridge, risk flags | Warnings, e.g. "reachable from the LAN on port 8989, bypassing the gate" |
 
 Recognition uses a small built-in index of image names to app names, icons, categories, a suggested address and a
 sign-in hint (OIDC, gate only or the app's own) (icons loaded at run time
@@ -296,7 +344,7 @@ services:
     volumes: [ "${DATA}/upload:/usr/src/app/upload" ]
     secrets: [ db_password ]
 secrets:
-  db_password: { file: ${SECRETS}/db_password }     # generated on the host by the agent
+  db_password: { file: "${SECRETS}/db_password" }   # generated on the host by the agent
 
 x-rigging:
   recipe: 1
@@ -305,11 +353,13 @@ x-rigging:
   category: Photos
   match: { images: [ ghcr.io/immich-app/immich-server ] }     # for discovery
   questions:                                                   # 1 to 3, with good defaults
-    - { id: DATA, label: Where should photos live?, type: path, default: /volume1/docker/immich }
+    - { id: DATA, label: "Where should photos live?", type: path, default: /volume1/docker/immich }
   http: { service: immich-server, port: 2283, health: /api/server/ping }
   address: { suggest: photos, modes: [subdomain] }
   access: { default: everyone-signed-in, adminPaths: [ /admin ] }
   identity: { oidc: { redirect: [ /auth/login, /user-settings, "app.immich:///oauth-callback" ] } }
+  secrets: { db_password: { readers: { immich-server: 1000, database: 999 } } }   # example uids, after any privilege
+      # drop; the agent writes one copy per reader and points each service's secret at its own copy
   backup: { volumes: [ upload ], preHook: { service: database, run: [ pg_dumpall, -U, postgres ] } }
   security: { privileged: false }                              # checked against the host policy
 ```
@@ -363,7 +413,11 @@ sealed to the agent's key. Neither is needed for v0.
   Docker client. Image `joshlove007/rigging-agent`.
 - **Control plane:** admin sign-in with TOTP, Hosts (pair, fingerprint, last seen), Apps (wired-status table, §6.2),
   a HomePort connection (token, read-only), JSON API, MCP read tools, Dock manifest.
-- **Tests:** redaction canary (env vars, labels, command args seeded with markers must never appear), signed-message
+- **Tests:** redaction canary (env vars, command args and label values seeded with markers must never appear; credentialed URLs and
+  token-like strings seeded under the allowed keys, such as `org.opencontainers.image.title`, `.version`,
+  `com.docker.compose.project.working_dir` and `io.rigging.app`, must be dropped by their field checks; and
+  `org.opencontainers.image.source` is never reported at all), endpoint matching with
+  duplicate ports and aliases (must say "unknown"), signed-message
   replay and tamper tests, pairing code reuse and expiry, status matching against a fake HomePort, a non-443 port run.
 - **Where:** Docker Desktop on Josh's PC first, with a few test containers. The NAS only after Josh says so, following
   the homelab rules (back up first, read-only, agent alongside the existing socket proxy).
@@ -389,7 +443,9 @@ Cloudflare and Pi-hole, quarantine, multiple hosts.
    service as a per-host opt-in (§5.3)? *Recommendation: yes. On your NAS, CLI approval over SSH for v1, and Pushover
    as the opt-in once you want approvals from the phone. SHIP's approval becomes a third approval mode later, also opt-in.*
 2. **Agent on the NAS:** a container with the socket (alongside the socket proxy at first), or a DSM host service?
-   *Recommendation: a container, `rigging-agent`, its `/state` folder at `/volume1/docker/rigging-agent`, root-only.*
+   *Recommendation: a container, `rigging-agent`, its `/state` folder at `/volume1/rigging/agent` and app secrets
+   under `/volume1/rigging/secrets`, both owned by root and outside `/volume1/docker`, which stays the allowed root for
+   your existing apps.*
 3. **Rigging's own sign-in for v0:** local admins with TOTP plus generic OIDC (Entra), or only behind HomePort's gate?
    *Recommendation: local admins with TOTP, and behind the gate (Admin) as a second layer.*
 4. **DNS:** per-app records, or a wildcard record with per-app routes?
