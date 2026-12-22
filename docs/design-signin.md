@@ -13,10 +13,10 @@ Josh's goal: "sign-ins figured out. It needs to do both LDAP and SSO with at lea
 | Providers | From configuration, one to three, each with its own callback path. Entra ID now (a preset), and the only real SSO for a while. SHIP's provider comes after SHIP 1.2; once SHIP says its discovery URL is live, it's added as a generic OIDC issuer with configuration only |
 | Break-glass | Today's local admin stays: password + TOTP, LAN-only by default, every use audited |
 | LDAP | Optional, off by default, a transitional choice for standalone installs. LDAPS with a pinned CA, search with a read-only account, bind as the user, link by `objectGUID`. Always followed by Rigging's TOTP |
-| Who becomes an admin | Just-in-time on first sign-in, but only for people in a mapped group (or app role). No mapping, no new admins. Never linked to an existing account by name or email |
+| Who becomes an admin | Just-in-time on first sign-in, only for people in a mapped group (or app role), and only active once the provider proved MFA or an existing admin approved it. Never linked by name or email |
 | Roles | One role, Admin. The mapping already names the role, so a Viewer role can be added later without changing the config format |
 | MFA | OIDC must prove MFA (`amr`/`acr`); otherwise Rigging's TOTP, or a refusal where the provider is set to require it (SHIP). LDAP and break-glass always use Rigging's TOTP |
-| Sessions | Today's server-side sessions and `CredentialStamp`. Group membership rechecked at every sign-in and periodically; losing the group ends the sessions |
+| Sessions | Today's server-side sessions and `CredentialStamp`. An external admin's authorization has a stored deadline, enforced for pages, live pages and API tokens; losing the group ends everything |
 | Shared code | None for now (agreed with HomePort and SHIP). Rigging mirrors HomePort's setting names and CLI shape, and runs SHIP's "Suite sign-in profile" test vectors once they exist |
 
 ## 2. Sign-in methods
@@ -37,7 +37,8 @@ directory accounts when LDAP is on). Every method ends in the same place: a serv
 ### Schema (one migration)
 
 - `Admins` (exists): `PasswordHash` becomes nullable, since external admins have no Rigging password. Add `Origin`
-  (`local`, `oidc:<provider>`, `ldap`), only for display and audit.
+  (`local`, `oidc:<provider>`, `ldap`), `Status` (`active`, `pending`), `AuthorizedUntil` (null for local
+  admins; section 4) and `EnrollmentCodeHash` (section 5).
 - `AdminLinks` (new): `Id`, `AdminId`, `Provider` (the config id: `entra`, `ship`, `ldap`), `Issuer`, `Subject`,
   `CreatedAt`, `LastUsedAt`. Unique on (`Provider`, `Issuer`, `Subject`).
 - `AdminSessions` (exists): add `Method` (`password`, `oidc:<provider>`, `ldap`), `SecondFactor` (`totp`,
@@ -59,14 +60,14 @@ verified).
 
 ### JIT provisioning or pre-linking
 
-- **Pre-linking only:** an admin runs `admin link` for each person. Obvious, but every new admin needs shell access to
-  the server, and removing someone in Entra or AD doesn't stop the link (only the group recheck would).
-- **JIT gated by group (recommended):** on first sign-in, a person whose token (or directory groups) maps to Admin gets
-  an `Admins` row and a link. The answer to "who can become a Rigging admin?" is then one line of config pointing at
-  one group or app role, managed where people are managed (AD, Entra, SHIP).
+- **Pre-linking only:** every admin is linked with the CLI, which needs shell access for each new person.
+- **JIT gated by group (recommended):** a person whose groups map to Admin gets an account and a link at first sign-in.
+  "Who can become a Rigging admin?" is then one line of config naming one group or app role, managed in AD, Entra or SHIP.
 
 **Decision: JIT gated by group, with these rules.**
 - No mapping configured means no JIT. Only pre-linked accounts (via the CLI) can sign in with that provider.
+- A JIT account is `active` at once only when the provider proved MFA on that very sign-in. Otherwise it's
+  `pending`: it can't sign in or enroll until an existing admin approves it (section 5). LDAP JIT is always pending.
 - JIT never attaches to an existing account. If the derived user name (from `preferred_username`, lower-cased and made
   valid) is taken, the sign-in is refused and audited, and an admin links it by hand.
 - The Settings page and `admin list` show, per provider, the mapped groups and which admins came from each.
@@ -74,40 +75,71 @@ verified).
 
 ## 4. Authorization
 
-- **Mapping:** per provider, `GroupMappings` maps a group key to a role (HomePort's setting name; HomePort maps to a group id, Rigging to a role name)
-  (`GroupMappingRows`). Keys match exactly, case-insensitively for names. Key kinds: group name (SHIP, AD), DN (AD), SID
-  (AD), object id (Entra groups), or app role value (Entra `roles` claim).
+- **Mapping:** per provider, `GroupMappings` maps a group key to a role, as HomePort's `GroupMappingRows` (which maps to
+  a group id). Keys match exactly, case-insensitively for names: group name (SHIP, AD), DN or SID (AD), object id
+  (Entra groups), or app role value (Entra `roles` claim).
 - **Entra:** recommend an **app role** (`Rigging.Admin`) assigned to a group, read from the `roles` claim. It avoids
   the groups overage (more than 200 groups turns into `_claim_names`) and sends only what Rigging needs.
 - **SHIP:** the `groups` claim already holds only the client's filter (`Rigging-Admins`, `Rigging-Operators`), and SHIP
   refuses anyone outside `AllowedGroups` before issuing a code.
 - **Incomplete lists fail closed.** Entra overage, `_ship_groups_truncated=true`, an LDAP read that `LdapGroupReader`
   marks truncated, or a referral means no role: the sign-in is refused and audited with the reason.
-- **Rechecks:**
-  - every sign-in uses the fresh groups;
-  - OIDC sessions recheck with `prompt=none` on the first top-level page load after `RecheckHours` (default 8),
-    as HomePort's `OidcRecheck` does. SHIP has no refresh tokens, so this is the only way;
-  - LDAP sessions recheck server-side every 15 minutes with the search account (no browser round trip);
-  - a definite "no" (not in the group, disabled, not found, another person) ends **all** of that admin's sessions from
-    that method and is audited. "Can't reach the provider" keeps the session and retries in 15 minutes; the session's
-    12-hour idle and 7-day absolute limits still apply.
 - **Viewer role: not now.** Rigging v0 is mostly read-only already, and read-only API tokens exist. The mapping values
   are role names (`admin`), so `viewer` can be added later without a config change.
+
+### Authorization freshness (ships with external sign-in)
+
+A removed admin must lose access in bounded time on every path, not only when they next load a page.
+
+- **Deadline:** every external admin has `AuthorizedUntil`. Each sign-in or successful recheck that finds the role sets
+  it to now + the provider's window: `RecheckHours` for OIDC (default 8 hours), 15 minutes for LDAP.
+- **Enforced everywhere:** past the deadline the admin isn't authorized, whatever the session or token says. The
+  session handler checks it on every request, the live-page check (`SessionRevalidation`, and `LiveSession` before
+  every write) checks it on Blazor operations, and the API token handler checks it on every call.
+- **Renewal:**
+  - LDAP: a background check with the search account, a few minutes before each deadline, for admins with live
+    sessions or tokens. No browser needed.
+  - OIDC: a top-level page load after the deadline goes to the provider with `prompt=none` and back (HomePort's
+    `OidcRecheck`; SHIP has no refresh tokens). Live pages, fetches and API calls can't do that, so they get "sign in
+    again" or 401 until a page load or a fresh sign-in renews it.
+  - Entra without a browser (optional): a server-side check of the app role assignment through Microsoft Graph with an
+    application permission. Without it, API tokens of an Entra admin stop at the deadline until that admin signs in;
+    long-running automation should use a token of the local break-glass admin.
+- **Outages, bounded:** if the provider or directory can't be reached when a deadline passes, Rigging extends it once
+  by `OutageGraceMinutes` (default 60), audited. After that, access stops until a check succeeds; the break-glass
+  admin covers longer outages.
+- **A definite "no"** (not in the group, disabled, not found, another person) ends all of that admin's sessions, clears
+  `AuthorizedUntil` (so tokens stop at once) and is audited.
 
 ## 5. MFA policy
 
 | Method | Rule |
 | --- | --- |
 | OIDC, provider proves MFA | Signed in; `SecondFactor=provider`. Proof is `amr` containing `mfa`, or `pwd` plus one of `otp`, `hwk`, `swk`, `fido`, `sms`, or `acr` equal to the provider's `TwoFactorAcr` (HomePort's `OidcAssurance`, ported) |
-| OIDC, no proof, `TwoFactor: provider-or-totp` | Rigging's TOTP step, with the same enrollment page as today on first use |
+| OIDC, no proof, `TwoFactor: provider-or-totp` | Rigging's TOTP step. A first enrollment needs an enrollment code (below) |
 | OIDC, no proof, `TwoFactor: provider` | Refused, audited ("the provider didn't prove MFA") |
-| LDAP | Always Rigging's TOTP: a bind can't prove MFA |
+| LDAP | Always Rigging's TOTP: a bind can't prove MFA. A first enrollment needs an enrollment code |
 | Break-glass | Always Rigging's TOTP (as today) |
 
 - `TwoFactor` per provider: `provider-or-totp` (default), `provider` (refuse without proof) or `trust-provider`.
 - **SHIP:** Rigging sends `acr_values=mfa`; `TwoFactor: provider` with `TwoFactorAcr: mfa`, as SHIP asks for Rigging admins.
 - **Entra:** v2.0 ID tokens don't reliably carry `amr`, so the default is `provider-or-totp`. If a Conditional Access
   policy requires MFA for the Rigging app, Josh can set `TwoFactor: trust-provider` (open question 2).
+
+### First enrollment establishes nothing by itself
+
+Whoever first enrolls an authenticator owns the account from then on, so self-enrollment must never count as MFA. If
+the provider allows password-only sign-in (or for LDAP, always), someone holding a mapped admin's password could win
+that race. **Decision: provider-proven MFA activates; otherwise an existing admin approves.**
+
+- A JIT account whose first sign-in carried MFA proof (or `trust-provider`) is active, with `SecondFactor=provider`. Later sign-ins without
+  proof (under `provider-or-totp`) need an enrolled TOTP, which needs an enrollment code.
+- Otherwise the account stays `pending` and the sign-in page says an admin must approve it. Nothing is enrolled yet.
+- **Approval:** `admin approve <user>` (later also a button for an active admin) makes the account active and prints a
+  one-time **enrollment code** (10 characters, 24 hours, only its hash stored). The approver hands it over out of band;
+  the TOTP setup page asks for it before showing the QR code. A wrong code counts against the code throttle.
+- The same code is required for every first TOTP enrollment: after `admin link`, `admin link-ldap`, `reset-totp` of an
+  external admin, and (a small change to today) `admin create` and `reset-totp` of a local admin.
 
 ## 6. Sessions and logout
 
@@ -117,11 +149,8 @@ verified).
 - **Logout:** always local (revoke the row). For OIDC, also RP-initiated logout: redirect to the provider's
   `end_session_endpoint` with `id_token_hint` and `post_logout_redirect_uri=<PublicUrl>/signin`.
 - **"Sign out everywhere":** revokes all of the admin's Rigging sessions; it doesn't sign them out of Entra or SHIP.
-- **API tokens** act for an admin, so they stop working when that admin loses the role, is disabled or has no way in
-  left; the token handler checks the admin row on every call.
-- **Dependency:** SHIP's "Suite sign-in profile" (the shared OIDC, group, LDAP, break-glass and logout rules with
-  test vectors) is being drafted by SHIP; its path follows when it's merged. This design follows it, and its tests run
-  the vectors (section 9).
+- **API tokens** act for an admin, so they stop working when that admin loses the role, is disabled, or is past
+  `AuthorizedUntil`; the token handler checks the admin row on every call (section 4).
 - **Back-channel logout (later work package):** `POST /signin/oidc/<provider>/backchannel`, validating the logout token
   like HomePort's `OidcLogoutToken` and ending sessions by `sid` (or `sub`). SHIP sends it when it disables or pauses an
   account, so it's worth doing as soon as SHIP's provider ships.
@@ -134,15 +163,16 @@ verified).
 - Exact `iss` from discovery, `aud` = client id, signature, `exp`/`iat`/`nbf` with a two-minute skew, `azp` when
   present, `auth_time` against `max_age` when requested.
 - Optional JWKS key pins (`PinnedKeys`, as HomePort's `OidcKeyPins`). Recommended for SHIP, which plans pinned keys.
+- **Entra tenant:** `TenantId` must be the tenant's GUID; `common`, `organizations`, `consumers` and domain names are
+  refused at startup. Every token's `tid` must equal it, besides the exact issuer check.
 - Discovery and JWKS over HTTPS only, no redirects, short timeouts. Secrets never in logs or errors.
 
 ### The callback, SameSite and the gate
 
-- Rigging's session cookie is `SameSite=Strict`. A cross-site response from the provider therefore can't rely on it.
-  **Decision:**
-  - Use `response_mode=query` (a top-level GET; the code is single use and bound to PKCE).
-  - Keep the correlation and nonce cookies `SameSite=Lax`, `__Host-`, at most 10 minutes long.
-  - Not `form_post`: it needs `SameSite=None` cookies, and a cross-site POST doesn't carry a gate's Lax cookie either.
+- Rigging's session cookie is `SameSite=Strict`, so the provider's cross-site response can't rely on it. **Decision:**
+  `response_mode=query` (a top-level GET; the code is single use and bound to PKCE), with `__Host-`, `SameSite=Lax`
+  correlation and nonce cookies of at most 10 minutes. Not `form_post`: it needs `SameSite=None` cookies, and a
+  cross-site POST doesn't carry a gate's Lax cookie either.
 - After a successful callback, Rigging sets the session cookie and answers with a small same-origin "continue" page that
   navigates to the return URL. A redirect would still count as cross-site, and the Strict cookie would look missing.
 - **HomePort's gate in front:** the callback is a top-level GET, so a Lax gate cookie is sent and the gate lets it
@@ -163,16 +193,25 @@ verified).
   fixed decoy DN so the round trips match, and answers "That didn't work." like any failure.
 - The search account's password is in a file (`BindPasswordFile`).
 
-### Secrets, audit, break-glass
+### Secrets and audit
 
 - Secrets only in files named by settings ending in `File` (Docker secrets): Entra client secret or certificate,
   SHIP client secret, LDAP bind password. Never in `appsettings.json`, the database or the UI.
 - **Audit actions:** `admin.signin` (with method), `admin.signin.failed` (with reason code, never a password, code or
-  token), `admin.signin.refused` (no role, no MFA, truncated groups, name taken), `admin.linked`, `admin.unlinked`,
-  `admin.jit-created`, `admin.recheck.ended`, `signin.sso.disabled`, `signin.sso.enabled`.
-- **Break-glass, LAN-only:** `Rigging:SignIn:LocalNetworks`, default loopback, RFC 1918 and `fc00::/7`. It only
-  works with correct `Rigging:TrustedProxies` behind a proxy; Rigging warns at startup otherwise. Set to `any` to allow
-  it everywhere.
+  token), `admin.signin.refused` (no role, no MFA, truncated groups, name taken), `admin.jit-created`,
+  `admin.approved`, `admin.linked`, `admin.unlinked`, `admin.recheck.ended`, `admin.authorization.grace`,
+  `admin.authorization.expired`, `signin.sso.disabled`, `signin.sso.enabled`.
+
+### Break-glass, LAN-only
+
+`Rigging:SignIn:LocalNetworks` (default loopback, RFC 1918 and `fc00::/7`; `any` allows everywhere) decides where the
+local admin may sign in. The address it checks depends on an explicit topology, `Rigging:SignIn:ClientAddressFrom`:
+
+- `connection` (no proxy): the TCP peer. Startup refuses this if `Rigging:TrustedProxies` is set.
+- `proxy`: requires `Rigging:TrustedProxies`. The client is the first address in `X-Forwarded-For` (read right to left)
+  that isn't a trusted proxy. Break-glass is refused when the header is missing, unparsable, longer than 10 hops, or
+  when every hop is a trusted proxy: the proxy's own address (for example HomePort's gate on the LAN) is never the
+  client.
 
 ### CLI (HomePort's shape)
 
@@ -181,6 +220,7 @@ verified).
 | `admin list` | As today, plus links per admin and the providers each can use |
 | `admin link <user> <provider> <subject> [--issuer <issuer>]` | Links an OIDC identity (Entra: object id; SHIP: objectGUID). Issuer from discovery unless given |
 | `admin link-ldap <user> [--as <sAMAccountName>]` | Looks the person up with the search account and links their `objectGUID` |
+| `admin approve <user>` | Activates a pending external admin and prints a one-time enrollment code for their TOTP setup |
 | `admin unlink <user> <provider> [--force]` | Removes a link and ends that admin's sessions from it. Refused when it's their last way in, unless `--force` |
 | `admin sso off` / `admin sso on` | Emergency switch: refuses every OIDC and LDAP sign-in and ends their sessions; break-glass still works from the LAN. Stored as a setting and shown on every page while on |
 
@@ -196,47 +236,29 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   "Rigging": {
     "PublicUrl": "https://rigging.josh-nas.com",
     "SignIn": {
-      "LocalNetworks": [ "127.0.0.0/8", "192.168.0.0/16", "fc00::/7" ],
+      "LocalNetworks": [ "127.0.0.0/8", "192.168.0.0/16", "fc00::/7" ], "ClientAddressFrom": "proxy",
       "Providers": {
         "entra": {
-          "Enabled": true,
-          "Preset": "entra",
-          "Name": "Microsoft",
-          "TenantId": "josh-nas.com",
-          "ClientId": "<application (client) id>",
-          "ClientAuth": "certificate",
-          "CertificateFile": "/run/secrets/rigging-entra.pfx",
-          "GroupClaim": "roles",
-          "GroupMappings": { "Rigging.Admin": "admin" },
-          "TwoFactor": "provider-or-totp",
-          "RecheckHours": 8,
-          "SignOutAtProvider": true
+          "Enabled": true, "Preset": "entra", "Name": "Microsoft",
+          "TenantId": "<tenant GUID of josh-nas.com>", "ClientId": "<application (client) id>",
+          "ClientAuth": "certificate", "CertificateFile": "/run/secrets/rigging-entra.pfx",
+          "GroupClaim": "roles", "GroupMappings": { "Rigging.Admin": "admin" },
+          "TwoFactor": "provider-or-totp", "RecheckHours": 8, "SignOutAtProvider": true
         },
         "ship": {
-          "Enabled": false,
-          "Name": "SHIP",
-          "Issuer": "https://ship.josh-nas.com",
-          "ClientId": "rigging",
-          "ClientSecretFile": "/run/secrets/rigging-ship-secret",
+          "Enabled": false, "Name": "SHIP", "Issuer": "https://ship.josh-nas.com",
+          "ClientId": "rigging", "ClientSecretFile": "/run/secrets/rigging-ship-secret",
           "Scopes": [ "openid", "profile", "email", "groups" ],
-          "GroupClaim": "groups",
-          "GroupMappings": { "Rigging-Admins": "admin" },
-          "TwoFactor": "provider",
-          "TwoFactorAcr": "mfa",
-          "PinnedKeys": [ "<SHIP JWKS key thumbprint>" ],
-          "RecheckHours": 8,
-          "SignOutAtProvider": true,
-          "BackChannelLogout": true
+          "GroupClaim": "groups", "GroupMappings": { "Rigging-Admins": "admin" },
+          "TwoFactor": "provider", "TwoFactorAcr": "mfa", "PinnedKeys": [ "<SHIP JWKS key thumbprint>" ],
+          "RecheckHours": 8, "SignOutAtProvider": true, "BackChannelLogout": true
         }
       },
       "Ldap": {
-        "Enabled": false,
-        "Hosts": [ "ldaps://win25vm01.local.josh-nas.com:636" ],
+        "Enabled": false, "Hosts": [ "ldaps://win25vm01.local.josh-nas.com:636" ],
         "BaseDn": "DC=local,DC=josh-nas,DC=com",
-        "BindUsername": "svc-ldap-read@local.josh-nas.com",
-        "BindPasswordFile": "/run/secrets/rigging-ldap-bind",
-        "GroupMappings": { "CN=Rigging-Admins,OU=Groups,DC=local,DC=josh-nas,DC=com": "admin" },
-        "NestedGroups": true
+        "BindUsername": "svc-ldap-read@local.josh-nas.com", "BindPasswordFile": "/run/secrets/rigging-ldap-bind",
+        "GroupMappings": { "CN=Rigging-Admins,OU=Groups,DC=local,DC=josh-nas,DC=com": "admin" }, "NestedGroups": true
       }
     }
   }
@@ -245,7 +267,7 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
 
 - Redirect URIs to register: `https://rigging.josh-nas.com/signin/oidc/entra/callback` (Entra, web platform) and
   `.../signin/oidc/ship/callback` (SHIP, Settings > Apps, with `AllowedGroups` and `GroupClaimFilter`).
-- Entra: an app registration in tenant `josh-nas.com` with an app role `Rigging.Admin` assigned to a group, and
+- Entra: an app registration in the `josh-nas.com` tenant (configured by its GUID) with an app role `Rigging.Admin` assigned to a group, and
   certificate credentials (preferred over a secret).
 - The LDAP block is shown off, following SHIP's advice for the NAS (open question 1). The AD CS root goes in with
   `admin set-ldap-ca` (same as HomePort's command).
@@ -259,30 +281,45 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
     key;
   - MFA proof present, absent with `provider-or-totp`, absent with `provider`, and `trust-provider`;
   - JIT with and without a mapping, a taken user name, Entra overage, `_ship_groups_truncated`;
+  - first sign-in with and without MFA proof (active or pending), approval, a wrong or expired enrollment code;
+  - a wrong `tid`, and `common` or `organizations` as the tenant;
   - a `prompt=none` recheck that keeps the session, ends it, or meets an outage;
+  - `AuthorizedUntil` with a fake clock: a page, a live-page write and an API token all refused after the deadline,
+    one outage extension and no second one;
   - RP logout parameters; the continue page and the Strict cookie; an open-redirect `returnUrl` inside the state.
 - **Fake LDAP:** `ILdapDirectory` (search, bind, read groups) with an in-memory fake; the real one wraps
   `System.DirectoryServices.Protocols`. Cases:
   - filter escaping, unknown user with the decoy bind, wrong password;
   - nested groups, truncation, a referral;
   - CA pin refusals;
-  - throttle answers identical for known and unknown names.
-  Live AD stays a manual check on Docker Desktop, never in CI.
-- **SHIP's "Suite sign-in profile" vectors:** data files (OIDC checks, group mapping, LDAP rules, break-glass,
-  logout) run by one theory each, so new vectors are added without code. A dependency on SHIP's doc; until it exists,
-  the same cases come from this list.
-- **CLI:** link, link-ldap, unlink (last way in), `sso off/on`, each with its audit and stamp change.
+  - throttle answers identical for known and unknown names;
+  - the background recheck renewing, ending and meeting an outage.
+- **Linux LDAPS integration tests** (trait `Needs=Docker`, skipped without Docker): a throwaway `rigging-test-*`
+  Samba AD container with its own CA, testing the real `System.DirectoryServices.Protocols` path on Linux: the CA pin,
+  a wrong host name, nested groups, binds. Josh's real AD stays a manual check.
+- **Real browser through HomePort's gate** (Playwright, on demand, not in every CI run): a HomePort container in front
+  of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with Lax and Strict gate cookies,
+  the continue page, the framed sign-in notice and RP logout.
+- **SHIP's "Suite sign-in profile" vectors:** SHIP is drafting the profile (OIDC checks, group mapping, LDAP rules,
+  break-glass, logout) with test vectors; its path follows when it's merged. Its vector files run through one theory
+  each, so new vectors need no code. Until then, the same cases come from this list.
+- **CLI:** link, link-ldap, approve, unlink (last way in), `sso off/on`, each with its audit and stamp change.
+- **Break-glass topology:** a missing, malformed or over-long `X-Forwarded-For`, one naming only proxies, and a spoofed
+  one from an untrusted peer.
 
 ## 10. Work packages
 
 | WP | Content | Depends on |
 | --- | --- | --- |
-| S1 | Schema (links, session columns, nullable password), the providers config model, `admin link/unlink/sso`, `LocalNetworks` for break-glass | |
-| S2 | OIDC sign-in: handler per provider, Entra preset, callback and continue page, consumed states, key pins, MFA policy, JIT with role mapping, RP logout | S1 |
-| S3 | Rechecks: `prompt=none` for OIDC, the server-side role check in `SessionRevalidation` | S2 |
-| S4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group reads, throttle and decoy | S1 |
+| S1 | Shared core: schema (links, `Status`, `AuthorizedUntil`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, `admin link/approve/unlink/sso`, the break-glass topology | |
+| S2 | OIDC: handler per provider, Entra preset with the tenant checks, callback and continue page, consumed states, key pins, RP logout | S1 |
+| S3 | Renewal: `prompt=none` for OIDC, the LDAP background recheck, the bounded outage grace, the optional Entra Graph check | S1 |
+| S4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group reads, throttle and decoy, Linux LDAPS tests | S1 |
 | S5 | Back-channel logout, the SHIP config profile, the SHIP vectors | S2, SHIP's provider |
-| S6 | Docs: configuration, Entra and SHIP setup, LDAP as a transitional option | S2, S4 |
+| S6 | Docs and the real-browser gate test: configuration, Entra and SHIP setup, LDAP as a transitional option | S2, S4 |
+
+**Release rule:** S2 and S4 ship only together with S3. Expiry of authorization for sessions, live pages and API tokens,
+and the LDAP rechecks, are release criteria for any external sign-in.
 
 Later, not sign-in: SSO clients for wired apps (v1) should use `private_key_jwt` with SHIP where apps support it.
 
@@ -294,8 +331,9 @@ Later, not sign-in: SSO clients for wired apps (v1) should use `private_key_jwt`
 2. **Trust Entra for MFA?** *Recommended: `provider-or-totp` (ask for Rigging's TOTP unless `amr` proves MFA).* Switch to
    `trust-provider` only if a Conditional Access policy requires MFA for the Rigging app.
 3. **JIT admins from the group, or pre-linking only?** *Recommended: JIT gated by the `Rigging.Admin` app role (Entra)
-   and `Rigging-Admins` (SHIP).*
+   and `Rigging-Admins` (SHIP), active at once only with provider-proven MFA, otherwise after `admin approve`.*
 4. **Break-glass from the internet?** *Recommended: LAN only (`LocalNetworks` default).* Through HomePort's gate from
    outside, use Entra or SHIP.
-5. **Recheck interval?** *Recommended: 8 hours for OIDC (`prompt=none`), 15 minutes for LDAP.* Shorter for OIDC means
-   more redirects through the provider.
+5. **Authorization windows?** *Recommended: 8 hours for OIDC, 15 minutes for LDAP, and one 60-minute extension during
+   an outage.* A shorter OIDC window removes people faster but sends browsers through `prompt=none` more often and
+   pauses API tokens of Entra admins sooner (unless the optional Graph check is on).
