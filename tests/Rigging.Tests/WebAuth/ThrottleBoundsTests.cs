@@ -204,6 +204,49 @@ public sealed class ThrottleBoundsTests
     }
 
     [Fact]
+    public void An_at_limit_made_up_name_survives_an_overflow_and_the_table_stays_bounded()
+    {
+        var throttle = new SignInThrottle(new ManualTime(), unknownPairCapacity: 3);
+        for (var i = 0; i < SignInThrottle.AddressAndUserLimit; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "ghost", false));
+        }
+
+        // A flood of other made-up names pushes out entries under the limit, never the one at it.
+        for (var i = 0; i < 100; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("198.51.100." + (i % 200), "flood" + i, false));
+            Assert.True(throttle.UnknownPairCount <= 3);
+        }
+
+        Assert.Null(throttle.StartPassword("203.0.113.9", "ghost", false));
+    }
+
+    [Fact]
+    public void When_every_made_up_entry_is_at_its_limit_new_ones_count_only_against_the_address()
+    {
+        var throttle = new SignInThrottle(new ManualTime(), unknownPairCapacity: 2);
+        foreach (var (address, name) in new[] { ("203.0.113.1", "ghost1"), ("203.0.113.2", "ghost2") })
+        {
+            for (var i = 0; i < SignInThrottle.AddressAndUserLimit; i++)
+            {
+                Assert.NotNull(throttle.StartPassword(address, name, false));
+            }
+        }
+
+        // Not recorded per name, so it isn't stopped at 5; the address limit of 50 still holds.
+        for (var i = 0; i < SignInThrottle.AddressLimit; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("203.0.113.3", "ghost3", false));
+        }
+
+        Assert.Null(throttle.StartPassword("203.0.113.3", "ghost3", false));
+        Assert.Equal(2, throttle.UnknownPairCount);
+        Assert.Null(throttle.StartPassword("203.0.113.1", "ghost1", false));
+        Assert.Null(throttle.StartPassword("203.0.113.2", "ghost2", false));
+    }
+
+    [Fact]
     public void Windows_are_fixed_from_the_first_failure_so_about_10_fit_in_15_minutes()
     {
         var time = new ManualTime();

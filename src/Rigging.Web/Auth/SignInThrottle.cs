@@ -15,8 +15,11 @@ namespace Rigging.Web.Auth;
 /// <para>
 /// Real accounts and made-up names hit the same limits at the same point with the same answer, so the limits don't
 /// reveal which accounts exist. They're kept apart, though: real accounts go in protected tables that refuse new keys
-/// when full, while made-up names go in a small table that is dropped when it fills up, and in a fixed set of hashed
-/// slots for the per-name limit. A flood of made-up names therefore can't grow memory or crowd out the real admin.
+/// when full, while made-up names go in a small bounded table and in a fixed set of hashed slots for the per-name limit.
+/// When that table is full, expired entries go first, then the oldest ones still under the limit; entries at the limit
+/// stay until they expire. If every entry is at the limit (about 50,000 failures from at least 1,000 addresses), a new
+/// made-up name is counted only against its address. A flood of made-up names therefore can't grow memory, reset a
+/// throttled count or crowd out the real admin.
 /// </para>
 /// <para>
 /// So nobody can lock an admin out: when a name has reached its limit, an address with no recent failures for that name
@@ -25,7 +28,8 @@ namespace Rigging.Web.Auth;
 /// expired ones are pruned at most once a minute, and every table is bounded.
 /// </para>
 /// </summary>
-internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = SignInThrottle.DefaultCapacity)
+internal sealed class SignInThrottle(
+    TimeProvider? time = null, int capacity = SignInThrottle.DefaultCapacity, int unknownPairCapacity = SignInThrottle.UnknownPairCapacity)
 {
     public const int DefaultCapacity = 50_000;
     public const int UnknownPairCapacity = 10_000;
@@ -54,8 +58,8 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
     private readonly Counter _addressAndUser = new(capacity);
     private readonly Counter _user = new(capacity);
 
-    // Made-up names: (address, name) pairs in a small table that's dropped when full, and the per-name limit in slots.
-    private readonly Counter _unknownPairs = new(UnknownPairCapacity);
+    // Made-up names: (address, name) pairs in a small bounded table (see TryMakeRoom), and the per-name limit in slots.
+    private readonly Counter _unknownPairs = new(unknownPairCapacity);
     private readonly (DateTimeOffset Start, int Count, long Generation)[] _unknownNames = new (DateTimeOffset, int, long)[UnknownNameSlots];
     private long _unknownGeneration;
 
@@ -71,6 +75,18 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
             lock (_gate)
             {
                 return _address.Count + _addressAndUser.Count + _user.Count + _unknownPairs.Count + _code.Count + _graceUsed.Count;
+            }
+        }
+    }
+
+    /// <summary>How many (address, made-up name) entries the throttle holds; for tests.</summary>
+    internal int UnknownPairCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _unknownPairs.Count;
             }
         }
     }
@@ -118,18 +134,13 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
                 return null;
             }
 
-            if (!accountExists && !_unknownPairs.HasRoomFor(pair))
-            {
-                _unknownPairs.Prune(now);
-                if (!_unknownPairs.HasRoomFor(pair))
-                {
-                    _unknownPairs.Clear();
-                }
-            }
+            // A made-up name's (address, name) count is kept if there's room. When there isn't, even after making some,
+            // every entry is at its limit (a large flood), and this attempt is only counted against the address.
+            var recordPair = accountExists || _unknownPairs.TryMakeRoom(pair, now, AddressAndUserLimit);
 
             // Each place remembers which window's bucket it took, so a late success can't give back to a newer one.
             var addressBucket = _address.Add(address, now);
-            var pairBucket = pairs.Add(pair, now);
+            var pairBucket = recordPair ? pairs.Add(pair, now) : Counter.NoBucket;
             var nameBucket = accountExists ? _user.Add(user, now) : AddUnknown(user, now);
 
             if (grace)
@@ -268,6 +279,9 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
         private readonly Dictionary<string, (DateTimeOffset Start, int Count, long Generation)> _buckets = new(StringComparer.Ordinal);
         private long _generation;
 
+        /// <summary>A generation no bucket has (they start at 1), for a failure that wasn't recorded.</summary>
+        public const long NoBucket = 0;
+
         public int Count => _buckets.Count;
 
         public int Failures(string key, DateTimeOffset now) =>
@@ -304,7 +318,36 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
             }
         }
 
-        public void Clear() => _buckets.Clear();
+        /// <summary>
+        /// Makes room for <paramref name="key"/> if it's new and the table is full: first drop expired entries, then the
+        /// oldest entry still under <paramref name="limit"/>. Entries at the limit stay until they expire, so a flood
+        /// can't reset them. False when every entry is at the limit.
+        /// </summary>
+        public bool TryMakeRoom(string key, DateTimeOffset now, int limit)
+        {
+            if (HasRoomFor(key))
+            {
+                return true;
+            }
+
+            Prune(now);
+            if (HasRoomFor(key))
+            {
+                return true;
+            }
+
+            string? oldest = null;
+            var oldestStart = DateTimeOffset.MaxValue;
+            foreach (var (candidate, bucket) in _buckets)
+            {
+                if (bucket.Count < limit && bucket.Start < oldestStart)
+                {
+                    (oldest, oldestStart) = (candidate, bucket.Start);
+                }
+            }
+
+            return oldest is not null && _buckets.Remove(oldest);
+        }
 
         public void Prune(DateTimeOffset now)
         {

@@ -138,6 +138,19 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
         Assert.Throws<InvalidOperationException>(() => TrustedProxies.Options(Config(TrustedProxies.Setting, "not-an-address")));
     }
 
+    [Fact]
+    public void Aspnet_forwarded_headers_switch_stops_the_start()
+    {
+        using var switched = factory.WithWebHostBuilder(b => b.UseSetting(TrustedProxies.BuiltInSwitch, "true"));
+
+        var error = Assert.Throws<InvalidOperationException>(() => switched.CreateClient());
+
+        Assert.Contains("use Rigging:TrustedProxies instead", error.Message, StringComparison.Ordinal);
+        TrustedProxies.RefuseBuiltInSwitch(Config(TrustedProxies.BuiltInSwitch, "false"));
+        TrustedProxies.RefuseBuiltInSwitch(Config(TrustedProxies.BuiltInSwitch, null));
+        Assert.Throws<InvalidOperationException>(() => TrustedProxies.RefuseBuiltInSwitch(Config(TrustedProxies.BuiltInSwitch, "True")));
+    }
+
     private static string Header(HttpResponseMessage response, string name) =>
         response.Headers.TryGetValues(name, out var values) ? string.Join(", ", values) : string.Empty;
 
