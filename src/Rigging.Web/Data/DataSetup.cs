@@ -19,7 +19,8 @@ internal static class DataSetup
         Directory.CreateDirectory(dataPath);
         var keys = Directory.CreateDirectory(Path.Combine(dataPath, "keys"));
 
-        builder.Services.AddDbContext<RiggingDb>(o => o.UseSqlite($"Data Source={Path.Combine(dataPath, "rigging.db")}"));
+        var connection = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(dataPath, "rigging.db") };
+        builder.Services.AddDbContext<RiggingDb>(o => o.UseSqlite(connection.ToString()));
         builder.Services.AddDataProtection()
             .SetApplicationName("Rigging")
             .PersistKeysToFileSystem(keys);

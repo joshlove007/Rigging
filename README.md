@@ -9,7 +9,7 @@
 
 **Wiring for your own cloud.** Rigging connects the apps you already run to the rest of your setup: a DNS name, a
 certificate, a reverse-proxy route, a sign-in rule, a single sign-on client, a portal tab, a health check and a
-backup policy. One plan, one approval, and every step can be undone.
+backup policy. One plan, approved by a person, and every step can be undone.
 
 Rigging doesn't run your apps and isn't a container manager. Keep using the tool you like for that (Arcane, Komodo,
 Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
