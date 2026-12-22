@@ -48,9 +48,11 @@ internal static class DataSetup
             }
 
             // Prove we really own it: a folder already at 0700 but owned by someone else would fail later anyway.
-            var probe = Path.Combine(path, ".rigging-write-check");
-            File.WriteAllText(probe, "");
-            File.Delete(probe);
+            // A fresh name and CreateNew, so the probe can never follow or overwrite something already there.
+            var probe = Path.Combine(path, $".rigging-write-check-{Guid.NewGuid():N}");
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+            {
+            }
             return dir;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
