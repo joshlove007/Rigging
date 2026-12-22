@@ -37,6 +37,7 @@ internal static partial class WebAuthSupport
             UserName = name,
             PasswordHash = AdminPasswords.Hash(Password),
             CreatedAt = DateTimeOffset.UtcNow,
+            CredentialStamp = CredentialStamps.New(),
             TotpSecretProtected = withTotp ? protector.Protect(Totp.ToBase32(secret)) : null,
         };
         db.Admins.Add(admin);

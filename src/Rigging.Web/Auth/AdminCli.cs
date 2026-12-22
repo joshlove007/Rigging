@@ -73,6 +73,8 @@ internal static class AdminCli
                 return 1;
             }
 
+            // Every change here is a credential change: it voids any sign-in or authenticator setup in progress.
+            admin.CredentialStamp = CredentialStamps.New();
             switch (command)
             {
                 case "reset-password":
@@ -125,7 +127,13 @@ internal static class AdminCli
             return 1;
         }
 
-        db.Admins.Add(new Admin { UserName = name, PasswordHash = AdminPasswords.Hash(password), CreatedAt = DateTimeOffset.UtcNow });
+        db.Admins.Add(new Admin
+        {
+            UserName = name,
+            PasswordHash = AdminPasswords.Hash(password),
+            CreatedAt = DateTimeOffset.UtcNow,
+            CredentialStamp = CredentialStamps.New(),
+        });
         AuditLog.Add(db, Actor, "admin.created", $"admin {name}");
         await db.SaveChangesAsync();
         await output.WriteLineAsync($"Created admin {name}. They set up two-factor sign-in the first time they sign in.");

@@ -41,6 +41,13 @@ internal sealed class SignInThrottle(
     /// <summary>Extra keys in the address and real-account tables that only grace attempts may use, so a clean address
     /// can still try once every 30 seconds when a flood has filled them.</summary>
     public const int GraceReserve = 1_000;
+
+    /// <summary>
+    /// Extra keys in the same tables for an attempt on a real account from an address with no failures for that name, so
+    /// a flood of other names filling the address table doesn't shut the admin out of a fresh address. Bounded like the
+    /// grace reserve; made-up names never get it, since that would hand the reserve to the flood.
+    /// </summary>
+    public const int CleanAddressReserve = 1_000;
     private const int UnknownNameSlots = 16_384;
 
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
@@ -127,7 +134,7 @@ internal sealed class SignInThrottle(
                 }
             }
 
-            var reserve = grace ? GraceReserve : 0;
+            var reserve = grace ? GraceReserve : accountExists && forThisName == 0 ? CleanAddressReserve : 0;
             if (!_address.HasRoomFor(address, reserve) ||
                 (accountExists && (!_addressAndUser.HasRoomFor(pair, reserve) || !_user.HasRoomFor(user, reserve))))
             {

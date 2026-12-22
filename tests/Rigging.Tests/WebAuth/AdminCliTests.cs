@@ -114,6 +114,33 @@ public sealed class AdminCliTests : IDisposable
         Assert.False(await db.Audit.AnyAsync(a => a.Action == "admin.disabled", TestContext.Current.CancellationToken));
     }
 
+    [Fact]
+    public async Task Every_credential_change_replaces_the_stamp()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var setting = $"--Rigging:DataPath={_dataPath}";
+        await AdminCli.RunAsync(["admin", "create", "erin", setting], new StringReader("the first password\n"), output, error);
+        var seen = new List<string> { await StampAsync() };
+
+        // reset-totp counts even before any authenticator was set up.
+        foreach (var command in new[] { "reset-totp", "disable", "enable", "reset-password" })
+        {
+            var input = command == "reset-password" ? new StringReader("the second password\n") : TextReader.Null;
+            Assert.Equal(0, await AdminCli.RunAsync(["admin", command, "erin", setting], input, output, error));
+            seen.Add(await StampAsync());
+        }
+
+        Assert.All(seen, stamp => Assert.False(string.IsNullOrEmpty(stamp)));
+        Assert.Equal(seen.Count, seen.Distinct().Count());
+
+        async Task<string> StampAsync()
+        {
+            await using var db = OpenDb();
+            return (await db.Admins.SingleAsync(TestContext.Current.CancellationToken)).CredentialStamp;
+        }
+    }
+
     private RiggingDb OpenDb() =>
         new(new DbContextOptionsBuilder<RiggingDb>().UseSqlite($"Data Source={Path.Combine(_dataPath, "rigging.db")}").Options);
 

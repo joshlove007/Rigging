@@ -65,8 +65,8 @@
         }
 
         // After a wrong code, keep showing the same secret; it's already in the person's app.
-        _secret = Flow.ReadSetupKey(_pending.Admin, SetupKey);
-        _setupKey = _secret is null ? Flow.NewSetupKey(_pending.Admin, out _secret) : SetupKey;
+        _secret = Flow.ReadSetupKey(_pending, SetupKey);
+        _setupKey = _secret is null ? Flow.NewSetupKey(_pending, out _secret) : SetupKey;
         _qrSvg = QrCode.Encode(Totp.OtpAuthUri(SignInFlow.Issuer, _pending.Admin.UserName, _secret)).ToSvg();
     }
 
