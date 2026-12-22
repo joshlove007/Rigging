@@ -42,7 +42,7 @@ internal static class ContainerMapper
             [.. mounts.OrderBy(m => m.Destination, StringComparer.Ordinal).Select(m => MapMount(m, volumes))],
             labels.Keys,
             labels.Allowed,
-            MapRisk(container.HostConfig, mounts, daemonSockets ?? DefaultDaemonSockets));
+            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets));
     }
 
     /// <summary>
@@ -52,19 +52,27 @@ internal static class ContainerMapper
     public static ContainerInfo FromSummary(DockerContainerSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
-        var reference = summary.Image ?? "";
         var created = summary.Created is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(summary.Created) : DateTimeOffset.UnixEpoch;
-        return new ContainerInfo(
-            summary.Id,
-            summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)],
-            MapState(summary.State),
-            HealthState.None,
-            "unknown",
-            created,
-            new ImageInfo(reference, ImageDigests.FromReference(reference)),
+        var name = summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)];
+        return Uninspected(summary.Id, name, summary.State, created, summary.Image);
+    }
+
+    /// <summary>
+    /// A container whose risk can't be told because a local volume it uses couldn't be inspected (a bind-backed volume
+    /// can hand over the Docker socket). Reported like one that couldn't be inspected at all (<see cref="FromSummary"/>).
+    /// </summary>
+    public static ContainerInfo Uninspected(DockerContainer container)
+    {
+        ArgumentNullException.ThrowIfNull(container);
+        return Uninspected(container.Id, container.Name.TrimStart('/'), container.State?.Status, ParseCreated(container.Created),
+            container.Config?.Image ?? container.Image);
+    }
+
+    private static ContainerInfo Uninspected(string id, string name, string? state, DateTimeOffset created, string? image) =>
+        new(id, name, MapState(state), HealthState.None, "unknown", created,
+            new ImageInfo(image ?? "", ImageDigests.FromReference(image ?? "")),
             null, [], [], [], [], new Dictionary<string, string>(),
             new RiskFlags(false, false, false, false, false, []));
-    }
 
     private static ContainerState MapState(string? status) => status switch
     {
@@ -209,14 +217,26 @@ internal static class ContainerMapper
             ? [.. DefaultDaemonSockets.Append(dockerHost["unix://".Length..]).Distinct(StringComparer.Ordinal)]
             : DefaultDaemonSockets;
 
-    private static RiskFlags MapRisk(DockerHostConfig? host, IReadOnlyList<DockerMount> mounts, IReadOnlyList<string> daemonSockets) => new(
+    private static RiskFlags MapRisk(
+        DockerHostConfig? host, IReadOnlyList<DockerMount> mounts, IReadOnlyDictionary<string, DockerVolume> volumes,
+        IReadOnlyList<string> daemonSockets) => new(
         host?.Privileged ?? false,
         host?.NetworkMode == "host",
         host?.PidMode == "host",
         mounts.Any(m => IsDockerSocket(m.Source) || IsDockerSocket(m.Destination)
-            || (m.Type == "bind" && daemonSockets.Any(socket => ContainsPath(m.Source, socket)))),
-        host?.Devices is { Count: > 0 },
+            || (HostPath(m, volumes) is { } path && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))),
+        host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
         host?.CapAdd ?? []);
+
+    // The host path a mount exposes: a bind's source, or the device of a local volume mounted with "o=bind". Ordinary
+    // named volumes live in Docker's own storage and have none.
+    private static string? HostPath(DockerMount mount, IReadOnlyDictionary<string, DockerVolume> volumes) => mount switch
+    {
+        { Type: "bind" } => mount.Source,
+        { Type: "volume", Driver: "local", Name: { } name } when volumes.TryGetValue(name, out var volume)
+            && volume.Options is { IsBind: true, Device: { } device } => device,
+        _ => null,
+    };
 
     // Whether the bind source is the socket or a folder above it, compared by whole path components, so "/var/run"
     // and "/" contain "/var/run/docker.sock" but "/var/running" doesn't.

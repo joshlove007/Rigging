@@ -82,8 +82,13 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         var volumes = new Dictionary<string, DockerVolume>(StringComparer.Ordinal);
         foreach (var mount in container.Mounts ?? [])
         {
-            if (mount is { Type: "volume", Driver: "local", Name: { } volumeName } && await lookups.VolumeAsync(volumeName, ct) is { } volume)
-                volumes[volumeName] = volume;
+            if (mount is not { Type: "volume", Driver: "local", Name: { } volumeName })
+                continue;
+
+            // A local volume can be a bind mount of a host folder, so without its options the risk can't be told.
+            if (await lookups.VolumeAsync(volumeName, ct) is not { } volume)
+                return ContainerMapper.Uninspected(container);
+            volumes[volumeName] = volume;
         }
 
         var reference = container.Config?.Image ?? "";
@@ -130,7 +135,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             }
             catch (Exception e) when (IsItemFailure(e))
             {
-                volume = null; // reported without its type and device
+                volume = null; // the container is then reported as not inspected
             }
 
             return volumes[name] = volume;

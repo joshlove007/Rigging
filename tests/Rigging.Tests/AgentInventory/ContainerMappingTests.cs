@@ -216,6 +216,64 @@ public sealed class ContainerMappingTests
         Assert.Equal(ContainerMapper.DefaultDaemonSockets, ContainerMapper.DaemonSockets("tcp://10.0.0.1:2375"));
     }
 
+    [Theory]
+    [InlineData("bind", "/var/run", true)]
+    [InlineData("rbind,ro", "/run", true)]
+    [InlineData("ro, bind", "/", true)]
+    [InlineData("bind", "/var/run/docker.sock", true)]
+    [InlineData("bind", "/srv/api", false)]
+    [InlineData("addr=10.0.0.5,nfsvers=4", "/var/run", false)]
+    [InlineData(null, "/var/run", false)]
+    public void A_local_volume_bound_to_a_socket_folder_counts_as_mounting_the_socket(string? mountOptions, string device, bool flagged)
+    {
+        var container = Parse("""
+            { "Id": "abc", "Name": "/web", "Mounts": [
+              { "Type": "volume", "Name": "api", "Source": "/var/lib/docker/volumes/api/_data", "Destination": "/api", "Driver": "local", "RW": true } ] }
+            """);
+        var volume = JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(new { Driver = "local", Options = new Dictionary<string, string?> { ["type"] = "none", ["o"] = mountOptions, ["device"] = device } }),
+            DockerJson.Default.DockerVolume)!;
+
+        var info = ContainerMapper.Map(container, new Dictionary<string, DockerVolume> { ["api"] = volume }, null);
+
+        Assert.Equal(flagged, info.Risk.DockerSocketMounted);
+    }
+
+    [Fact]
+    public void Bind_volume_options_are_read_for_the_bind_flag_only()
+    {
+        var volume = JsonSerializer.Deserialize("""
+            { "Driver": "local", "Options": { "type": "cifs", "device": "//nas/run", "o": "bind,username=josh,password=CANARY-OPT-bind" } }
+            """, DockerJson.Default.DockerVolume)!;
+        var container = Parse("""
+            { "Id": "abc", "Name": "/web", "Mounts": [ { "Type": "volume", "Name": "share", "Destination": "/share", "Driver": "local", "RW": true } ] }
+            """);
+
+        var json = JsonSerializer.Serialize(ContainerMapper.Map(container, new Dictionary<string, DockerVolume> { ["share"] = volume }, null), RiggingJson.Options);
+
+        Assert.True(volume.Options!.IsBind);
+        Assert.DoesNotContain("CANARY", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("""[ { "Driver": "nvidia", "Count": -1, "DeviceIDs": null, "Capabilities": [ [ "gpu" ] ], "Options": { "token": "CANARY-DEVOPT-1" } } ]""", true)]
+    [InlineData("""[ {}, {} ]""", true)]
+    [InlineData("[]", false)]
+    [InlineData("null", false)]
+    public void Gpu_device_requests_count_as_devices(string deviceRequests, bool devices)
+    {
+        var container = Parse($$"""
+            { "Id": "abc", "Name": "/ml", "HostConfig": { "Devices": [], "DeviceRequests": {{deviceRequests}}, "Privileged": false } }
+            """);
+
+        var info = ContainerMapper.Map(container, new Dictionary<string, DockerVolume>(), null);
+
+        Assert.Equal(devices, info.Risk.Devices);
+        Assert.False(info.Risk.Privileged);
+        Assert.DoesNotContain("CANARY", JsonSerializer.Serialize(info, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Volumes_are_not_mistaken_for_socket_folders()
     {
