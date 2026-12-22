@@ -300,6 +300,7 @@ internal static class StatusColumns
             : running < total ? ContainerHealth.PartlyRunning
             : live.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
             : live.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
+            : live.Any(c => c.Health == HealthState.Unknown) ? ContainerHealth.Unknown
             : live.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
             : ContainerHealth.NoCheck;
 
@@ -318,12 +319,14 @@ internal static class StatusColumns
         };
 
         // A container that isn't running decides the verdict; the gate's check is extra evidence for a running app,
-        // but "unknown" from the gate adds nothing: never invent up.
+        // but "unknown" from the gate adds nothing: never invent up. Nor does a healthy gate vouch for a container whose
+        // health couldn't be read.
         var overall =
             state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
             : state == ContainerHealth.PartlyRunning ? HealthVerdict.PartlyRunning
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
+            : state == ContainerHealth.Unknown ? HealthVerdict.Unknown
             : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
             : gate == GateHealth.Unknown ? HealthVerdict.Unknown
             : HealthVerdict.NoCheck;
@@ -335,6 +338,8 @@ internal static class StatusColumns
             ContainerHealth.PartlyRunning => "Partly running",
             ContainerHealth.Starting => "Starting",
             ContainerHealth.AllHealthy => "Healthy",
+            ContainerHealth.Unknown => "Health unknown: " + string.Join(", ", live.Where(c => c.Health == HealthState.Unknown)
+                .Select(AppGrouping.ContainerName)) + " couldn't be inspected",
             _ => "No health check",
         };
         text += $" ({running} of {total} running)";
@@ -362,6 +367,14 @@ internal static class StatusColumns
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)
     {
         var name = AppGrouping.ContainerName(container);
+        if (!container.Inspected)
+        {
+            // Its empty ports and risk flags mean "not known", never "safe".
+            yield return new ExposureWarning(ExposureKind.NotInspected, name,
+                $"Couldn't inspect {name}; its ports, mounts and risk aren't known");
+            yield break;
+        }
+
         foreach (var port in container.Ports.Where(p => !p.IsLoopback))
         {
             var ip = port.HostIp.Length == 0 ? "0.0.0.0" : port.HostIp;

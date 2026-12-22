@@ -18,6 +18,12 @@ public sealed record HostFacts(
 /// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
 public sealed record InventorySnapshot(DateTimeOffset At, IReadOnlyList<ContainerInfo> Containers);
 
+/// <param name="Inspected">
+/// False when Rigging couldn't fully inspect the container: Docker listed it but the inspect failed, or one of its local
+/// volumes couldn't be inspected. Then its ports, networks, mounts and risk aren't known (they're empty, not "safe").
+/// Its id, name, state, created time, image and allowed labels are real; its health is known only when the container
+/// inspect itself worked (<see cref="HealthState.Unknown"/> otherwise), and its restart policy is "unknown".
+/// </param>
 public sealed record ContainerInfo(
     string Id,
     string Name,
@@ -33,7 +39,8 @@ public sealed record ContainerInfo(
     IReadOnlyList<string> LabelKeys,
     IReadOnlyDictionary<string, string> AllowedLabels,
     RiskFlags Risk,
-    long? ExitCode = null)
+    long? ExitCode = null,
+    bool Inspected = true)
 {
     /// <summary>
     /// Docker's restart policy: <c>no</c>, <c>always</c>, <c>unless-stopped</c>, <c>on-failure</c> or
@@ -56,7 +63,9 @@ public sealed record ContainerInfo(
 
 public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
 
-public enum HealthState { None, Starting, Healthy, Unhealthy }
+/// <summary><see cref="None"/>: the image has no health check. <see cref="Unknown"/>: Docker couldn't be asked (the
+/// container was listed but not inspected).</summary>
+public enum HealthState { None, Starting, Healthy, Unhealthy, Unknown }
 
 /// <summary>The image reference as configured, and its digest when Docker knows it.</summary>
 public sealed record ImageInfo(string Reference, string? Digest);

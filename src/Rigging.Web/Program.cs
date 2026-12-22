@@ -2,16 +2,17 @@
 using Rigging.Web;
 using Rigging.Web.Data;
 using Rigging.Web.HomePort;
+using Rigging.Web.Hosting;
 
 if (args.Contains("--healthcheck"))
 {
     return await HealthCheck.RunAsync(args);
 }
 
-if (Rigging.Web.Auth.AdminCli.Matches(args)) return await Rigging.Web.Auth.AdminCli.RunAsync(args);
+if (Rigging.Web.Auth.AdminCli.Matches(args)) return await StartupErrors.RunAsync(() => Rigging.Web.Auth.AdminCli.RunAsync(args));
 
 var builder = WebApplication.CreateBuilder(args);
-builder.AddRiggingData();
+if (!await StartupErrors.TryAsync(builder.AddRiggingData)) return 1;
 builder.Services.AddHomePortClient();
 builder.AddAgents();
 builder.AddStatus();

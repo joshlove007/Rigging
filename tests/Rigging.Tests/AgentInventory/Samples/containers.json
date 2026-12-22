@@ -53,7 +53,9 @@
     "Command": "/broken --key CANARY-LIST-CMD-5a5a",
     "Created": 1764590400,
     "Labels": {
-      "secret": "CANARY-LIST-LABEL-6b6b"
+      "secret": "CANARY-LIST-LABEL-6b6b",
+      "com.docker.compose.project": "paperless",
+      "com.docker.compose.service": "broker"
     },
     "State": "running",
     "Status": "Up 3 weeks"

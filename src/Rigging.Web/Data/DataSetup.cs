@@ -29,13 +29,25 @@ internal static class DataSetup
 
     /// <summary>
     /// Creates the folder (or tightens an existing one) so only the app's own user can list or enter it. On Windows the
-    /// folder keeps the inherited ACL of the data folder.
+    /// folder keeps the inherited ACL of the data folder. Throws <see cref="InvalidOperationException"/> with the fix
+    /// (and the file system error inside) when that can't be done.
     /// </summary>
     internal static DirectoryInfo OwnerOnlyDirectory(string path)
     {
         if (OperatingSystem.IsWindows())
         {
-            return Directory.CreateDirectory(path);
+            try
+            {
+                var dir = Directory.CreateDirectory(path);
+                ProveWritable(path);
+                return dir;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                throw new InvalidOperationException(
+                    $"Rigging can't write to {path}. Give the Windows user it runs as ({Environment.UserName}) write access " +
+                    "to that folder (Properties > Security), or set Rigging:DataPath to a folder that user can write to.", ex);
+            }
         }
 
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -48,11 +60,7 @@ internal static class DataSetup
             }
 
             // Prove we really own it: a folder already at 0700 but owned by someone else would fail later anyway.
-            // A fresh name and CreateNew, so the probe can never follow or overwrite something already there.
-            var probe = Path.Combine(path, $".rigging-write-check-{Guid.NewGuid():N}");
-            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
-            {
-            }
+            ProveWritable(path);
             return dir;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
@@ -61,6 +69,15 @@ internal static class DataSetup
             throw new InvalidOperationException(
                 $"Rigging can't make {path} private. It must be owned by the user Rigging runs as (uid {CurrentUid()}). " +
                 $"On the host, run: chown -R {CurrentUid()} <the host folder mounted at {path}>", ex);
+        }
+    }
+
+    // A fresh name and CreateNew, so the probe can never follow or overwrite something already there.
+    private static void ProveWritable(string path)
+    {
+        var probe = Path.Combine(path, $".rigging-write-check-{Guid.NewGuid():N}");
+        using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+        {
         }
     }
 

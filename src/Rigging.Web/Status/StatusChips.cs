@@ -177,6 +177,7 @@ public static partial class StatusChips
             HealthVerdict.Unhealthy => ("unhealthy", ChipTone.Bad),
             HealthVerdict.NotRunning => ("not running", ChipTone.Bad),
             HealthVerdict.PartlyRunning => ("partly running", ChipTone.Bad),
+            HealthVerdict.Unknown when health.Containers == ContainerHealth.Unknown => ("unknown", ChipTone.Neutral),
             HealthVerdict.Unknown => ("not checked yet", ChipTone.Neutral),
             _ => ("no check", ChipTone.Neutral),
         };
@@ -203,6 +204,7 @@ public static partial class StatusChips
             ExposureKind.HostPid => new StatusChip("host PID", ChipTone.Bad, w.Text),
             ExposureKind.DockerSocket => new StatusChip("Docker socket", ChipTone.Bad, w.Text),
             ExposureKind.Devices => new StatusChip("devices", ChipTone.Warning, w.Text),
+            ExposureKind.NotInspected => new StatusChip("not inspected", ChipTone.Warning, w.Text),
             _ => new StatusChip("added capabilities", ChipTone.Warning, w.Text),
         })];
     }
@@ -273,8 +275,19 @@ public static partial class StatusChips
             HealthState.Healthy => $"{state}, healthy",
             HealthState.Unhealthy => $"{state}, unhealthy",
             HealthState.Starting => $"{state}, starting",
+            HealthState.Unknown => $"{state}, health unknown",
             _ => state,
         };
+    }
+
+    /// <summary>
+    /// What the details say instead of a port list: "none published", or "unknown (not inspected)" when the container
+    /// couldn't be inspected, so its empty list means nothing. Null when there are ports to list.
+    /// </summary>
+    public static string? NoPortsText(ContainerInfo container)
+    {
+        ArgumentNullException.ThrowIfNull(container);
+        return !container.Inspected ? "unknown (not inspected)" : container.Ports.Count == 0 ? "none published" : null;
     }
 
     /// <summary>The first letter or digit of the name, upper case, for apps without an icon.</summary>
