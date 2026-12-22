@@ -246,7 +246,11 @@ public sealed partial class StatusService(
         }
 
         var rows = statuses
-            .Select(s => new AppRow(s, hostNames.GetValueOrDefault(s.HostId, s.HostId), containers.GetValueOrDefault((s.HostId, s.AppId)) ?? []))
+            .Select(s =>
+            {
+                var name = hostNames.GetValueOrDefault(s.HostId, s.HostId);
+                return new AppRow(s with { HostName = name }, name, containers.GetValueOrDefault((s.HostId, s.AppId)) ?? []);
+            })
             .OrderBy(r => r.Status.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
             .ToList();

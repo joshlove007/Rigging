@@ -26,8 +26,8 @@ out, times are UTC ISO 8601. The OpenAPI document is at `/openapi/v1.json` (same
 | --- | --- |
 | `GET /api/v1/hosts` | Paired hosts: id, name, fingerprint, paired at, last seen, agent version, connected, and the agent's last `facts` |
 | `GET /api/v1/hosts/{id}` | One host |
-| `GET /api/v1/hosts/{id}/inventory` | The host's last inventory snapshot, as the agent redacted it |
-| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute) |
+| `GET /api/v1/hosts/{id}/inventory` | The host's last inventory snapshot, as the agent redacted it, with `hostId` and `hostName` |
+| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute). Each app has `hostId` and the host's `hostName` |
 | `GET /api/v1/apps/{hostId}/{appId}` | One app, for example `apps/abc123/compose:immich` |
 | `GET /api/v1/audit?since=1h` | The audit log, newest first. `since` takes a time (`2026-12-22T08:00:00Z`) or a duration (`45s`, `30m`, `1h`, `7d`) |
 

@@ -38,7 +38,7 @@ public sealed record StatusOptions(DateTimeOffset Now)
 }
 
 public sealed record AppStatus(
-    string HostId,
+    [property: JsonPropertyOrder(-2)] string HostId,
     string AppId,
     string Name,
     AppKind Kind,
@@ -54,6 +54,10 @@ public sealed record AppStatus(
     BackupStatus Backups,
     IReadOnlyList<ExposureWarning> Exposure)
 {
+    /// <summary>The paired host's name, next to <see cref="HostId"/> for people reading the API; set by the status service.</summary>
+    [JsonPropertyOrder(-1)]
+    public string? HostName { get; init; }
+
     /// <summary>The index entry when exactly one was recognised; it only ever suggests a name, icon and address.</summary>
     [JsonIgnore]
     public KnownApp? Known => Recognized.Count == 1 ? Recognized[0] : null;
