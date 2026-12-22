@@ -227,6 +227,56 @@ public sealed class AgentChannelTests
     }
 
     [Fact]
+    public async Task One_IPv6_64_cannot_fill_the_handshake_slots_and_agents_elsewhere_still_connect()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b =>
+        {
+            // A long hello timeout keeps the attack's sockets pending for the whole test, and a small backstop shows
+            // the per-client quota is what stops it.
+            b.UseSetting("Rigging:Agents:HelloTimeout", "00:00:30");
+            b.UseSetting("Rigging:Agents:MaxPendingHandshakes", "8");
+        });
+        using var cts = new CancellationTokenSource(Patience);
+        var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var uri = new Uri("ws://localhost/agent/v1");
+
+        var attacker = app.Server.CreateWebSocketClient();
+        var from = System.Net.IPAddress.None;
+        attacker.ConfigureRequest = request => request.HttpContext.Connection.RemoteIpAddress = from;
+        var held = new List<System.Net.WebSockets.WebSocket>();
+        var refused = 0;
+        for (var i = 1; i <= 12; i++)
+        {
+            from = System.Net.IPAddress.Parse($"2001:db8:1:2::{i:x}");
+            try
+            {
+                held.Add(await attacker.ConnectAsync(uri, cts.Token));
+            }
+            catch (InvalidOperationException)
+            {
+                refused++;
+            }
+        }
+
+        Assert.Equal(4, held.Count);
+        Assert.Equal(8, refused);
+
+        var session = channel.RunOnceAsync(Connect(app, System.Net.IPAddress.Parse("198.51.100.7")), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+
+        foreach (var socket in held)
+        {
+            await socket.CloseOutputAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, null, cts.Token);
+            socket.Dispose();
+        }
+
+        connections.Disconnect(pairing.HostId);
+        await session.WaitAsync(cts.Token);
+    }
+
+    [Fact]
     public async Task A_slow_agent_does_not_hold_up_other_hosts_inventory()
     {
         await using var factory = new RiggingFactory();
@@ -285,9 +335,15 @@ public sealed class AgentChannelTests
         return (channel, pairing, output.ToString());
     }
 
-    private static Func<Uri, CancellationToken, Task<System.Net.WebSockets.WebSocket>> Connect(WebApplicationFactory<Program> app)
+    private static Func<Uri, CancellationToken, Task<System.Net.WebSockets.WebSocket>> Connect(
+        WebApplicationFactory<Program> app, System.Net.IPAddress? from = null)
     {
         var client = app.Server.CreateWebSocketClient();
+        if (from is not null)
+        {
+            client.ConfigureRequest = request => request.HttpContext.Connection.RemoteIpAddress = from;
+        }
+
         return (uri, ct) => client.ConnectAsync(uri, ct);
     }
 

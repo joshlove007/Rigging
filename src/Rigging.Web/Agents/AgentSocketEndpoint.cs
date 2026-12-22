@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Data;
+using Rigging.Web.Hosting;
 
 namespace Rigging.Web.Agents;
 
@@ -28,8 +29,10 @@ internal static partial class AgentSocketEndpoint
             return;
         }
 
-        // Sockets that haven't proved who they are share a small global budget, taken before the upgrade.
-        if (!connections.TryBeginHandshake())
+        // Sockets that haven't proved who they are get a small quota per client and a global backstop, taken before
+        // the upgrade and held for at most the hello timeout.
+        var address = ClientAddress.Key(http.Connection.RemoteIpAddress);
+        if (!connections.TryBeginHandshake(address))
         {
             http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             return;
@@ -50,7 +53,7 @@ internal static partial class AgentSocketEndpoint
         }
         finally
         {
-            connections.EndHandshake();
+            connections.EndHandshake(address);
         }
 
         using (socket)

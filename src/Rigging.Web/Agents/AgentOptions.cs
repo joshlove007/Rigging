@@ -9,8 +9,8 @@ public sealed class AgentOptions
     /// <summary>How long <see cref="AgentConnections.CallAsync{T}"/> waits for an answer.</summary>
     public TimeSpan CallTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>How long a new connection has to send its hello.</summary>
-    public TimeSpan HelloTimeout { get; set; } = TimeSpan.FromSeconds(10);
+    /// <summary>How long a new connection has to send its hello. The agent sends it straight away.</summary>
+    public TimeSpan HelloTimeout { get; set; } = TimeSpan.FromSeconds(3);
 
     /// <summary>Pairing attempts per minute from one address.</summary>
     public int PairPermitsPerMinute { get; set; } = 10;
@@ -18,8 +18,11 @@ public sealed class AgentOptions
     /// <summary>Agent connections per minute from one address.</summary>
     public int ConnectPermitsPerMinute { get; set; } = 30;
 
-    /// <summary>Connections that haven't said hello yet, from all addresses together; more are turned away.</summary>
-    public int MaxPendingHandshakes { get; set; } = 64;
+    /// <summary>Connections that haven't said hello yet from one client (an IPv4 address or IPv6 /64).</summary>
+    public int MaxPendingHandshakesPerAddress { get; set; } = 4;
+
+    /// <summary>Connections that haven't said hello yet from all clients together: a backstop, set high.</summary>
+    public int MaxPendingHandshakes { get; set; } = 256;
 
     /// <summary>
     /// The address agents use to reach Rigging, for the pairing command. Defaults to <c>Rigging:PublicUrl</c>.

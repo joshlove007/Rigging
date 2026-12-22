@@ -44,6 +44,8 @@ public sealed partial class AgentConnections(
     private readonly System.Threading.Channels.Channel<string> _connected =
         System.Threading.Channels.Channel.CreateUnbounded<string>();
 
+    private readonly Lock _handshakeLock = new();
+    private readonly Dictionary<string, int> _handshakesByAddress = new(StringComparer.Ordinal);
     private int _handshakes;
 
     /// <summary>Every message from every agent goes through this, with a quota per host.</summary>
@@ -123,19 +125,37 @@ public sealed partial class AgentConnections(
         }
     }
 
-    /// <summary>Takes a slot for a connection that hasn't said hello yet; false when all slots are taken.</summary>
-    internal bool TryBeginHandshake()
+    /// <summary>
+    /// Takes a slot for a connection that hasn't said hello yet, from the client's own small quota and the global
+    /// backstop; false when either is used up. <paramref name="address"/> is a <c>ClientAddress.Key</c>.
+    /// </summary>
+    internal bool TryBeginHandshake(string address)
     {
-        if (Interlocked.Increment(ref _handshakes) <= options.Value.MaxPendingHandshakes)
+        lock (_handshakeLock)
         {
+            var mine = _handshakesByAddress.GetValueOrDefault(address);
+            if (_handshakes >= options.Value.MaxPendingHandshakes || mine >= options.Value.MaxPendingHandshakesPerAddress)
+            {
+                return false;
+            }
+
+            _handshakesByAddress[address] = mine + 1;
+            _handshakes++;
             return true;
         }
-
-        Interlocked.Decrement(ref _handshakes);
-        return false;
     }
 
-    internal void EndHandshake() => Interlocked.Decrement(ref _handshakes);
+    internal void EndHandshake(string address)
+    {
+        lock (_handshakeLock)
+        {
+            _handshakes--;
+            if (--_handshakesByAddress[address] == 0)
+            {
+                _handshakesByAddress.Remove(address);
+            }
+        }
+    }
 
     /// <summary>Hosts as they connect, each queued at most once until it's read; the inventory refresh reads them.</summary>
     internal async IAsyncEnumerable<string> ConnectedAsync(
