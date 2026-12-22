@@ -96,7 +96,8 @@ public static partial class LabelPolicy
     [GeneratedRegex("^[0-9a-f]{64}\\z")]
     private static partial Regex Sha256Hex();
 
-    [GeneratedRegex("^[a-z0-9-]{1,64}\\z")]
+    // Short words joined by hyphens (home-assistant, paperless-ngx): long runs look like tokens, so they fail.
+    [GeneratedRegex("^[a-z0-9]{1,20}(-[a-z0-9]{1,20}){0,3}\\z")]
     private static partial Regex RiggingAppId();
 
     [GeneratedRegex("^sha256:[0-9a-f]{64}\\z")]

@@ -17,13 +17,30 @@ internal static class DataSetup
     {
         var dataPath = DataPath(builder.Configuration, builder.Environment);
         Directory.CreateDirectory(dataPath);
-        var keys = Directory.CreateDirectory(Path.Combine(dataPath, "keys"));
+        var keys = OwnerOnlyDirectory(Path.Combine(dataPath, "keys"));
 
         var connection = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(dataPath, "rigging.db") };
         builder.Services.AddDbContext<RiggingDb>(o => o.UseSqlite(connection.ToString()));
         builder.Services.AddDataProtection()
             .SetApplicationName("Rigging")
             .PersistKeysToFileSystem(keys);
+    }
+
+    /// <summary>
+    /// Creates the folder (or tightens an existing one) so only the app's own user can list or enter it. On Windows the
+    /// folder keeps the inherited ACL of the data folder.
+    /// </summary>
+    internal static DirectoryInfo OwnerOnlyDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Directory.CreateDirectory(path);
+        }
+
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var dir = Directory.CreateDirectory(path, ownerOnly);
+        File.SetUnixFileMode(path, ownerOnly);
+        return dir;
     }
 
     public static async Task MigrateAsync(this WebApplication app)

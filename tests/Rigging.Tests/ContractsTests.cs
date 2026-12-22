@@ -108,4 +108,14 @@ public sealed class ContractsTests
     [Fact]
     public void A_lone_surrogate_is_not_printable_text() =>
         Assert.False(LabelPolicy.Allows("org.opencontainers.image.title", "lone" + (char)0xD800 + "surrogate"));
+
+    [Theory]
+    [InlineData("sonarr", true)]
+    [InlineData("home-assistant", true)]
+    [InlineData("paperless-ngx", true)]
+    [InlineData("xoxb-000000000000-000000000000-aaaaaaaaaaaaaaaaaaaaaaaa", false)]
+    [InlineData("ghp0123456789abcdefghijklmnop", false)]
+    [InlineData("a-b-c-d-e", false)]
+    public void Rigging_app_ids_are_short_words_not_tokens(string value, bool allowed) =>
+        Assert.Equal(allowed, LabelPolicy.Allows("io.rigging.app", value));
 }
