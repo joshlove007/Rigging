@@ -244,6 +244,22 @@ public sealed class StatusColumnsTests
         Assert.Empty(health.Finished!);
     }
 
+    [Fact]
+    public void A_one_off_does_not_vouch_for_what_it_waited_for()
+    {
+        // Compose ignores one-offs when web waits for seed, so this run's own wait for migrate says nothing about web's.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seedRun = Container("app-seed-run-1a2b", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0,
+            labels: new(WaitsFor("migrate")) { ["com.docker.compose.oneoff"] = "True" });
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seedRun, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running); finished: app-seed-run-1a2b"), (health.Overall, health.Text));
+        Assert.Equal("finished", StatusChips.ContainerState(seedRun, health));
+        Assert.Equal("exited", StatusChips.ContainerState(migrate, health));
+    }
+
     [Theory]
     [InlineData("service_started")]
     [InlineData("service_healthy")]

@@ -309,18 +309,21 @@ internal static class StatusColumns
     /// only possibly) names it or its aliases. A standalone container is never "finished", and nothing is while the
     /// gate's routes are unknown (<paramref name="upstreamHosts"/> null).
     /// </summary>
+    /// <returns>The app's finished steps, in the order of <paramref name="app"/>.</returns>
     /// <param name="upstreamHosts">The hosts of every gate upstream that matched the app, exactly or not; null when unknown.</param>
-    internal static bool IsFinished(ContainerInfo container, IReadOnlyList<ContainerInfo> app, IReadOnlySet<string>? upstreamHosts)
+    internal static List<ContainerInfo> FinishedSteps(IReadOnlyList<ContainerInfo> app, IReadOnlySet<string>? upstreamHosts)
     {
-        if (upstreamHosts is null || container.Compose is not { } compose || !CouldBeFinished(container, upstreamHosts))
+        if (upstreamHosts is null)
         {
-            return false;
+            return [];
         }
 
-        var project = app.Where(other => other.Compose?.Project == compose.Project).ToList();
-        var oneOff = string.Equals(container.AllowedLabels.GetValueOrDefault(OneOffLabel), "true", StringComparison.OrdinalIgnoreCase);
-        return (oneOff && project.Any(other => other.State == ContainerState.Running))
-            || AwaitedServices(project, upstreamHosts).Contains(compose.Service);
+        var projects = app.Where(c => c.Compose is not null).GroupBy(c => c.Compose!.Project, StringComparer.Ordinal).ToDictionary(
+            g => g.Key,
+            g => (Running: g.Any(c => c.State == ContainerState.Running), Awaited: AwaitedServices([.. g], upstreamHosts)),
+            StringComparer.Ordinal);
+        return [.. app.Where(c => c.Compose is { } compose && CouldBeFinished(c, upstreamHosts) && projects[compose.Project] is var project
+            && ((IsOneOff(c) && project.Running) || project.Awaited.Contains(compose.Service)))];
     }
 
     /// <summary>A compose container that stopped the way a finished one-shot step does, whether or not anything waits for it.</summary>
@@ -333,9 +336,11 @@ internal static class StatusColumns
     /// <summary>
     /// The services of one compose project that its running containers wait for to complete, directly or through a
     /// chain of steps that each look finished themselves. Each service is visited once, so a cycle ends the walk.
+    /// A <c>docker compose run</c> one-off is no step in a chain: Compose ignores one-offs when it waits for a service.
     /// </summary>
     private static HashSet<string> AwaitedServices(List<ContainerInfo> project, IReadOnlySet<string> upstreamHosts)
     {
+        var steps = project.Where(c => !IsOneOff(c) && CouldBeFinished(c, upstreamHosts)).ToLookup(c => c.Compose!.Service, StringComparer.Ordinal);
         var awaited = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Queue<string>(project.Where(c => c.State == ContainerState.Running).SelectMany(CompletedDependencies));
         while (pending.TryDequeue(out var service))
@@ -345,9 +350,7 @@ internal static class StatusColumns
                 continue;
             }
 
-            foreach (var next in project
-                .Where(c => c.Compose!.Service == service && CouldBeFinished(c, upstreamHosts))
-                .SelectMany(CompletedDependencies))
+            foreach (var next in steps[service].SelectMany(CompletedDependencies))
             {
                 pending.Enqueue(next);
             }
@@ -358,6 +361,9 @@ internal static class StatusColumns
 
     private static IReadOnlyList<string> CompletedDependencies(ContainerInfo container) =>
         LabelPolicy.CompletedDependencies(container.AllowedLabels.GetValueOrDefault(DependsOnLabel));
+
+    private static bool IsOneOff(ContainerInfo container) =>
+        string.Equals(container.AllowedLabels.GetValueOrDefault(OneOffLabel), "true", StringComparison.OrdinalIgnoreCase);
 
     private const string DependsOnLabel = "com.docker.compose.depends_on";
     private const string OneOffLabel = "com.docker.compose.oneoff";
@@ -370,7 +376,7 @@ internal static class StatusColumns
         IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes, IReadOnlySet<string>? upstreamHosts = null)
     {
         // Finished one-shot steps are left out of the verdict and only named in the text.
-        var finished = containers.Where(c => IsFinished(c, containers, upstreamHosts)).ToList();
+        var finished = FinishedSteps(containers, upstreamHosts);
         var counted = containers.Except(finished).ToList();
         var total = counted.Count;
         // Docker keeps a stopped container's last health status; only a running container's check means anything now.
