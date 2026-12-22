@@ -92,7 +92,7 @@ internal static class CertificateProbe
 
             using var owned = certificate is X509Certificate2 ? null : X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
             var leaf = owned ?? (X509Certificate2)certificate;
-            var names = DnsNames(leaf);
+            var names = SubjectAltNames(leaf);
             var chainProblems = (chain?.ChainStatus ?? [])
                 .Select(s => s.Status)
                 .Where(s => s != X509ChainStatusFlags.NoError)
@@ -102,14 +102,18 @@ internal static class CertificateProbe
             return new Presented(leaf.Issuer, names, new DateTimeOffset(leaf.NotAfter.ToUniversalTime(), TimeSpan.Zero), errors, chainProblems);
         }
 
-        // The subjectAltName DNS names, or null when the extension can't be decoded (the server sent garbage).
-        private static List<string>? DnsNames(X509Certificate2 leaf)
+        // The subjectAltName identities (DNS names, then IP addresses), or null when the extension can't be decoded
+        // (the server sent garbage).
+        private static List<string>? SubjectAltNames(X509Certificate2 leaf)
         {
             try
             {
-                return [.. leaf.Extensions
+                var extensions = leaf.Extensions
                     .Where(e => e.Oid?.Value == "2.5.29.17")
-                    .SelectMany(e => (e as X509SubjectAlternativeNameExtension ?? new X509SubjectAlternativeNameExtension(e.RawData, e.Critical)).EnumerateDnsNames())
+                    .Select(e => e as X509SubjectAlternativeNameExtension ?? new X509SubjectAlternativeNameExtension(e.RawData, e.Critical))
+                    .ToList();
+                return [.. extensions.SelectMany(e => e.EnumerateDnsNames())
+                    .Concat(extensions.SelectMany(e => e.EnumerateIPAddresses()).Select(ip => ip.ToString()))
                     .Distinct(StringComparer.OrdinalIgnoreCase)];
             }
             catch (CryptographicException)
