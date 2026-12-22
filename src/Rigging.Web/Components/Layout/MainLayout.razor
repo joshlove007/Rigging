@@ -1,0 +1,168 @@
+@inherits LayoutComponentBase
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+@* Every admin page: the 64px header with the logo and the theme and account menus, the menu on the left. Live
+   (interactive), so MudBlazor works; light or dark follows the system until the person picks one. *@
+<MudThemeProvider @ref="_themeProvider" Theme="RiggingTheme.Theme" IsDarkMode="_isDark" />
+@if (ThemeStyle is { } style)
+{
+    @((MarkupString)style)
+}
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="0" Fixed="true" Class="rg-header">
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer"
+                       aria-label="Menu" aria-expanded="@(_drawerOpen ? "true" : "false")" />
+        <a href="/apps" class="rg-brand">
+            <img src="@Assets["rigging-logo.svg"]" alt="" width="32" height="32" />
+            <span>Rigging</span>
+        </a>
+        <MudSpacer />
+        <MudMenu Icon="@ThemeIcon" Color="Color.Inherit" AriaLabel="Light or dark" title="Light or dark"
+                 AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+            <MudMenuItem Icon="@Icons.Material.Outlined.BrightnessAuto" OnClick="() => ChooseThemeAsync(ThemeChoice.System)">Follow the system</MudMenuItem>
+            <MudMenuItem Icon="@Icons.Material.Outlined.LightMode" OnClick="() => ChooseThemeAsync(ThemeChoice.Light)">Light</MudMenuItem>
+            <MudMenuItem Icon="@Icons.Material.Outlined.DarkMode" OnClick="() => ChooseThemeAsync(ThemeChoice.Dark)">Dark</MudMenuItem>
+        </MudMenu>
+        <MudMenu StartIcon="@Icons.Material.Outlined.AccountCircle" Label="@_userName" Color="Color.Inherit" AriaLabel="Account"
+                 AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+            @* Plain form posts, so signing out works the same with or without the live connection. *@
+            <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
+                <AntiforgeryToken />
+                <button type="submit" class="rg-menu-button">Sign out</button>
+            </form>
+            <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form">
+                <AntiforgeryToken />
+                <button type="submit" class="rg-menu-button">Sign out everywhere</button>
+            </form>
+        </MudMenu>
+    </MudAppBar>
+    <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0" Class="rg-drawer">
+        <MudNavMenu aria-label="Main">
+            <MudNavLink Href="/apps" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Apps">Apps</MudNavLink>
+            <MudNavLink Href="/hosts" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Dns">Hosts</MudNavLink>
+            <MudNavLink Disabled="true" Icon="@Icons.Material.Outlined.FactCheck">
+                Plans <span class="rg-nav-soon">coming in v1</span>
+            </MudNavLink>
+            <MudNavLink Href="/settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
+            <MudNavLink Href="/audit" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.History">Audit</MudNavLink>
+        </MudNavMenu>
+    </MudDrawer>
+    <MudMainContent>
+        <MudContainer MaxWidth="MaxWidth.Large" Class="py-8">
+            @Body
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+<div id="blazor-error-ui" data-nosnippet>
+    Something went wrong.
+    <a href="." class="reload">Reload</a>
+</div>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    // Only there while prerendering.
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    /// <summary>The rigging_theme cookie, read while prerendering and carried over to the live connection.</summary>
+    [PersistentState]
+    public string? Theme { get; set; }
+
+    private MudThemeProvider? _themeProvider;
+    private IJSObjectReference? _themeScript;
+    private bool _drawerOpen = true;
+    private bool _isDark;
+    private bool _systemKnown;
+    private string _userName = string.Empty;
+
+    private bool FollowsSystem => ThemeChoice.From(Theme) == ThemeChoice.System;
+
+    private string ThemeIcon => ThemeChoice.From(Theme) switch
+    {
+        ThemeChoice.Light => Icons.Material.Outlined.LightMode,
+        ThemeChoice.Dark => Icons.Material.Outlined.DarkMode,
+        _ => Icons.Material.Outlined.BrightnessAuto,
+    };
+
+    // Until the live connection knows the system setting, the dark colours follow it in CSS so nothing flashes.
+    private string? ThemeStyle => FollowsSystem && !_systemKnown ? $"<style>{RiggingTheme.SystemDarkCss}</style>" : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (HttpContext is not null)
+        {
+            Theme = ThemeChoice.From(HttpContext.Request.Cookies[ThemeChoice.Cookie]);
+        }
+
+        _isDark = ThemeChoice.From(Theme) == ThemeChoice.Dark;
+        _userName = (await AuthenticationState).User.AdminName() ?? string.Empty;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _themeProvider is null)
+        {
+            return;
+        }
+
+        await _themeProvider.WatchSystemDarkModeAsync(OnSystemDarkModeChangedAsync);
+        if (FollowsSystem)
+        {
+            _isDark = await _themeProvider.GetSystemDarkModeAsync();
+        }
+
+        _systemKnown = true;
+        StateHasChanged();
+    }
+
+    private Task OnSystemDarkModeChangedAsync(bool dark)
+    {
+        if (FollowsSystem)
+        {
+            _isDark = dark;
+            StateHasChanged();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private async Task ChooseThemeAsync(string choice)
+    {
+        Theme = choice;
+        _isDark = choice == ThemeChoice.Dark || (choice == ThemeChoice.System && _themeProvider is not null && await _themeProvider.GetSystemDarkModeAsync());
+        try
+        {
+            _themeScript ??= await JS.InvokeAsync<IJSObjectReference>("import", $"./{Assets["js/theme.js"]}");
+            await _themeScript.InvokeVoidAsync("save", choice);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // Applied for now; the browser just won't remember it.
+        }
+    }
+
+    private void ToggleDrawer() => _drawerOpen = !_drawerOpen;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_themeScript is not null)
+        {
+            try
+            {
+                await _themeScript.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The connection is gone, and the module with it.
+            }
+        }
+    }
+}

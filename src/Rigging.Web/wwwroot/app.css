@@ -1,0 +1,347 @@
+/* Rigging's own styles. Colours, corners and type follow the suite's shared tokens (HomePort docs/branding/tokens.md,
+   version 1); the MudBlazor theme (Components/Layout/RiggingTheme.cs) has the same values. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/InterVariable.woff2") format("woff2");
+}
+
+:root {
+  --rg-font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --rg-font-mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --rg-radius-md: 8px;
+  --rg-radius-lg: 12px;
+  --rg-action-gradient: linear-gradient(135deg, #2563eb, #0f766e);
+}
+
+/* Light, then dark from the system unless the rigging_theme cookie says otherwise (data-theme). */
+.rg-signin-page {
+  --rg-primary: #1d4ed8;
+  --rg-bg: #f6f8fb;
+  --rg-surface: #ffffff;
+  --rg-text: #0f172a;
+  --rg-muted: #475569;
+  --rg-divider: #e2e8f0;
+  --rg-input-border: #7b8794;
+  --rg-focus: #1d4ed8;
+  --rg-danger: #b91c1c;
+  --rg-danger-tint: #fef2f2;
+  --rg-shadow: 0 12px 32px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .08);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  .rg-signin-page:not([data-theme="light"]) {
+    --rg-primary: #60a5fa;
+    --rg-bg: #0b1220;
+    --rg-surface: #111a2e;
+    --rg-text: #e2e8f0;
+    --rg-muted: #94a3b8;
+    --rg-divider: #1e293b;
+    --rg-input-border: #64748b;
+    --rg-focus: #60a5fa;
+    --rg-danger: #fca5a5;
+    --rg-danger-tint: #3b1a20;
+    --rg-shadow: 0 12px 32px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .3);
+    color-scheme: dark;
+  }
+}
+
+.rg-signin-page[data-theme="dark"] {
+  --rg-primary: #60a5fa;
+  --rg-bg: #0b1220;
+  --rg-surface: #111a2e;
+  --rg-text: #e2e8f0;
+  --rg-muted: #94a3b8;
+  --rg-divider: #1e293b;
+  --rg-input-border: #64748b;
+  --rg-focus: #60a5fa;
+  --rg-danger: #fca5a5;
+  --rg-danger-tint: #3b1a20;
+  --rg-shadow: 0 12px 32px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .3);
+  color-scheme: dark;
+}
+
+html, body {
+  margin: 0;
+  font-family: var(--rg-font);
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+code, .rg-secret {
+  font-family: var(--rg-font-mono);
+}
+
+:focus-visible {
+  outline: 2px solid var(--rg-focus, var(--mud-palette-primary));
+  outline-offset: 2px;
+}
+
+/* Sign-in pages */
+
+.rg-signin-page {
+  min-height: 100vh;
+  background: var(--rg-bg);
+  color: var(--rg-text);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 10vh 16px 32px;
+  box-sizing: border-box;
+}
+
+.rg-signin-main {
+  width: 100%;
+  max-width: 400px;
+}
+
+.rg-signin-brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-bottom: 24px;
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+
+.rg-card {
+  background: var(--rg-surface);
+  border: 1px solid var(--rg-divider);
+  border-radius: var(--rg-radius-lg);
+  box-shadow: var(--rg-shadow);
+  padding: 32px;
+}
+
+.rg-signin h1 {
+  margin: 0 0 16px;
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -.01em;
+  line-height: 1.25;
+}
+
+.rg-signin-intro {
+  margin: 0 0 16px;
+  color: var(--rg-muted);
+}
+
+.rg-signin-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rg-signin-form label {
+  font-size: .875rem;
+  font-weight: 600;
+  margin-top: 8px;
+}
+
+.rg-signin-form input {
+  font: inherit;
+  color: var(--rg-text);
+  background: var(--rg-surface);
+  border: 1px solid var(--rg-input-border);
+  border-radius: var(--rg-radius-md);
+  padding: 10px 12px;
+}
+
+.rg-signin-form input:focus-visible {
+  outline-offset: 0;
+}
+
+.rg-signin-code {
+  letter-spacing: .2em;
+  font-variant-numeric: tabular-nums;
+}
+
+.rg-button {
+  margin-top: 16px;
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+  color: #ffffff;
+  background: var(--rg-action-gradient);
+  border: 0;
+  border-radius: var(--rg-radius-md);
+  padding: 12px 16px;
+  cursor: pointer;
+}
+
+.rg-signin-error {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--rg-radius-md);
+  color: var(--rg-danger);
+  background: var(--rg-danger-tint);
+  border: 1px solid var(--rg-danger);
+}
+
+.rg-signin-links {
+  margin: 16px 0 0;
+  font-size: .875rem;
+}
+
+.rg-signin-links a {
+  color: var(--rg-primary);
+}
+
+.rg-qr {
+  width: 200px;
+  margin: 8px auto 16px;
+}
+
+.rg-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--rg-radius-md);
+}
+
+.rg-signin-manual {
+  margin-bottom: 8px;
+  font-size: .875rem;
+  color: var(--rg-muted);
+}
+
+.rg-signin-manual summary {
+  cursor: pointer;
+  color: var(--rg-primary);
+}
+
+.rg-secret {
+  display: block;
+  padding: 8px;
+  color: var(--rg-text);
+  word-spacing: .3em;
+  user-select: all;
+}
+
+/* Admin pages (MudBlazor) */
+
+.rg-header {
+  border-bottom: 1px solid var(--mud-palette-divider);
+}
+
+.rg-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 8px;
+  color: inherit;
+  text-decoration: none;
+  font-size: 1.25rem;
+  font-weight: 650;
+  letter-spacing: -.01em;
+}
+
+.rg-drawer {
+  border-right: 1px solid var(--mud-palette-divider);
+}
+
+.rg-nav-soon {
+  margin-left: 8px;
+  font-size: .75rem;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-menu-form {
+  margin: 0;
+}
+
+.rg-menu-button {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: .875rem;
+  text-align: left;
+  color: var(--mud-palette-text-primary);
+  background: none;
+  border: 0;
+  padding: 8px 16px;
+  cursor: pointer;
+}
+
+.rg-menu-button:hover {
+  background: var(--mud-palette-action-default-hover);
+}
+
+.rg-muted {
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-nowrap {
+  white-space: nowrap;
+}
+
+.rg-settings {
+  max-width: 720px;
+}
+
+.rg-field-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.rg-token-status {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 24px;
+}
+
+.rg-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 16px;
+  text-align: center;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-empty-icon {
+  width: 48px !important;
+  height: 48px !important;
+}
+
+.rg-empty-text {
+  margin: 0;
+  max-width: 480px;
+}
+
+#blazor-error-ui {
+  display: none;
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2000;
+  padding: 12px 16px;
+  background: #fffbeb;
+  color: #92400e;
+}
+
+#blazor-error-ui .reload {
+  margin-left: 8px;
+  color: inherit;
+}
+
+/* MudBlazor, adjusted to the shared tokens: the action gradient on filled main buttons in both modes, and the
+   primary tint behind the selected menu item. */
+.mud-button-filled.mud-button-filled-primary:not(.mud-button-disabled) {
+  background: var(--rg-action-gradient);
+  color: #ffffff;
+}
+
+.mud-nav-link.active:not(.mud-nav-link-disabled) {
+  background-color: rgba(var(--mud-palette-primary-rgb), .14);
+}

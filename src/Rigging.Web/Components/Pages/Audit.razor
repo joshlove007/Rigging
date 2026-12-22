@@ -1,0 +1,46 @@
+@page "/audit"
+@using System.Globalization
+@using Microsoft.EntityFrameworkCore
+@inject IServiceScopeFactory Scopes
+
+<PageTitle>Audit · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Audit</MudText>
+
+<MudTable T="AuditEntry" ServerData="LoadAsync" Dense="true" Hover="true" Outlined="true" Elevation="0" RowsPerPage="25">
+    <HeaderContent>
+        <MudTh>When (UTC)</MudTh>
+        <MudTh>Who</MudTh>
+        <MudTh>What</MudTh>
+        <MudTh>Details</MudTh>
+        <MudTh>Address</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="When (UTC)" Class="rg-nowrap">@context.At.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)</MudTd>
+        <MudTd DataLabel="Who">@context.Actor</MudTd>
+        <MudTd DataLabel="What"><code>@context.Action</code></MudTd>
+        <MudTd DataLabel="Details">@context.Details</MudTd>
+        <MudTd DataLabel="Address">@context.Address</MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <EmptyState Icon="@Icons.Material.Outlined.History" Text="Nothing has happened yet." />
+    </NoRecordsContent>
+    <PagerContent>
+        <MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" />
+    </PagerContent>
+</MudTable>
+
+@code {
+    // Newest first, one page at a time from the database.
+    private async Task<TableData<AuditEntry>> LoadAsync(TableState state, CancellationToken cancellationToken)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var total = await db.Audit.CountAsync(cancellationToken);
+        var items = await db.Audit.AsNoTracking()
+            .OrderByDescending(a => a.At).ThenByDescending(a => a.Id)
+            .Skip(state.Page * state.PageSize).Take(state.PageSize)
+            .ToListAsync(cancellationToken);
+        return new TableData<AuditEntry> { TotalItems = total, Items = items };
+    }
+}

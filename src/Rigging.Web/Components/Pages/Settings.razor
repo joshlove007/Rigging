@@ -1,0 +1,92 @@
+@page "/settings"
+@using Microsoft.AspNetCore.DataProtection
+@using Rigging.Web.Settings
+@inject IServiceScopeFactory Scopes
+@inject IDataProtectionProvider Protection
+@inject ISnackbar Snackbar
+
+<PageTitle>Settings · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Settings</MudText>
+
+<MudPaper Outlined="true" Class="pa-6 rg-settings">
+    <MudText Typo="Typo.h6" HtmlTag="h2">HomePort</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        Rigging reads HomePort's gate apps and tabs to show what each app is wired to. Give it a read-only API token.
+    </MudText>
+
+    <div class="rg-field-row">
+        <MudTextField @bind-Value="_url" Label="HomePort address" Placeholder="https://homeport.example.com" Variant="Variant.Outlined"
+                      Error="@(_urlError is not null)" ErrorText="@_urlError" autocomplete="off" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveUrlAsync">Save address</MudButton>
+    </div>
+
+    @* Write-only: the page only knows whether a token is stored, never its value. *@
+    <div class="rg-token-status">
+        <MudText Typo="Typo.subtitle2" HtmlTag="h3">API token</MudText>
+        <MudChip T="string" Size="Size.Small" Color="@(_hasToken ? Color.Success : Color.Default)" Variant="Variant.Outlined">
+            @(_hasToken ? "Set" : "Not set")
+        </MudChip>
+    </div>
+    <div class="rg-field-row">
+        <MudTextField @bind-Value="_newToken" Label="@(_hasToken ? "Replace with a new token" : "Token")" InputType="InputType.Password"
+                      Variant="Variant.Outlined" autocomplete="off" Immediate="true" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@string.IsNullOrWhiteSpace(_newToken)" OnClick="SaveTokenAsync">
+            @(_hasToken ? "Replace token" : "Save token")
+        </MudButton>
+    </div>
+    @if (_hasToken)
+    {
+        <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveTokenAsync" Class="mt-2">Remove token</MudButton>
+    }
+</MudPaper>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private string? _url;
+    private string? _urlError;
+    private string? _newToken;
+    private bool _hasToken;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _url = await HomePortSettings.GetUrlTextAsync(db);
+        _hasToken = await HomePortSettings.HasTokenAsync(db);
+    }
+
+    private async Task<string> ActorAsync() => (await AuthenticationState).User.AuditActor();
+
+    private async Task SaveUrlAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(_url) && !HomePortSettings.TryParseUrl(_url, out _))
+        {
+            _urlError = "Use an http or https address, like https://homeport.example.com.";
+            return;
+        }
+
+        _urlError = null;
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await HomePortSettings.SetUrlAsync(db, _url, await ActorAsync());
+        _url = await HomePortSettings.GetUrlTextAsync(db);
+        Snackbar.Add("Address saved.", Severity.Success);
+    }
+
+    private Task SaveTokenAsync() => StoreTokenAsync(_newToken, "Token saved.");
+
+    private Task RemoveTokenAsync() => StoreTokenAsync(null, "Token removed.");
+
+    private async Task StoreTokenAsync(string? token, string message)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await HomePortSettings.SetTokenAsync(db, Protection, token, await ActorAsync());
+        _newToken = null;
+        _hasToken = await HomePortSettings.HasTokenAsync(db);
+        Snackbar.Add(message, Severity.Success);
+    }
+}
