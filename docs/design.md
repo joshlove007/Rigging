@@ -450,7 +450,8 @@ isolation on a private network (removing the published port, which recreates the
 steps are approved on the host (or TOTP plus check code where the host allows it) and the gate route and tab in
 HomePort: two approvals (a host that opts into SHIP's approval later can cover both with one). **Unwire** removes every trace and restores the
 original exposure. Target: under 5 minutes, no file edited. SHIP sign-in client when SHIP's provider ships. Tests include a plan seeded
-with ANSI and bidi sequences, which `plans approve` must refuse or show escaped.
+with ANSI and bidi sequences, which `plans approve` must refuse or show escaped. The detailed v1 proposal is
+[design-v1.md](design-v1.md).
 
 ### After
 
