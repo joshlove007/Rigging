@@ -404,9 +404,26 @@ code, .rg-secret {
   }
 }
 
-/* The table scrolls inside the window (header fixed), so its sideways scrollbar is always in reach. */
+/* The Apps page is a column as tall as the window below the app bar (64px) and the page's padding (2 x 32px). The
+   table takes whatever height is left: it doesn't grow past its rows, and scrolls (header fixed) only when they don't
+   fit, so its sideways scrollbar is always in reach. */
+.rg-apps-page {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 128px);
+}
+
+.rg-apps-wrap,
+.rg-apps-wrap .rg-apps {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
 .rg-apps .mud-table-container {
-  max-height: calc(100vh - 160px);
+  flex: 0 1 auto;
+  min-height: 0;
 }
 
 .rg-apps .rg-app-cell {
@@ -557,4 +574,23 @@ code, .rg-secret {
   gap: 12px;
   align-items: center;
   margin-top: 24px;
+}
+
+.rg-token-copy {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.rg-token-field {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font-family: var(--rg-font-mono);
+  font-size: .875rem;
+  color: var(--mud-palette-text-primary);
+  background: var(--mud-palette-surface);
+  border: 1px solid var(--mud-palette-lines-inputs);
+  border-radius: var(--rg-radius-md);
 }

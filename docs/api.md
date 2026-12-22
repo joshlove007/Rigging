@@ -20,7 +20,7 @@ keeps only its SHA-256 and its first 8 characters, which the token page shows so
 are cleared (`192.168.1.5/24` is stored as `192.168.1.0/24`), and an IPv4-mapped IPv6 address counts as its IPv4
 address. Each request is checked against the real client address: behind a proxy listed in `Rigging:TrustedProxies`
 that's the address the proxy forwards, otherwise the connection's. Leave it empty to allow any address. The token
-list shows each token's limit. A token used from elsewhere is refused like any other (401 `auth.required`), audited
+list shows each token's limit. A token used from elsewhere is refused like any other (401 `auth.token-refused`), audited
 as `apitoken.refused` with the reason `address-not-allowed` and the client's address, and counted toward the limit
 below.
 
@@ -37,8 +37,8 @@ out, times are UTC ISO 8601. The OpenAPI document is at `/openapi/v1.json` (same
 | --- | --- |
 | `GET /api/v1/hosts` | Paired hosts: id, name, fingerprint, paired at, last seen, agent version, connected, and the agent's last `facts` |
 | `GET /api/v1/hosts/{id}` | One host |
-| `GET /api/v1/hosts/{id}/inventory` | The host's last inventory snapshot, as the agent redacted it |
-| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute) |
+| `GET /api/v1/hosts/{id}/inventory` | The host's last inventory snapshot, as the agent redacted it, with `hostId` and `hostName` |
+| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute, and at once after a host pairs, connects, first reports its containers or is removed). Each app has `hostId` and the host's `hostName` |
 | `GET /api/v1/apps/{hostId}/{appId}` | One app, for example `apps/abc123/compose:immich` |
 | `GET /api/v1/audit?since=1h` | The audit log, newest first. `since` takes a time (`2026-12-22T08:00:00Z`) or a duration (`45s`, `30m`, `1h`, `7d`) |
 
@@ -55,7 +55,8 @@ sent is echoed back.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| <a id="auth.required"></a>`auth.required` | 401 | No token, or the token was refused (unknown, expired, revoked, or its admin is disabled) |
+| <a id="auth.required"></a>`auth.required` | 401 | No token was sent |
+| <a id="auth.token-refused"></a>`auth.token-refused` | 401 | A token was sent but refused: it isn't a Rigging API token, or it's unknown, expired, revoked, not allowed from this address, or its admin is disabled |
 | <a id="auth.throttled"></a>`auth.throttled` | 429 | Too many refused tokens from this address; wait 15 minutes |
 | <a id="auth.scope"></a>`auth.scope` | 403 | The token's scopes don't allow the call |
 | <a id="api.not-found"></a>`api.not-found` | 404 | No such path |

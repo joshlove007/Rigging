@@ -21,12 +21,12 @@ public sealed class ProblemAcceptTests(ApiFixture fixture) : IClassFixture<ApiFi
         using var anonymous = Client(fixture.App);
         using var refused = Client(fixture.App, "rg_" + new string('B', 43));
 
-        foreach (var client in new[] { anonymous, refused })
+        foreach (var (client, code) in new[] { (anonymous, "auth.required"), (refused, "auth.token-refused") })
         {
             foreach (var path in new[] { "/api/v1/hosts", "/mcp" })
             {
                 using var response = await SendAsync(client, path, accept);
-                await AssertProblemAsync(response, HttpStatusCode.Unauthorized, "auth.required");
+                await AssertProblemAsync(response, HttpStatusCode.Unauthorized, code);
                 Assert.Equal("Bearer", response.Headers.WwwAuthenticate.Single().Scheme);
             }
         }

@@ -10,6 +10,8 @@
 
 @* Everything shown here from containers, labels and HomePort is untrusted text: Blazor renders it as text. Never use
    MarkupString on this page. *@
+@* A column as tall as the window: the table takes the height that's left and only scrolls when its rows don't fit. *@
+<div class="rg-apps-page">
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Apps</MudText>
 
 @if (_error is not null)
@@ -177,6 +179,7 @@ else
     </div>
 }
 
+</div>
 @code {
     private readonly CancellationTokenSource _cts = new();
     private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);

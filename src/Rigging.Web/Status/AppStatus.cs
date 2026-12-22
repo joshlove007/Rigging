@@ -38,7 +38,7 @@ public sealed record StatusOptions(DateTimeOffset Now)
 }
 
 public sealed record AppStatus(
-    string HostId,
+    [property: JsonPropertyOrder(-2)] string HostId,
     string AppId,
     string Name,
     AppKind Kind,
@@ -54,6 +54,10 @@ public sealed record AppStatus(
     BackupStatus Backups,
     IReadOnlyList<ExposureWarning> Exposure)
 {
+    /// <summary>The paired host's name, next to <see cref="HostId"/> for people reading the API; set by the status service.</summary>
+    [JsonPropertyOrder(-1)]
+    public string? HostName { get; init; }
+
     /// <summary>The index entry when exactly one was recognised; it only ever suggests a name, icon and address.</summary>
     [JsonIgnore]
     public KnownApp? Known => Recognized.Count == 1 ? Recognized[0] : null;
@@ -146,7 +150,11 @@ public enum BackupState { Unknown }
 public sealed record BackupStatus(BackupState State, string Text);
 
 /// <summary><see cref="NotInspected"/>: Docker couldn't inspect the container, so its exposure isn't known at all.</summary>
-public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected }
+/// <summary>
+/// What makes a container reachable or powerful. <see cref="RiggingAgentSocket"/> isn't a warning: Rigging's own agent with
+/// the socket mounted read-only, as documented (it still names the socket).
+/// </summary>
+public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected, RiggingAgentSocket }
 
 /// <param name="HostIp">For published ports: the address it's bound to.</param>
 /// <param name="BypassesGate">For published ports: the app also has a gate route, so this is a way around it.</param>

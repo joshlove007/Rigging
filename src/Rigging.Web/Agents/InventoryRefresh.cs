@@ -10,11 +10,13 @@ namespace Rigging.Web.Agents;
 /// <summary>
 /// Asks every connected agent for <c>host.facts</c> and <c>inventory.list</c> when it connects and then every
 /// <see cref="AgentOptions.InventoryInterval"/>, and stores the latest answer as the host's <see cref="InventoryRecord"/>.
-/// Hosts are refreshed in parallel, at most one refresh per host at a time, so a slow agent only delays itself.
+/// Hosts are refreshed in parallel, at most one refresh per host at a time, so a slow agent only delays itself. The
+/// first inventory stored after a host connects is announced through <see cref="HostChanges"/>.
 /// </summary>
 public sealed partial class InventoryRefresh(
     AgentConnections connections,
     HostLocks locks,
+    HostChanges changes,
     IServiceScopeFactory scopes,
     IOptions<AgentOptions> options,
     TimeProvider time,
@@ -22,12 +24,16 @@ public sealed partial class InventoryRefresh(
 {
     private readonly ConcurrentDictionary<string, Task> _running = new(StringComparer.Ordinal);
 
+    // Hosts that connected and haven't had an inventory stored since: storing one is news for the status report.
+    private readonly ConcurrentDictionary<string, byte> _firstSinceConnect = new(StringComparer.Ordinal);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var onConnect = Task.Run(async () =>
         {
             await foreach (var hostId in connections.ConnectedAsync(stoppingToken))
             {
+                _firstSinceConnect[hostId] = 0;
                 TryStart(hostId, stoppingToken);
             }
         }, stoppingToken);
@@ -96,7 +102,10 @@ public sealed partial class InventoryRefresh(
                 throw new AgentCallException(Contracts.Channel.ChannelErrors.BadResult);
             }
 
-            await SaveAsync(hostId, facts, snapshot, ct);
+            if (await SaveAsync(hostId, facts, snapshot, ct) && _firstSinceConnect.TryRemove(hostId, out _))
+            {
+                changes.Notify();
+            }
         }
         catch (AgentCallException ex)
         {

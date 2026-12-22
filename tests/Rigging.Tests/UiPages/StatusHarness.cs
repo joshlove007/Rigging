@@ -137,15 +137,15 @@ internal sealed class StatusHarness : IAsyncDisposable
     public Task ConnectHomePortAsync() =>
         WithDbAsync(async (db, protection) =>
         {
-            await HomePortSettings.SetUrlAsync(db, "https://homeport.example.com", "admin test", Ct);
-            await HomePortSettings.SetTokenAsync(db, protection, HomePortToken, "admin test", Ct);
+            await HomePortSettings.SetUrlAsync(db, "https://homeport.example.com", "admin test", null, Ct);
+            await HomePortSettings.SetTokenAsync(db, protection, HomePortToken, "admin test", null, Ct);
         });
 
     public Task SetWiringAsync(string hostId, bool edge, string? container, string addresses) =>
         WithDbAsync(async (db, _) =>
         {
             Assert.Null(HostWirings.TryParse(edge, container, addresses, out var wiring));
-            await HostWirings.SetAsync(db, hostId, wiring, "admin test", Ct);
+            await HostWirings.SetAsync(db, hostId, wiring, "admin test", null, Ct);
         });
 
     public async ValueTask DisposeAsync()

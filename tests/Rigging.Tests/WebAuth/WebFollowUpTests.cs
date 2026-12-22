@@ -28,10 +28,10 @@ public sealed class WebFollowUpTests(RiggingFactory factory) : IClassFixture<Rig
             await WithDbAsync(factory, db => db.Settings.Where(s => s.Key == HomePortSettings.UrlKey || s.Key == HomePortSettings.TokenKey).ExecuteDeleteAsync(Ct));
 
             await Task.WhenAll(
-                SaveAsync(db => HomePortSettings.SetUrlAsync(db, "https://one.example.com", "admin one", Ct)),
-                SaveAsync(db => HomePortSettings.SetUrlAsync(db, "https://two.example.com", "admin two", Ct)),
-                SaveAsync((db, protection) => HomePortSettings.SetTokenAsync(db, protection, "token one", "admin one", Ct)),
-                SaveAsync((db, protection) => HomePortSettings.SetTokenAsync(db, protection, "token two", "admin two", Ct)));
+                SaveAsync(db => HomePortSettings.SetUrlAsync(db, "https://one.example.com", "admin one", null, Ct)),
+                SaveAsync(db => HomePortSettings.SetUrlAsync(db, "https://two.example.com", "admin two", null, Ct)),
+                SaveAsync((db, protection) => HomePortSettings.SetTokenAsync(db, protection, "token one", "admin one", null, Ct)),
+                SaveAsync((db, protection) => HomePortSettings.SetTokenAsync(db, protection, "token two", "admin two", null, Ct)));
 
             var url = await WithDbAsync(factory, db => db.Settings.AsNoTracking().SingleAsync(s => s.Key == HomePortSettings.UrlKey, Ct));
             Assert.True(url.Value is "https://one.example.com/" or "https://two.example.com/", url.Value);

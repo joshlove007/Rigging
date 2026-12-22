@@ -83,8 +83,8 @@ public sealed class TokenAddressLimitTests(ApiFixture fixture) : IClassFixture<A
         using var mcpRequest = McpToolsList();
         using var mcp = await client.SendAsync(mcpRequest, Ct);
 
-        await AssertProblemAsync(api, HttpStatusCode.Unauthorized, "auth.required");
-        await AssertProblemAsync(mcp, HttpStatusCode.Unauthorized, "auth.required");
+        await AssertProblemAsync(api, HttpStatusCode.Unauthorized, "auth.token-refused");
+        await AssertProblemAsync(mcp, HttpStatusCode.Unauthorized, "auth.token-refused");
         var actor = "token " + token[..8];
         await WithDbAsync(fixture.App, async db => Assert.Equal(2, await db.Audit.CountAsync(
             a => a.Action == "apitoken.refused" && a.Actor == actor && a.Details == "address-not-allowed" && a.Address == address, Ct)));

@@ -93,8 +93,9 @@ With HomePort connected, the Apps page shows for each app:
 Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`) and
 never changes anything in HomePort in v0.
 
-You need HomePort's public address (for example `https://home.example.com`) and an API token for Rigging. Enter both
-on Rigging's **Settings** page. The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
+You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
+Enter both on Rigging's **Settings** page, under HomePort (the **HomePort service token** field; Rigging's own API tokens
+are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
 shows whether one is set, and lets you replace or remove it.
 
 ### The token: `read` and `gate:read`, nothing else

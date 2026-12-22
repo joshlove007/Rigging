@@ -64,7 +64,7 @@ public static class AppStatusEngine
                 StatusColumns.SignIn(recognized),
                 StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts),
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
-                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0))]);
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index))]);
         })];
     }
 

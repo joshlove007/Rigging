@@ -27,6 +27,7 @@ internal sealed partial class ApiTokenHandler(
     public const string SchemeName = "RiggingToken";
 
     private const string ThrottledKey = "Rigging.ApiTokenThrottled";
+    private const string RefusedKey = "Rigging.ApiTokenRefused";
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -60,6 +61,8 @@ internal sealed partial class ApiTokenHandler(
         {
             throttle.Fail(client);
             LogRefused(Logger, reason, prefix ?? "-", client);
+            // Only the shape decides the sentence; unknown, revoked, expired and disabled all read the same.
+            Context.Items[RefusedKey] = reason == "malformed" ? ApiError.NotAToken : ApiError.TokenRefused;
             if (prefix is not null)
             {
                 // A real token that's revoked, expired, used from an address outside its limit, or whose admin is
@@ -87,7 +90,9 @@ internal sealed partial class ApiTokenHandler(
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
         Response.Headers.WWWAuthenticate = "Bearer";
-        return ApiProblems.WriteAsync(Context, Context.Items.ContainsKey(ThrottledKey) ? ApiError.Throttled : ApiError.AuthRequired);
+        var error = Context.Items.ContainsKey(ThrottledKey) ? ApiError.Throttled
+            : Context.Items[RefusedKey] as ApiError ?? ApiError.AuthRequired;
+        return ApiProblems.WriteAsync(Context, error);
     }
 
     protected override Task HandleForbiddenAsync(AuthenticationProperties properties) =>

@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Server.Circuits;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
 using Rigging.Web.Components;
@@ -38,6 +39,10 @@ internal static class WebSetup
         services.AddScoped<AuthenticationStateProvider, SessionRevalidation>();
         // SecurityHeaders sends frame-ancestors (and X-Frame-Options where framing is off) itself.
         services.AddAntiforgery(options => options.SuppressXFrameOptionsHeader = true);
+
+        services.AddHttpContextAccessor();
+        services.AddScoped<CircuitClient>();
+        services.AddScoped<CircuitHandler, CircuitClientHandler>();
 
         services.AddSingleton<SignInThrottle>();
         services.AddScoped<SignInFlow>();

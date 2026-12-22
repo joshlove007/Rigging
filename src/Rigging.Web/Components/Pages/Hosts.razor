@@ -13,6 +13,7 @@
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
@@ -70,6 +71,12 @@
                 <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the pairing command" title="Copy"
                                OnClick="() => CopyAsync(_code.Command)" />
             </div>
+            <MudText Typo="Typo.body2" Class="rg-muted mt-2">
+                On Docker Desktop there's no <code>sudo</code>: run only the part after <code>&amp;&amp;</code>, after creating
+                the folder with a throwaway container:
+                <code>docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654 /state &amp;&amp; chmod 700 /state"</code>
+                (deploy/README.md, "Docker Desktop").
+            </MudText>
 
             <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">2. Compare the words</MudText>
             @if (_paired is null)
@@ -338,7 +345,7 @@ else
 
             var known = (await HostList.ListAsync(db, _cts.Token)).ToDictionary(h => h.Id, h => h.Fingerprint, StringComparer.Ordinal);
             var name = _newName!.Trim();
-            _code = await Pairing.CreateAsync(db, adminId, name, _cts.Token);
+            _code = await Pairing.CreateAsync(db, adminId, name, null, Client.Address, _cts.Token);
             _codeHostName = name;
             _nameError = null;
             _paired = null;
@@ -447,7 +454,7 @@ else
                 return;
             }
 
-            await HostWirings.SetAsync(db, host.Id, wiring, actor, _cts.Token);
+            await HostWirings.SetAsync(db, host.Id, wiring, actor, Client.Address, _cts.Token);
             Status.MarkStale();
             _editing = null;
             await LoadAsync();
@@ -481,7 +488,7 @@ else
             return;
         }
 
-        var removed = await HostList.RemoveAsync(db, adminId, host.Id, _cts.Token);
+        var removed = await HostList.RemoveAsync(db, adminId, host.Id, Client.Address, _cts.Token);
         await HostWirings.ClearAsync(db, host.Id, _cts.Token);
         Status.MarkStale();
         await LoadAsync();

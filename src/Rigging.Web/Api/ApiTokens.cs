@@ -55,7 +55,8 @@ internal static class ApiTokens
     /// or address limit that isn't allowed.
     /// </summary>
     public static async Task<(string Token, ApiTokenSummary Summary)> CreateAsync(
-        RiggingDb db, int adminId, string actor, string? name, int days, string? allowedNetworks, TimeProvider time, CancellationToken ct)
+        RiggingDb db, int adminId, string actor, string? address, string? name, int days, string? allowedNetworks, TimeProvider time,
+        CancellationToken ct)
     {
         var cleanName = CleanName(name) ?? throw new ArgumentException(NameRule, nameof(name));
         var networks = TokenNetworks.Format(TokenNetworks.Parse(allowedNetworks));
@@ -79,7 +80,8 @@ internal static class ApiTokens
         };
         db.ApiTokens.Add(row);
         AuditLog.Add(db, actor, "apitoken.create", string.Create(CultureInfo.InvariantCulture,
-            $"'{cleanName}' ({row.Prefix}), scopes {row.Scopes}, expires {row.ExpiresAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC, from {networks ?? "anywhere"}"));
+            $"'{cleanName}' ({row.Prefix}), scopes {row.Scopes}, expires {row.ExpiresAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC, from {networks ?? "anywhere"}"),
+            address);
         await db.SaveChangesAsync(ct);
         return (token, ToSummary(row));
     }
@@ -91,7 +93,8 @@ internal static class ApiTokens
     /// written then.
     /// </summary>
     public static async Task<(string Token, ApiTokenSummary Summary)?> CreateForSessionAsync(
-        RiggingDb db, ClaimsPrincipal user, string? name, int days, string? allowedNetworks, TimeProvider time, CancellationToken ct)
+        RiggingDb db, ClaimsPrincipal user, string? address, string? name, int days, string? allowedNetworks, TimeProvider time,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(user);
         if (await LiveSession.ActorAsync(db, user, ct) is not { } actor || user.AdminId() is not { } adminId)
@@ -99,18 +102,19 @@ internal static class ApiTokens
             return null;
         }
 
-        return await CreateAsync(db, adminId, actor, name, days, allowedNetworks, time, ct);
+        return await CreateAsync(db, adminId, actor, address, name, days, allowedNetworks, time, ct);
     }
 
     /// <summary>
     /// For the Settings page: <see cref="RevokeAsync"/> as <paramref name="user"/>, only while that sign-in is still live.
     /// Null when the session has ended (nothing is written); otherwise whether a token was revoked.
     /// </summary>
-    public static async Task<bool?> RevokeForSessionAsync(RiggingDb db, ClaimsPrincipal user, int tokenId, TimeProvider time, CancellationToken ct)
+    public static async Task<bool?> RevokeForSessionAsync(
+        RiggingDb db, ClaimsPrincipal user, string? address, int tokenId, TimeProvider time, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(user);
         return await LiveSession.ActorAsync(db, user, ct) is { } actor
-            ? await RevokeAsync(db, tokenId, actor, time, ct)
+            ? await RevokeAsync(db, tokenId, actor, address, time, ct)
             : null;
     }
 
@@ -133,7 +137,8 @@ internal static class ApiTokens
     }
 
     /// <summary>Revokes a token and audits <c>apitoken.revoke</c>. False when it's unknown or already revoked.</summary>
-    public static async Task<bool> RevokeAsync(RiggingDb db, int tokenId, string actor, TimeProvider time, CancellationToken ct)
+    public static async Task<bool> RevokeAsync(
+        RiggingDb db, int tokenId, string actor, string? address, TimeProvider time, CancellationToken ct)
     {
         var row = await db.ApiTokens.FirstOrDefaultAsync(t => t.Id == tokenId && t.RevokedAt == null, ct);
         if (row is null)
@@ -142,7 +147,7 @@ internal static class ApiTokens
         }
 
         row.RevokedAt = time.GetUtcNow();
-        AuditLog.Add(db, actor, "apitoken.revoke", $"'{row.Name}' ({row.Prefix})");
+        AuditLog.Add(db, actor, "apitoken.revoke", $"'{row.Name}' ({row.Prefix})", address);
         await db.SaveChangesAsync(ct);
         return true;
     }

@@ -9,6 +9,7 @@
 @inject HomePortClient HomePort
 @inject StatusService Status
 @inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
 
 <PageTitle>Settings · Rigging</PageTitle>
 
@@ -30,13 +31,13 @@
 
     @* Write-only: the page only knows whether a token is stored, never its value. *@
     <div class="rg-token-status">
-        <MudText Typo="Typo.subtitle2" HtmlTag="h3">API token</MudText>
+        <MudText Typo="Typo.subtitle2" HtmlTag="h3">HomePort service token</MudText>
         <MudChip T="string" Size="Size.Small" Color="@(_hasToken ? Color.Success : Color.Default)" Variant="Variant.Outlined">
             @(_hasToken ? "Set" : "Not set")
         </MudChip>
     </div>
     <div class="rg-field-row">
-        <MudTextField @bind-Value="_newToken" Label="@(_hasToken ? "Replace with a new token" : "Token")" InputType="InputType.Password"
+        <MudTextField @bind-Value="_newToken" Label="@(_hasToken ? "Replace with a new HomePort token" : "HomePort service token")" InputType="InputType.Password"
                       Variant="Variant.Outlined" autocomplete="off" Immediate="true" />
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@string.IsNullOrWhiteSpace(_newToken)" OnClick="SaveTokenAsync">
             @(_hasToken ? "Replace token" : "Save token")
@@ -108,7 +109,7 @@
             return;
         }
 
-        await HomePortSettings.SetUrlAsync(db, _url, actor);
+        await HomePortSettings.SetUrlAsync(db, _url, actor, Client.Address);
         _url = await HomePortSettings.GetUrlTextAsync(db);
         _testResult = null;
         Status.MarkStale();
@@ -128,7 +129,7 @@
             return;
         }
 
-        await HomePortSettings.SetTokenAsync(db, Protection, token, actor);
+        await HomePortSettings.SetTokenAsync(db, Protection, token, actor, Client.Address);
         _newToken = null;
         _hasToken = await HomePortSettings.HasTokenAsync(db);
         _testResult = null;

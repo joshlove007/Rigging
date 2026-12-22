@@ -49,7 +49,18 @@
             <MudNavLink Disabled="true" Icon="@Icons.Material.Outlined.FactCheck">
                 Plans <span class="rg-nav-soon">coming in v1</span>
             </MudNavLink>
-            <MudNavLink Href="/settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
+            <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
+            @* Token management only ever opens at the top level: inside a frame (a Dock host) this link opens a new tab. *@
+            <Rigging.Web.Components.Tokens.TopLevelOnly>
+                <ChildContent>
+                    <MudNavLink Href="@Rigging.Web.Components.Tokens.ApiTokensPage.Path" Match="NavLinkMatch.All"
+                                Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
+                </ChildContent>
+                <Otherwise>
+                    <MudNavLink Href="@Rigging.Web.Components.Tokens.ApiTokensPage.Path" Target="_blank"
+                                Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
+                </Otherwise>
+            </Rigging.Web.Components.Tokens.TopLevelOnly>
             <MudNavLink Href="/audit" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.History">Audit</MudNavLink>
         </MudNavMenu>
     </MudDrawer>

@@ -47,16 +47,17 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     /// <exception cref="ArgumentException">The host name isn't valid.</exception>
     /// <exception cref="InvalidOperationException">No public URL is configured.</exception>
     public Task<NewPairingCode> CreateAsync(RiggingDb db, int adminId, string hostName, CancellationToken ct) =>
-        CreateAsync(db, adminId, hostName, null, ct);
+        CreateAsync(db, adminId, hostName, null, null, ct);
 
     /// <summary>
     /// Makes a code for <paramref name="hostName"/>. When an active host already has that name, the code re-pairs it.
-    /// <paramref name="publicUrl"/> overrides the configured URL in the command.
+    /// <paramref name="publicUrl"/> overrides the configured URL in the command. The audit entry carries
+    /// <paramref name="address"/>, the admin's client address, when known.
     /// </summary>
     /// <exception cref="ArgumentException">The host name or URL isn't valid.</exception>
     /// <exception cref="InvalidOperationException">No public URL is given or configured.</exception>
     public async Task<NewPairingCode> CreateAsync(
-        RiggingDb db, int adminId, string hostName, Uri? publicUrl, CancellationToken ct)
+        RiggingDb db, int adminId, string hostName, Uri? publicUrl, string? address, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         hostName = hostName?.Trim() ?? "";
@@ -112,7 +113,7 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         }
         var admin = await db.Admins.Where(a => a.Id == adminId).Select(a => a.UserName).FirstOrDefaultAsync(ct);
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
-            "pairing.created", existing is null ? $"host {hostName}" : $"host {hostName}, re-pairs {existing}", null);
+            "pairing.created", existing is null ? $"host {hostName}" : $"host {hostName}, re-pairs {existing}", address);
         await db.SaveChangesAsync(ct);
 
         var display = $"{id}-{secret[..4]}-{secret[4..]}";

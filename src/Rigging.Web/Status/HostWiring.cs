@@ -85,8 +85,8 @@ public static partial class HostWirings
         return null;
     }
 
-    /// <summary>Saves a host's wiring and audits the change as <c>host.wiring</c>.</summary>
-    public static async Task SetAsync(RiggingDb db, string hostId, HostWiring wiring, string actor, CancellationToken ct)
+    /// <summary>Saves a host's wiring and audits the change as <c>host.wiring</c>, from <paramref name="address"/> when known.</summary>
+    public static async Task SetAsync(RiggingDb db, string hostId, HostWiring wiring, string actor, string? address, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(wiring);
@@ -99,7 +99,7 @@ public static partial class HostWirings
 
         var edge = !wiring.RunsEdge ? "no edge" : wiring.EdgeContainer is { } c ? $"edge in container {c}" : "edge (container found by image)";
         var addresses = wiring.Addresses.Count == 0 ? "no addresses" : $"addresses {string.Join(", ", wiring.Addresses)}";
-        AuditLog.Add(db, actor, "host.wiring", $"host {host.Name} ({host.Id}): {edge}, {addresses}");
+        AuditLog.Add(db, actor, "host.wiring", $"host {host.Name} ({host.Id}): {edge}, {addresses}", address);
         await db.SaveChangesAsync(ct);
     }
 

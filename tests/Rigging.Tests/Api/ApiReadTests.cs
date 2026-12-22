@@ -85,6 +85,7 @@ public sealed class ApiReadTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 
         using var inventory = await client.GetAsync(new Uri("/api/v1/hosts/page-host-0/inventory", UriKind.Relative), Ct);
         var stored = await JsonAsync(inventory);
+        Assert.Equal("page-0", stored.GetProperty("hostName").GetString());
         Assert.Equal("sonarr", stored.GetProperty("snapshot").GetProperty("containers")[0].GetProperty("name").GetString());
         Assert.Equal("running", stored.GetProperty("snapshot").GetProperty("containers")[0].GetProperty("state").GetString());
 
@@ -105,10 +106,14 @@ public sealed class ApiReadTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         var items = (await JsonAsync(list)).GetProperty("items").EnumerateArray()
             .Where(a => a.GetProperty("hostId").GetString() == "apps-host").ToList();
         Assert.Equal(["compose:immich", "container:whoami"], items.Select(a => a.GetProperty("appId").GetString()));
+        Assert.All(items, a => Assert.Equal(["hostId", "hostName", "appId"], a.EnumerateObject().Take(3).Select(p => p.Name)));
+        Assert.All(items, a => Assert.Equal("apps", a.GetProperty("hostName").GetString()));
         Assert.Equal("unknown", items[0].GetProperty("address").GetProperty("state").GetString());
 
         using var one = await client.GetAsync(new Uri("/api/v1/apps/apps-host/container:whoami", UriKind.Relative), Ct);
-        Assert.Equal("whoami", (await JsonAsync(one)).GetProperty("name").GetString());
+        var whoami = await JsonAsync(one);
+        Assert.Equal("whoami", whoami.GetProperty("name").GetString());
+        Assert.Equal("apps", whoami.GetProperty("hostName").GetString());
 
         using var missing = await client.GetAsync(new Uri("/api/v1/apps/apps-host/container:nope", UriKind.Relative), Ct);
         await AssertProblemAsync(missing, HttpStatusCode.NotFound, "app.not-found");

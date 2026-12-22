@@ -24,7 +24,7 @@ public sealed record HostView(
     bool Connected,
     HostFacts? Facts);
 
-public sealed record InventoryView(string HostId, DateTimeOffset TakenAt, InventorySnapshot Snapshot);
+public sealed record InventoryView(string HostId, string HostName, DateTimeOffset TakenAt, InventorySnapshot Snapshot);
 
 public sealed record AuditView(long Id, DateTimeOffset At, string Actor, string Action, string? Details, string? Address);
 
@@ -77,14 +77,14 @@ internal sealed class ApiReads(RiggingDb db, Hosts hosts, IAppStatusSource statu
 
     public async Task<ApiResult<InventoryView>> InventoryAsync(string hostId, CancellationToken ct)
     {
-        if (await hosts.GetAsync(db, hostId, ct) is null)
+        if (await hosts.GetAsync(db, hostId, ct) is not { } host)
         {
             return ApiError.HostNotFound;
         }
 
         var record = await db.Inventories.AsNoTracking().FirstOrDefaultAsync(i => i.HostId == hostId, ct);
         var snapshot = record is null ? null : Parse<InventorySnapshot>(record.SnapshotJson);
-        return snapshot is null ? ApiError.InventoryNotFound : new InventoryView(hostId, record!.TakenAt, snapshot);
+        return snapshot is null ? ApiError.InventoryNotFound : new InventoryView(hostId, host.Name, record!.TakenAt, snapshot);
     }
 
     public async Task<ApiResult<Page<AppStatus>>> AppsAsync(string? limit, string? cursor, CancellationToken ct)

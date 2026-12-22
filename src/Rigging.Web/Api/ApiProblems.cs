@@ -12,6 +12,8 @@ namespace Rigging.Web.Api;
 internal sealed record ApiError(int Status, string Code, string Title)
 {
     public static readonly ApiError AuthRequired = new(401, "auth.required", "Send an API token as 'Authorization: Bearer rg_...'.");
+    public static readonly ApiError NotAToken = new(401, "auth.token-refused", "That isn't a Rigging API token. Make one in Rigging under API tokens and send it as 'Authorization: Bearer rg_...'.");
+    public static readonly ApiError TokenRefused = new(401, "auth.token-refused", "The API token was refused: it's unknown, expired or revoked, its admin is disabled, or it isn't allowed from this address.");
     public static readonly ApiError Throttled = new(429, "auth.throttled", "Too many refused tokens from this address. Try again in 15 minutes.");
     public static readonly ApiError Scope = new(403, "auth.scope", "This token's scopes don't allow this call.");
     public static readonly ApiError NotFound = new(404, "api.not-found", "There's nothing at this path. GET /openapi/v1.json lists the API.");
