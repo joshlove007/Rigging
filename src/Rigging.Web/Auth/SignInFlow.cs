@@ -61,6 +61,8 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
             return SignInResult.Limited;
         }
 
+        // Exactly one key derivation on every path, with a missing password treated as empty for known and unknown names.
+        password ??= string.Empty;
         var passwordOk = admin is null ? AdminPasswords.VerifyDecoy(password) : AdminPasswords.Verify(password, admin.PasswordHash);
         if (admin is null || !passwordOk || admin.Disabled)
         {

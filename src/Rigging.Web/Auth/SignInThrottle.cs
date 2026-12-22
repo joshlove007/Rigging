@@ -3,9 +3,15 @@ using Rigging.Web.Hosting;
 namespace Rigging.Web.Auth;
 
 /// <summary>
-/// Limits failed sign-in attempts in any 15 minutes; successful ones don't count. Passwords: 5 failures per address and
-/// user name, 50 per address, and 200 per user name from everywhere. Codes: 6 failures per user name, which only someone
-/// who knows the password can use up. An address is an IPv4 address or an IPv6 /64 (<see cref="ClientAddress"/>).
+/// Limits failed sign-in attempts; successful ones don't count. Passwords: 5 failures per address and user name, 50 per
+/// address, and 200 per user name from everywhere. Codes: 6 failures per user name, which only someone who knows the
+/// password can use up. An address is an IPv4 address or an IPv6 /64 (<see cref="ClientAddress"/>).
+/// <para>
+/// The windows are fixed, not sliding: each key's 15-minute window starts at its first failure and the count starts
+/// again when it ends. So "5 per address and user name" means up to 5 failures per window that starts at the first
+/// failure; in the worst case (one at the start of a window, 4 more just before it ends, 5 just after) that's about 10
+/// in any 15 minutes, and the same factor of two applies to the other limits.
+/// </para>
 /// <para>
 /// Real accounts and made-up names hit the same limits at the same point with the same answer, so the limits don't
 /// reveal which accounts exist. They're kept apart, though: real accounts go in protected tables that refuse new keys
@@ -254,7 +260,7 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
     }
 
     /// <summary>
-    /// Failures per key in a fixed 15-minute window. Each new window's bucket gets its own generation, which
+    /// Failures per key in a fixed 15-minute window that starts at the key's first failure (not a sliding one). Each new window's bucket gets its own generation, which
     /// <see cref="Add"/> returns and <see cref="Remove"/> checks. Not thread-safe; the throttle's lock guards it.
     /// </summary>
     private sealed class Counter(int capacity)

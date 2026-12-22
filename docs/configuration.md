@@ -40,6 +40,18 @@ password, for scripts. Every admin signs in with a password and a code from an
 authenticator app; the first sign-in sets the authenticator up with a QR code. Resetting the password or two-factor,
 or disabling an admin, signs them out everywhere at once.
 
+## Sign-in limits
+
+Failed sign-ins are limited; successful ones don't count. A password may fail 5 times per address and user name, 50
+times per address, and 200 times per user name from all addresses; a two-factor code may fail 6 times per user name.
+An address is an IPv4 address or an IPv6 /64.
+
+The windows are fixed, not sliding. Each one lasts 15 minutes from its first failure, and the count starts again when
+it ends. So "5 per address and user name" means up to 5 failures per window that starts at the first failure: in the
+worst case, about 10 in any 15 minutes (one at the start of a window, 4 more just before it ends and 5 just after). The other limits behave the same
+way. When a user name has reached its limit, an address with no recent failures for it may still try once every 30
+seconds, so the real admin can't be locked out.
+
 ## Showing Rigging inside HomePort
 
 HomePort can show Rigging as a tab in a frame. For that:

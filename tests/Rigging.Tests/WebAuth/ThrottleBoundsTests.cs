@@ -203,6 +203,33 @@ public sealed class ThrottleBoundsTests
         Assert.NotNull(throttle.StartPassword("198.51.100.5", "josh", true));
     }
 
+    [Fact]
+    public void Windows_are_fixed_from_the_first_failure_so_about_10_fit_in_15_minutes()
+    {
+        var time = new ManualTime();
+        var start = time.Now;
+        var throttle = new SignInThrottle(time);
+
+        // The window starts at the first failure...
+        Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh", true));
+        time.Now = start + TimeSpan.FromMinutes(14) + TimeSpan.FromSeconds(59);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh", true));
+        }
+
+        Assert.Null(throttle.StartPassword("203.0.113.9", "josh", true));
+
+        // ...and a new one begins 15 minutes later, whatever happened just before.
+        time.Now = start + TimeSpan.FromMinutes(15);
+        for (var i = 0; i < SignInThrottle.AddressAndUserLimit; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh", true));
+        }
+
+        Assert.Null(throttle.StartPassword("203.0.113.9", "josh", true));
+    }
+
     private static string Key(string ip) => ClientAddress.Key(IPAddress.Parse(ip));
 
     private sealed class ManualTime : TimeProvider
