@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Rigging.Contracts;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status.Catalog;
 
@@ -219,6 +220,28 @@ public static partial class StatusChips
     {
         ArgumentNullException.ThrowIfNull(app);
         return app.Known?.Icon is { } slug && IconSlug().IsMatch(slug) ? new Uri($"{IconBaseUrl}{slug}.svg") : null;
+    }
+
+    /// <summary>
+    /// A container's state for the row's details: "running, healthy", "exited". Docker keeps a stopped container's
+    /// last health status, which is stale, so health is only added while it runs.
+    /// </summary>
+    public static string ContainerState(ContainerInfo container)
+    {
+        ArgumentNullException.ThrowIfNull(container);
+        var state = container.State.ToString().ToLowerInvariant();
+        if (container.State != Rigging.Contracts.ContainerState.Running)
+        {
+            return state;
+        }
+
+        return container.Health switch
+        {
+            HealthState.Healthy => $"{state}, healthy",
+            HealthState.Unhealthy => $"{state}, unhealthy",
+            HealthState.Starting => $"{state}, starting",
+            _ => state,
+        };
     }
 
     /// <summary>The first letter or digit of the name, upper case, for apps without an icon.</summary>

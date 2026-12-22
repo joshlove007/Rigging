@@ -206,14 +206,90 @@ public sealed class StatusServiceTests
         await harness.AddHostAsync("h1", "nas", Nas);
         await harness.ConnectHomePortAsync();
         var calls = 0;
-        harness.ConnectedCheck = _ => ++calls == 1 ? throw new NotImplementedException("boom") : false;
+        harness.ConnectedCheck = _ => ++calls == 2 ? throw new NotImplementedException("boom") : false;
+        var time = new Channel.ManualTime();
+        var service = harness.CreateService(time: time);
+        var asked = await service.GetAsync(Ct);
+
+        time.Advance(StatusService.Interval);
+        await service.TickAsync(Ct);
+        Assert.Same(asked, service.Latest);
+
+        time.Advance(StatusService.Interval);
+        await service.TickAsync(Ct);
+        Assert.NotSame(asked, service.Latest);
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task Two_containers_with_the_same_name_make_their_host_unreadable_not_every_host()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "twins", Snapshot(Container("app"), Container("/app")));
+        await harness.AddHostAsync("h2", "fine", Nas);
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.Contains("Rigging couldn't read the containers twins reported last.", report.Notes);
+        Assert.All(report.Apps, r => Assert.Equal("fine", r.HostName));
+        Assert.NotEmpty(report.Apps);
+    }
+
+    [Fact]
+    public async Task Timer_rounds_keep_reports_someone_just_asked_for_and_stop_when_nobody_looks()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Nas);
+        var time = new Channel.ManualTime();
+        var service = harness.CreateService(time: time);
+
+        var asked = await service.GetAsync(Ct);
+        time.Advance(TimeSpan.FromSeconds(10));
+        await service.TickAsync(Ct);
+        Assert.Same(asked, service.Latest);
+
+        // An interval on, the round refreshes; it doesn't count as someone looking, so 15 minutes after the last ask
+        // the rounds stop even though they ran in between.
+        time.Advance(StatusService.Interval);
+        await service.TickAsync(Ct);
+        var byTimer = service.Latest;
+        Assert.NotSame(asked, byTimer);
+        time.Advance(TimeSpan.FromMinutes(13));
+        await service.TickAsync(Ct);
+        var lastByTimer = service.Latest;
+        Assert.NotSame(byTimer, lastByTimer);
+        time.Advance(TimeSpan.FromMinutes(2));
+        await service.TickAsync(Ct);
+        Assert.Same(lastByTimer, service.Latest);
+    }
+
+    [Fact]
+    public async Task A_timer_round_shares_the_work_already_running()
+    {
+        var dnsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.SetWiringAsync("h1", edge: true, container: null, addresses: "");
+        await harness.ConnectHomePortAsync();
+        harness.Dns = async (_, _) =>
+        {
+            dnsStarted.TrySetResult();
+            await release.Task;
+            return [];
+        };
         var service = harness.CreateService();
 
-        await service.TickAsync(Ct);
-        Assert.Null(service.Latest);
+        var asked = service.RefreshAsync(Ct);
+        await dnsStarted.Task.WaitAsync(Ct);
+        var tick = service.TickAsync(Ct);
+        release.SetResult();
+        var report = await asked;
+        await tick;
 
-        await service.TickAsync(Ct);
-        Assert.NotNull(service.Latest);
+        Assert.Same(report, service.Latest);
+        Assert.Equal(2, harness.HomePortRequests.Count); // gate apps and tabs, once
+        Assert.Equal(2, harness.Resolved.Count); // sonarr and radarr, once
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Rigging.Contracts;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status;
 using static Rigging.Tests.Status.Inv;
@@ -117,6 +118,16 @@ public sealed class HostWiringAndChipsTests
         Assert.Equal(("Sonarr", ChipTone.Good), (StatusChips.Tab(found).Label, StatusChips.Tab(found).Tone));
         Assert.False(StatusChips.HasProblem(app));
         Assert.True(StatusChips.HasProblem(app with { Tab = disabled }));
+    }
+
+    [Fact]
+    public void The_details_add_a_containers_health_only_while_it_runs()
+    {
+        Assert.Equal("running, unhealthy", StatusChips.ContainerState(Container("a", health: HealthState.Unhealthy)));
+        Assert.Equal("running, healthy", StatusChips.ContainerState(Container("a", health: HealthState.Healthy)));
+        Assert.Equal("running", StatusChips.ContainerState(Container("a")));
+        Assert.Equal("exited", StatusChips.ContainerState(Container("a", state: ContainerState.Exited, health: HealthState.Unhealthy)));
+        Assert.Equal("restarting", StatusChips.ContainerState(Container("a", state: ContainerState.Restarting, health: HealthState.Healthy)));
     }
 
     [Fact]

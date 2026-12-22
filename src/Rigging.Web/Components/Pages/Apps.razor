@@ -24,6 +24,14 @@
         <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
         <MudText Typo="Typo.body2" Class="rg-muted">Working out what each app is wired to…</MudText>
     }
+    else
+    {
+        @* The first report failed, so the toolbar isn't shown yet; the error sentence points at this button. *@
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
+                   Disabled="_refreshing" OnClick="RefreshAsync">
+            @(_refreshing ? "Checking…" : "Refresh")
+        </MudButton>
+    }
 }
 else if (_report.HostCount == 0)
 {
@@ -304,7 +312,7 @@ else
                         <tr>
                             <td>@container.Name.TrimStart('/')</td>
                             <td><code>@container.Image.Reference</code></td>
-                            <td class="rg-nowrap">@StateText(container)</td>
+                            <td class="rg-nowrap">@StatusChips.ContainerState(container)</td>
                             <td>
                                 @if (container.Ports.Count == 0)
                                 {
@@ -339,18 +347,6 @@ else
                 }
             </ul>
         </div>;
-
-    private static string StateText(ContainerInfo container)
-    {
-        var state = container.State.ToString().ToLowerInvariant();
-        return container.Health switch
-        {
-            HealthState.Healthy => $"{state}, healthy",
-            HealthState.Unhealthy => $"{state}, unhealthy",
-            HealthState.Starting => $"{state}, starting",
-            _ => state,
-        };
-    }
 
     private static string PortText(PortBinding port)
     {

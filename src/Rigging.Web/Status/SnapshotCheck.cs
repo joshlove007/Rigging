@@ -5,12 +5,15 @@ namespace Rigging.Web.Status;
 /// <summary>
 /// Whether an inventory snapshot has every field the status needs. JSON can leave any reference null (a stored row
 /// from an older or broken agent, or an agent answering with gaps), and one such container must not break the status
-/// of every host, so a snapshot that fails this is treated as unreadable.
+/// of every host, so a snapshot that fails this is treated as unreadable. So is one with two containers of the same
+/// name (once Docker's leading slash is dropped): Docker never reports that, and their apps would share one id.
 /// </summary>
 public static class SnapshotCheck
 {
     public static bool IsComplete(InventorySnapshot? snapshot) =>
-        snapshot?.Containers is { } containers && containers.All(IsComplete);
+        snapshot?.Containers is { } containers
+        && containers.All(IsComplete)
+        && containers.Select(AppGrouping.ContainerName).Distinct(StringComparer.Ordinal).Count() == containers.Count;
 
     private static bool IsComplete(ContainerInfo? c) =>
         c is
