@@ -120,23 +120,37 @@ internal sealed class DockerClient : IDisposable
             if (response.Content.Headers.ContentLength > maxBodyBytes)
                 throw TooLarge(path);
 
-            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            return new DockerResponse(response.StatusCode, apiVersion, await ReadBodyAsync(response, path, timeout.Token));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(string.Create(CultureInfo.InvariantCulture,
+                $"Docker didn't answer GET {path} within {requestTimeout.TotalSeconds:0.#} seconds."));
+        }
+    }
+
+    // Reads at most maxBodyBytes. A connection dropped mid-body is a connection failure (no status code), so it ends
+    // the whole operation like an unreachable daemon rather than counting against one item.
+    private async Task<byte[]> ReadBodyAsync(HttpResponseMessage response, string path, CancellationToken ct)
+    {
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var body = new MemoryStream();
             var chunk = new byte[64 * 1024];
             int read;
-            while ((read = await stream.ReadAsync(chunk, timeout.Token)) > 0)
+            while ((read = await stream.ReadAsync(chunk, ct)) > 0)
             {
                 if (body.Length + read > maxBodyBytes)
                     throw TooLarge(path);
                 body.Write(chunk, 0, read);
             }
 
-            return new DockerResponse(response.StatusCode, apiVersion, body.ToArray());
+            return body.ToArray();
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (IOException e)
         {
-            throw new TimeoutException(string.Create(CultureInfo.InvariantCulture,
-                $"Docker didn't answer GET {path} within {requestTimeout.TotalSeconds:0.#} seconds."));
+            throw new HttpRequestException(HttpRequestError.ResponseEnded, $"Docker's answer to GET {path} ended early.", e);
         }
     }
 

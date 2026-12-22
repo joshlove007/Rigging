@@ -1,7 +1,10 @@
 using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Net.Http.Json;
 using System.Reflection;
 using Rigging.Agent.Docker;
+using Rigging.Agent.Inventory;
 
 namespace Rigging.Tests.AgentInventory;
 
@@ -116,6 +119,56 @@ public sealed class DockerClientTests
         var e = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             client.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, cancel.Token));
         Assert.IsNotType<TimeoutException>(e);
+    }
+
+    [Fact]
+    public async Task A_connection_dropped_mid_body_is_a_connection_failure()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = TruncatingServerAsync(listener, ct);
+        var handler = new SocketsHttpHandler
+        {
+            ConnectCallback = async (_, token) =>
+            {
+                var tcp = new TcpClient();
+                await tcp.ConnectAsync((IPEndPoint)listener.LocalEndpoint, token);
+                return tcp.GetStream();
+            },
+        };
+        using var client = new DockerClient(handler, "fake");
+        using var operations = new AgentOperations(client, TimeProvider.System);
+
+        var e = await Assert.ThrowsAsync<HttpRequestException>(() => operations.InventoryListAsync(ct));
+        await server;
+
+        Assert.Equal(HttpRequestError.ResponseEnded, e.HttpRequestError);
+        Assert.Null(e.StatusCode);
+        Assert.IsAssignableFrom<IOException>(e.InnerException);
+    }
+
+    // Answers /_ping and the container list properly, then promises a 100-byte body for the container's inspect and
+    // hangs up after 10 bytes. The inventory must fail as a whole, not report the container from its list entry.
+    private static async Task TruncatingServerAsync(TcpListener listener, CancellationToken ct)
+    {
+        var list = $"[{{\"Id\":\"{Samples.SonarrId}\",\"Names\":[\"/sonarr\"]}}]";
+        string[] answers =
+        [
+            "HTTP/1.1 200 OK\r\nApi-Version: 1.47\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK",
+            $"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {list.Length}\r\nConnection: close\r\n\r\n{list}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"Id\":\"ab\"",
+        ];
+        foreach (var answer in answers)
+        {
+            using var connection = await listener.AcceptTcpClientAsync(ct);
+            var stream = connection.GetStream();
+            var request = new byte[4096];
+            var received = 0;
+            while (!Encoding.ASCII.GetString(request, 0, received).Contains("\r\n\r\n", StringComparison.Ordinal))
+                received += await stream.ReadAsync(request.AsMemory(received), ct);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes(answer), ct);
+        }
     }
 
     [Fact]
