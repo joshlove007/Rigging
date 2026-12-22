@@ -48,33 +48,42 @@ internal static class ContainerMapper
     }
 
     /// <summary>
-    /// What the container list alone says about a container that couldn't be inspected: id, name, state and image.
-    /// Everything that needs the inspect (ports, mounts, labels, risk) is left empty, and the restart policy is "unknown".
+    /// What the container list alone says about a container that couldn't be inspected: id, name, state, image and
+    /// labels (keys, and the allowed values that pass their checks, so its compose project still groups it). Everything
+    /// that needs the inspect (ports, networks, mounts, risk) is left empty, the restart policy and health are unknown, and
+    /// <see cref="ContainerInfo.Inspected"/> is false so nobody reads the empty risk as "safe".
     /// </summary>
     public static ContainerInfo FromSummary(DockerContainerSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
         var created = summary.Created is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(summary.Created) : DateTimeOffset.UnixEpoch;
         var name = summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)];
-        return Uninspected(summary.Id, name, summary.State, created, summary.Image);
+        return Uninspected(summary.Id, name, summary.State, HealthState.Unknown, created, summary.Image, summary.Labels);
     }
 
     /// <summary>
     /// A container whose risk can't be told because a local volume it uses couldn't be inspected (a bind-backed volume
-    /// can hand over the Docker socket). Reported like one that couldn't be inspected at all (<see cref="FromSummary"/>).
+    /// can hand over the Docker socket). Reported like one that couldn't be inspected at all (<see cref="FromSummary"/>),
+    /// except that its health, which the container inspect did say, is kept.
     /// </summary>
     public static ContainerInfo Uninspected(DockerContainer container)
     {
         ArgumentNullException.ThrowIfNull(container);
-        return Uninspected(container.Id, container.Name.TrimStart('/'), container.State?.Status, ParseCreated(container.Created),
-            container.Config?.Image ?? container.Image);
+        return Uninspected(container.Id, container.Name.TrimStart('/'), container.State?.Status,
+            MapHealth(container.State?.Health?.Status), ParseCreated(container.Created), container.Config?.Image ?? container.Image,
+            container.Config?.Labels);
     }
 
-    private static ContainerInfo Uninspected(string id, string name, string? state, DateTimeOffset created, string? image) =>
-        new(id, name, MapState(state), HealthState.None, "unknown", created,
+    private static ContainerInfo Uninspected(
+        string id, string name, string? state, HealthState health, DateTimeOffset created, string? image, ContainerLabels? labels)
+    {
+        labels ??= new ContainerLabels([], new Dictionary<string, string>());
+        return new(id, name, MapState(state), health, "unknown", created,
             new ImageInfo(image ?? "", ImageDigests.FromReference(image ?? "")),
-            null, [], [], [], [], new Dictionary<string, string>(),
-            new RiskFlags(false, false, false, false, false, []));
+            MapCompose(labels.Allowed), [], [], [], labels.Keys, labels.Allowed,
+            new RiskFlags(false, false, false, false, false, []),
+            Inspected: false);
+    }
 
     private static ContainerState MapState(string? status) => status switch
     {

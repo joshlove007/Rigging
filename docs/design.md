@@ -1,6 +1,7 @@
 # Rigging design
 
-**Status: proposal for review, 2026-12-22.** Nothing here is built yet except an empty skeleton. Sections marked
+**Status: proposal for review, 2026-12-22.** v0 (read-only discovery, §12) is built; everything after it is still a
+proposal. Sections marked
 **Decide** need Josh's call; each has a recommendation.
 
 Rigging is the wiring service of a three-part suite: [HomePort](https://github.com/joshlove007/HomePort) (the portal),
@@ -56,8 +57,8 @@ Rules that hold everywhere:
 | Where | What | Format |
 | --- | --- | --- |
 | Control plane `/data/rigging.db` | Hosts (id, name, agent public key, last seen), inventory snapshots, wiring records, plans and their status, audit, admin accounts | SQLite through EF Core, like HomePort |
-| Control plane `/data/keys/` | Its message-signing key (Ed25519), ASP.NET Data Protection keys | Files, owner-only |
-| Agent `/state` (a root-only host folder, by default `/var/lib/rigging-agent`; set as `stateDir` in `policy.yaml`) | `agent.key` (Ed25519 signing, X25519 sealing), `pairing.json` (pinned control-plane key and host id), `policy.yaml` (host-owned rules, §5.4), `approvers.json` (TOTP secrets, §5.3), `secrets/` (the agent's own credentials only: DNS, ACME, push service), `journal/` (append-only log of every operation), `state/` (applied plans, undo data) | Files |
+| Control plane `/data/keys/` | Its message-signing key (ECDSA P-256, `control-plane.key`), ASP.NET Data Protection keys | Files, owner-only |
+| Agent `/state` (a private host folder owned by the agent's user, by default `/var/lib/rigging-agent`; set as `stateDir` in `policy.yaml`) | `agent.key` (ECDSA P-256 signing), `agent-sealing.key` (X25519 sealing), `pairing.json` (pinned control-plane key and host id), `policy.yaml` (host-owned rules, §5.4), `approvers.json` (TOTP secrets, §5.3), `secrets/` (the agent's own credentials only: DNS, ACME, push service), `journal/` (append-only log of every operation), `state/` (applied plans, undo data) | Files |
 | App secrets, outside `/state` and outside every allowed root (default `/var/lib/rigging-secrets/<app>/`; on the NAS `/volume1/rigging/secrets/<app>/`; set as `secretsRoot`) | Secrets the agent generates or unseals for an app. Compose mounts them read-only into that app only (`${SECRETS}` in recipes) | One file per secret **per reading user**, mode 0400, owned by the uid that reads it after any privilege drop (the recipe's `readers`, or a uid the person enters when wiring an adopted app, shown in the plan; never guessed from environment variables or the image's `USER`). When the app and its database both need a password, each gets its own copy. Never readable by other apps |
 
 A **wiring record** is the desired state of one app: which containers it is, its host names, route, access rule, sign-in
@@ -82,8 +83,10 @@ Pairing works like SHIP pairing its broker: a one-time code, no shared long-term
    `pair` checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
 3. The agent creates its keys and sends its public keys and the code. The control plane answers with its public key and
    the host id.
-4. Both sides show the same **6-word fingerprint** of the pair of keys; the agent prints it in the terminal and the UI
-   shows it. The admin confirms they match. From then on both keys are pinned. Re-pairing needs a new code and
+4. Both sides show the same **6-word fingerprint** of the keys: the control plane's signing key, the agent's signing
+   key, the agent's sealing key and the host id. The sealing key is included, so a swapped sealing key changes the
+   words too. The agent prints it in the terminal and the UI shows it. The admin confirms they match. From then on
+   both keys are pinned. Re-pairing needs a new code and
    replaces the old key (audited, and the agent records it in its own journal).
 
 `pair` only writes the keys, `pairing.json` and (on re-pair) a journal entry to `/state`; it doesn't run the §5.4
@@ -114,6 +117,8 @@ can't forge (§5.3).
 - The agent opens a WebSocket to `/agent/v1` on the control plane and keeps it open. Every message is signed with the
   sender's pinned key and carries a nonce, a timestamp (2 minutes) and the host id, so **integrity** holds end to end
   even when TLS ends at a reverse proxy (HomePort's gate or DSM), which would break plain mTLS.
+- Signing is ECDSA P-256 with SHA-256, because .NET 11 has no Ed25519. The agent's X25519 key is only for sealing
+  secrets sent to it (§4.3).
 - **Confidentiality** comes from TLS, so a proxy that terminates TLS can read the traffic. That's acceptable because
   the channel never carries secret values (§6.1 redaction, §5.1 plans hold names only). Where the agent and control
   plane share a host, the agent connects over a private Docker network and skips the proxy.
@@ -264,6 +269,7 @@ apply and again at every container start:
 | Mounts: type, destination, named volume (with its driver and, for `local` volumes with options, the `type` and device path), bind source path, read-only | Secrets, Docker secret contents |
 | Label **keys**, and values only for named keys, each with its own check: `com.docker.compose.project`, `.service`, `.config-hash`, `.project.working_dir` and `.project.config_files` (paths), `org.opencontainers.image.title` and `.version`, and Rigging's own `io.rigging.managed`, `.app` and `.plan` (fixed formats). A value that fails its check is dropped | Anything from inside a container; URLs with credentials (for example in `org.opencontainers.image.source`) |
 | Risk flags: privileged, host network, socket mounted, devices, `cap_add` | |
+| A container Docker lists but can't inspect, or one with a local volume Docker can't inspect: only its id, name, state, created time, image and labels (as above), plus its health in the volume case, marked **not inspected**, so its unknown ports, mounts, risk and (otherwise) health never read as safe | |
 
 Names and labels are written by whoever made the container, so they're **untrusted text**: shown as text only, and
 fenced in MCP results (§10).
@@ -274,15 +280,15 @@ An **app** is a compose project, or a standalone container. For each, the contro
 
 | Column | How it's found (v0) | Shown as |
 | --- | --- | --- |
-| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
+| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. A container Docker couldn't inspect could be behind any route, so its app's address is "unknown" and so is every route it could be. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
 | DNS | Public resolve of the address (v1 adds an Azure DNS read through the agent, `dns.list`) | ✅ / ⚠️ wrong IP / ❌ |
 | Certificate | TLS probe of the address: issuer, names, expiry | ✅ expires in 61 days / ⚠️ < 14 days / ❌ |
 | Route and gate | HomePort `GET /api/admin/v1/gate/apps` | Gate rule summary ("Admins, and anyone on the LAN") |
 | Tab | HomePort `GET /api/admin/v1/tabs` | Tab name and category |
 | Sign-in | Two separate things: what the app **supports** (built-in index: OIDC, gate only, its own) and what's **configured**, which v0 can't see inside the app and shows as "unknown" (v1 learns it from Rigging's own wiring record) | "Supports OIDC; configured: unknown", "Sign-in: HomePort gate". Never "SSO" unless it's verified |
 | Health | Docker health check, plus HomePort's gate health | ✅ / ❌ / "no check" |
-| Backups | Not known in v0 | "Not set up" (the backup adapter comes after v1) |
-| Exposure | Any published port bound to a non-loopback address (`0.0.0.0`, `::`, or a specific LAN or public address), on the default bridge, risk flags | Warnings, e.g. "reachable from the LAN on port 8989, bypassing the gate" |
+| Backups | Not known in v0 | "unknown", never "not set up" (the backup adapter comes after v1) |
+| Exposure | Any published port bound to a non-loopback address (`0.0.0.0`, `::`, or a specific LAN or public address), on the default bridge, risk flags, and any container Docker couldn't inspect | Warnings, e.g. "reachable from the LAN on port 8989, bypassing the gate" |
 
 Recognition uses a small built-in index of image names to app names, icons, categories, a suggested address and a
 sign-in hint (OIDC, gate only or the app's own) (icons loaded at run time

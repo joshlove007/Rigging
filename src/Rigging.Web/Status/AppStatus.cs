@@ -103,15 +103,16 @@ public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Confi
 /// <summary>
 /// What Docker says about the app's containers. <see cref="NotRunning"/>: none is running. <see cref="PartlyRunning"/>:
 /// some are and some aren't. Docker's health checks only count for running containers: a stopped container keeps its
-/// last health status, which is stale, so the other values all mean every container is running.
+/// last health status, which is stale, so the other values all mean every container is running. <see cref="Unknown"/>:
+/// a running container couldn't be inspected, so whether it's healthy isn't known.
 /// </summary>
-public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning }
+public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning, Unknown }
 
 /// <summary>
 /// The app's health from all the evidence: Docker's health checks of its running containers and, for an app behind the
 /// gate, the gate's check of its upstream. An app with a container that isn't running is <see cref="NotRunning"/> or
-/// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: the gate has routes but hasn't
-/// checked yet, and Docker has no check either.
+/// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: nothing says how it is, because
+/// the gate has routes but hasn't checked yet, or a container's health is unknown.
 /// </summary>
 public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning }
 
@@ -135,7 +136,8 @@ public enum BackupState { Unknown }
 
 public sealed record BackupStatus(BackupState State, string Text);
 
-public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd }
+/// <summary><see cref="NotInspected"/>: Docker couldn't inspect the container, so its exposure isn't known at all.</summary>
+public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected }
 
 /// <param name="HostIp">For published ports: the address it's bound to.</param>
 /// <param name="BypassesGate">For published ports: the app also has a gate route, so this is a way around it.</param>

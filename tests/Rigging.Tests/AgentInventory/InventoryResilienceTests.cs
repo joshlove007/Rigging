@@ -62,7 +62,8 @@ public sealed class InventoryResilienceTests
             Assert.Equal("unknown", broken.RestartPolicy);
             Assert.Equal("sha256:2222222222222222222222222222222222222222222222222222222222222222", broken.Image.Digest);
             Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1764590400), broken.Created);
-            Assert.Empty(broken.LabelKeys);
+            Assert.Equal(["com.docker.compose.project", "com.docker.compose.service", "secret"], broken.LabelKeys);
+            Assert.DoesNotContain("secret", broken.AllowedLabels.Keys);
             Assert.Contains(snapshot.Containers, c => c.Name == "sonarr");
         }
     }

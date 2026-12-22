@@ -6,7 +6,7 @@ connection, is set in the web UI.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `Rigging:DataPath` | `/data` in the image, `App_Data` next to the app when run from source | The database and the Data Protection keys. Keep it private to Rigging |
+| `Rigging:DataPath` | `/data` in the image, `App_Data` next to the app when run from source | The database, the Data Protection keys and the channel signing key (`keys/control-plane.key`). It must belong to the user Rigging runs as (uid 1654 in the image); otherwise Rigging stops at startup with one line saying how to fix it |
 | `Rigging:PublicUrl` | not set | The address people and agents use, for example `https://rigging.example.com:8443`. Every absolute URL Rigging builds comes from it, port included |
 | `Rigging:TrustedProxies` | none | Proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: addresses or CIDR ranges, comma-separated or as an array (`Rigging__TrustedProxies__0`). With none, the headers are ignored |
 | `Rigging:FrameAncestors` | `'none'` | Origins that may show Rigging in a frame, space-separated, for example `https://homeport.example.com` |
@@ -40,8 +40,14 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 | `Rigging:Agents:ConnectPermitsPerMinute` | `30` | Agent connections per minute from one client |
 | `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
 | `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
+| `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
+| `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command and the agent compose snippet on *Hosts* |
 
 A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
+
+Two limits are on the agent's side and fixed: it runs at most 8 requests at once on its connection and answers any more
+with "busy", and when a call passes `CallTimeout`, Rigging sends the agent a signed cancel event for it and the agent
+stops that request.
 
 ## Admin accounts
 
@@ -172,3 +178,34 @@ HomePort can show Rigging as a tab in a frame. For that:
 - Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
+
+## Web server and health check
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `ASPNETCORE_HTTP_PORTS` | `8080` in the image | The port Rigging listens on inside the container |
+| `ASPNETCORE_URLS` | not set | Listen addresses, if a port isn't enough. When set, it replaces `ASPNETCORE_HTTP_PORTS` |
+
+The image's health check runs `dotnet Rigging.Web.dll --healthcheck`, which asks the running app for `/healthz` at the
+address from `ASPNETCORE_URLS`, then `ASPNETCORE_HTTP_PORTS`, then port 8080. If `ASPNETCORE_URLS` has no plain
+`http://` address, override the health check with `--healthcheck <url>`.
+
+## The agent
+
+The agent (`joshlove007/rigging-agent`) takes two environment variables; everything else is a command-line argument.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, and `pair.lock`, which stops two `pair` commands writing at once. The `--state <folder>` argument of `pair` and `run` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
+
+| Command | What it does |
+| --- | --- |
+| `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
+| `run [--state <folder>]` | Connects to the paired control plane and answers its read requests |
+| `inventory [--json]` | Lists this host's containers, redacted |
+| `facts` | Shows facts about this host |
+| `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
+| `--version` | Prints the agent's version |
+
+How to run it is in [deploy/README.md](../deploy/README.md).

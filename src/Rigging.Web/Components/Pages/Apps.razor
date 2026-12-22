@@ -320,9 +320,9 @@ else
                             <td><code>@container.Image.Reference</code></td>
                             <td class="rg-nowrap">@StatusChips.ContainerState(container)</td>
                             <td>
-                                @if (container.Ports.Count == 0)
+                                @if (StatusChips.NoPortsText(container) is { } noPorts)
                                 {
-                                    <span class="rg-muted">none published</span>
+                                    <span class="rg-muted">@noPorts</span>
                                 }
                                 @foreach (var port in container.Ports)
                                 {

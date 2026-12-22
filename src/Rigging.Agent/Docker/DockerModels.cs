@@ -26,6 +26,9 @@ internal sealed class DockerContainerSummary
     public string? Image { get; init; }
     public string? State { get; init; }
     public long Created { get; init; }
+
+    [JsonConverter(typeof(ContainerLabelsConverter))]
+    public ContainerLabels? Labels { get; init; }
 }
 
 internal sealed class DockerContainer

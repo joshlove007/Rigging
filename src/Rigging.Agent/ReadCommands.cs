@@ -27,8 +27,8 @@ internal static class ReadCommands
             c.Health == HealthState.None ? "-" : c.Health.ToString().ToLowerInvariant(),
             c.Image.Reference,
             c.Compose is null ? "-" : $"{c.Compose.Project}/{c.Compose.Service}",
-            c.Ports.Count == 0 ? "-" : string.Join(", ", c.Ports.Select(FormatPort)),
-            Risks(c.Risk),
+            c.Ports.Count > 0 ? string.Join(", ", c.Ports.Select(FormatPort)) : c.Inspected ? "-" : "unknown (not inspected)",
+            c.Inspected ? Risks(c.Risk) : "unknown (not inspected)",
         }).ToList();
         WriteTable(output, ["NAME", "STATE", "HEALTH", "IMAGE", "COMPOSE", "PORTS", "RISK"], rows);
         return 0;

@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
-# The control plane image (joshlove007/rigging). The agent gets its own, smaller image once it does something.
+# The control plane image (joshlove007/rigging). The agent has its own image (joshlove007/rigging-agent), built from
+# docker/agent.Dockerfile.
 
 # The SDK stage runs on the build machine's architecture and cross-publishes for the target.
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:11.0 AS build

@@ -26,7 +26,8 @@ internal sealed record GateMatch(GateApp Gate, GateMatchKind Kind, string Reason
 /// shares, plus a TCP container port the inventory shows published (the index's usual port is only a hint). Loopback
 /// and <c>host.docker.internal</c> upstreams count only when the edge is known well enough to say what they mean.
 /// Anything less certain, and any upstream that fits two apps, is unknown for every app it might be. Upstreams that
-/// can't be parsed are ignored; the HomePort parser refuses whole answers that contain one.
+/// can't be parsed are ignored; the HomePort parser refuses whole answers that contain one. A container Docker couldn't
+/// inspect may be behind any upstream that can reach its host, so it makes each of those unknown.
 /// </summary>
 internal static class EndpointMatcher
 {
@@ -53,7 +54,9 @@ internal static class EndpointMatcher
             foreach (var app in apps)
             {
                 var verdicts = app.App.Containers
-                    .SelectMany(c => new[] { HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream) })
+                    .SelectMany(c => c.Inspected
+                        ? new[] { HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream) }
+                        : [NotInspected(context, app.Host, c, upstream)])
                     .OfType<Verdict>()
                     .ToList();
                 if (verdicts.Any(v => v.Doubt is null))
@@ -75,10 +78,13 @@ internal static class EndpointMatcher
             else if (all.Count > 1)
             {
                 var names = string.Join(", ", all.Select(a => a.App.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+                var text = exact.Count > 1
+                    ? $"{gate.Host} points at {endpoint}, which matches more than one app ({names})"
+                    : $"{gate.Host} points at {endpoint}, which may match more than one app ({names}); "
+                        + string.Join("; ", doubtful.Select(d => d.Doubt).Distinct(StringComparer.Ordinal));
                 foreach (var app in all)
                 {
-                    result[app].Add(new GateMatch(gate, GateMatchKind.Unknown,
-                        $"{gate.Host} points at {endpoint}, which matches more than one app ({names})"));
+                    result[app].Add(new GateMatch(gate, GateMatchKind.Unknown, text));
                 }
             }
             else if (doubtful.Count == 1)
@@ -131,6 +137,32 @@ internal static class EndpointMatcher
         return host.Addresses.Any(a => NormalizeAddress(a) == upstream.Host)
             ? Coverage(bindings, upstream.Host, loopbackMaybe: false)
             : null;
+    }
+
+    /// <summary>
+    /// A container Docker couldn't inspect has unknown ports and networks, so any upstream that could reach it may be it.
+    /// Upstreams that can't reach its host are left out, by the same rules the inspected path follows.
+    /// </summary>
+    private static Verdict? NotInspected(Context context, HostInventory host, ContainerInfo container, Endpoint upstream)
+    {
+        bool IsAddressOf(HostInventory h) => h.Addresses.Any(a => NormalizeAddress(a) == upstream.Host);
+
+        // Loopback and host.docker.internal mean the edge's host; a container elsewhere can't be behind them.
+        if (IsLoopback(upstream.Host) || upstream.Host == DockerHost)
+        {
+            if (context.Edges.Count > 0 && !context.Edges.ContainsKey(host))
+            {
+                return null;
+            }
+        }
+        else if (IPAddress.TryParse(upstream.Host, out _) && !IsAddressOf(host))
+        {
+            // An IP literal is never a container name, so one that isn't this host's address can't reach it. A host
+            // name can't be ruled out the same way, even one listed for another host: it may also be an alias here.
+            return null;
+        }
+
+        return new Verdict($"Rigging couldn't inspect {AppGrouping.ContainerName(container)}, so it can't tell whether this route points at it");
     }
 
     /// <summary><c>localhost</c>, loopback IPs and <c>host.docker.internal</c> mean "the edge's host" only in some setups.</summary>
