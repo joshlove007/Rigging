@@ -81,7 +81,7 @@ public sealed class ThrottleBoundsTests
             Assert.NotNull(throttle.StartPassword("198.51.100." + i, "user" + i, true));
         }
 
-        Assert.Null(throttle.StartPassword("203.0.113.1", "newcomer", true));
+        Assert.Null(throttle.StartPassword("203.0.113.1", "newcomer", false));
         Assert.NotNull(throttle.StartPassword("198.51.100.3", "user3", true));
         Assert.True(throttle.KeyCount <= 30);
     }
@@ -197,7 +197,7 @@ public sealed class ThrottleBoundsTests
         }
 
         // The address and (address, name) tables are full: an ordinary attempt from a new address waits...
-        Assert.Null(throttle.StartPassword("198.51.100.4", "someone", true));
+        Assert.Null(throttle.StartPassword("198.51.100.4", "someone", false));
 
         // ...but josh, whose name is at its limit, can still try from a clean address.
         Assert.NotNull(throttle.StartPassword("198.51.100.5", "josh", true));
@@ -244,6 +244,26 @@ public sealed class ThrottleBoundsTests
         Assert.Equal(2, throttle.UnknownPairCount);
         Assert.Null(throttle.StartPassword("203.0.113.1", "ghost1", false));
         Assert.Null(throttle.StartPassword("203.0.113.2", "ghost2", false));
+    }
+
+    [Fact]
+    public void A_real_admin_from_a_fresh_address_gets_in_when_other_names_have_filled_the_address_table()
+    {
+        const int capacity = 5;
+        var throttle = new SignInThrottle(new ManualTime(), capacity: capacity);
+        for (var i = 0; i < capacity; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("10.0.0." + i, "flood" + i, false));
+        }
+
+        // josh is nowhere near his limit; the address table is simply full of other names' failures.
+        Assert.Null(throttle.StartPassword("198.51.100.1", "made-up", false));
+        Assert.NotNull(throttle.StartPassword("198.51.100.2", "josh", true));
+
+        // The reserve is bounded too.
+        var allowed = Enumerable.Range(0, SignInThrottle.CleanAddressReserve + 10)
+            .Count(i => throttle.StartPassword($"172.{16 + i / 250}.{i % 250}.1", "admin" + i, true) is not null);
+        Assert.Equal(SignInThrottle.CleanAddressReserve - 1, allowed);
     }
 
     [Fact]

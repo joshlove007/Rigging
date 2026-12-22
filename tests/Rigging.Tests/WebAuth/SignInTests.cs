@@ -115,6 +115,25 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         Assert.NotNull(admin.LastTotpStep);
     }
 
+    [Fact]
+    public async Task A_setup_page_from_an_earlier_sign_in_is_refused()
+    {
+        await CreateAdminAsync(factory, "staletab", withTotp: false);
+        using var client = Client(factory);
+
+        using var first = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "staletab", ["Password"] = Password });
+        var oldTab = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
+        var oldSecret = Totp.FromBase32(SecretKey().Match(oldTab).Groups[1].Value);
+
+        // A fresh sign-in in the same browser; then the old tab is submitted with a valid code for its own secret.
+        using var second = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "staletab", ["Password"] = Password });
+        using var stale = await PostFormAsync(client, SignInPaths.Setup, "signin-setup", new() { ["Code"] = CodeNow(oldSecret) }, oldTab);
+
+        Assert.Equal(HttpStatusCode.OK, stale.StatusCode);
+        Assert.Contains("That didn&#x27;t work.", await stale.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Null(await WithDbAsync(factory, db => db.Admins.Where(a => a.UserName == "staletab").Select(a => a.TotpSecretProtected).SingleAsync(Ct)));
+    }
+
     [GeneratedRegex("<code class=\"rg-secret\">([A-Z2-7 ]+)</code>")]
     private static partial Regex SecretKey();
 }
