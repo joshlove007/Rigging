@@ -59,9 +59,12 @@ public sealed class KnownAppIndex
                 throw new InvalidDataException($"App '{app.Id}' needs a name, at least one image and a signIn.");
             }
 
-            if (app.Images.FirstOrDefault(i => ImageName.TryParse(i) is null) is { } bad)
+            // A null entry would make FirstOrDefault ambiguous, so look for the first bad one by position.
+            var badIndex = app.Images.ToList().FindIndex(i => ImageName.TryParse(i) is null);
+            if (badIndex >= 0)
             {
-                throw new InvalidDataException($"App '{app.Id}' has an image pattern that isn't a repository: '{bad}'.");
+                throw new InvalidDataException(
+                    $"App '{app.Id}' has an image pattern that isn't a repository: '{app.Images[badIndex] ?? "null"}'.");
             }
         }
 

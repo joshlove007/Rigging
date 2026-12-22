@@ -19,6 +19,7 @@ public sealed class PairingTests
 
         Assert.Matches("^[0-9A-Z]{4}-[0-9A-Z]{4}$", code.Code);
         Assert.Equal(
+            "sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && " +
             $"docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code {code.Code}",
             code.Command);
         var stored = await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.SingleAsync());

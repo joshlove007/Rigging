@@ -1,6 +1,6 @@
 using System.Net;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
 using Rigging.Web.Auth;
 using Rigging.Web.Hosting;
@@ -79,17 +79,27 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
     [Fact]
     public void Forwarded_headers_trust_only_the_configured_proxies()
     {
-        var none = new ForwardedHeadersOptions();
-        var some = new ForwardedHeadersOptions();
+        var array = new ConfigurationBuilder().AddInMemoryCollection(
+        [
+            new(TrustedProxies.Setting + ":0", "172.16.0.0/12"),
+            new(TrustedProxies.Setting + ":1", "10.0.0.5"),
+        ]).Build();
 
-        TrustedProxies.Configure(none, Config(TrustedProxies.Setting, null));
-        TrustedProxies.Configure(some, Config(TrustedProxies.Setting, "172.16.0.0/12, 10.0.0.5"));
+        var some = TrustedProxies.Options(Config(TrustedProxies.Setting, "172.16.0.0/12, 10.0.0.5"));
+        var fromArray = TrustedProxies.Options(array);
 
-        Assert.Empty(none.KnownIPNetworks);
-        Assert.Empty(none.KnownProxies);
-        Assert.Equal(System.Net.IPNetwork.Parse("172.16.0.0/12"), Assert.Single(some.KnownIPNetworks));
-        Assert.Equal(IPAddress.Parse("10.0.0.5"), Assert.Single(some.KnownProxies));
-        Assert.Throws<InvalidOperationException>(() => TrustedProxies.Configure(new(), Config(TrustedProxies.Setting, "not-an-address")));
+        Assert.Null(TrustedProxies.Options(Config(TrustedProxies.Setting, null)));
+        Assert.Null(TrustedProxies.Options(Config(TrustedProxies.Setting, " , ")));
+        foreach (var options in new[] { some, fromArray })
+        {
+            Assert.NotNull(options);
+            Assert.Equal(System.Net.IPNetwork.Parse("172.16.0.0/12"), Assert.Single(options.KnownIPNetworks));
+            Assert.Equal(IPAddress.Parse("10.0.0.5"), Assert.Single(options.KnownProxies));
+            Assert.Null(options.ForwardLimit);
+            Assert.Equal(ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto, options.ForwardedHeaders);
+        }
+
+        Assert.Throws<InvalidOperationException>(() => TrustedProxies.Options(Config(TrustedProxies.Setting, "not-an-address")));
     }
 
     private static string Header(HttpResponseMessage response, string name) =>

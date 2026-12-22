@@ -102,6 +102,24 @@ public sealed class HostWiringAndChipsTests
     }
 
     [Fact]
+    public void A_tab_turned_off_in_homeport_is_a_warning_and_only_enabled_tabs_are_named()
+    {
+        var app = Compute(null, Host("h1", Snapshot(Container("quiet", "traefik/whoami")))).App("container:quiet");
+        Tab On(string name) => new(name, "https://sonarr.example.com", null);
+        Tab Off(string name) => new(name, "https://sonarr.example.com", null, Enabled: false);
+        var disabled = new TabStatus(TabState.Disabled, [Off("Sonarr")], "Sonarr: turned off in HomePort");
+        var found = new TabStatus(TabState.Found, [On("Sonarr"), Off("Old Sonarr")], "Sonarr, Old Sonarr: turned off in HomePort");
+
+        var chip = StatusChips.Tab(disabled);
+
+        Assert.Equal(("turned off", ChipTone.Warning), (chip.Label, chip.Tone));
+        Assert.Contains("Sonarr: turned off in HomePort", chip.Explanation, StringComparison.Ordinal);
+        Assert.Equal(("Sonarr", ChipTone.Good), (StatusChips.Tab(found).Label, StatusChips.Tab(found).Tone));
+        Assert.False(StatusChips.HasProblem(app));
+        Assert.True(StatusChips.HasProblem(app with { Tab = disabled }));
+    }
+
+    [Fact]
     public void Homeport_test_connection_gives_counts_or_the_problem()
     {
         var now = DateTimeOffset.UtcNow;

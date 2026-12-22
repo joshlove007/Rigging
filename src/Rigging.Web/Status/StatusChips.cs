@@ -75,7 +75,10 @@ public static partial class StatusChips
         ArgumentNullException.ThrowIfNull(tab);
         return tab.State switch
         {
-            TabState.Found => new StatusChip(tab.Text, ChipTone.Good, $"HomePort tab: {tab.Text}"),
+            TabState.Found => new StatusChip(
+                string.Join(", ", tab.Tabs.Where(t => t.Enabled).Select(t => t.Name)), ChipTone.Good, $"HomePort tab: {tab.Text}"),
+            TabState.Disabled => new StatusChip("turned off", ChipTone.Warning,
+                $"HomePort's tab for this app is turned off, so nobody sees it: {tab.Text}"),
             TabState.None => new StatusChip("no tab", ChipTone.Neutral, "HomePort has no tab for this app's address"),
             _ => new StatusChip("unknown", ChipTone.Neutral, tab.Text),
         };
@@ -150,7 +153,8 @@ public static partial class StatusChips
     public static bool HasProblem(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return Dns(app).Concat(Certificates(app)).Concat(Exposure(app)).Append(Route(app.Route)).Append(Health(app.Health))
+        return Dns(app).Concat(Certificates(app)).Concat(Exposure(app))
+            .Append(Route(app.Route)).Append(Tab(app.Tab)).Append(Health(app.Health))
             .Any(c => c.Tone is ChipTone.Warning or ChipTone.Bad);
     }
 

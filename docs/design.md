@@ -71,8 +71,11 @@ check, unwire and (later) quarantine all work from it.
 Pairing works like SHIP pairing its broker: a one-time code, no shared long-term secret.
 
 1. In Rigging: **Hosts > Add host** shows a command with a one-time code (10 minutes, single use).
-2. On the host the admin runs the agent once with that code:
-   `docker run --rm -v <state folder>:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code K7QX-M2PD`
+2. On the host the admin runs the agent once with that code. The command first creates the state folder owned by the
+   agent image's user (uid 1654), because Docker would otherwise create a missing folder owned by root and the agent
+   couldn't write its keys:
+   `sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code K7QX-M2PD`
+   `pair` checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
 3. The agent creates its keys and sends its public keys and the code. The control plane answers with its public key and
    the host id.
 4. Both sides show the same **6-word fingerprint** of the pair of keys; the agent prints it in the terminal and the UI

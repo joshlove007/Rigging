@@ -23,6 +23,12 @@ public sealed record NewPairingCode(string Code, string Command, DateTimeOffset 
 public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOptions> options)
 {
     public const int MaxFailedAttempts = 5;
+
+    /// <summary>The uid the agent image runs as.</summary>
+    public const int AgentUid = 1654;
+
+    /// <summary>The default state folder on the host (docs/design.md §3).</summary>
+    public const string StateFolder = "/var/lib/rigging-agent";
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);
 
     // Crockford base32: no I, L, O or U. Codes are read back case-insensitively, with O as 0 and I or L as 1.
@@ -74,7 +80,10 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         await db.SaveChangesAsync(ct);
 
         var display = $"{code[..4]}-{code[4..]}";
-        var command = $"docker run --rm -v /var/lib/rigging-agent:/state {options.Value.AgentImage} pair --url {url} --code {display}";
+        // Docker would create a missing state folder owned by root, which the agent (not root) can't write to, so
+        // the command creates it first with the agent's owner.
+        var command = $"sudo install -d -o {AgentUid} -m 700 {StateFolder} && "
+            + $"docker run --rm -v {StateFolder}:/state {options.Value.AgentImage} pair --url {url} --code {display}";
         return new NewPairingCode(display, command, now + Lifetime, existing);
     }
 

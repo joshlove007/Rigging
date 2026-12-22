@@ -26,14 +26,25 @@ public sealed class InventoryResilienceTests
     }
 
     [Fact]
-    public async Task A_volume_docker_fails_on_is_reported_without_its_options()
+    public async Task A_local_volume_docker_fails_on_leaves_the_container_not_inspected()
     {
+        // The volume might be a bind mount of the socket's folder, so its risk can't be told: the container is reported
+        // the same way as one Docker couldn't inspect, both on its own and in the list.
         var (operations, _) = Samples.Operations();
         using (operations)
         {
-            var app = await operations.InventoryGetAsync(Samples.AppV2Id, TestContext.Current.CancellationToken);
+            var ct = TestContext.Current.CancellationToken;
+            var got = await operations.InventoryGetAsync("uses-flaky", ct);
+            var listed = (await operations.InventoryListAsync(ct)).Containers.Single(c => c.Id == Samples.UsesFlakyId);
 
-            Assert.Contains(app!.Mounts, m => m is { VolumeName: "flaky", VolumeDriver: "local", VolumeType: null, Source: null });
+            foreach (var container in new[] { got!, listed })
+            {
+                Assert.Equal("uses-flaky", container.Name);
+                Assert.Equal(ContainerState.Running, container.State);
+                Assert.Equal("unknown", container.RestartPolicy);
+                Assert.Empty(container.Mounts);
+                Assert.Empty(container.Ports);
+            }
         }
     }
 

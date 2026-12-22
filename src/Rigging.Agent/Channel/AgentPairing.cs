@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Rigging.Agent.Inventory;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -25,10 +26,17 @@ internal static partial class AgentPairing
             return 2;
         }
 
+        // Redeeming the code uses it up, so make sure the keys can be saved before sending it.
+        if (state.CheckWritable() is { } problem)
+        {
+            output.WriteLine(problem);
+            return 1;
+        }
+
         using var signing = SigningKey.Create();
         using var sealing = X25519DiffieHellman.IsSupported ? X25519DiffieHellman.GenerateKey() : null;
         var sealingPublic = sealing is null ? null : Convert.ToBase64String(sealing.ExportSubjectPublicKeyInfo());
-        var request = new PairRequest(code, signing.PublicKey, sealingPublic, AgentVersion.Current);
+        var request = new PairRequest(code, signing.PublicKey, sealingPublic, AgentOperations.AgentVersion);
 
         HttpResponseMessage response;
         try
@@ -73,20 +81,36 @@ internal static partial class AgentPairing
             }
 
             var previous = state.ReadPairing();
-            state.Create();
-            KeyFiles.WriteOwnerOnly(state.SigningKeyPath, signing.ExportPkcs8Pem());
-            if (sealing is not null)
-            {
-                KeyFiles.WriteOwnerOnly(state.SealingKeyPath, sealing.ExportPkcs8PrivateKeyPem());
-            }
-
             var url = controlPlane.GetLeftPart(UriPartial.Path).TrimEnd('/');
             var now = time.GetUtcNow();
-            state.WritePairing(new PairingInfo(hostId, paired.ControlPlaneKey, url, fingerprint, now));
+            try
+            {
+                // All or nothing: a failure here leaves the previous keys and pairing exactly as they were.
+                AgentState.ReplaceAll(
+                [
+                    (state.SigningKeyPath, signing.ExportPkcs8Pem()),
+                    (state.SealingKeyPath, sealing?.ExportPkcs8PrivateKeyPem()),
+                    (state.PairingPath, AgentState.PairingJson(new PairingInfo(hostId, paired.ControlPlaneKey, url, fingerprint, now))),
+                ]);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                output.WriteLine($"Rigging accepted the code, but saving the pairing in {state.Directory} failed: {ex.Message}");
+                output.WriteLine($"Nothing in {state.Directory} was changed. The code is used up; make a new one in Rigging and pair again.");
+                return 1;
+            }
+
             var at = now.ToString("O", CultureInfo.InvariantCulture);
-            state.AppendJournal(previous is null
-                ? $"{at} paired: host {hostId}, control plane {url}, fingerprint {fingerprint}"
-                : $"{at} re-paired: host {previous.HostId} -> {hostId}, control plane {url}, fingerprint {fingerprint}, old keys replaced");
+            try
+            {
+                state.AppendJournal(previous is null
+                    ? $"{at} paired: host {hostId}, control plane {url}, fingerprint {fingerprint}"
+                    : $"{at} re-paired: host {previous.HostId} -> {hostId}, control plane {url}, fingerprint {fingerprint}, old keys replaced");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                output.WriteLine($"Paired, but the journal entry couldn't be written: {ex.Message}");
+            }
 
             output.WriteLine($"Paired with {url} as host {hostId}.");
             output.WriteLine();
@@ -128,9 +152,4 @@ internal static partial class AgentPairing
 
     [GeneratedRegex("^[0-9A-Za-z_-]{1,64}$")]
     private static partial Regex HostIdPattern();
-}
-
-internal static class AgentVersion
-{
-    public static string Current { get; } = typeof(AgentVersion).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 }

@@ -15,7 +15,8 @@ public sealed class StatusServiceTests
         Edge("proxy"),
         Container("sonarr", "linuxserver/sonarr:latest", project: "media", service: "sonarr",
             ports: [Port("0.0.0.0", 8989, 8989)], networks: [Net("proxy", "sonarr")]),
-        Container("radarr", "linuxserver/radarr:latest", project: "media2", service: "radarr", networks: [Net("proxy", "radarr")]),
+        Container("radarr", "linuxserver/radarr:latest", project: "media2", service: "radarr",
+            ports: [Port("127.0.0.1", 7878, 7878)], networks: [Net("proxy", "radarr")]),
         Container("whoami", "traefik/whoami"));
 
     private static HttpResponseMessage HomePort(HttpRequestMessage request) => request.RequestUri!.AbsolutePath switch
