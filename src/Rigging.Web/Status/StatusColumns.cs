@@ -91,8 +91,11 @@ internal static class StatusColumns
     /// <summary>
     /// The tabs that lead to the app. A tab linked to one of the app's gate routes (<see cref="Tab.GatedAppId"/>) is the
     /// strongest evidence and matches whatever its URL says; a tab linked to another gate app never matches here. A
-    /// tab without such a link matches when its URL leads to one of the app's routes: the same host and, for a
-    /// path-mode route on HomePort's own host, a path under its prefix.
+    /// tab without such a link is resolved as HomePort's gate routes requests: against every gate route HomePort has
+    /// (not only this app's), by host and, on a host with path-mode routes, the longest path prefix that covers its
+    /// path. Only live routes (enabled and served) compete, so a turned-off <c>/apps/x</c> never takes a tab from a
+    /// live <c>/apps</c>; inactive routes are tried only when no live one covers the URL (with the gate proxy off,
+    /// none is served). It matches when the route it reaches is one of the app's.
     /// </summary>
     public static TabStatus Tab(HomePortSnapshot? homePort, IReadOnlyList<string> hosts, IReadOnlyList<GateApp> routes)
     {
@@ -112,17 +115,16 @@ internal static class StatusColumns
             return new TabStatus(TabState.Unknown, [], "No known address to match tabs against");
         }
 
-        // A path-mode route lives on HomePort's own host, where only its prefix tells apps apart; a host with no route
-        // here (only in tests) falls back to matching by host.
-        var keys = routes
-            .Select(r => (Host: HomePortJson.NormalizeHost(r.Host) ?? r.Host, r.PathPrefix))
-            .Concat(hosts.Where(h => !routes.Any(r => HomePortJson.NormalizeHost(r.Host) == h)).Select(h => (Host: h, PathPrefix: (string?)null)))
-            .Distinct()
-            .ToList();
+        // The app's own addresses; a host with no route here (only in tests) falls back to matching by host.
+        var fallback = hosts.Where(h => !routes.Any(r => KeyOf(r).Host == h)).Select(h => new RouteKey(h, null)).ToList();
+        var appKeys = routes.Select(KeyOf).Concat(fallback).ToHashSet();
+        var everyRoute = routes.Concat(homePort.GateApps ?? []).ToList();
+        var live = everyRoute.Where(IsLive).Select(KeyOf).Concat(fallback).ToHashSet();
+        var inactive = everyRoute.Where(r => !IsLive(r)).Select(KeyOf).ToHashSet();
 
         var found = tabs.Where(t => t.GatedAppId is { } gatedAppId
                 ? routeIds.Contains(gatedAppId)
-                : keys.Any(k => UrlMatches(t.Url, k.Host, k.PathPrefix)))
+                : (Resolve(t.Url, live) ?? Resolve(t.Url, inactive)) is { } route && appKeys.Contains(route))
             .ToList();
         if (found.Count == 0)
         {
@@ -133,33 +135,63 @@ internal static class StatusColumns
         return new TabStatus(found.Any(t => t.Enabled) ? TabState.Found : TabState.Disabled, found, text);
     }
 
+    /// <summary>A gate route's address: its host (as the parser stored it, IPv6 without brackets) and path prefix.</summary>
+    private readonly record struct RouteKey(string Host, string? PathPrefix);
+
+    private static RouteKey KeyOf(GateApp route) => new(HomePortJson.NormalizeHost(route.Host) ?? route.Host, route.PathPrefix);
+
+    private static bool IsLive(GateApp route) => route is { Enabled: true, Served: true };
+
+    /// <summary>The route a URL reaches: same host, and of the prefixes covering its path the longest (no prefix covers any path).</summary>
+    private static RouteKey? Resolve(string url, IEnumerable<RouteKey> routes) =>
+        routes.Select(r => (Route: r, Length: MatchLength(url, r.Host, r.PathPrefix)))
+            .Where(m => m.Length is not null)
+            .OrderByDescending(m => m.Length)
+            .Select(m => (RouteKey?)m.Route)
+            .FirstOrDefault();
+
     /// <summary>
     /// Whether a tab's URL leads to this address: the same host and, for a path-mode route, a path that is the prefix
     /// or under it, by whole segments and ignoring case (<c>/jellyfin</c> covers <c>/Jellyfin/web</c>, not
-    /// <c>/jellyfin2</c>).
+    /// <c>/jellyfin2</c>, and not <c>/jellyfin%2Fweb</c>, whose encoded slash is part of one segment).
     /// </summary>
-    internal static bool UrlMatches(string url, string host, string? pathPrefix)
+    internal static bool UrlMatches(string url, string host, string? pathPrefix) => MatchLength(url, host, pathPrefix) is not null;
+
+    /// <summary>How many prefix segments the URL matches (0 for a route without a prefix), or null when it doesn't match.</summary>
+    private static int? MatchLength(string url, string host, string? pathPrefix)
     {
         if (HomePortJson.NormalizeHost(url) != host)
         {
-            return false;
+            return null;
         }
 
         if (pathPrefix is null)
         {
-            return true;
+            return 0;
         }
 
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
-            return false;
+            return null;
         }
 
-        var prefix = Uri.UnescapeDataString(pathPrefix).TrimEnd('/');
-        var path = Uri.UnescapeDataString(uri.AbsolutePath);
-        return prefix.Length == 0
-            || string.Equals(path.TrimEnd('/'), prefix, StringComparison.OrdinalIgnoreCase)
-            || path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
+        var prefix = Segments(pathPrefix);
+        var path = Segments(uri.AbsolutePath);
+        return path.Length >= prefix.Length
+            && prefix.Select((segment, i) => string.Equals(segment, path[i], StringComparison.OrdinalIgnoreCase)).All(same => same)
+            ? prefix.Length
+            : null;
+    }
+
+    /// <summary>
+    /// A path's segments, each decoded on its own: split on real slashes first, so an encoded one (<c>%2F</c>) stays
+    /// inside its segment, as HomePort (ASP.NET Core) keeps it. Only the leading slash and trailing slashes are
+    /// dropped: an empty segment inside (<c>/apps//x</c>) is a segment of its own, so that path isn't under <c>/apps/x</c>.
+    /// </summary>
+    private static string[] Segments(string path)
+    {
+        var trimmed = (path.StartsWith('/') ? path[1..] : path).TrimEnd('/');
+        return trimmed.Length == 0 ? [] : [.. trimmed.Split('/').Select(Uri.UnescapeDataString)];
     }
 
     /// <summary>"Photos (Media): turned off in HomePort, docked, seen by Admins only (managed by Rigging)", in fixed words but the names.</summary>
@@ -266,11 +298,51 @@ internal static class StatusColumns
         return new SignInStatus(support, SignInConfigured.Unknown, notes, text);
     }
 
-    public static HealthStatus Health(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes)
+    /// <summary>
+    /// A one-shot step of a compose app that ran to completion, like an init or migration container. Exit code 0 with
+    /// restart policy <c>no</c> (the default) or <c>on-failure</c> isn't evidence on its own: a service stopped with
+    /// <c>docker stop</c> exits 0 too, an internal database included. So it takes positive evidence from Compose: a
+    /// running container of the same project waits for this one's service with <c>service_completed_successfully</c>
+    /// (its <c>com.docker.compose.depends_on</c> label), or this one is a <c>docker compose run</c> one-off
+    /// (<c>com.docker.compose.oneoff=True</c>) next to a running container of its project. As extra guards it
+    /// publishes no ports and no gate route (matched or only possibly) names it or its aliases. A standalone container
+    /// is never "finished", and nothing is while the gate's routes are unknown (<paramref name="upstreamHosts"/> null).
+    /// </summary>
+    /// <param name="upstreamHosts">The hosts of every gate upstream that matched the app, exactly or not; null when unknown.</param>
+    internal static bool IsFinished(ContainerInfo container, IReadOnlyList<ContainerInfo> app, IReadOnlySet<string>? upstreamHosts)
     {
-        var total = containers.Count;
+        if (upstreamHosts is null
+            || container is not { State: ContainerState.Exited, ExitCode: 0, Compose: { } compose, Ports.Count: 0 }
+            || !(container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))
+            || container.Networks.SelectMany(n => n.Aliases).Append(AppGrouping.ContainerName(container))
+                .Any(name => upstreamHosts.Contains(name.ToLowerInvariant())))
+        {
+            return false;
+        }
+
+        var runningSiblings = app.Where(other => other.State == ContainerState.Running && other.Compose?.Project == compose.Project).ToList();
+        var awaited = runningSiblings.Any(other =>
+            LabelPolicy.CompletedDependencies(other.AllowedLabels.GetValueOrDefault(DependsOnLabel)).Contains(compose.Service, StringComparer.Ordinal));
+        var oneOff = string.Equals(container.AllowedLabels.GetValueOrDefault(OneOffLabel), "true", StringComparison.OrdinalIgnoreCase);
+        return awaited || (oneOff && runningSiblings.Count > 0);
+    }
+
+    private const string DependsOnLabel = "com.docker.compose.depends_on";
+    private const string OneOffLabel = "com.docker.compose.oneoff";
+
+    /// <param name="upstreamHosts">
+    /// The hosts of every gate upstream that matched the app, exactly or not: a container they name is never taken for a
+    /// finished one-shot step. Null when HomePort's routes couldn't be read: then no container counts as finished.
+    /// </param>
+    public static HealthStatus Health(
+        IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes, IReadOnlySet<string>? upstreamHosts = null)
+    {
+        // Finished one-shot steps are left out of the verdict and only named in the text.
+        var finished = containers.Where(c => IsFinished(c, containers, upstreamHosts)).ToList();
+        var counted = containers.Except(finished).ToList();
+        var total = counted.Count;
         // Docker keeps a stopped container's last health status; only a running container's check means anything now.
-        var live = containers.Where(c => c.State == ContainerState.Running).ToList();
+        var live = counted.Where(c => c.State == ContainerState.Running).ToList();
         var running = live.Count;
         var state =
             running == 0 ? ContainerHealth.NotRunning
@@ -320,6 +392,10 @@ internal static class StatusColumns
             _ => "No health check",
         };
         text += $" ({running} of {total} running)";
+        if (finished.Count > 0)
+        {
+            text += $"; finished: {string.Join(", ", finished.Select(AppGrouping.ContainerName))}";
+        }
         // In a partly running app, a running container's failing check is still worth saying.
         if (state == ContainerHealth.PartlyRunning
             && live.Where(c => c.Health == HealthState.Unhealthy).Select(AppGrouping.ContainerName).ToList() is { Count: > 0 } sick)
@@ -338,7 +414,7 @@ internal static class StatusColumns
             };
         }
 
-        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text);
+        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text, [.. finished.Select(AppGrouping.ContainerName)]);
     }
 
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)

@@ -93,7 +93,8 @@ internal static class HomePortJson
     /// <summary>
     /// <c>GET /api/admin/v1/tabs</c>: <c>{ "items": [ { "id", "name", "url", "localUrl", "categoryId", "group",
     /// "groupMax", "addToAdmin", "enabled", "owner", "ownerRef", "gatedAppId", "docked", ... } ] }</c>. An item that isn't
-    /// an object or lacks an <c>id</c>, a <c>name</c> or a boolean <c>enabled</c> makes the whole list unreadable. A tab
+    /// an object, lacks an <c>id</c>, a <c>name</c> or a boolean <c>enabled</c>, or has a <c>gatedAppId</c> that's
+    /// neither a number nor null makes the whole list unreadable. A tab
     /// whose address can't serve as a web address (none, templated like <c>{domain}</c>, <c>smb://</c>, a HomePort page
     /// path) is kept only when it's linked to a gate app, which matches without a URL; otherwise it's left out, as it
     /// could never match an app. <c>localUrl</c> is used when <c>url</c> isn't usable. Category names come from
@@ -113,7 +114,12 @@ internal static class HomePortJson
             var id = Int(item, "id");
             var name = Text(item, "name");
             var enabled = Bool(item, "enabled");
-            if (item.ValueKind != JsonValueKind.Object || id is null || name is null || enabled is null)
+
+            // A link that's there but isn't a number ("8" as text, 8.5) is unreadable, not "no link": read as no link,
+            // the tab could match another app by its URL.
+            var link = Property(item, "gatedAppId");
+            var badLink = link is { ValueKind: not JsonValueKind.Null } && Int(item, "gatedAppId") is null;
+            if (item.ValueKind != JsonValueKind.Object || id is null || name is null || enabled is null || badLink)
             {
                 skipped++;
                 continue;
@@ -143,7 +149,7 @@ internal static class HomePortJson
 
         return skipped == 0
             ? new(tabs, null)
-            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (not an object, or no id, name or enabled), so tabs aren't shown.");
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (not an object, no id, name or enabled, or a gatedAppId that isn't a number), so tabs aren't shown.");
     }
 
     /// <summary><c>GET /api/admin/v1/categories</c>: <c>{ "items": [ { "id", "categoryId", "name", ... } ] }</c>, by <c>categoryId</c>.</summary>

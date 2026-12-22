@@ -1,6 +1,8 @@
 using System.Reflection;
+using Microsoft.AspNetCore.Authentication;
 using Rigging.Contracts;
 using Rigging.Web.Api;
+using Rigging.Web.Auth;
 
 namespace Rigging.Web.Dock;
 
@@ -35,6 +37,17 @@ internal static class DockEndpoints
     public const string ManifestPath = "/.well-known/dock-app.json";
     public const string IconPath = "/dock/icon.svg";
 
+    /// <summary>
+    /// What a docked tab loads (<c>embed.url</c>). A host checks it with no credentials and judges the final answer
+    /// after redirects, with or without <c>Sec-Fetch-Dest: iframe</c> (protocol §10.4, revision 1.0.1), so it must be
+    /// framable either way. A page like <c>/apps</c> would send a signed-out check to the sign-in page, which is only
+    /// framable as the iframe notice. This answers a signed-in admin with a redirect to <c>/apps</c> and anyone else
+    /// with the signed-out notice, both framable by the paired hosts.
+    /// </summary>
+    public const string StartPath = "/dock/start";
+
+    private const string AppsPath = "/apps";
+
     public static readonly DockManifest Manifest = new(
         ManifestVersion: 1,
         SupportedVersions: [1],
@@ -44,7 +57,7 @@ internal static class DockEndpoints
         Description: "Wires your self-hosted apps into DNS, certificates, HomePort routes and tabs, and shows what each one is wired to.",
         Icons: [new DockIcon(IconPath, "any", "image/svg+xml")],
         // Rigging's session cookie is SameSite=Strict, so a host on another site would frame a signed-out page.
-        Embed: new DockEmbed("/apps", SameSiteRequired: true),
+        Embed: new DockEmbed(StartPath, SameSiteRequired: true),
         Capabilities: DockScript.Capabilities,
         Sections:
         [
@@ -76,6 +89,21 @@ internal static class DockEndpoints
                 // Hosts on the same site may show it straight from here (protocol §11.3).
                 headers["Cross-Origin-Resource-Policy"] = "same-site";
                 return TypedResults.Bytes(Icon, "image/svg+xml");
+            })
+            .AllowAnonymous()
+            .ExcludeFromDescription();
+
+        app.MapGet(StartPath, async (HttpContext http) =>
+            {
+                var session = await http.AuthenticateAsync(AdminSessionHandler.SchemeName);
+                if (session.Succeeded)
+                {
+                    http.Response.Headers.CacheControl = "no-store";
+                    return Results.Redirect(AppsPath);
+                }
+
+                await FramedSignIn.WriteNoticeAsync(http, AppsPath);
+                return Results.Empty;
             })
             .AllowAnonymous()
             .ExcludeFromDescription();

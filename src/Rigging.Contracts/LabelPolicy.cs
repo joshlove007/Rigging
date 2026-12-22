@@ -16,6 +16,8 @@ public static partial class LabelPolicy
         ["com.docker.compose.project"] = v => ComposeName().IsMatch(v),
         ["com.docker.compose.service"] = v => ComposeService().IsMatch(v),
         ["com.docker.compose.config-hash"] = v => Sha256Hex().IsMatch(v),
+        ["com.docker.compose.depends_on"] = IsDependsOn,
+        ["com.docker.compose.oneoff"] = v => v is "True" or "False" or "true" or "false",
         ["com.docker.compose.project.working_dir"] = IsSafePathList,
         ["com.docker.compose.project.config_files"] = IsSafePathList,
         ["org.opencontainers.image.title"] = IsSafeText,
@@ -72,6 +74,22 @@ public static partial class LabelPolicy
         value.Length <= 128 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
         && !value.Contains('@', StringComparison.Ordinal) && !LongRun().IsMatch(value) && !LooksLikeCredential(value);
 
+    /// <summary>
+    /// Compose's record of a service's dependencies: empty, or comma-separated <c>service:condition</c> entries with an
+    /// optional <c>:true</c>/<c>:false</c> (restart), the condition one of Compose's three.
+    /// </summary>
+    public static bool IsDependsOn(string value) =>
+        value.Length <= 4096 && (value.Length == 0 || value.Split(',').All(entry => DependsOnEntry().IsMatch(entry)));
+
+    /// <summary>
+    /// The services a <c>com.docker.compose.depends_on</c> value waits on to complete successfully: the one-shot steps
+    /// (an init or migration) its container must see finish before it starts. Empty for an invalid value.
+    /// </summary>
+    public static IReadOnlyList<string> CompletedDependencies(string? dependsOn) =>
+        dependsOn is null || !IsDependsOn(dependsOn) || dependsOn.Length == 0
+            ? []
+            : [.. dependsOn.Split(',').Select(e => e.Split(':')).Where(p => p[1] == "service_completed_successfully").Select(p => p[0])];
+
     /// <summary>Well-known credential shapes (GitHub, GitLab, Slack, OpenAI-style, AWS, Google, JWTs), at any length.</summary>
     public static bool LooksLikeCredential(string value) => CredentialShape().IsMatch(value);
 
@@ -105,6 +123,9 @@ public static partial class LabelPolicy
     // Compose lowercases project names but keeps service names as written.
     [GeneratedRegex("^[a-zA-Z0-9._-]{1,128}\\z")]
     private static partial Regex ComposeService();
+
+    [GeneratedRegex("^[a-zA-Z0-9._-]{1,128}:(service_started|service_healthy|service_completed_successfully)(:(true|false))?\\z")]
+    private static partial Regex DependsOnEntry();
 
     [GeneratedRegex("^[0-9a-f]{64}\\z")]
     private static partial Regex Sha256Hex();

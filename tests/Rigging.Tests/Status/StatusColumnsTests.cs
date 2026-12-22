@@ -178,6 +178,174 @@ public sealed class StatusColumnsTests
         Assert.Equal(statusCode, health.GateStatusCode);
     }
 
+    private static readonly HashSet<string> NoRoutes = [];
+
+    /// <summary>The labels Compose writes on a container whose service waits for <paramref name="service"/> to complete.</summary>
+    private static Dictionary<string, string> WaitsFor(string service, string condition = "service_completed_successfully") =>
+        new() { ["com.docker.compose.depends_on"] = $"{service}:{condition}:false" };
+
+    [Theory]
+    [InlineData("no", 0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: migrate")]
+    [InlineData("on-failure", 0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: migrate")]
+    [InlineData("on-failure:3", 0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: migrate")]
+    [InlineData("no", 1L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    [InlineData("unless-stopped", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    [InlineData("unknown", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    public void A_migrate_step_a_running_service_waits_for_is_finished(string restartPolicy, long exitCode, HealthVerdict overall, string text)
+    {
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: restartPolicy, exitCode: exitCode);
+
+        var health = StatusColumns.Health([web, migrate], [], NoRoutes);
+
+        Assert.Equal(overall, health.Overall);
+        Assert.Equal(text, health.Text);
+        Assert.Equal(overall == HealthVerdict.Healthy ? "finished" : "exited", StatusChips.ContainerState(migrate, health));
+    }
+
+    [Theory]
+    [InlineData("service_started")]
+    [InlineData("service_healthy")]
+    public void A_stopped_internal_database_is_not_a_finished_step(string condition)
+    {
+        // The web service waits for the db to start or be healthy, not to complete: a db that exited 0 was stopped.
+        var web = Container("web", project: "app", labels: WaitsFor("db", condition));
+        var db = Container("db", "postgres:16", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, db], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(db, health));
+    }
+
+    [Fact]
+    public void A_stopped_database_nobody_names_is_not_a_finished_step()
+    {
+        var web = Container("web", project: "app");
+        var db = Container("db", "postgres:16", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        Assert.Equal(HealthVerdict.PartlyRunning, StatusColumns.Health([web, db], [], NoRoutes).Overall);
+    }
+
+    [Theory]
+    [InlineData("True", HealthVerdict.NoCheck)]
+    [InlineData("False", HealthVerdict.PartlyRunning)]
+    public void A_compose_run_one_off_next_to_a_running_service_is_finished(string oneOff, HealthVerdict overall)
+    {
+        var web = Container("web", project: "app");
+        var task = Container("app-run-1a2b", project: "app", service: "web", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0,
+            labels: new() { ["com.docker.compose.oneoff"] = oneOff });
+
+        Assert.Equal(overall, StatusColumns.Health([web, task], [], NoRoutes).Overall);
+    }
+
+    [Fact]
+    public void A_fully_stopped_compose_app_is_not_running_however_it_stopped()
+    {
+        // docker stop: SIGTERM, and postgres and nginx exit 0; the default restart policy is "no".
+        var web = Container("web", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.NotRunning, "Not running (0 of 2 running)"), (health.Overall, health.Text));
+        Assert.Empty(health.Finished!);
+        Assert.Equal(ChipTone.Bad, StatusChips.Health(health).Tone);
+    }
+
+    [Fact]
+    public void A_stopped_container_with_a_published_port_is_not_a_finished_step()
+    {
+        var db = Container("db", project: "app", labels: WaitsFor("web"));
+        var web = Container("web", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, ports: [Port("0.0.0.0", 8080, 80)]);
+
+        var health = StatusColumns.Health([db, web], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(web, health));
+    }
+
+    [Theory]
+    [InlineData("web")]
+    [InlineData("frontend")]
+    public void A_stopped_container_a_gate_route_points_at_is_not_a_finished_step(string upstreamHost)
+    {
+        var db = Container("db", project: "app", labels: WaitsFor("web"));
+        var web = Container("web", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, networks: [Net("edge", "frontend")]);
+
+        Assert.Equal(HealthVerdict.PartlyRunning, StatusColumns.Health([db, web], [], new HashSet<string> { upstreamHost }).Overall);
+    }
+
+    [Fact]
+    public void Nothing_is_finished_while_the_gate_routes_are_unknown()
+    {
+        var web = Container("web", project: "app", labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        Assert.Equal(HealthVerdict.PartlyRunning, StatusColumns.Health([web, migrate], [], upstreamHosts: null).Overall);
+    }
+
+    [Fact]
+    public void A_standalone_container_that_exited_cleanly_is_not_running()
+    {
+        var job = Container("job", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        Assert.Equal(HealthVerdict.NotRunning, StatusColumns.Health([job], [], NoRoutes).Overall);
+    }
+
+    [Theory]
+    [InlineData(true, HealthVerdict.NoCheck)]
+    [InlineData(false, HealthVerdict.PartlyRunning)]
+    public void The_engine_counts_finished_steps_only_when_HomePorts_routes_were_read(bool routesRead, HealthVerdict overall)
+    {
+        var host = Host("h1", Snapshot(
+            Container("web", project: "app", labels: WaitsFor("migrate")),
+            Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0)));
+        var homePort = routesRead ? HomePort() : new HomePortSnapshot(null, null, Now, "HomePort answered HTTP 500.");
+
+        Assert.Equal(overall, Compute(homePort, host).App("compose:app").Health.Overall);
+        Assert.Equal(HealthVerdict.NoCheck, Compute(null, host).App("compose:app").Health.Overall);
+    }
+
+    [Fact]
+    public void The_engine_passes_doubtful_routes_too()
+    {
+        // HomePort routes "wiki:3000" to this app, but the port isn't confirmed: only a doubtful match. The stopped
+        // container it names is still the app's web service, not a finished step, whatever its labels suggest.
+        var host = Host("h1", Snapshot(
+            Container("wiki", project: "wiki", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, networks: [Net("edge")]),
+            Container("wiki-db", project: "wiki", networks: [Net("wiki_default")], labels: WaitsFor("wiki")),
+            Edge("edge")), edge: true);
+
+        var wiki = Compute(HomePort(Gate("wiki.example.com", "http://wiki:3000")), host).App("compose:wiki");
+
+        Assert.Equal(AddressState.Unknown, wiki.Address.State);
+        Assert.Equal(HealthVerdict.PartlyRunning, wiki.Health.Overall);
+    }
+
+    [Theory]
+    [InlineData("com.docker.compose.depends_on", "", true)]
+    [InlineData("com.docker.compose.depends_on", "migrate:service_completed_successfully:false", true)]
+    [InlineData("com.docker.compose.depends_on", "db:service_healthy:true,migrate:service_completed_successfully", true)]
+    [InlineData("com.docker.compose.depends_on", "db:service_ready:false", false)]
+    [InlineData("com.docker.compose.depends_on", "db:service_started:maybe", false)]
+    [InlineData("com.docker.compose.depends_on", "db;rm:service_started", false)]
+    [InlineData("com.docker.compose.depends_on", "db:service_started,", false)]
+    [InlineData("com.docker.compose.oneoff", "True", true)]
+    [InlineData("com.docker.compose.oneoff", "False", true)]
+    [InlineData("com.docker.compose.oneoff", "yes", false)]
+    public void Composes_dependency_labels_pass_only_in_their_own_shape(string key, string value, bool allowed) =>
+        Assert.Equal(allowed, LabelPolicy.Allows(key, value));
+
+    [Fact]
+    public void Completed_dependencies_are_read_from_the_depends_on_label()
+    {
+        Assert.Equal(["migrate", "init"], LabelPolicy.CompletedDependencies("db:service_healthy:true,migrate:service_completed_successfully:false,init:service_completed_successfully"));
+        Assert.Empty(LabelPolicy.CompletedDependencies("db:service_started:false"));
+        Assert.Empty(LabelPolicy.CompletedDependencies("not a label"));
+        Assert.Empty(LabelPolicy.CompletedDependencies(null));
+    }
+
     [Fact]
     public void Without_a_gate_route_no_check_stays_no_check() =>
         Assert.Equal(HealthVerdict.NoCheck, StatusColumns.Health([Container("a")], []).Overall);
@@ -255,8 +423,71 @@ public sealed class StatusColumnsTests
     [InlineData("https://h.example.com/", "/sonarr", false)]
     [InlineData("https://other.example.com/sonarr", "/sonarr", false)]
     [InlineData("https://h.example.com/anything", null, true)]
+    [InlineData("https://h.example.com/sonarr%2Fcalendar", "/sonarr", false)]
+    [InlineData("https://h.example.com/sonarr%2fcalendar", "/sonarr", false)]
+    [InlineData("https://h.example.com/son%61rr/calendar", "/sonarr", true)]
+    [InlineData("https://h.example.com/a%2Fb/c", "/a%2Fb", true)]
+    [InlineData("https://h.example.com/a/b/c", "/a%2Fb", false)]
+    [InlineData("https://h.example.com/apps//x/", "/apps/x", false)]
+    [InlineData("https://h.example.com/apps//x/", "/apps", true)]
+    [InlineData("https://h.example.com/apps/x///", "/apps/x", true)]
     public void A_tab_url_matches_a_route_by_host_and_whole_prefix_segments(string url, string? prefix, bool matches) =>
         Assert.Equal(matches, StatusColumns.UrlMatches(url, "h.example.com", prefix));
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void An_inactive_route_never_takes_a_tab_from_a_live_one(bool enabled, bool served)
+    {
+        GateApp apps = Gate("homeport.example.com", "http://apps:80") with { Id = 1, PathPrefix = "/apps" };
+        GateApp appsX = Gate("homeport.example.com", "http://x:80") with { Id = 2, PathPrefix = "/apps/x", Enabled = enabled, Served = served };
+        Tab underX = new("X", "https://homeport.example.com/apps/x/", null);
+        Tab linkedToX = new("Linked", "https://homeport.example.com/apps/", null, GatedAppId: 2);
+        var homePort = new HomePortSnapshot([apps, appsX], [underX, linkedToX], Now, null);
+
+        // The live /apps gets the URL; an explicit link still decides for the inactive /apps/x.
+        Assert.Equal([underX], StatusColumns.Tab(homePort, ["homeport.example.com"], [apps]).Tabs);
+        Assert.Equal([linkedToX], StatusColumns.Tab(homePort, ["homeport.example.com"], [appsX]).Tabs);
+    }
+
+    [Fact]
+    public void With_no_route_served_tabs_still_resolve_among_the_inactive_ones()
+    {
+        // The gate proxy is off: HomePort serves none of its routes, but its tabs still lead to the right apps.
+        GateApp apps = Gate("homeport.example.com", "http://apps:80") with { Id = 1, PathPrefix = "/apps", Served = false };
+        GateApp appsX = Gate("homeport.example.com", "http://x:80") with { Id = 2, PathPrefix = "/apps/x", Served = false };
+        Tab underX = new("X", "https://homeport.example.com/apps/x/", null);
+        var homePort = new HomePortSnapshot([apps, appsX], [underX], Now, null);
+
+        Assert.Empty(StatusColumns.Tab(homePort, ["homeport.example.com"], [apps]).Tabs);
+        Assert.Equal([underX], StatusColumns.Tab(homePort, ["homeport.example.com"], [appsX]).Tabs);
+    }
+
+    [Fact]
+    public void An_unlinked_tab_goes_to_the_longest_prefix_across_every_route()
+    {
+        GateApp apps = Gate("homeport.example.com", "http://apps:80") with { Id = 1, PathPrefix = "/apps" };
+        GateApp appsX = Gate("homeport.example.com", "http://x:80") with { Id = 2, PathPrefix = "/apps/x" };
+        Tab underX = new("X", "https://homeport.example.com/apps/x/", null);
+        Tab underApps = new("Apps", "https://homeport.example.com/apps/y", null);
+        var homePort = new HomePortSnapshot([apps, appsX], [underX, underApps], Now, null);
+
+        // Each app's status only knows its own routes; the other app's longer prefix still wins the /apps/x tab.
+        Assert.Equal([underApps], StatusColumns.Tab(homePort, ["homeport.example.com"], [apps]).Tabs);
+        Assert.Equal([underX], StatusColumns.Tab(homePort, ["homeport.example.com"], [appsX]).Tabs);
+    }
+
+    [Fact]
+    public void An_ipv6_path_mode_route_does_not_add_a_host_only_fallback()
+    {
+        // The parser stores an IPv6 host without brackets, which NormalizeHost doesn't take as a host on its own.
+        GateApp wiki = Gate("fd00::10", "http://wiki:3000") with { Id = 1, PathPrefix = "/wiki" };
+        Tab wikiTab = new("Wiki", "http://[fd00::10]/wiki/start", null);
+        Tab other = new("Other", "http://[fd00::10]/sonarr", null);
+        var homePort = new HomePortSnapshot([wiki], [wikiTab, other], Now, null);
+
+        Assert.Equal([wikiTab], StatusColumns.Tab(homePort, ["fd00::10"], [wiki]).Tabs);
+    }
 
     [Fact]
     public void Without_a_link_the_url_host_is_the_fallback()

@@ -40,10 +40,20 @@ internal static class FramedSignIn
             response.Headers.Remove("X-Frame-Options");
         }
 
+        await WriteNoticeAsync(context, request.Query[SignInPaths.ReturnUrlParameter].ToString());
+    });
+
+    /// <summary>
+    /// The "you're signed out" page, safe to frame (the caller sends a framable CSP): a link that opens sign-in, then
+    /// <paramref name="returnUrl"/>, in a new tab. Also the Dock start page's answer to a signed-out visitor.
+    /// </summary>
+    public static Task WriteNoticeAsync(HttpContext context, string? returnUrl)
+    {
+        var response = context.Response;
         response.Headers.CacheControl = "no-store";
         response.ContentType = "text/html; charset=utf-8";
-        var signIn = HtmlEncoder.Default.Encode(SignInPaths.SignInFor(request.Query[SignInPaths.ReturnUrlParameter].ToString()));
-        await response.WriteAsync(
+        var signIn = HtmlEncoder.Default.Encode(SignInPaths.SignInFor(returnUrl));
+        return response.WriteAsync(
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />" +
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" /><meta name=\"color-scheme\" content=\"light dark\" />" +
             "<title>Sign in · Rigging</title><link rel=\"stylesheet\" href=\"/app.css\" /></head><body>" +
@@ -54,5 +64,5 @@ internal static class FramedSignIn
             "<p class=\"rg-signin-links\">Then come back here and reload.</p>" +
             "</section></main></div></body></html>",
             context.RequestAborted);
-    });
+    }
 }

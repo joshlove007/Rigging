@@ -109,6 +109,11 @@
                 <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the compose service" title="Copy"
                                OnClick="() => CopyAsync(ComposeSnippet)" />
             </div>
+            <MudText Typo="Typo.body2" Class="rg-muted mt-2">
+                Replace the <code>"0"</code> under <code>group_add</code> with the Docker socket's group id, which
+                <code>@AgentSetupText.SocketGroupCommand</code> prints on the host. Without it the agent pairs, but can't
+                read the containers. <code>0</code> is right on Docker Desktop.
+            </MudText>
 
             <div class="mt-4">
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="StopAdding">Done</MudButton>
