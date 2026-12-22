@@ -47,7 +47,7 @@ internal sealed class DockerContainer
 internal sealed class DockerState
 {
     public string? Status { get; init; }
-    public int? ExitCode { get; init; }
+    public long? ExitCode { get; init; }
     public DockerHealth? Health { get; init; }
 }
 

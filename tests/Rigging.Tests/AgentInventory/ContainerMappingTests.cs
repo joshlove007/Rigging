@@ -314,7 +314,7 @@ public sealed class ContainerMappingTests
         var exited = ContainerMapper.Map(Samples.Container("container-risky.json"), SonarrVolumes, null);
         var running = ContainerMapper.Map(Samples.Container("container-sonarr.json"), SonarrVolumes, null);
 
-        Assert.Equal(137, exited.ExitCode);
+        Assert.Equal(137L, exited.ExitCode);
         Assert.Equal("on-failure:3", exited.RestartPolicy);
         Assert.Null(running.ExitCode);
         Assert.Contains("\"exitCode\":137", JsonSerializer.Serialize(exited, RiggingJson.Options), StringComparison.Ordinal);
@@ -341,16 +341,60 @@ public sealed class ContainerMappingTests
         var info = ContainerMapper.Map(container, SonarrVolumes, null);
 
         Assert.Equal(expected, info.RestartPolicy);
-        Assert.Equal(0, info.ExitCode);
+        Assert.Equal(0L, info.ExitCode);
     }
 
     [Theory]
-    [InlineData(ContainerState.Running, "on-failure:0", 1, "unknown", null)]
-    [InlineData(ContainerState.Restarting, "always", 1, "always", null)]
-    [InlineData(ContainerState.Dead, "on-failure:3", 3, "on-failure:3", 3)]
-    [InlineData(ContainerState.Exited, "no\n", 0, "unknown", 0)]
+    [InlineData(1_000_000_000, "on-failure:1000000000")]
+    [InlineData(int.MaxValue, "on-failure:2147483647")]
+    public void Large_retry_counts_survive_the_records_check(int retries, string expected)
+    {
+        var container = Parse(JsonSerializer.Serialize(new
+        {
+            Id = "abc",
+            Name = "/retry",
+            State = new { Status = "exited", ExitCode = 1 },
+            HostConfig = new { RestartPolicy = new { Name = "on-failure", MaximumRetryCount = retries } },
+        }));
+
+        Assert.Equal(expected, ContainerMapper.Map(container, SonarrVolumes, null).RestartPolicy);
+    }
+
+    [Theory]
+    [InlineData("on-failure:2147483647", true)]
+    [InlineData("on-failure:1000000000", true)]
+    [InlineData("on-failure:2147483648", false)]
+    [InlineData("on-failure:9999999999", false)]
+    [InlineData("on-failure:10000000000", false)]
+    [InlineData("on-failure:0", false)]
+    [InlineData("on-failure:01", false)]
+    [InlineData("on-failure:", false)]
+    public void Retry_counts_are_checked_as_numbers(string policy, bool allowed) =>
+        Assert.Equal(allowed, LabelPolicy.IsRestartPolicy(policy));
+
+    [Fact]
+    public void Windows_sized_exit_codes_are_kept_whole()
+    {
+        // 0xC0000135 (STATUS_DLL_NOT_FOUND), as Docker on Windows reports it.
+        var container = Parse("""
+            { "Id": "abc", "Name": "/win", "State": { "Status": "exited", "ExitCode": 3221225781 },
+              "HostConfig": { "RestartPolicy": { "Name": "no" } } }
+            """);
+
+        var info = ContainerMapper.Map(container, SonarrVolumes, null);
+
+        Assert.Equal(3_221_225_781L, info.ExitCode);
+        Assert.Contains("\"exitCode\":3221225781", JsonSerializer.Serialize(info, RiggingJson.Options), StringComparison.Ordinal);
+        Assert.Equal(3_221_225_781L, JsonSerializer.Deserialize<ContainerInfo>(JsonSerializer.Serialize(info, RiggingJson.Options), RiggingJson.Options)!.ExitCode);
+    }
+
+    [Theory]
+    [InlineData(ContainerState.Running, "on-failure:0", 1L, "unknown", null)]
+    [InlineData(ContainerState.Restarting, "always", 1L, "always", null)]
+    [InlineData(ContainerState.Dead, "on-failure:3", 3L, "on-failure:3", 3L)]
+    [InlineData(ContainerState.Exited, "no\n", 0L, "unknown", 0L)]
     public void The_record_itself_drops_odd_restart_policies_and_stray_exit_codes(
-        ContainerState state, string restartPolicy, int exitCode, string expectedPolicy, int? expectedExitCode)
+        ContainerState state, string restartPolicy, long exitCode, string expectedPolicy, long? expectedExitCode)
     {
         var info = new ContainerInfo("id", "n", state, HealthState.None, restartPolicy, DateTimeOffset.UnixEpoch,
             new ImageInfo("x", null), null, [], [], [], [], new Dictionary<string, string>(),
@@ -367,12 +411,13 @@ public sealed class ContainerMappingTests
     [InlineData(@"\\host\pipe\custom_docker", false)]
     public void A_mount_of_the_configured_named_pipe_counts_as_the_socket(string source, bool flagged)
     {
+        // The destination is the pipe's name inside the container, which says nothing about what it reaches.
         var sockets = ContainerMapper.DaemonSockets("npipe:////./pipe/custom_docker");
         var container = Parse(JsonSerializer.Serialize(new
         {
             Id = "abc",
             Name = "/win",
-            Mounts = new[] { new { Type = "npipe", Source = source, Destination = @"\\.\pipe\docker_engine_in", RW = true } },
+            Mounts = new[] { new { Type = "npipe", Source = source, Destination = @"\\.\pipe\custom_docker", RW = true } },
         }));
 
         Assert.Contains(@"\\.\pipe\custom_docker", sockets);

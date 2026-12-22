@@ -236,7 +236,7 @@ internal static class ContainerMapper
         mounts.Any(m => IsDockerSocket(NormalizePath(m.Source)) || IsDockerSocket(NormalizePath(m.Destination))
             || (NormalizePath(HostPath(m, volumes)) is { } path
                 && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))
-            || IsConfiguredPipe(m.Source, daemonSockets) || IsConfiguredPipe(m.Destination, daemonSockets)),
+            || IsConfiguredPipe(m.Source, daemonSockets)),
         host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
         host?.CapAdd ?? []);
 
@@ -284,8 +284,9 @@ internal static class ContainerMapper
         return "/" + string.Join('/', parts);
     }
 
-    // A Windows named pipe (\\.\pipe\name or //./pipe/name) that is the daemon's pipe from DOCKER_HOST. Pipe names
-    // aren't case-sensitive.
+    // A mount source that is the daemon's pipe from DOCKER_HOST (\\.\pipe\name or //./pipe/name). Only the source counts:
+    // the destination is a name inside the container and says nothing about what it reaches. Pipe names aren't
+    // case-sensitive.
     private static bool IsConfiguredPipe(string? path, IReadOnlyList<string> daemonSockets) =>
         NormalizePipe(path) is { } pipe && daemonSockets.Contains(pipe, StringComparer.OrdinalIgnoreCase);
 
