@@ -39,13 +39,17 @@ directory accounts when LDAP is on). Every method ends in the same place: a serv
 
 - `Admins` (exists): `PasswordHash` becomes nullable, since external admins have no Rigging password. Add `Origin`
   (`local`, `oidc:<provider>`, `ldap`; display and audit only), `Status` (`active`, `pending`), `AuthorizedUntil`,
-  `DeauthorizedAt` and `GraceUsedAt` (section 4), and `EnrollmentCodeHash` (section 5).
+  `DeauthorizedAt` and `GraceUsedAt` (section 4), and `EnrollmentCodeHash` with `EnrollmentCodeExpiresAt`
+  (section 5).
 - **An external admin is any admin with an `AdminLinks` row**, however it was created (JIT, `admin link`,
   `admin link-ldap`). The deadline applies to every external admin, never by `Origin` and never by a null: for an
   external admin a null `AuthorizedUntil` means **not authorized**. Linking an account removes its Rigging password
   (`PasswordHash` cleared, `Origin` set), so one account is either the local break-glass kind or external, never both.
   Every link command (`admin link`, `admin link-ldap`) refuses the last local admin, counting only enabled local
-  admins with TOTP enrolled.
+  admins with TOTP enrolled. `admin reset-password` refuses an account with any link, so a linked account can never
+  get a local password back. Making it local again is deliberate: `admin unlink --force` (which deprovisions it),
+  then `reset-password`, `reset-totp` (a local first enrollment needs a code) and `admin enable`. Today `AdminCli.cs` sets the new hash
+  whatever the account is; R1 changes that.
 - `AdminLinks` (new): `Id`, `AdminId`, `Provider` (the config id: `entra`, `ship`, `ldap`), `Issuer`, `Subject`,
   `CreatedAt`, `LastUsedAt`. Unique on (`Provider`, `Issuer`, `Subject`). **An admin has links to one provider
   at most**, so one deadline always has one window and one recheck (a 15-minute LDAP bound can't be stretched by an
@@ -236,8 +240,14 @@ that race. **Decision: provider-proven MFA activates; otherwise an existing admi
   proof (under `provider-or-totp`) need an enrolled TOTP, which needs an enrollment code.
 - Otherwise the account stays `pending` and the sign-in page says an admin must approve it. Nothing is enrolled yet.
 - **Approval:** `admin approve <user>` (later also a button for an active admin) makes the account active and prints a
-  one-time **enrollment code** (10 characters, 24 hours, only its hash stored). The approver hands it over out of band;
-  the TOTP setup page asks for it before showing the QR code. A wrong code counts against the code throttle.
+  one-time **enrollment code** (10 characters, valid 24 hours). Only its hash and expiry are stored
+  (`EnrollmentCodeHash`, `EnrollmentCodeExpiresAt`), so the lifetime holds across restarts. Issuing a code (approve,
+  link, `reset-totp`, `admin create`) sets both and replaces any earlier code. Using it is one check-and-clear: the
+  transaction that stores the new TOTP secret also checks that the stored hash still matches the code entered and
+  hasn't expired, and clears both, so a code works once, two tabs can't both enroll, and a code replaced after the
+  prompt can't finish (that tab goes back to the code prompt); a code past its stored expiry is refused. The
+  approver hands it over out of band; the TOTP setup page asks for it before showing the QR code. A wrong code counts
+  against the code throttle.
 - The same code is required for every first TOTP enrollment: after `admin link`, `admin link-ldap`, `reset-totp` of an
   external admin, and (a small change to today) `admin create` and `reset-totp` of a local admin.
 
@@ -320,9 +330,19 @@ The ID token checks are the Suite sign-in profile's §2.2, with its reason token
   cross-site POST doesn't carry a gate's Lax cookie either.
 - After a successful callback, Rigging sets the session cookie and answers with a small same-origin "continue" page that
   navigates to the return URL. A redirect would still count as cross-site, and the Strict cookie would look missing.
-- **HomePort's gate in front:** the callback is a top-level GET, so a Lax gate cookie is sent and the gate lets it
-  through. If the gate's cookie is Strict, add a gate path rule for `/signin/oidc/*` (safe: state, PKCE and nonce
-  protect it). Rigging inside HomePort's frame still signs in at the top level (the existing `FramedSignIn` notice).
+- **HomePort's gate in front:** the callback (and the `prompt=none` renewal's return) is a cross-site top-level GET.
+  With **Host-only cookie** on for gate app 23 (Rigging's app in HomePort; on by default for new apps), the gate's
+  own cookie is `SameSite=Lax`, is sent, and the gate lets the callback through. With it off, the gate relies on the
+  shared Organizr cookie, which it ignores on cross-site requests, so the callback is turned away. Then app 23 needs
+  a **Public** path rule with the prefix `/signin/oidc/` (safe: state, PKCE and nonce protect it), from R2 on.
+  HomePort's path rules are literal prefixes matched by whole segments, not globs, so `/signin/oidc/*` would match
+  nothing; `/signin/oidc/` (stored as `/signin/oidc`) covers every provider's callback.
+- **Back-channel logout through the gate:** SHIP's logout is a server-to-server POST with no gate cookie at all, so
+  whatever the cookie settings, the gate would turn it away. It **always** needs a Public path rule: either
+  `/signin/oidc/ship/backchannel` alone, or the `/signin/oidc/` rule above if app 23 has it. Inside Rigging the
+  endpoint is anonymous and exempt from antiforgery; the signed logout token is its only authentication. This rule
+  is a HomePort change on gate app 23, made when R5 lands; HomePort raises its usual "a path was made public" alert,
+  which is expected. Rigging inside HomePort's frame still signs in at the top level (the existing `FramedSignIn` notice).
 - **Return URL:** kept inside the encrypted state, checked with `SignInPaths.LocalOrHome` before and after.
 
 ### LDAP
@@ -384,6 +404,7 @@ signed in; a security alert follows once Rigging has an alert channel. The addre
 | `admin list` | As today, plus links per admin and the providers each can use |
 | `admin link <user> <provider> <subject> [--issuer <issuer>] [--replace]` | Links an OIDC identity (Entra: object id; SHIP: objectGUID); issuer from discovery unless given. Creates the account if it doesn't exist; a local account loses its password. Refuses the last local admin, and an admin linked to another provider unless `--replace` |
 | `admin link-ldap <user> [--as <sAMAccountName>] [--replace]` | Looks the person up with the search account and links their `objectGUID`. Same rules as `admin link`: creates the account if needed, clears a local password, refuses the last local admin, prints an enrollment code |
+| `admin reset-password <user>` | As today for a local admin. Refuses an account with any link; to make one local again: `unlink --force`, `reset-password`, `reset-totp`, `admin enable` |
 | `admin approve <user>` | Activates a pending external admin and prints a one-time enrollment code for their TOTP setup. For an active admin who has never enrolled, issues a fresh code (the old one stops working) |
 | `admin unlink <user> <provider> [--force]` | Removes a link and ends that admin's sessions from it. Refused when it's their last way in, unless `--force`, and then it's deprovisioning (below) |
 | `admin disable <user>` | As today, and also clears `AuthorizedUntil` and revokes the admin's API tokens, all in one transaction |
@@ -457,7 +478,10 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
     key;
   - MFA proof present, absent with `provider-or-totp`, absent with `provider`, and `trust-provider`;
   - JIT with and without a mapping, a taken user name, Entra overage, `_ship_groups_truncated`;
-  - first sign-in with and without MFA proof (active or pending), approval, a wrong or expired enrollment code;
+  - first sign-in with and without MFA proof (active or pending), approval, a wrong or expired enrollment code (expired by
+    its stored `EnrollmentCodeExpiresAt` across a restart), a reissued code (the old one refused) a used code
+    (hash and expiry cleared with the enrollment, so it can't be used twice), a code reissued between the QR step and
+    confirmation (refused), and two concurrent confirmations (one wins);
   - a wrong `tid`, and `common` or `organizations` as the tenant;
   - each renewal result, besides the `renewal.client` vectors: renewed (with `ProviderSid` updated from the new
     token); `access_denied` with `DeniedMeansDeprovision` on (end-access: sessions end, `AuthorizedUntil` cleared)
@@ -507,9 +531,12 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   Samba AD container with its own CA, testing the real `System.DirectoryServices.Protocols` path on Linux: the CA pin,
   a wrong host name, nested groups, binds. Josh's real AD stays a manual check.
 - **Real browser through HomePort's gate** (Playwright, in a CI job before any OIDC release): a HomePort container in
-  front of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with Lax and Strict gate
-  cookies, the continue page, the framed sign-in notice, RP logout, and a `prompt=none` recheck after the deadline
-  through the gate.
+  front of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with app 23's Host-only
+  cookie on, and off with the shared cookie (turned away without the Public `/signin/oidc/` rule, through with it), the continue page, the framed sign-in notice, RP
+  logout, and a `prompt=none` recheck after the deadline through the gate. For R5, a SHIP back-channel logout
+  POSTed through the gate with no cookie: with the Public rule it reaches Rigging and clears that admin's
+  authorization (sessions end, `AuthorizedUntil` cleared, API tokens paused); without it the gate turns it away,
+  which the test records so a missing rule shows up.
 - **SHIP's Suite sign-in profile vectors:** the profile is `docs/suite/sign-in-profile.md` on SHIP's main, version
   1.1 (PR #339 for 1.0, merge `ef83f1c`; PR #347 adds §2.7 and the `renewal` vectors), the vectors
   `docs/suite/sign-in-vectors.json`. Rigging vendors a pinned copy at
@@ -523,7 +550,8 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   lower-role and same-role cases (`renewed-lower-role`, `renewed-same-role`) expect sign-in-again instead, an
   exception listed next to the vendored copy. Signatures aren't in the vectors, so the JWKS and pin tests use
   Rigging's own keys. The copy is vendored when R1 is built, not in this design change.
-- **CLI:** link (including a second provider, refused, and `--replace`), link-ldap, approve, unlink (last way in, with and without `--force`), disable, `sso off/on`, each
+- **CLI:** link (including a second provider, refused, and `--replace`), `reset-password` of a linked account
+  (refused, no hash written), link-ldap, approve, unlink (last way in, with and without `--force`), disable, `sso off/on`, each
   with its audit and stamp change. `unlink --force` of the last link leaves no session, no `AuthorizedUntil` and no
   usable API token.
 - **Back-channel logout:** a token with a `sid` known only under another issuer ends nothing; one with only `sub`
@@ -539,10 +567,10 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
 | WP | Content | Depends on |
 | --- | --- | --- |
 | R1 | Shared core: the vendored vector copy with the `groupMapping` and `objectGuid` sections, schema (links, `Origin`, `Status`, `AuthorizedUntil`, `DeauthorizedAt`, `GraceUsedAt`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, the **renewal interfaces** (an account-status check per provider returning the profile's results: renewed, sign-in-again, outage or end-access, and the `prompt=none` contract of profile 1.1 §2.7) with fakes, `admin link/approve/unlink/disable/sso`, the single-pass client address that replaces the forwarded-headers middleware, the break-glass topology | |
-| R2 | OIDC: handler per provider, Entra preset with the tenant checks, callback and continue page, consumed states, key pins (a list), switchable `ClientAuth`, RP logout, the `idToken` and `pkce` vectors, the real-browser gate test | R1 |
+| R2 | OIDC: handler per provider, Entra preset with the tenant checks, callback and continue page, consumed states, key pins (a list), switchable `ClientAuth`, RP logout, the `idToken` and `pkce` vectors, the real-browser gate test, and the Public `/signin/oidc/` rule on gate app 23 if its Host-only cookie is off (section 7) | R1 |
 | R3 | Renewal, implementing R1's interfaces: `prompt=none` for OIDC with the profile 1.1 `renewal.client` vectors, the LDAP background recheck with the account state, the bounded outage grace, the optional Entra Graph check, the gate recheck test | R1 |
 | R4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group and account-state reads, throttle and the decoy DN check, the `ldapFilterEscape`, `ldapDnEscape` and `ldapBind` vectors, Linux LDAPS tests | R1 |
-| R5 | Back-channel logout (SHIP's S8) with the `logoutToken` vectors, the SHIP configuration and the `ship` preset (`DeniedMeansDeprovision` on) | R2, a SHIP provider that passes the profile 1.1 `renewal.provider` vectors (until then the `ship` preset leaves `DeniedMeansDeprovision` off) |
+| R5 | Back-channel logout (SHIP's S8) with the `logoutToken` vectors, the SHIP configuration and the `ship` preset (`DeniedMeansDeprovision` on), the gate test for a logout through HomePort; with it, the HomePort change adding the Public back-channel path rule on gate app 23 (none if `/signin/oidc/` is already Public; section 7) | R2, a SHIP provider that passes the profile 1.1 `renewal.provider` vectors (until then the `ship` preset leaves `DeniedMeansDeprovision` off) |
 | R6 | Docs: configuration, Entra and SHIP setup, LDAP as a transitional option | R2, R4 |
 
 **Release rule:** R2 and R4 ship only together with R3. These are release criteria for any external sign-in, not later
