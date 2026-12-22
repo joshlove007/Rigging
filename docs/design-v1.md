@@ -960,7 +960,7 @@ on every state.
 | **WP3 DNS** | `dns.resolve`; the Azure client (certificate or secret), `dns.list/upsert/delete` with tags, ETags and every guard; `dns selftest`; a fake Azure DNS server; the subzone and role setup doc | WP1 | M |
 | **WP4 Docker writes and probes** | Bundled pinned Compose (v5.5.0 or later, checksum checked), `stack.adopt/release`, `network.attach/detach`, `stack.isolate/restore` with `!override` networks and the private-bridge rule, digest pinning, no pull or build, create-inspect-start for every recreate and undo, Unwire's single recreate; event-driven reattach; reporting which write calls the Docker path allows; `cert.status` with SNI, `probe.http`, `probe.port` | WP1, WP2 | L |
 | **WP5 HomePort client and saga** | HomePort client at the API address (create with `clientRef`, poll, cancel, idempotency, `planOnly` check, error words); `wiring_sagas` with write-ahead records, restart recovery by `clientRef` (re-POST only inside the 24-hour window) and the orphan sweep; mapping answers to HomePort steps and `ownerRef`; read-back verify | WP1 (saga contract merged) | M |
-| **WP6 UI, API and MCP** | Wire form, plan page with approvals panel and saga state, Plans page, Apps buttons and columns, standalone health probes (v1 §12), Settings (both HomePort addresses), `/api/v1` plan routes and scopes, the three MCP tools, recipe index v1 and the Immich entry, docs (`api.md`, `security-model.md`, `configuration.md`) | WP1, WP5 | L |
+| **WP6 UI, API and MCP** | Wire form, plan page with approvals panel and saga state, Plans page, Apps buttons and columns, standalone health probes (v1 §12), Settings (both HomePort addresses), `/api/v1` plan routes and scopes, the three MCP tools, recipe index v1 with the Immich entry and a `whoami` entry for the pilot (`traefik/whoami`, port 80, health `/`), docs (`api.md`, `security-model.md`, `configuration.md`) | WP1, WP5 | L |
 | **WP7 End-to-end, hostile and contract tests** | Docker-in-Docker test host with a small fake Immich, fake HomePort and fake Azure DNS; the hostile control plane and hostile HomePort; the canary; the `:8443` run; the isolation, image, saga, lost-answer and Unwire tests of v1 §8; Wire then Unwire leaves nothing; then the **contract stage** against the pinned real HomePort | WP1 now; the rest as they land; the contract stage pins HomePort bc69860 or later | M |
 | **HP-1, HP-2, HP-6, HP-7 (HomePort's repo)** | `gate.app.delete`; `clientRef` on plans; `identityHeaders`; plans shared across `rigging` tokens | Merged in HomePort #173 (d1d2395) and #176 (bc69860) | Done |
 
@@ -972,7 +972,8 @@ the fake DNS and WP5 against the fake HomePort, in parallel; (4) WP4; (5) WP6; (
 first) and run `dns selftest`; write `policy.yaml`; give the agent its write path (question 5) and its new mounts;
 apply the generated raw-table rule and its two DSM tasks (v1 §2.4) and confirm from Josh's PC, with a route to a
 Docker subnet via the NAS, that `<container IP>:2283` doesn't answer; re-scope the HomePort token; wire and unwire a
-throwaway `whoami` app at `rigging-test.josh-nas.com`; then Immich, timed.
+throwaway `whoami` app (a compose project under `/volume1/docker`) at `rigging-test.josh-nas.com`; then Immich,
+timed.
 
 **Done when:** Immich is wired on the NAS in under five minutes with no file edited, Unwire leaves nothing (the WP7
 check, run against the NAS's real HomePort and zone), and the hostile-control-plane, hostile-HomePort, isolation,
