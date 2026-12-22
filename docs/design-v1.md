@@ -1,8 +1,9 @@
 # Rigging v1 design: "Wire this app"
 
-**Status: proposal for Josh's review, 2026-12-22 (revision 5, after four critiques).** It builds on the agreed v0
-design ([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into design.md; "v1
-§3" points here. Each open question in v1 §10 has a recommended default, so work can start before every answer is in.
+**Status: proposal for Josh's review, 2026-12-22 (revision 6, after several critique rounds).** It builds on the
+agreed v0 design ([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into
+design.md; "v1 §3" points here. Each open question in v1 §10 has a recommended default, so work can start before
+every answer is in.
 
 **Sequencing:** Josh has made **sign-in** the priority before v1: LDAP, plus SSO with Entra ID now and with SHIP once
 its OIDC provider ships (after SHIP 1.2, which is framed account pages). It gets its own design,
@@ -453,7 +454,7 @@ plane at any time, as in v0.
 | `stack.adopt` | Write (Change) | `project` | Compose files on the host, inside an allowed root; every service passes the §5.4 mount and risk checks on the fully resolved config; the **adoption checks** below pass | Records the project, its file HMACs, the service's config hash and each service's image ID and digest. Undo: release |
 | `stack.release` | Write (Change) | `project` | Only that the project is adopted and this plan owns its wiring: forgetting a project widens nothing, so later changes to it can't strand an Unwire | Forgets the project and deletes its override files (the wiring override and any compensation override). Already forgotten: success |
 | `network.attach`, `network.detach` | Write (Wire) | `app`, `service`, `alias` | Creates or removes `rigging-<app>` (labelled, `internal`: edge-to-app traffic only); connects only the policy's **edge container** and the named service of an adopted project | Already in place: no change. Undo is the other op |
-| `stack.isolate`, `stack.restore` | Write (Change) | `project`, `service`, `networks` (the exact list) | Adopted projects only; the image must have a registry digest that is present locally and matches the plan's image ID; no `network_mode`; every kept network a private bridge (below); the rendered result passes policy; refuses if the basis moved. `restore` recreates from the user's own files only if the tag still resolves locally to the plan's image ID | Same override hash and container state: no recreate. Undo of `restore` is `isolate` again, with the same pinned image. Undo of Wire's `isolate` uses a **compensation override** in the agent's state: the same pinned digest, no pull or build, the original port bindings, and the project networks plus `rigging-<app>` (with its alias), so it returns exactly to the state after phase A without depending on a tag. Every recreate is create, inspect, start (below) |
+| `stack.isolate`, `stack.restore` | Write (Change) | `project`, `service`, `networks` (the exact list) | Adopted projects only; the image must have a registry digest that is present locally and matches the plan's image ID; no `network_mode`; every kept network a private bridge (below); the rendered result passes policy; refuses if the basis moved. `restore` recreates from the user's own files only if the tag still resolves locally to the plan's image ID | Same override hash and container state: no recreate. Undo of `restore` recreates under the override the journal recorded before the step (the wiring override, or the compensation override when Unwire started from `parked`), with that override's pinned digest, and is inspected against the journal's image ID, not the Unwire plan's. Undo of Wire's `isolate` uses a **compensation override** in the agent's state: the same pinned digest, no pull or build, the original port bindings, and the project networks plus `rigging-<app>` (with its alias), so it returns exactly to the state after phase A without depending on a tag. Every recreate is create, inspect, start (below) |
 
 `stack.isolate` writes `/state/overrides/<project>.yaml` (protected, owner-only) and recreates the service in three
 moves (see "Create, inspect, start" below), the first being the bundled Compose's `docker compose -p <project> -f
@@ -570,7 +571,7 @@ networks:
   | Wire (`stack.isolate`) | the plan's | the plan's list, all private bridges | none |
   | Unwire (`stack.restore`) | the plan's | the original ones | exactly the original bindings the Unwire plan shows and approves (recorded at adoption, or from Josh's files if he changed them since) |
   | Undo of Wire's isolate (compensation override) | the plan's | as the journal recorded before the step: the project networks plus `rigging-<app>` | as the journal recorded before the step (the original bindings) |
-  | Undo of Unwire's restore | the plan's | as the journal recorded before the step (the pinned override, so `rigging-<app>` included) | as the journal recorded before the step |
+  | Undo of Unwire's restore | the journal's (the image it ran before the restore) | as the journal recorded before the step (the override it ran under, so `rigging-<app>` included) | as the journal recorded before the step (none if wired, the original bindings if parked) |
 
   Before the start, the agent also compares the created container's **full effective configuration** (command,
   entrypoint, environment, user, working directory, labels including `com.docker.compose.config-hash`, mounts,
@@ -798,15 +799,17 @@ network changes around that restart are live, so no second recreate is needed.
   its image ID isn't the plan's, it's removed unstarted, so an unapproved image's entrypoint never runs. (Restoring
   by digest would also work, but it needs an override that stays behind, and Unwire must leave nothing.)
 - **If the one recreate fails**, or a check fails (before start: image ID, networks, ports; after: health), the agent
-  undoes it with the pinned override, again by create, inspect, start: the app is back exactly as wired, and the
-  Unwire is `failed` with nothing else changed.
+  undoes it under the override the journal recorded before the step, with its pinned digest, again by create,
+  inspect, start: the app is back exactly as it was before the Unwire (wired, or parked), and the Unwire is `failed`
+  with nothing else changed.
 - Phase B has no restart, and each of its steps is idempotent, so a failure there is retried, not undone.
 
 **Nothing left behind**, checked by the verify step and by a test (v1 §8): no DNS record with this app's tag, no
 HomePort tab, category or gate app with its `ownerRef`, no `rigging-<app>` network, no override file, no
-`io.rigging.*` labels, the running image ID unchanged, the service's compose config hash equal to the one recorded at
-adoption (or, if Josh changed his files since, the plan says so), and the published ports as recorded. The journal and
-audit keep the history; that's a record, not a leftover.
+`io.rigging.*` labels, the running image ID the Unwire plan named (the wired one, or the newer one the plan showed),
+the service's compose config hash equal to the one recorded at adoption (or, if Josh changed his files since, the
+plan says so), and the published ports as recorded. The journal and audit keep the history; that's a record, not a
+leftover.
 
 **Leftovers:** Apps shows "Rigging items with no wiring" (tagged DNS records, `ownerRef` items, `rigging-*` networks,
 pending HomePort plans with no saga) and offers an Unwire plan for them.
@@ -889,8 +892,9 @@ Other tests:
 - **Parked, then on:** after a failed phase B, Finish passes check 1 against the recorded compensation hash and
   completes; Undo restores the service from the user's files, releases the project and leaves no override behind, so
   a later Wire starts clean; with the files or the image tag changed meanwhile, Undo isn't offered and the offered
-  Unwire plan, showing the new files or image, completes once approved on the host; an out-of-band `docker compose
-  up` of a wired service still allows Re-apply and Unwire.
+  Unwire plan, showing the new files or image, completes once approved on the host, and if its recreate fails, the
+  undo brings back the parked container (compensation override, old image, ports open); an out-of-band `docker
+  compose up` of a wired service still allows Re-apply and Unwire.
 - **Ports come back:** a successful Unwire, and a failed Wire's compensation (phase B failing before start and after
   start), each restart the app with exactly its original bindings (`0.0.0.0:2283->2283/tcp`), reachable on that port.
   A created container whose bindings differ from its operation's target is removed unstarted.
