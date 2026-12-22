@@ -14,7 +14,8 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 ## First run
 
 1. **Start the control plane.** In `compose.yaml`, set `Rigging__PublicUrl` to the address people and agents use to
-   reach Rigging. It can't be `localhost`, because the agent runs in its own container. Then:
+   reach Rigging. It can't be `localhost`, because the agent runs in its own container, unless you give agents their
+   own address with `Rigging__Agents__PublicUrl` (as on [Docker Desktop](#docker-desktop)). Then:
 
    ```sh
    docker compose up -d
@@ -74,7 +75,27 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 
 Docker Desktop runs Docker in a small Linux VM, which changes a few things:
 
-- **Public URL:** use `http://host.docker.internal:8080`. Both your browser and the agent container can reach it.
+- **Addresses:** publish Rigging on this PC only and give the browser and the agent each the address that works for
+  them. In `compose.yaml`:
+
+  ```yaml
+  ports:
+    - "127.0.0.1:8080:8080"
+  environment:
+    Rigging__PublicUrl: "http://localhost:8080"                        # what you open in the browser
+    Rigging__Agents__PublicUrl: "http://host.docker.internal:8080"     # what the agent container uses
+  ```
+
+  Then browse to `http://localhost:8080`. The pair command uses the agent's address. (`host.docker.internal` works for
+  the browser too only if the port is published on every interface, `8080:8080`, and on Windows it then points at
+  your LAN address, which puts Rigging on your network over plain HTTP.)
+- **Data folder:** the `rigging-data` volume in `compose.yaml` just works. If you mount a Windows folder at `/data`
+  instead, Rigging stops at startup with "Rigging can't make /data private", because the folder must belong to its
+  user (uid 1654) and Windows has no `chown`. Fix the owner with a throwaway container, then start Rigging again:
+
+  ```sh
+  docker run --rm -v "$PWD/data:/data" alpine sh -c "chown -R 1654 /data && chmod 700 /data"
+  ```
 - **Socket group:** the socket belongs to root's group, so `group_add: ["0"]` (as `agent.compose.yaml` already has).
   With `docker run`, that's `--group-add 0`.
 - **Socket path:** from PowerShell or Git Bash, write the socket as `//var/run/docker.sock`, for example
@@ -86,6 +107,21 @@ Docker Desktop runs Docker in a small Linux VM, which changes a few things:
   ```sh
   docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654 /state && chmod 700 /state"
   ```
+
+## Building the images yourself
+
+The compose files and the pair command use `joshlove007/rigging` and `joshlove007/rigging-agent` from Docker Hub.
+Those are published from `main` by CI once it has the Docker Hub credentials; until then, or to run your own changes,
+build them from the repository root:
+
+```sh
+docker build -f docker/Dockerfile -t rigging:local .
+docker build -f docker/agent.Dockerfile -t rigging-agent:local .
+```
+
+Then use your tags in three places: `image:` in `compose.yaml`, `image:` in `agent.compose.yaml`, and
+`Rigging__Agents__AgentImage: "rigging-agent:local"` in `compose.yaml`'s `environment`, so the pair command and the
+compose snippet on **Hosts** name your agent image.
 
 ## Finding the socket's group on Linux
 
