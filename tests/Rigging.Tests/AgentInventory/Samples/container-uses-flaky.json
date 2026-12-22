@@ -1,0 +1,52 @@
+{
+  "Id": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+  "Created": "2026-12-02T12:00:00Z",
+  "State": {
+    "Status": "running",
+    "Running": true
+  },
+  "Image": "sha256:f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+  "Name": "/uses-flaky",
+  "HostConfig": {
+    "NetworkMode": "bridge",
+    "RestartPolicy": {
+      "Name": "always",
+      "MaximumRetryCount": 0
+    },
+    "PortBindings": {
+      "80/tcp": [
+        {
+          "HostIp": "",
+          "HostPort": "8081"
+        }
+      ]
+    }
+  },
+  "Mounts": [
+    {
+      "Type": "volume",
+      "Name": "flaky",
+      "Source": "/var/lib/docker/volumes/flaky/_data",
+      "Destination": "/api",
+      "Driver": "local",
+      "RW": true
+    }
+  ],
+  "Config": {
+    "Image": "example/uses-flaky:1",
+    "Labels": {
+      "com.docker.compose.project": "flaky"
+    }
+  },
+  "NetworkSettings": {
+    "Ports": {
+      "80/tcp": [
+        {
+          "HostIp": "0.0.0.0",
+          "HostPort": "8081"
+        }
+      ]
+    },
+    "Networks": {}
+  }
+}

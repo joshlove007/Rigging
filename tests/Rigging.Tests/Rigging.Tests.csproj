@@ -20,4 +20,8 @@
     <ProjectReference Include="..\..\src\Rigging.Agent\Rigging.Agent.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="AgentInventory\Samples\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
