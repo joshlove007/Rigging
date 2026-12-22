@@ -107,6 +107,9 @@ jobs:
           grep -q 'Rigging' "$page"
           grep -q '<h1>Sign in</h1>' "$page"
           grep -q 'name="Password"' "$page"
+          # Blazor's own script: without it the sign-in page still works, but every live page after it stays on its
+          # first, prerendered view (see RequiresAspNetWebAssets in src/Rigging.Web/Rigging.Web.csproj).
+          curl -fsS -o /dev/null http://localhost:18080/_framework/blazor.web.js
           test "$(docker inspect -f '{{.Config.User}}' rigging:smoke)" != ""
           # The image's own health check (it has no shell, so it runs the app with --healthcheck) must pass too.
           for i in $(seq 1 40); do
