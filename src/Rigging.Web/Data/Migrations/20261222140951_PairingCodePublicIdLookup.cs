@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Rigging.Web.Data.Migrations;
 
 /// <inheritdoc />
-public partial class _20261222134633_PairingCodePublicIdLookup : Migration
+public partial class _20261222140951_PairingCodePublicIdLookup : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

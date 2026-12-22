@@ -10,8 +10,8 @@ using Rigging.Web.Data;
 namespace Rigging.Web.Data.Migrations;
 
 [DbContext(typeof(RiggingDb))]
-[Migration("20261222134633_PairingCodePublicIdLookup")]
-partial class _20261222134633_PairingCodePublicIdLookup
+[Migration("20261222134806_ApiTokenAllowedNetworks")]
+partial class _20261222134806_ApiTokenAllowedNetworks
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -139,6 +139,9 @@ partial class _20261222134633_PairingCodePublicIdLookup
                 b.Property<int>("Id")
                     .ValueGeneratedOnAdd()
                     .HasColumnType("INTEGER");
+
+                b.Property<string>("AllowedNetworks")
+                    .HasColumnType("TEXT");
 
                 b.Property<long>("CreatedAt")
                     .HasColumnType("INTEGER");
@@ -275,8 +278,6 @@ partial class _20261222134633_PairingCodePublicIdLookup
                 b.HasIndex("PublicId")
                     .IsUnique()
                     .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
-
-                b.HasIndex(new[] { "PublicId" }, "IX_PairingCodes_PublicId_Lookup");
 
                 b.ToTable("PairingCodes");
             });

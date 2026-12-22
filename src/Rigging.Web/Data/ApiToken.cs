@@ -21,6 +21,12 @@ public sealed class ApiToken
     /// <summary>Space-separated scopes. v0 has only <c>read</c>.</summary>
     public required string Scopes { get; set; }
 
+    /// <summary>
+    /// The addresses it may be used from: space-separated CIDR ranges (<c>192.168.1.0/24 2001:db8:1:2::/64</c>), checked
+    /// against the real client address. Null: from anywhere.
+    /// </summary>
+    public string? AllowedNetworks { get; set; }
+
     public int CreatedByAdminId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
