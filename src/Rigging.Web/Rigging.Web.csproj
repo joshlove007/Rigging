@@ -18,4 +18,9 @@
     <InternalsVisibleTo Include="Rigging.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Remove="Status\Catalog\known-apps.json" />
+    <EmbeddedResource Include="Status\Catalog\known-apps.json" LogicalName="Rigging.Web.Status.Catalog.known-apps.json" />
+  </ItemGroup>
+
 </Project>

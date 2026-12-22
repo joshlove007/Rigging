@@ -1,6 +1,7 @@
 // Rigging's control plane: the web UI, API and Dock app. It holds no host rights; see docs/design.md.
 using Rigging.Web;
 using Rigging.Web.Data;
+using Rigging.Web.HomePort;
 
 if (args.Contains("--healthcheck"))
 {
@@ -11,6 +12,7 @@ if (Rigging.Web.Auth.AdminCli.Matches(args)) return await Rigging.Web.Auth.Admin
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddRiggingData();
+builder.Services.AddHomePortClient();
 builder.AddRiggingWeb();
 
 var app = builder.Build();
