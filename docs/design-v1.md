@@ -370,7 +370,7 @@ Other failures:
 | --- | --- |
 | A phase A step fails | Phase A undone by the agent; `failed`, with the reason in words. No HomePort plan was made |
 | The readiness check never passes after HomePort applied (for example a DSM rule wins) | Rigging shows the diagnosis while the agent holds; when phase B's permission lapses, `parked` (Finish or Undo, as above) |
-| Phase B fails, or the agent's checks on it fail (before start: wrong image, wrong or LAN-addressable networks, ports still bound; after start: health down) | The agent undoes phase B back to the state after phase A, with the pinned image: the port is back **and** the network attach stays, so the gate route still works. `parked`, "isolation incomplete: the side door is still open", with **Finish** (retry phase B, host approval) or **Undo**. The gate sends it no identity headers (v1 §6.1) |
+| Phase B fails, or the agent's checks on it fail (before start: wrong image, wrong or LAN-addressable networks, ports still bound; after start: health down) | The agent undoes phase B back to the state after phase A, with the pinned image and a compensation override (v1 §4.1): the port is back **and** the network attach stays, so the gate route still works. `parked`, "isolation incomplete: the side door is still open", with **Finish** (retry phase B, host approval) or **Undo**. Rolling phase A back over a compensated container first restores the service from the user's files (create, inspect, start, as Unwire's restore), and `stack.release` then deletes the compensation override, so Undo leaves nothing behind either. The gate sends it no identity headers (v1 §6.1) |
 | Agent offline mid-phase | On restart it reads its journal, checks each step's postcondition and finishes or undoes that phase |
 
 ### 3.6 What "applied" means
@@ -451,7 +451,7 @@ plane at any time, as in v0.
 | `probe.http` | Read | `url`, `expect` | Host in an allowed zone, connecting to the policy's edge address with that SNI; or, for standalone health (v1 §12), an app's published port on this host's own LAN addresses. No redirects followed; returns the status code and whether it matched, never headers or body | |
 | `probe.port` | Read | `port` | Only this host's own LAN addresses (from policy) | Returns open or closed |
 | `stack.adopt` | Write (Change) | `project` | Compose files on the host, inside an allowed root; every service passes the §5.4 mount and risk checks on the fully resolved config; the **adoption checks** below pass | Records the project, its file HMACs, the service's config hash and each service's image ID and digest. Undo: release |
-| `stack.release` | Write (Change) | `project` | Only that the project is adopted and this plan owns its wiring: forgetting a project widens nothing, so later changes to it can't strand an Unwire | Forgets the project. Already forgotten: success |
+| `stack.release` | Write (Change) | `project` | Only that the project is adopted and this plan owns its wiring: forgetting a project widens nothing, so later changes to it can't strand an Unwire | Forgets the project and deletes its override files (the wiring override and any compensation override). Already forgotten: success |
 | `network.attach`, `network.detach` | Write (Wire) | `app`, `service`, `alias` | Creates or removes `rigging-<app>` (labelled, `internal`: edge-to-app traffic only); connects only the policy's **edge container** and the named service of an adopted project | Already in place: no change. Undo is the other op |
 | `stack.isolate`, `stack.restore` | Write (Change) | `project`, `service`, `networks` (the exact list) | Adopted projects only; the image must have a registry digest that is present locally and matches the plan's image ID; no `network_mode`; every kept network a private bridge (below); the rendered result passes policy; refuses if the basis moved. `restore` recreates from the user's own files only if the tag still resolves locally to the plan's image ID | Same override hash and container state: no recreate. Undo of `restore` is `isolate` again, with the same pinned image. Undo of Wire's `isolate` uses a **compensation override** in the agent's state: the same pinned digest, no pull or build, the original port bindings, and the project networks plus `rigging-<app>` (with its alias), so it returns exactly to the state after phase A without depending on a tag. Every recreate is create, inspect, start (below) |
 
@@ -488,19 +488,22 @@ networks:
   phases, Finish, Re-apply); each failure refuses with a reason and a fix, and each input goes into the basis. For
   Unwire and every rollback, checks 2 and 4 are **reported but never gate**: they protect isolation, and Unwire
   restores the original exposure on purpose, so a publisher on `proxy` or stale firewall evidence can't strand an
-  Unwire halfway. Checks 1 and 3 still gate, and create, inspect, start (below) still checks every recreate:
+  Unwire halfway. Check 1's target half and check 3 still gate, and create, inspect, start (below) still checks every
+  recreate:
   1. **Reproducible recreate.** The agent runs its exact Compose invocation (bundled Compose, the project's files,
      `.env` and every `env_file`, `--project-directory`, and an **empty environment**, so no shell variable leaks in)
      as `config --hash <service>`. It checks two things, separately:
-     - **the running state against its active approved configuration.** For steps that create or claim isolation,
-       re-derived from today's files: before Wire, the user's files alone; once wired, the user's files plus
-       Rigging's override. That hash must equal the running container's `com.docker.compose.config-hash` label. For
-       **Unwire and every rollback**, the label must instead equal the hash the agent recorded when it last created
-       that container (journal or wiring record), so an edit to Josh's files since, or a mid-saga state (a started
-       phase-B container, Unwire between its phases), never blocks getting out;
-     - **each recreate's target on its own**: Wire's target is files plus the new override; Unwire's restore target is
-       the user's files alone, whose hash must equal the one recorded at adoption (or the one the Unwire plan shows,
-       if Josh changed his files since).
+     - **the running state.** For steps that create or claim isolation (Wire, Finish, Re-apply), the running
+       container's `com.docker.compose.config-hash` label must equal either the hash the agent recorded when it last
+       created that container (wired, or compensated after a failed phase B) or the hash re-derived from today's
+       user files alone (before Wire, or after someone recreated it without the override, §4.3). Anything else is a
+       configuration nobody can reproduce, and those steps refuse. For **Unwire and every rollback**, a mismatch is
+       reported but never gates: they rebuild from a target they check on its own (next), so an edit to Josh's
+       files, an out-of-band recreate or a mid-saga state never blocks getting out;
+     - **each recreate's target on its own**: Wire's (and Finish's or Re-apply's) target is files plus the new
+       override; a compensation's is files plus the compensation override; Unwire's restore target is the user's
+       files alone, whose hash must equal the one recorded at adoption (or the one the Unwire plan shows, if Josh
+       changed his files since). The agent records the hash of every container it creates.
 
      A mismatch (a value that came from a shell when it was started, or a different Compose's hash) refuses
      (`wire.not-reproducible`: "put the value in the project's `.env`, recreate it once, then try again"). Every
@@ -784,7 +787,7 @@ network changes around that restart are live, so no second recreate is needed.
 | --- | --- | --- |
 | A (agent) | `stack.restore`: recreate from the user's own files with create, inspect, start (v1 §4.1), `--pull never --no-build`, refused early if the tag no longer resolves locally to the plan's image ID (`stale`); the published ports come back. Then `network.attach` live, so the gate path keeps working until HomePort's part is gone | **One**, about 30 s, shown in the plan |
 | HomePort | `gate.app.delete` (HP-1: `id` and `ifMatch`, no body, Normal risk) and `tab.delete` for items with this `ownerRef`; `category.delete` if Rigging owns it and it would be empty | None |
-| B (agent, after its readiness check sees HomePort's unknown-host 404 for the name) | `network.detach` (edge and app, live) and remove the network; `dns.delete` where Rigging wrote a record; `stack.release`; delete the override files (the wiring override and any compensation override) | None |
+| B (agent, after its readiness check sees HomePort's unknown-host 404 for the name) | `network.detach` (edge and app, live) and remove the network; `dns.delete` where Rigging wrote a record; `stack.release`, which also deletes the override files (the wiring override and any compensation override) | None |
 
 - The live attach in phase A isn't durable (a recreate by someone else drops it, and the agent's reattach of v1 §4.3
   is off during Unwire). That only matters until HomePort's part is gone, and the plan says so.
@@ -881,6 +884,9 @@ Other tests:
   entrypoint writes a canary file and calls a canary endpoint: the test passes only if **neither ever happens** (the
   created container is removed unstarted) and the app is back exactly as wired. The same canary guards Wire's
   recreate and every undo.
+- **Parked, then on:** after a failed phase B, Finish passes check 1 against the recorded compensation hash and
+  completes; Undo restores the service from the user's files, releases the project and leaves no override behind, so
+  a later Wire starts clean; an out-of-band `docker compose up` of a wired service still allows Re-apply and Unwire.
 - **Ports come back:** a successful Unwire, and a failed Wire's compensation (phase B failing before start and after
   start), each restart the app with exactly its original bindings (`0.0.0.0:2283->2283/tcp`), reachable on that port.
   A created container whose bindings differ from its operation's target is removed unstarted.
