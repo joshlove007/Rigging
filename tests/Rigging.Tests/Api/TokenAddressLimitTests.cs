@@ -28,6 +28,16 @@ public sealed class TokenAddressLimitTests(ApiFixture fixture) : IClassFixture<A
     [InlineData("fe80::1%eth0")]
     [InlineData("nas.example.com")]
     [InlineData("::ffff:1.2.3.4/90")]
+    [InlineData("172.16/12")]
+    [InlineData("10/8")]
+    [InlineData("010.0.0.1")]
+    [InlineData("10.0.0.01/32")]
+    [InlineData("0x0A000001")]
+    [InlineData("10")]
+    [InlineData("1.2.3")]
+    [InlineData("4294967295")]
+    [InlineData("::ffff:010.0.0.1")]
+    [InlineData("::ffff:10.1/104")]
     public void Anything_else_is_refused(string typed) =>
         Assert.Throws<ArgumentException>(() => TokenNetworks.Parse(typed));
 

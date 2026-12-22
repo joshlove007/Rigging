@@ -77,6 +77,16 @@ internal static class TokenNetworks
             throw new ArgumentException(Rule, nameof(entry));
         }
 
+        // IPAddress.TryParse also takes shorthand, octal and hex IPv4 (172.16 is 172.0.0.16, 010.0.0.1 is 8.0.0.1), which
+        // would quietly allow a different range than the one typed. IPv4 must be a plain dotted quad, so it reads back
+        // exactly as written; IPv6 must have a colon, so a bare number is never read as one.
+        if (address.AddressFamily == AddressFamily.InterNetwork
+                ? !string.Equals(address.ToString(), addressText, StringComparison.Ordinal)
+                : !addressText.Contains(':', StringComparison.Ordinal))
+        {
+            throw new ArgumentException(Rule, nameof(entry));
+        }
+
         var bits = address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128;
         var prefix = bits;
         if (slash >= 0 && (!int.TryParse(entry.AsSpan(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out prefix) || prefix > bits))
