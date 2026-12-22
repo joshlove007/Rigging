@@ -166,7 +166,12 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
   `192.168.0.10`), separated by commas.
 
-Both are audited. Without them, those routes show as "unknown" rather than guessed.
+Both are audited. What happens without them:
+
+- **Without the host's addresses**, gate routes to an IP address or host name match no app on this host. Its apps
+  show Address "none" and Route "no route" ("No gate route"), as if HomePort had no route for them.
+- **Without the edge**, gate routes to a container name, `localhost` or `host.docker.internal` can't be matched, and
+  the apps they might point at show "unknown" rather than a guess.
 ## Showing Rigging inside HomePort
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
