@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -18,11 +19,20 @@ internal sealed class AgentChannel(
     PairingInfo pairing, SigningKey key, PeerKey controlPlane, IAgentOperations operations, TimeProvider time, TextWriter log)
 {
     private const int MaxMessageBytes = 1024 * 1024;
+
+    /// <summary>Requests one connection may have running at once; more are answered "busy".</summary>
+    internal const int MaxConcurrentRequests = 8;
     private static readonly TimeSpan MinDelay = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxDelay = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan HelloTimeout = TimeSpan.FromSeconds(30);
 
     private readonly ReplayGuard _guard = new(time);
+
+    /// <summary>
+    /// How long the WebSocket connect (TCP, TLS and the upgrade) may take; a proxy that accepts the connection but
+    /// never answers the upgrade then counts as a failed attempt and the backoff takes over.
+    /// </summary>
+    internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     public Uri SocketUri
     {
@@ -51,7 +61,8 @@ internal sealed class AgentChannel(
             {
                 break;
             }
-            catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or OperationCanceledException)
+            catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or TimeoutException
+                or OperationCanceledException)
             {
                 await WriteAsync($"connection failed: {ex.Message}");
             }
@@ -84,7 +95,7 @@ internal sealed class AgentChannel(
     /// </summary>
     public async Task<bool> RunOnceAsync(Func<Uri, CancellationToken, Task<WebSocket>> connect, CancellationToken ct)
     {
-        using var socket = await connect(SocketUri, ct);
+        using var socket = await ConnectAsync(connect, ct);
         using var sendLock = new SemaphoreSlim(1, 1);
         var hello = ChannelMessages.Create(key, pairing.HostId, ChannelKinds.Hello, NewId(), null,
             new AgentHello(AgentOperations.AgentVersion), time.GetUtcNow());
@@ -103,6 +114,9 @@ internal sealed class AgentChannel(
         // hold up reconnecting: nobody is left to read its answer anyway.
         using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var running = new List<Task>();
+
+        // Requests in progress, each with its own token so the control plane can cancel one it gave up on.
+        var active = new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.Ordinal);
         try
         {
             while (true)
@@ -125,7 +139,28 @@ internal sealed class AgentChannel(
                 if (message!.Kind == ChannelKinds.Request)
                 {
                     running.RemoveAll(t => t.IsCompleted);
-                    running.Add(AnswerAsync(socket, sendLock, message, session.Token));
+                    var work = CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+                    if (active.Count < MaxConcurrentRequests && active.TryAdd(message.Id, work))
+                    {
+                        running.Add(AnswerAsync(socket, sendLock, message, work, active, session.Token));
+                    }
+                    else
+                    {
+                        work.Dispose();
+                        running.Add(RefuseBusyAsync(socket, sendLock, message, session.Token));
+                    }
+                }
+                else if (message.Kind == ChannelKinds.Event && message.Op == ChannelEvents.Cancel
+                    && active.TryGetValue(message.Id, out var cancelled))
+                {
+                    try
+                    {
+                        await cancelled.CancelAsync();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // It finished meanwhile.
+                    }
                 }
             }
         }
@@ -141,6 +176,20 @@ internal sealed class AgentChannel(
 
         await WriteAsync("disconnected");
         return true;
+    }
+
+    private async Task<WebSocket> ConnectAsync(Func<Uri, CancellationToken, Task<WebSocket>> connect, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ConnectTimeout);
+        try
+        {
+            return await connect(SocketUri, limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Rigging didn't accept the connection within {ConnectTimeout.TotalSeconds:0.#} s.");
+        }
     }
 
     /// <summary>Runs one request and builds its signed response. Never runs an op outside the read-only set.</summary>
@@ -191,15 +240,37 @@ internal sealed class AgentChannel(
     private static ChannelResponse Ok<T>(T result) =>
         new(true, JsonSerializer.SerializeToElement(result, RiggingJson.Options));
 
-    private async Task AnswerAsync(WebSocket socket, SemaphoreSlim sendLock, ChannelEnvelope request, CancellationToken ct)
+    private async Task AnswerAsync(
+        WebSocket socket, SemaphoreSlim sendLock, ChannelEnvelope request, CancellationTokenSource work,
+        ConcurrentDictionary<string, CancellationTokenSource> active, CancellationToken session)
     {
         try
         {
-            await ChannelSocket.SendAsync(socket, sendLock, await HandleAsync(request, ct), ct);
+            // A cancelled request gets no answer: the control plane has already given up on it.
+            await ChannelSocket.SendAsync(socket, sendLock, await HandleAsync(request, work.Token), session);
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException or ObjectDisposedException)
         {
             // The connection went away; the control plane times the request out.
+        }
+        finally
+        {
+            active.TryRemove(request.Id, out _);
+            work.Dispose();
+        }
+    }
+
+    private async Task RefuseBusyAsync(WebSocket socket, SemaphoreSlim sendLock, ChannelEnvelope request, CancellationToken ct)
+    {
+        try
+        {
+            var busy = ChannelMessages.Create(key, pairing.HostId, ChannelKinds.Response, request.Id, request.Op,
+                new ChannelResponse(false, Error: ChannelErrors.Busy), time.GetUtcNow());
+            await ChannelSocket.SendAsync(socket, sendLock, busy, ct);
+        }
+        catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            // The connection went away.
         }
     }
 

@@ -26,6 +26,23 @@ like plain HTTP from the proxy: sign-in limits see one address, and the session 
 Don't set ASP.NET's own `ASPNETCORE_FORWARDEDHEADERS_ENABLED`: it believes forwarded headers from anyone, so Rigging
 refuses to start with it and asks for `Rigging:TrustedProxies` instead.
 
+## Agents
+
+Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
+| `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
+| `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
+| `Rigging:Agents:PairPermitsPerMinute` | `10` | Pairing attempts per minute from one client |
+| `Rigging:Agents:ConnectPermitsPerMinute` | `30` | Agent connections per minute from one client |
+| `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
+| `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
+
+A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
+
 ## Admin accounts
 
 Admins are created on the server, never in the browser. In the container:

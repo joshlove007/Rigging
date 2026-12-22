@@ -52,6 +52,16 @@ public static class ChannelErrors
     public const string Timeout = "timeout";
     public const string Disconnected = "disconnected";
     public const string BadResult = "bad-result";
+
+    /// <summary>The agent is already running as many requests as it allows on one connection.</summary>
+    public const string Busy = "busy";
+}
+
+/// <summary>Events: messages of kind <see cref="ChannelKinds.Event"/>, named by their op.</summary>
+public static class ChannelEvents
+{
+    /// <summary>From the control plane: it gave up on the request whose id this event carries, so stop it.</summary>
+    public const string Cancel = "cancel";
 }
 
 /// <summary>Args for <c>inventory.get</c>.</summary>

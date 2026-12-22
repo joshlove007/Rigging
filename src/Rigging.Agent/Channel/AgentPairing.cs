@@ -34,6 +34,31 @@ internal static partial class AgentPairing
             return 1;
         }
 
+        // One pair at a time per state folder, from before the request until the save is done, so two runs can't
+        // interleave their file swaps.
+        var (pairLock, lockProblem) = state.TryLock();
+        if (pairLock is null)
+        {
+            output.WriteLine(lockProblem);
+            return 1;
+        }
+
+        using var heldLock = pairLock;
+
+        // The old pairing is read now, before the code is used, so an unreadable one stops pairing while the code is
+        // still good; the result is reused for the journal entry.
+        PairingInfo? previous;
+        try
+        {
+            previous = state.ReadPairing();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            output.WriteLine($"Can't read the existing pairing in {state.PairingPath}: {ex.Message}");
+            output.WriteLine("Fix its permissions (chmod 600) or remove it, then run pair again. The code wasn't sent, so it's still valid.");
+            return 1;
+        }
+
         using var signing = SigningKey.Create();
         using var sealing = X25519DiffieHellman.IsSupported ? X25519DiffieHellman.GenerateKey() : null;
         var sealingPublic = sealing is null ? null : Convert.ToBase64String(sealing.ExportSubjectPublicKeyInfo());
@@ -95,13 +120,13 @@ internal static partial class AgentPairing
                 return 1;
             }
 
-            var previous = state.ReadPairing();
             var url = controlPlane.GetLeftPart(UriPartial.Path).TrimEnd('/');
             var now = time.GetUtcNow();
+            IReadOnlyList<string> leftovers;
             try
             {
                 // All or nothing: a failure here leaves the previous keys and pairing exactly as they were.
-                AgentState.ReplaceAll(
+                leftovers = AgentState.ReplaceAll(
                 [
                     (state.SigningKeyPath, signing.ExportPkcs8Pem()),
                     (state.SealingKeyPath, sealing?.ExportPkcs8PrivateKeyPem()),
@@ -118,6 +143,12 @@ internal static partial class AgentPairing
                 output.WriteLine($"Rigging accepted the code, but saving the pairing in {state.Directory} failed: {ex.Message}");
                 output.WriteLine($"Nothing in {state.Directory} was changed. The code is used up; make a new one in Rigging and pair again.");
                 return 1;
+            }
+
+            if (leftovers.Count > 0)
+            {
+                // The new pairing is in place; only removing the old copies failed.
+                output.WriteLine($"Warning: couldn't remove the old files {string.Join(", ", leftovers)}. They hold the old keys; delete them.");
             }
 
             var at = now.ToString("O", CultureInfo.InvariantCulture);
