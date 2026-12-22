@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Rigging.Agent;
+using Rigging.Agent.Docker;
+using Rigging.Agent.Inventory;
 using Rigging.Contracts;
 using Rigging.Tests.AgentInventory;
 using Rigging.Web.Status;
@@ -7,18 +9,22 @@ using static Rigging.Tests.Status.Inv;
 
 namespace Rigging.Tests.OpsDocs;
 
-/// <summary>A container Docker couldn't inspect has unknown risk, and must never read as "safe".</summary>
+/// <summary>A container Docker couldn't inspect has unknown ports, networks and risk, and must never read as "safe".</summary>
 public sealed class NotInspectedTests
 {
+    private static readonly string[] Lan = ["192.168.0.10"];
+
     [Fact]
-    public async Task The_agent_marks_a_container_it_could_not_inspect()
+    public async Task The_agent_marks_a_container_it_could_not_inspect_and_keeps_its_compose_project()
     {
         var (operations, _) = Samples.Operations();
         using (operations)
         {
             var snapshot = await operations.InventoryListAsync(TestContext.Current.CancellationToken);
 
-            Assert.False(snapshot.Containers.Single(c => c.Id == Samples.HalfBrokenId).Inspected);
+            var broken = snapshot.Containers.Single(c => c.Id == Samples.HalfBrokenId);
+            Assert.False(broken.Inspected);
+            Assert.Equal(("paperless", "broker"), (broken.Compose?.Project, broken.Compose?.Service));
             Assert.All(snapshot.Containers.Where(c => c.Id != Samples.HalfBrokenId), c => Assert.True(c.Inspected));
         }
     }
@@ -41,27 +47,73 @@ public sealed class NotInspectedTests
     [Fact]
     public void Not_inspected_survives_the_wire()
     {
-        var container = Container("half-broken") with { Inspected = false };
-
-        var json = JsonSerializer.Serialize(container, RiggingJson.Options);
+        var json = JsonSerializer.Serialize(Uninspected("half-broken"), RiggingJson.Options);
 
         Assert.Contains("\"inspected\":false", json, StringComparison.Ordinal);
         Assert.False(JsonSerializer.Deserialize<ContainerInfo>(json, RiggingJson.Options)!.Inspected);
     }
 
     [Fact]
-    public void An_app_with_an_uninspected_container_always_has_a_warning()
+    public void An_uninspected_container_stays_in_its_compose_app_and_gets_a_warning()
     {
         var web = Container("paperless-web", project: "paperless", service: "web");
-        var broker = Container("paperless-broker", project: "paperless", service: "broker") with { Inspected = false };
-        var alone = Container("half-broken") with { Inspected = false };
+        var broker = Uninspected("paperless-broker", project: "paperless", service: "broker");
 
-        var statuses = Compute(null, Host("h1", Snapshot(web, broker, alone)));
+        var paperless = Compute(null, Host("h1", Snapshot(web, broker))).App("compose:paperless");
 
-        var paperless = Assert.Single(statuses.App("compose:paperless").Exposure);
-        Assert.Equal(ExposureKind.NotInspected, paperless.Kind);
-        Assert.Equal("paperless-broker", paperless.Container);
-        Assert.Equal("Couldn't inspect paperless-broker; its ports, mounts and risk aren't known", paperless.Text);
-        Assert.Equal(ExposureKind.NotInspected, Assert.Single(statuses.App("container:half-broken").Exposure).Kind);
+        Assert.Equal(["paperless-broker", "paperless-web"], paperless.Containers);
+        var warning = Assert.Single(paperless.Exposure);
+        Assert.Equal(ExposureKind.NotInspected, warning.Kind);
+        Assert.Equal("Couldn't inspect paperless-broker; its ports, mounts and risk aren't known", warning.Text);
+    }
+
+    [Fact]
+    public void An_uninspected_container_stops_another_app_being_the_exact_match()
+    {
+        var host = Host("h1", Snapshot(
+            Container("sonarr", "lscr.io/linuxserver/sonarr", ports: [Port("0.0.0.0", 8989, 8989)]),
+            Uninspected("mystery")), Lan);
+
+        var statuses = Compute(HomePort(Gate("sonarr.example.com", "http://192.168.0.10:8989")), host);
+
+        var sonarr = statuses.App("container:sonarr");
+        Assert.Equal(AddressState.Unknown, sonarr.Address.State);
+        Assert.Empty(sonarr.Address.Hosts);
+        Assert.Contains("may match more than one app (mystery, sonarr)", sonarr.Address.Text, StringComparison.Ordinal);
+        Assert.Contains("Rigging couldn't inspect mystery, so it can't tell whether this route points at it", sonarr.Address.Text, StringComparison.Ordinal);
+        Assert.Equal(RouteState.Unknown, sonarr.Route.State);
+    }
+
+    [Fact]
+    public void An_app_with_an_uninspected_container_has_an_unknown_address_and_route_not_none()
+    {
+        var mystery = Compute(HomePort(), Host("h1", Snapshot(Uninspected("mystery")), Lan)).App("container:mystery");
+
+        Assert.Equal(AddressState.Unknown, mystery.Address.State);
+        Assert.Equal("Rigging couldn't inspect mystery, so it can't tell which routes point at this app", mystery.Address.Text);
+        Assert.Equal(RouteState.Unknown, mystery.Route.State);
+    }
+
+    [Fact]
+    public void A_route_to_another_host_is_not_doubted()
+    {
+        var one = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), ["10.0.0.5"]);
+        var two = Host("h2", Snapshot(Uninspected("mystery")), ["10.0.0.6"]);
+
+        var statuses = Compute(HomePort(Gate("sonarr.example.com", "http://10.0.0.5:8989")), one, two);
+
+        Assert.Equal(AddressState.Known, statuses.App("container:sonarr", "h1").Address.State);
+        Assert.Equal(AddressState.Unknown, statuses.App("container:mystery", "h2").Address.State);
+    }
+
+    /// <summary>A container as the agent reports it when Docker lists it but won't inspect it.</summary>
+    private static ContainerInfo Uninspected(string name, string? project = null, string? service = null)
+    {
+        var labels = project is null
+            ? "{}"
+            : $$"""{"com.docker.compose.project":"{{project}}","com.docker.compose.service":"{{service}}"}""";
+        var json = $$"""[{"Id":"{{new string('a', 64)}}","Names":["/{{name}}"],"Image":"example/{{name}}:1","State":"running","Labels":{{labels}}}]""";
+        var summary = JsonSerializer.Deserialize(json, DockerJson.Default.IReadOnlyListDockerContainerSummary)!.Single();
+        return ContainerMapper.FromSummary(summary);
     }
 }

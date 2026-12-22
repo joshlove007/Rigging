@@ -36,7 +36,7 @@ public static class AppStatusEngine
             var gateMatches = matches?[app] ?? [];
             var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact).Select(m => m.Gate).ToList();
             var enabledRoutes = routes.Where(r => r.Enabled).ToList();
-            var address = Address(homePort, gateMatches);
+            var address = Address(homePort, gateMatches, app.App.Containers);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
 
             return new AppStatus(
@@ -66,7 +66,7 @@ public static class AppStatusEngine
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)];
 
-    private static AddressStatus Address(HomePortSnapshot? homePort, List<GateMatch> matches)
+    private static AddressStatus Address(HomePortSnapshot? homePort, List<GateMatch> matches, IReadOnlyList<ContainerInfo> containers)
     {
         if (homePort is null)
         {
@@ -80,6 +80,15 @@ public static class AppStatusEngine
 
         var hosts = matches.Where(m => m.Kind == GateMatchKind.Exact)
             .Select(m => m.Gate.Host).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+
+        // Its ports and networks aren't known, so "no route" can't be said; routes that matched exactly still count.
+        var uninspected = containers.Where(c => !c.Inspected).Select(AppGrouping.ContainerName).ToList();
+        if (uninspected.Count > 0)
+        {
+            var why = $"Rigging couldn't inspect {string.Join(", ", uninspected)}, so it can't tell which routes point at this app";
+            return new AddressStatus(AddressState.Unknown, hosts, hosts.Count > 0 ? $"{string.Join(", ", hosts)}; {why}" : why);
+        }
+
         var unknown = matches.Where(m => m.Kind == GateMatchKind.Unknown).Select(m => m.Reason).ToList();
         if (unknown.Count > 0)
         {

@@ -273,7 +273,7 @@ An **app** is a compose project, or a standalone container. For each, the contro
 
 | Column | How it's found (v0) | Shown as |
 | --- | --- | --- |
-| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
+| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. A container Docker couldn't inspect could be behind any route, so its app's address is "unknown" and so is every route it could be. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
 | DNS | Public resolve of the address (v1 adds an Azure DNS read through the agent, `dns.list`) | ✅ / ⚠️ wrong IP / ❌ |
 | Certificate | TLS probe of the address: issuer, names, expiry | ✅ expires in 61 days / ⚠️ < 14 days / ❌ |
 | Route and gate | HomePort `GET /api/admin/v1/gate/apps`, then `GET /api/v2/gate/apps` if the first answers 404 | Gate rule summary ("Admins, and anyone on the LAN") |

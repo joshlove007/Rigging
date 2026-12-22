@@ -44,14 +44,16 @@ internal static class ContainerMapper
     }
 
     /// <summary>
-    /// What the container list alone says about a container that couldn't be inspected: id, name, state and image.
-    /// Everything that needs the inspect (ports, mounts, labels, risk) is left empty, the restart policy is "unknown",
-    /// and <see cref="ContainerInfo.Inspected"/> is false so nobody reads the empty risk as "safe".
+    /// What the container list alone says about a container that couldn't be inspected: id, name, state, image and
+    /// labels (keys, and the allowed values that pass their checks, so its compose project still groups it). Everything
+    /// that needs the inspect (ports, networks, mounts, risk) is left empty, the restart policy is "unknown", and
+    /// <see cref="ContainerInfo.Inspected"/> is false so nobody reads the empty risk as "safe".
     /// </summary>
     public static ContainerInfo FromSummary(DockerContainerSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
         var reference = summary.Image ?? "";
+        var labels = summary.Labels ?? new ContainerLabels([], new Dictionary<string, string>());
         var created = summary.Created is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(summary.Created) : DateTimeOffset.UnixEpoch;
         return new ContainerInfo(
             summary.Id,
@@ -61,7 +63,7 @@ internal static class ContainerMapper
             "unknown",
             created,
             new ImageInfo(reference, ImageDigests.FromReference(reference)),
-            null, [], [], [], [], new Dictionary<string, string>(),
+            MapCompose(labels.Allowed), [], [], [], labels.Keys, labels.Allowed,
             new RiskFlags(false, false, false, false, false, []),
             Inspected: false);
     }

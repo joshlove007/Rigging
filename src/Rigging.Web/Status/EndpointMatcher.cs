@@ -24,7 +24,8 @@ internal sealed record GateMatch(GateApp Gate, GateMatchKind Kind, string Reason
 /// is certainly one of the app's endpoints: (a) an address of the app's host plus a published host port, or (b) on the
 /// edge's host, a container name or alias on a network the edge container shares, plus a container port. Loopback and
 /// <c>host.docker.internal</c> upstreams count only when the edge is known well enough to say what they mean. Anything
-/// less certain, and any upstream that fits two apps, is unknown for every app it might be.
+/// less certain, and any upstream that fits two apps, is unknown for every app it might be. A container Docker couldn't
+/// inspect may be behind any upstream, so it makes every upstream it could be unknown.
 /// </summary>
 internal static class EndpointMatcher
 {
@@ -37,7 +38,7 @@ internal static class EndpointMatcher
         var result = apps.ToDictionary(a => a, _ => new List<GateMatch>());
         var edges = apps.Select(a => a.Host).Distinct().Where(h => h.IsEdgeHost)
             .ToDictionary(h => h, h => FindEdgeContainer(h, index));
-        var context = new Context(edges, index);
+        var context = new Context(edges, index, [.. apps.Select(a => a.Host).Distinct()]);
 
         foreach (var gate in gateApps)
         {
@@ -51,7 +52,9 @@ internal static class EndpointMatcher
             foreach (var app in apps)
             {
                 var verdicts = app.App.Containers
-                    .SelectMany(c => new[] { HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream) })
+                    .SelectMany(c => c.Inspected
+                        ? new[] { HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream) }
+                        : [NotInspected(context, app.Host, c, upstream)])
                     .OfType<Verdict>()
                     .ToList();
                 if (verdicts.Any(v => v.Doubt is null))
@@ -73,10 +76,13 @@ internal static class EndpointMatcher
             else if (all.Count > 1)
             {
                 var names = string.Join(", ", all.Select(a => a.App.Name).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+                var text = exact.Count > 1
+                    ? $"{gate.Host} points at {endpoint}, which matches more than one app ({names})"
+                    : $"{gate.Host} points at {endpoint}, which may match more than one app ({names}); "
+                        + string.Join("; ", doubtful.Select(d => d.Doubt).Distinct(StringComparer.Ordinal));
                 foreach (var app in all)
                 {
-                    result[app].Add(new GateMatch(gate, GateMatchKind.Unknown,
-                        $"{gate.Host} points at {endpoint}, which matches more than one app ({names})"));
+                    result[app].Add(new GateMatch(gate, GateMatchKind.Unknown, text));
                 }
             }
             else if (doubtful.Count == 1)
@@ -134,6 +140,21 @@ internal static class EndpointMatcher
         return isHostAddress && bindings.Any(b => IsWildcard(b.HostIp) || NormalizeAddress(b.HostIp) == upstream.Host)
             ? Verdict.Exact
             : null;
+    }
+
+    /// <summary>
+    /// A container Docker couldn't inspect has unknown ports and networks, so any upstream may be it, unless the upstream
+    /// is an address of another host only.
+    /// </summary>
+    private static Verdict? NotInspected(Context context, HostInventory host, ContainerInfo container, Endpoint upstream)
+    {
+        bool IsAddressOf(HostInventory h) => h.Addresses.Any(a => NormalizeAddress(a) == upstream.Host);
+        if (!IsAddressOf(host) && context.Hosts.Any(h => h != host && IsAddressOf(h)))
+        {
+            return null;
+        }
+
+        return new Verdict($"Rigging couldn't inspect {AppGrouping.ContainerName(container)}, so it can't tell whether this route points at it");
     }
 
     /// <summary><c>localhost</c>, loopback IPs and <c>host.docker.internal</c> mean "the edge's host" only in some setups.</summary>
@@ -268,5 +289,5 @@ internal static class EndpointMatcher
         public static readonly Verdict Exact = new((string?)null);
     }
 
-    private sealed record Context(Dictionary<HostInventory, ContainerInfo?> Edges, KnownAppIndex Index);
+    private sealed record Context(Dictionary<HostInventory, ContainerInfo?> Edges, KnownAppIndex Index, IReadOnlyList<HostInventory> Hosts);
 }
