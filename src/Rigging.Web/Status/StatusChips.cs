@@ -13,7 +13,7 @@ public sealed record StatusChip(string Label, ChipTone Tone, string Explanation)
 /// <summary>How the Apps page shows each §6.2 column, which rows count as problems, and the filter.</summary>
 public static partial class StatusChips
 {
-    public const string IconBaseUrl = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/";
+    public const string IconBaseUrl = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/";
 
     public static StatusChip Address(AddressStatus address)
     {
@@ -250,11 +250,20 @@ public static partial class StatusChips
             && (!problemsOnly || HasProblem(r.Status)));
     }
 
-    /// <summary>The dashboard-icons URL for a recognised app, or null (the page shows a letter instead).</summary>
+    /// <summary>
+    /// The dashboard-icons URL for a recognised app: <c>svg/name.svg</c>, or <c>png/name.png</c> when the index says
+    /// <c>name.png</c> (some icons only exist as PNG). Null without an icon; the page shows a letter instead.
+    /// </summary>
     public static Uri? IconUrl(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return app.Known?.Icon is { } slug && IconSlug().IsMatch(slug) ? new Uri($"{IconBaseUrl}{slug}.svg") : null;
+        if (app.Known?.Icon is not { } icon || IconSlug().Match(icon) is not { Success: true } match)
+        {
+            return null;
+        }
+
+        var slug = match.Groups["slug"].Value;
+        return match.Groups["png"].Success ? new Uri($"{IconBaseUrl}png/{slug}.png") : new Uri($"{IconBaseUrl}svg/{slug}.svg");
     }
 
     /// <summary>
@@ -299,6 +308,6 @@ public static partial class StatusChips
     private static string Issued(CertificateCheck check) =>
         check.Issuer is { Length: > 0 } issuer ? $"{check.Text}; issued by {issuer}" : check.Text;
 
-    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$")]
+    [GeneratedRegex(@"^(?<slug>[a-z0-9][a-z0-9-]{0,63})(?<png>\.png)?$")]
     private static partial Regex IconSlug();
 }
