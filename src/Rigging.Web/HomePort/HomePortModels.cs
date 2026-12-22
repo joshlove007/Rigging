@@ -8,8 +8,10 @@ namespace Rigging.Web.HomePort;
 /// <see cref="Upstream"/> is the target reduced to scheme, host, port and path (for example <c>http://sonarr:8989</c>),
 /// never with user info, query or fragment. <see cref="Mode"/> and <see cref="Summary"/> (HomePort's <c>whoGetsIn</c>)
 /// are HomePort's own words, shown as text. A route that isn't <see cref="Enabled"/> doesn't serve anything; one in
-/// <see cref="Maintenance"/> shows HomePort's maintenance page. <see cref="Health"/> is the gate's own check of the
-/// upstream, with the HTTP status it answered when there was one. <see cref="Owner"/> and <see cref="OwnerRef"/> say
+/// <see cref="Maintenance"/> shows HomePort's maintenance page; one that isn't <see cref="Served"/> is set up in
+/// HomePort but not in the running gate (the gate proxy is off, there's no public URL, or it isn't loaded yet).
+/// <see cref="Health"/> is the gate's own check of the upstream, with the HTTP status it answered when there was one
+/// (<see cref="HealthStatusCode"/>). <see cref="Owner"/> and <see cref="OwnerRef"/> say
 /// who manages the route (for Rigging, its app id). <see cref="Id"/> is HomePort's id, for <c>GET /gate/apps/{id}</c>.
 /// </summary>
 public sealed record GateApp(
@@ -24,9 +26,15 @@ public sealed record GateApp(
     string? OwnerRef = null,
     int? Id = null,
     string? PathPrefix = null,
-    int? HealthStatusCode = null);
+    int? HealthStatusCode = null,
+    bool Served = true);
 
-/// <summary>HomePort's health check of a gate app's upstream: <c>up</c>, <c>down</c>, or <c>unknown</c> before the first check.</summary>
+/// <summary>
+/// What HomePort's check of a gate app's upstream means for the app. HomePort's <c>up</c> is any HTTP answer: a 5xx is
+/// <see cref="Unhealthy"/> here (with <see cref="GateApp.HealthStatusCode"/>), 2xx to 4xx <see cref="Healthy"/>.
+/// HomePort's <c>down</c> (no connection, a timeout; no status code) is <see cref="Unhealthy"/> too. <see cref="Unknown"/>:
+/// not checked yet.
+/// </summary>
 public enum GateHealth { Unknown, Healthy, Unhealthy }
 
 /// <summary>Who manages a gate app in HomePort: people in HomePort, Rigging, or another tool.</summary>

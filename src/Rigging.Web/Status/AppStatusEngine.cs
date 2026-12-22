@@ -38,7 +38,8 @@ public static class AppStatusEngine
             var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact)
                 .Select(m => m.Gate with { Upstream = HomePortJson.SafeUrl(m.Gate.Upstream, requirePort: true) ?? "" })
                 .ToList();
-            var enabledRoutes = routes.Where(r => r.Enabled).ToList();
+            // Only routes the running gate serves are a gate in front of the app: for health evidence and for exposure.
+            var servedRoutes = routes.Where(r => r is { Enabled: true, Served: true }).ToList();
             var address = Address(homePort, gateMatches);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
 
@@ -55,9 +56,9 @@ public static class AppStatusEngine
                 Route(address, routes),
                 StatusColumns.Tab(homePort, address.Hosts),
                 StatusColumns.SignIn(recognized),
-                StatusColumns.Health(app.App.Containers, enabledRoutes),
+                StatusColumns.Health(app.App.Containers, servedRoutes),
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
-                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, enabledRoutes.Count > 0))]);
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0))]);
         })];
     }
 
@@ -101,11 +102,13 @@ public static class AppStatusEngine
             var text = string.Join("; ", routes.Select(r => $"{r.Host}{r.PathPrefix}: " + (r switch
             {
                 { Enabled: false } => "route turned off in HomePort",
+                { Served: false } => "set up in HomePort, but the gate isn't serving it",
                 { Maintenance: true } => "in maintenance",
                 _ => r.Summary ?? r.Mode ?? "no rule summary",
             }) + OwnerText(r.Owner)));
-            var state = routes.Any(r => r is { Enabled: true, Maintenance: false }) ? RouteState.Routed
-                : routes.Any(r => r.Enabled) ? RouteState.Maintenance
+            var state = routes.Any(r => r is { Enabled: true, Served: true, Maintenance: false }) ? RouteState.Routed
+                : routes.Any(r => r is { Enabled: true, Served: true }) ? RouteState.Maintenance
+                : routes.Any(r => r.Enabled) ? RouteState.NotServed
                 : RouteState.Disabled;
             return new RouteStatus(state, routes, text);
         }

@@ -26,13 +26,14 @@ public sealed class HomePortClientTests
             "checked": "2026-12-22T09:00:00Z", "served": true } },
           { "id": 8, "host": "Sonarr.Example.com", "pathPrefix": null, "owner": "homeport", "ownerRef": null,
             "upstream": "http://192.168.0.10:8989", "mode": "admins", "enabled": false, "maintenance": false,
-            "whoGetsIn": "Admins only", "health": { "status": "down", "statusCode": 502, "problem": "Bad Gateway from upstream",
+            "whoGetsIn": "Admins only", "health": { "status": "up", "statusCode": 502, "problem": null,
             "checked": "2026-12-22T09:00:00Z", "served": false } },
           { "id": 9, "host": "home.example.com", "pathPrefix": "/wiki", "owner": "external", "ownerRef": "x-1",
             "upstream": "http://wiki:3000", "mode": "open", "enabled": true, "maintenance": true, "whoGetsIn": "Anyone",
             "health": { "status": "unknown", "statusCode": null, "problem": null, "checked": null, "served": true } },
           { "id": 10, "host": "c.example.com", "owner": "homeport", "upstream": "http://admin:pw-upstream@backend:8080/app?api_key=q-secret#frag",
-            "mode": "signed-in", "enabled": true, "maintenance": false, "whoGetsIn": "Everyone signed in", "health": null }
+            "mode": "signed-in", "enabled": true, "maintenance": false, "whoGetsIn": "Everyone signed in",
+            "health": { "status": "down", "statusCode": null, "problem": "Connection refused by backend", "checked": "2026-12-22T09:00:00Z", "served": true } }
         ] }
         """;
 
@@ -59,10 +60,10 @@ public sealed class HomePortClientTests
                 new GateApp("photos.example.com", "http://192.168.0.10:2283", "signed-in", "Everyone signed in", GateHealth.Healthy,
                     Owner: GateOwner.Rigging, OwnerRef: "compose:immich", Id: 7, HealthStatusCode: 200),
                 new GateApp("sonarr.example.com", "http://192.168.0.10:8989", "admins", "Admins only", GateHealth.Unhealthy, Enabled: false,
-                    Owner: GateOwner.HomePort, Id: 8, HealthStatusCode: 502),
+                    Owner: GateOwner.HomePort, Id: 8, HealthStatusCode: 502, Served: false),
                 new GateApp("home.example.com", "http://wiki:3000", "open", "Anyone", GateHealth.Unknown, Maintenance: true,
                     Owner: GateOwner.External, OwnerRef: "x-1", Id: 9, PathPrefix: "/wiki"),
-                new GateApp("c.example.com", "http://backend:8080/app", "signed-in", "Everyone signed in", GateHealth.Unknown,
+                new GateApp("c.example.com", "http://backend:8080/app", "signed-in", "Everyone signed in", GateHealth.Unhealthy,
                     Owner: GateOwner.HomePort, Id: 10),
             ],
             snapshot.GateApps);
@@ -76,7 +77,7 @@ public sealed class HomePortClientTests
         var json = System.Text.Json.JsonSerializer.Serialize(snapshot, Rigging.Contracts.RiggingJson.Options);
         Assert.DoesNotContain("secret", json, StringComparison.Ordinal);
         Assert.DoesNotContain("pw-", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("Bad Gateway", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("Connection refused", json, StringComparison.Ordinal);
         Assert.Contains("\"owner\":\"homeport\"", json, StringComparison.Ordinal);
         Assert.Equal(["/portal/api/admin/v1/gate/apps", "/portal/api/admin/v1/tabs"], handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
         Assert.All(handler.Requests, r =>
@@ -85,6 +86,31 @@ public sealed class HomePortClientTests
             Assert.Equal("Bearer", r.Headers.Authorization?.Scheme);
             Assert.Equal(Token, r.Headers.Authorization?.Parameter);
         });
+    }
+
+    [Theory]
+    [InlineData("up", "200", true, GateHealth.Healthy)]
+    [InlineData("up", "302", true, GateHealth.Healthy)]
+    [InlineData("up", "401", true, GateHealth.Healthy)]
+    [InlineData("up", "503", true, GateHealth.Unhealthy)]
+    [InlineData("down", "null", true, GateHealth.Unhealthy)]
+    [InlineData("unknown", "null", false, GateHealth.Unknown)]
+    public async Task HomePorts_health_means_any_answer_is_up_so_a_5xx_is_unhealthy(string status, string code, bool served, GateHealth expected)
+    {
+        var json = $$"""
+            { "items": [ { "id": 1, "host": "a.example.com", "upstream": "http://a:80", "mode": "signed-in", "enabled": true,
+              "maintenance": false, "owner": "homeport", "whoGetsIn": "Everyone signed in",
+              "health": { "status": "{{status}}", "statusCode": {{code}}, "problem": null, "checked": null, "served": {{(served ? "true" : "false")}} } } ] }
+            """;
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json(json)
+            : Problem(404, "not-found"));
+
+        var app = Assert.Single((await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken)).GateApps!);
+
+        Assert.Equal(expected, app.Health);
+        Assert.Equal(code == "null" ? null : int.Parse(code, System.Globalization.CultureInfo.InvariantCulture), app.HealthStatusCode);
+        Assert.Equal(served, app.Served);
     }
 
     [Theory]

@@ -49,20 +49,23 @@ internal static class HomePortJson
             }
 
             var health = Property(item, "health") is { ValueKind: JsonValueKind.Object } h ? h : (JsonElement?)null;
+            var statusCode = health is { } hv && Property(hv, "statusCode") is { ValueKind: JsonValueKind.Number } code
+                && code.TryGetInt32(out var c) && c is >= 100 and <= 599 ? c : (int?)null;
             apps.Add(new GateApp(
                 host,
                 upstream,
                 Text(item, "mode"),
                 Text(item, "whoGetsIn"),
-                Health(health),
+                Health(health, statusCode),
                 enabled.Value,
                 Flag(item, "maintenance") ?? false,
                 Owner(Text(item, "owner")),
                 Text(item, "ownerRef"),
                 Property(item, "id") is { ValueKind: JsonValueKind.Number } id && id.TryGetInt32(out var n) ? n : null,
                 PathPrefix(Text(item, "pathPrefix")),
-                health is { } hv && Property(hv, "statusCode") is { ValueKind: JsonValueKind.Number } code
-                    && code.TryGetInt32(out var c) && c is >= 100 and <= 599 ? c : null));
+                statusCode,
+                // False when the running gate doesn't have the route (proxy off, no public URL, not loaded yet).
+                health is { } served ? Flag(served, "served") ?? true : true));
         }
 
         return skipped == 0
@@ -70,9 +73,14 @@ internal static class HomePortJson
             : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's gate apps")} (missing or unreadable host, upstream or enabled), so routes aren't shown.");
     }
 
-    /// <summary>HomePort's backend check: <c>up</c>, <c>down</c>, or <c>unknown</c> before the first check. Anything else is unknown.</summary>
-    private static GateHealth Health(JsonElement? health) => health is { } h ? Text(h, "status") switch
+    /// <summary>
+    /// HomePort's backend check. <c>up</c> means the upstream gave any HTTP answer (with its status code), so a 5xx is
+    /// up to HomePort but unhealthy here, while 2xx to 4xx (a 401 behind the gate is normal) count as healthy.
+    /// <c>down</c> is a connection failure or timeout; <c>unknown</c> means no check yet.
+    /// </summary>
+    private static GateHealth Health(JsonElement? health, int? statusCode) => health is { } h ? Text(h, "status") switch
     {
+        "up" when statusCode >= 500 => GateHealth.Unhealthy,
         "up" => GateHealth.Healthy,
         "down" => GateHealth.Unhealthy,
         _ => GateHealth.Unknown,

@@ -315,6 +315,36 @@ public sealed class EndpointMatchingTests
     }
 
     [Fact]
+    public void A_route_the_gate_isnt_serving_is_not_routed_and_not_a_gate()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var gate = Gate("sonarr.example.com", "192.168.0.10:8989", health: GateHealth.Healthy) with { Served = false, HealthStatusCode = 200 };
+
+        var sonarr = Compute(HomePort(gate), host).App("container:sonarr");
+
+        Assert.Equal(AddressState.Known, sonarr.Address.State);
+        Assert.Equal(RouteState.NotServed, sonarr.Route.State);
+        Assert.Equal("sonarr.example.com: set up in HomePort, but the gate isn't serving it", sonarr.Route.Text);
+        Assert.Null(sonarr.Health.Gate);
+        Assert.Equal(HealthVerdict.NoCheck, sonarr.Health.Overall);
+        Assert.Equal("sonarr is published on 0.0.0.0:8989", Assert.Single(sonarr.Exposure).Text);
+    }
+
+    [Fact]
+    public void A_served_route_wins_over_one_that_isnt()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var served = Gate("sonarr.example.com", "192.168.0.10:8989", "Admins only", GateHealth.Healthy);
+        var notServed = Gate("tv.example.com", "192.168.0.10:8989", "Admins only") with { Served = false };
+
+        var sonarr = Compute(HomePort(served, notServed), host).App("container:sonarr");
+
+        Assert.Equal(RouteState.Routed, sonarr.Route.State);
+        Assert.Equal(GateHealth.Healthy, sonarr.Health.Gate);
+        Assert.True(Assert.Single(sonarr.Exposure).BypassesGate);
+    }
+
+    [Fact]
     public void A_disabled_route_is_not_routed()
     {
         var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);

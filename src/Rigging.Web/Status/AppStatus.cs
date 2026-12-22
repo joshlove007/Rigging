@@ -77,10 +77,12 @@ public enum CertificateState { NotChecked, Valid, Expiring, Invalid, NameMismatc
 public sealed record CertificateCheck(string Host, CertificateState State, int? DaysLeft, string? Issuer, string Text);
 
 /// <summary>
-/// <see cref="Routed"/>: at least one enabled route serves the app. <see cref="Maintenance"/>: its enabled routes all
-/// show HomePort's maintenance page. <see cref="Disabled"/>: HomePort has routes for it, but all are turned off.
+/// <see cref="Routed"/>: at least one enabled route is served by the running gate. <see cref="Maintenance"/>: its served
+/// routes all show HomePort's maintenance page. <see cref="NotServed"/>: routes are set up and enabled in HomePort, but
+/// the running gate doesn't serve them (the gate proxy is off, there's no public URL, or they aren't loaded yet).
+/// <see cref="Disabled"/>: HomePort has routes for it, but all are turned off.
 /// </summary>
-public enum RouteState { None, Routed, Maintenance, Disabled, Unknown }
+public enum RouteState { None, Routed, Maintenance, NotServed, Disabled, Unknown }
 
 /// <summary>The gate routes that point at exactly this app, with HomePort's mode and rule summary.</summary>
 public sealed record RouteStatus(RouteState State, IReadOnlyList<GateApp> Routes, string Text);
@@ -107,8 +109,11 @@ public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotR
 public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown }
 
 /// <param name="Overall">The verdict from containers and gate together.</param>
-/// <param name="Gate">HomePort's health for the app's enabled routes, or null when it has none.</param>
-/// <param name="GateStatusCode">The HTTP status the upstream answered the gate's check with, when it's down.</param>
+/// <param name="Gate">HomePort's health for the app's routes the gate serves, or null when it serves none.</param>
+/// <param name="GateStatusCode">
+/// The HTTP status the app answered the gate's check with (a 5xx makes <paramref name="Gate"/> unhealthy); null when
+/// the gate couldn't reach it or hasn't checked.
+/// </param>
 public sealed record HealthStatus(
     HealthVerdict Overall,
     ContainerHealth Containers,
