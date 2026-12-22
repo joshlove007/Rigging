@@ -1,0 +1,143 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Rigging.Contracts;
+using Rigging.Web.Data;
+
+namespace Rigging.Web.Agents;
+
+/// <summary>
+/// Asks every connected agent for <c>host.facts</c> and <c>inventory.list</c> when it connects and then every
+/// <see cref="AgentOptions.InventoryInterval"/>, and stores the latest answer as the host's <see cref="InventoryRecord"/>.
+/// Hosts are refreshed in parallel, at most one refresh per host at a time, so a slow agent only delays itself.
+/// </summary>
+public sealed partial class InventoryRefresh(
+    AgentConnections connections,
+    HostLocks locks,
+    IServiceScopeFactory scopes,
+    IOptions<AgentOptions> options,
+    TimeProvider time,
+    ILogger<InventoryRefresh> log) : BackgroundService
+{
+    private readonly ConcurrentDictionary<string, Task> _running = new(StringComparer.Ordinal);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var onConnect = Task.Run(async () =>
+        {
+            await foreach (var hostId in connections.ConnectedAsync(stoppingToken))
+            {
+                TryStart(hostId, stoppingToken);
+            }
+        }, stoppingToken);
+
+        try
+        {
+            using var timer = new PeriodicTimer(options.Value.InventoryInterval, time);
+            while (await timer.WaitForNextTickAsync(stoppingToken))
+            {
+                foreach (var hostId in connections.ConnectedHostIds)
+                {
+                    TryStart(hostId, stoppingToken);
+                }
+            }
+        }
+        finally
+        {
+            await Task.WhenAll([.. _running.Values, onConnect.ContinueWith(_ => { }, TaskScheduler.Default)]);
+        }
+    }
+
+    /// <summary>
+    /// Starts a refresh of the host in the background, unless it's not connected or its last refresh is still running.
+    /// </summary>
+    internal bool TryStart(string hostId, CancellationToken ct)
+    {
+        if (!connections.IsConnected(hostId))
+        {
+            return false;
+        }
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_running.TryAdd(hostId, done.Task))
+        {
+            return false;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RefreshAsync(hostId, ct);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                // Shutting down.
+            }
+            finally
+            {
+                _running.TryRemove(hostId, out _);
+                done.SetResult();
+            }
+        }, CancellationToken.None);
+        return true;
+    }
+
+    /// <summary>Refreshes one host. Failures are logged by code and retried on the next round.</summary>
+    private async Task RefreshAsync(string hostId, CancellationToken ct)
+    {
+        try
+        {
+            var facts = await connections.CallAsync<HostFacts>(hostId, AgentOps.HostFacts, null, ct);
+            var snapshot = await connections.CallAsync<InventorySnapshot>(hostId, AgentOps.InventoryList, null, ct);
+            if (facts is null || snapshot is null)
+            {
+                throw new AgentCallException(Contracts.Channel.ChannelErrors.BadResult);
+            }
+
+            await SaveAsync(hostId, facts, snapshot, ct);
+        }
+        catch (AgentCallException ex)
+        {
+            LogFailed(hostId, ex.Code);
+        }
+        catch (DbUpdateException)
+        {
+            LogFailed(hostId, "db-update");
+        }
+    }
+
+    /// <summary>
+    /// Stores the host's inventory, under the host's lock so it can't interleave with removal: the host is checked
+    /// and the record written while removal waits. False when the host is gone or removed.
+    /// </summary>
+    internal async Task<bool> SaveAsync(string hostId, HostFacts facts, InventorySnapshot snapshot, CancellationToken ct)
+    {
+        using var hostLock = await locks.AcquireAsync(hostId, ct);
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId && !h.Removed, ct);
+        if (host is null)
+        {
+            return false;
+        }
+
+        var record = await db.Inventories.FindAsync([hostId], ct);
+        if (record is null)
+        {
+            record = new InventoryRecord { HostId = hostId, SnapshotJson = "" };
+            db.Inventories.Add(record);
+        }
+
+        record.TakenAt = snapshot.At;
+        record.SnapshotJson = JsonSerializer.Serialize(snapshot, RiggingJson.Options);
+        record.HostFactsJson = JsonSerializer.Serialize(facts, RiggingJson.Options);
+        host.LastSeenAt = time.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    [LoggerMessage(LogLevel.Warning, "Inventory refresh for host {HostId} failed: {Code}")]
+    private partial void LogFailed(string hostId, string code);
+}

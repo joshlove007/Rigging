@@ -1,0 +1,135 @@
+using System.Net.WebSockets;
+using System.Text.RegularExpressions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Rigging.Contracts.Channel;
+using Rigging.Web.Data;
+using Rigging.Web.Hosting;
+
+namespace Rigging.Web.Agents;
+
+/// <summary>
+/// <c>GET /agent/v1</c>: the agent's WebSocket. The first message must be a hello signed with the key pinned for that
+/// host id; anything else, an unknown or removed host, or a bad signature closes the socket without saying why.
+/// </summary>
+internal static partial class AgentSocketEndpoint
+{
+    public static async Task HandleAsync(
+        HttpContext http,
+        RiggingDb db,
+        AgentConnections connections,
+        TimeProvider time,
+        IOptions<AgentOptions> options,
+        IHostApplicationLifetime lifetime,
+        ILogger<AgentConnections> log)
+    {
+        if (!http.WebSockets.IsWebSocketRequest)
+        {
+            http.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        // Sockets that haven't proved who they are get a small quota per client and a global backstop, taken before
+        // the upgrade and held for at most the hello timeout.
+        var address = ClientAddress.Key(http.Connection.RemoteIpAddress);
+        if (!connections.TryBeginHandshake(address))
+        {
+            http.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+
+        WebSocket socket;
+        string? hostId, agentKey;
+        PeerKey? peer;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, lifetime.ApplicationStopping);
+        try
+        {
+            socket = await http.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
+            {
+                KeepAliveInterval = TimeSpan.FromSeconds(30),
+                KeepAliveTimeout = TimeSpan.FromSeconds(30),
+            });
+            (hostId, agentKey, peer) = await HelloAsync(socket, db, connections, time, options.Value.HelloTimeout, log, stop.Token);
+        }
+        finally
+        {
+            connections.EndHandshake(address);
+        }
+
+        using (socket)
+        using (peer)
+        {
+            if (hostId is null || !await connections.RunAsync(hostId, agentKey!, socket, peer!, stop.Token))
+            {
+                if (hostId is not null)
+                {
+                    LogRefused(log, "key replaced or host removed during hello");
+                }
+
+                await ChannelSocket.CloseAsync(socket, WebSocketCloseStatus.PolicyViolation, stop.Token);
+            }
+        }
+    }
+
+    private static async Task<(string? HostId, string? AgentKey, PeerKey? Peer)> HelloAsync(
+        WebSocket socket, RiggingDb db, AgentConnections connections, TimeProvider time, TimeSpan timeout,
+        ILogger log, CancellationToken ct)
+    {
+        byte[]? bytes;
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            wait.CancelAfter(timeout);
+            try
+            {
+                bytes = await ChannelSocket.ReceiveAsync(socket, 64 * 1024, wait.Token);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException)
+            {
+                return (null, null, null);
+            }
+        }
+
+        var hello = bytes is null ? null : ChannelMessages.TryParse(bytes);
+        if (hello is not { Kind: ChannelKinds.Hello })
+        {
+            LogRefused(log, "no hello");
+            return (null, null, null);
+        }
+
+        var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hello.HostId && !h.Removed, ct);
+        if (host is null || !PeerKey.TryImport(host.AgentSigningKey, out var peer))
+        {
+            LogRefused(log, "unknown or removed host");
+            return (null, null, null);
+        }
+
+        var problem = ChannelMessages.Check(hello, peer!, host.Id, connections.Guard);
+        if (problem is not null)
+        {
+            peer!.Dispose();
+            LogRefused(log, problem);
+            return (null, null, null);
+        }
+
+        // Targeted updates, not a save of the row read above: a re-pair may have changed the row since, and its key
+        // and version must win. The version is only taken from a hello signed with the key that's still pinned.
+        var now = time.GetUtcNow();
+        var key = host.AgentSigningKey;
+        await db.Hosts.Where(h => h.Id == host.Id && !h.Removed)
+            .ExecuteUpdateAsync(s => s.SetProperty(h => h.LastSeenAt, now), ct);
+        var version = ChannelMessages.ReadBody<AgentHello>(hello.Body)?.AgentVersion;
+        if (version is not null && VersionPattern().IsMatch(version))
+        {
+            await db.Hosts.Where(h => h.Id == host.Id && !h.Removed && h.AgentSigningKey == key)
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, version), ct);
+        }
+
+        return (host.Id, key, peer);
+    }
+
+    [GeneratedRegex(@"^[0-9A-Za-z.+_-]{1,64}$")]
+    internal static partial Regex VersionPattern();
+
+    [LoggerMessage(LogLevel.Warning, "Refused an agent connection: {Reason}")]
+    private static partial void LogRefused(ILogger log, string reason);
+}
