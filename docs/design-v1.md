@@ -1,11 +1,12 @@
 # Rigging v1 design: "Wire this app"
 
-**Status: proposal for Josh's review, 2026-12-22 (revision 4, after three critiques).** It builds on the agreed v0
+**Status: proposal for Josh's review, 2026-12-22 (revision 5, after four critiques).** It builds on the agreed v0
 design ([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into design.md; "v1
 §3" points here. Each open question in v1 §10 has a recommended default, so work can start before every answer is in.
 
-**Sequencing:** Josh has made **sign-in** (LDAP, plus SSO with Entra ID and SHIP) the priority before v1. It gets its
-own design, `docs/design-signin.md`, written separately, and v1's work packages (v1 §11) start after it.
+**Sequencing:** Josh has made **sign-in** the priority before v1: LDAP, plus SSO with Entra ID now and with SHIP once
+its OIDC provider ships (after SHIP 1.2, which is framed account pages). It gets its own design,
+`docs/design-signin.md`, written separately, and v1's work packages (v1 §11) start after it.
 
 **The milestone in one sentence:** Josh picks an Immich that's already running on the NAS, answers up to three
 questions, approves once on the host and once in HomePort, and within five minutes `https://photos.josh-nas.com`
@@ -60,27 +61,10 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
 
 ### 2.2 What happens underneath
 
-```mermaid
-sequenceDiagram
-  participant P as Josh
-  participant R as Rigging control plane
-  participant A as Agent (josh-NAS)
-  participant H as HomePort (http://homeport:8080)
-  P->>R: answers (name, access, tab)
-  R->>A: plan.offer (canonical plan)
-  A-->>R: stored, basis still matches, hash
-  P->>A: plans approve rp_4F7K (CLI on the host)
-  A->>A: phase A: adopt, DNS check, network + edge attach
-  A-->>R: phase A done, holding
-  R->>R: saga record: "proposing attempt 1" (written first)
-  R->>H: POST /plans (gate.import, tab.create), Idempotency-Key
-  P->>H: approve at /admin/plans/{id} (TOTP)
-  R->>H: GET /plans/{id} until a terminal status
-  R->>A: HomePort read "applied" (a hint)
-  A->>A: readiness check through the edge, then phase B: recreate, check the result
-  A-->>R: phase B done, agent-side checks
-  R->>H: GET /gate/apps, /tabs (read back ownerRef, whoGetsIn)
-```
+The control plane offers the canonical plan to the agent, which checks it against the host and keeps its own copy.
+After the host approval the agent runs phase A and holds; Rigging records the HomePort attempt, POSTs HomePort's
+part to `http://homeport:8080` and polls it (v1 §3.5). When it reads `applied`, the agent runs its readiness check and
+phase B, and Rigging reads HomePort's items back (v1 §3.6).
 
 ### 2.3 The edge on Josh's NAS
 
@@ -126,7 +110,8 @@ the exact image and Compose version it will run with:
     "containers": [ { "name": "immich_server", "id": "3f2a...", "configHash": "8d1c...",
                       "imageId": "sha256:9a0f...", "imageDigest": "ghcr.io/immich-app/immich-server@sha256:4b1d...",
                       "networks": [ { "name": "immich_default", "driver": "bridge", "options": "sha256:..." },
-                                    { "name": "proxy", "driver": "bridge", "options": "sha256:..." } ] } ],
+                                    { "name": "proxy", "driver": "bridge", "options": "sha256:..." } ],
+                      "ports": [ "0.0.0.0:2283->2283/tcp" ] } ],
     "files": [ { "path": "/volume1/docker/immich/docker-compose.yml", "hmac": "..." },
                { "path": "/volume1/docker/immich/.env", "hmac": "..." } ],
     "dns": [ { "zone": "josh-nas.com", "name": "photos", "mode": "wildcard" } ] },
@@ -373,11 +358,19 @@ networks:
   so a tag that moves between approval and execution changes nothing. With no pull and no build, a pruned image makes
   the step fail (and undo) rather than fetch something new. An image with no registry digest (built locally) can't be
   wired in v1 (`wire.not-adoptable`).
-- **Create, inspect, start.** Every recreate the agent does (Wire, Unwire and every undo) is `up --no-start`, then an
-  inspection of the created, never-started container: image ID equal to the plan's, network membership exactly the
-  planned set with every network passing the bridge rule above, no host port bindings, and the §5.4 mount and risk
-  checks. Only then does the agent start **that container by its id**. Any difference removes the created container
-  unstarted and undoes the step, so no unapproved image's entrypoint ever runs. Health is checked after start.
+- **Create, inspect, start.** Every recreate (Wire, Unwire and every undo) is `up --no-start`, then an inspection of
+  the created, never-started container against **that operation's approved target state** and the §5.4 mount and
+  risk checks, then a start of **that container by its id**:
+
+  | Recreate | Image ID | Networks | Published ports |
+  | --- | --- | --- | --- |
+  | Wire (`stack.isolate`) | the plan's | the plan's list, all private bridges | none |
+  | Unwire (`stack.restore`) | the plan's | the original ones | exactly the original bindings the Unwire plan shows and approves (recorded at adoption, or from Josh's files if he changed them since) |
+  | Undo of either | the plan's | as the journal recorded before the step | as the journal recorded before the step |
+
+  Any difference removes the created container unstarted and undoes the step, so no unapproved image's entrypoint
+  ever runs. An undo that fails its own check stops with an alert instead of starting anything. Health is checked
+  after start.
 
 ### 4.2 DNS rights, credentials and audit
 
@@ -503,9 +496,8 @@ The tab's group follows the gate group (User for `open` and `lan-only`). Later, 
   Parked plans offer **Finish wiring** and **Undo**.
 - **Plans** (`/plans`): pending, running, stuck and recent plans.
 - **Settings > HomePort:** API address and public address, the scopes v1 needs, and a warning about too many.
-- **Dock:** not in v1 on the NAS. Rigging stays behind HomePort's gate (gate app 23) and opens as a new-window tab,
-  because HomePort won't dock an app its gate serves (v1 §10, question 4). The manifest and `badge` stay for hosts that
-  reach Rigging directly; approvals never open inside a frame.
+- **Dock:** not on the NAS in v1: Rigging stays behind the gate (app 23) as a new-window tab, since HomePort won't
+  dock an app its gate serves (question 4). Approvals never open inside a frame.
 
 ### 6.3 API
 
@@ -531,8 +523,7 @@ New error codes: `plan.stale`, `plan.expired`, `plan.not-draft`, `wire.name-prot
 | `rigging_apply` | Queues a plan for approval. Answers with the host command and, once it exists, a URL-mode elicitation to HomePort's approval page. It never applies | not read-only, not destructive, idempotent |
 | `rigging_plan_status` | Saga state, steps, approvals, verify, and HomePort's status and `reason` | read-only |
 
-Tool descriptions say what they can't do ("This can't approve or apply anything"). App and HomePort text stays fenced
-as untrusted data, as in v0.
+Tool descriptions say what they can't do ("This can't approve or apply anything"); app and HomePort text stays fenced.
 
 ## 7. Unwire
 
@@ -606,6 +597,9 @@ Other tests:
   entrypoint writes a canary file and calls a canary endpoint: the test passes only if **neither ever happens** (the
   created container is removed unstarted) and the app is back exactly as wired. The same canary guards Wire's
   recreate and every undo.
+- **Ports come back:** a successful Unwire, and a failed Wire's compensation (phase B failing before start and after
+  start), each restart the app with exactly its original bindings (`0.0.0.0:2283->2283/tcp`), reachable on that port.
+  A created container whose bindings differ from its operation's target is removed unstarted.
 - **Write path:** a host whose Docker path refuses writes (the GET-only proxy) shows "writes not available" and never
   starts a plan halfway.
 - **Basics:** stale basis at offer, at print and before a step; agent killed mid-phase; every op run twice; **Wire
