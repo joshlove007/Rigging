@@ -1,0 +1,144 @@
+{
+  "Id": "b7e6d5c4b3a291807f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d4c3b2a1908",
+  "Created": "2026-10-02T09:15:00Z",
+  "Path": "/entrypoint.sh",
+  "Args": [
+    "CANARY-ARGS-0a1b"
+  ],
+  "State": {
+    "Status": "exited",
+    "Running": false,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": false,
+    "Dead": false,
+    "Pid": 0,
+    "ExitCode": 137,
+    "Error": "CANARY-STATEERR-6d7e",
+    "StartedAt": "2026-12-20T10:00:00Z",
+    "FinishedAt": "2026-12-21T10:00:00Z"
+  },
+  "Image": "sha256:ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100",
+  "Name": "/Monitor\u202Egnp.exe",
+  "HostConfig": {
+    "Binds": [
+      "/var/run/docker.sock:/var/run/docker.sock:ro"
+    ],
+    "NetworkMode": "host",
+    "PortBindings": {
+      "80/tcp": [
+        {
+          "HostIp": "",
+          "HostPort": "8080"
+        }
+      ],
+      "443/tcp": [
+        {
+          "HostIp": "::",
+          "HostPort": "8443"
+        }
+      ],
+      "53/udp": [
+        {
+          "HostIp": "192.168.0.113",
+          "HostPort": "53"
+        }
+      ],
+      "9090/tcp": [
+        {
+          "HostIp": "127.0.0.1",
+          "HostPort": "9090"
+        },
+        {
+          "HostIp": "::1",
+          "HostPort": "9090"
+        }
+      ],
+      "9100/tcp": [
+        {
+          "HostIp": "",
+          "HostPort": ""
+        }
+      ],
+      "9200/tcp": null
+    },
+    "RestartPolicy": {
+      "Name": "on-failure",
+      "MaximumRetryCount": 3
+    },
+    "CapAdd": [
+      "NET_ADMIN",
+      "SYS_PTRACE"
+    ],
+    "PidMode": "host",
+    "Privileged": true,
+    "Devices": [
+      {
+        "PathOnHost": "/dev/dri",
+        "PathInContainer": "/dev/dri",
+        "CgroupPermissions": "rwm"
+      }
+    ]
+  },
+  "Mounts": [
+    {
+      "Type": "bind",
+      "Source": "/var/run/docker.sock",
+      "Destination": "/var/run/docker.sock",
+      "Mode": "ro",
+      "RW": false,
+      "Propagation": "rprivate"
+    }
+  ],
+  "Config": {
+    "Hostname": "monitor",
+    "Env": [
+      "DB_PASSWORD=CANARY-ENV-c0de",
+      "AWS_SECRET_ACCESS_KEY=CANARY-ENV-aws1"
+    ],
+    "Cmd": [
+      "sh",
+      "-c",
+      "run --token CANARY-CMD-77aa"
+    ],
+    "Image": "ghcr.io/example/monitor@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "Entrypoint": [
+      "/entrypoint.sh",
+      "CANARY-ENTRY-0b0c"
+    ],
+    "Labels": {
+      "com.docker.compose.config-hash": "CANARY-LABEL-notahash",
+      "com.docker.compose.project": "Monitor Stack CANARY-LABEL-proj",
+      "com.docker.compose.project.config_files": "/srv/monitor/compose.yaml,https://user:tok3n@example.com/compose.yaml",
+      "com.docker.compose.project.working_dir": "https://user:tok3n@example.com/monitor",
+      "com.docker.compose.service": "monitor",
+      "io.rigging.app": "ghp_CANARY_LABEL_app",
+      "io.rigging.managed": "yes CANARY-LABEL-managed",
+      "io.rigging.plan": "sha256:CANARY-LABEL-plan",
+      "org.opencontainers.image.source": "https://user:tok3n@github.com/x",
+      "org.opencontainers.image.title": "ghp_CANARYLABELtitle0123456789abcdefghijklmn",
+      "org.opencontainers.image.version": "1.0 see https://ci.example.com/?k=CANARY-LABEL-version",
+      "secret.token": "CANARY-LABEL-token",
+      "nested.json": "{\"password\":\"CANARY-LABEL-json\"}"
+    }
+  },
+  "NetworkSettings": {
+    "Ports": {},
+    "Networks": {
+      "host": {
+        "IPAMConfig": null,
+        "Links": null,
+        "Aliases": null,
+        "NetworkID": "9a8b7c",
+        "EndpointID": "",
+        "Gateway": "",
+        "IPAddress": "",
+        "IPPrefixLen": 0,
+        "IPv6Gateway": "",
+        "GlobalIPv6Address": "",
+        "GlobalIPv6PrefixLen": 0,
+        "DNSNames": null
+      }
+    }
+  }
+}

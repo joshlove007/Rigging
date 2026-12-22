@@ -1,0 +1,13 @@
+{
+  "CreatedAt": "2025-03-01T10:00:00Z",
+  "Driver": "local",
+  "Labels": null,
+  "Mountpoint": "/var/lib/docker/volumes/media..old/_data",
+  "Name": "media..old",
+  "Options": {
+    "device": "/mnt/old-disk/media",
+    "o": "bind",
+    "type": "none"
+  },
+  "Scope": "local"
+}
