@@ -11,7 +11,7 @@ public sealed class ContractsTests
         var container = new ContainerInfo(
             "abc", "sonarr", ContainerState.Running, HealthState.Healthy, "unless-stopped", DateTimeOffset.UnixEpoch,
             new ImageInfo("lscr.io/linuxserver/sonarr:latest", "sha256:01"),
-            new ComposeInfo("arr", "sonarr", "/volume1/docker/arr", ["/volume1/docker/arr/compose.yaml"], "hash"),
+            new ComposeInfo("arr", "sonarr", "/volume1/docker/arr", ["/volume1/docker/arr/compose.yaml"], new string('a', 64)),
             [new PortBinding("0.0.0.0", 8989, 8989, "tcp")],
             [new NetworkAttachment("bridge", "172.17.0.2", [])],
             [new MountInfo(MountKind.Bind, "/config", "/volume1/docker/sonarr", null, null, null, false)],
@@ -73,5 +73,23 @@ public sealed class ContractsTests
         Assert.Contains("CANARY-in", forged, StringComparison.Ordinal);
         Assert.False(back.AllowedLabels.ContainsKey("secret.token"));
         Assert.Equal("arr", back.AllowedLabels["com.docker.compose.project"]);
+    }
+
+    [Fact]
+    public void Compose_values_go_through_the_same_checks()
+    {
+        var good = new ComposeInfo("arr", "sonarr", "https://u:CANARY@h/x", ["/ok.yaml", "https://u:CANARY@h/c.yaml"], "not-a-hash");
+        var badName = new ComposeInfo("arr\n", "sonarr", null, [], null);
+
+        Assert.Null(good.WorkingDir);
+        Assert.Equal(["/ok.yaml"], good.ConfigFiles);
+        Assert.Null(good.ConfigHash);
+        Assert.False(badName.IsValid);
+        Assert.False(LabelPolicy.Allows("io.rigging.plan", "sha256:" + new string('a', 64) + "\n"));
+
+        var c = new ContainerInfo("id", "n", ContainerState.Running, HealthState.None, "no", DateTimeOffset.UnixEpoch,
+            new ImageInfo("x", null), badName, [], [], [], [], new Dictionary<string, string>(), new RiskFlags(false, false, false, false, false, []));
+        Assert.Null(c.Compose);
+        Assert.DoesNotContain("CANARY", JsonSerializer.Serialize(good, RiggingJson.Options), StringComparison.Ordinal);
     }
 }

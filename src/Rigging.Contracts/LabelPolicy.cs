@@ -25,6 +25,10 @@ public static partial class LabelPolicy
 
     public static IReadOnlyCollection<string> AllowedKeys => Checks.Keys;
 
+    /// <summary>True when <paramref name="key"/> is allow-listed and <paramref name="value"/> passes its check.</summary>
+    public static bool Allows(string key, string? value) =>
+        value is not null && Checks.TryGetValue(key, out var check) && check(value);
+
     /// <summary>The allowed keys whose values pass their check; everything else is dropped.</summary>
     public static IReadOnlyDictionary<string, string> Filter(IReadOnlyDictionary<string, string>? labels)
     {
@@ -36,7 +40,7 @@ public static partial class LabelPolicy
 
         foreach (var (key, value) in labels)
         {
-            if (Checks.TryGetValue(key, out var check) && value is not null && check(value))
+            if (Allows(key, value))
             {
                 result[key] = value;
             }
@@ -59,16 +63,16 @@ public static partial class LabelPolicy
     private static bool IsPrintable(string value) =>
         value.All(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format);
 
-    [GeneratedRegex("^[a-z0-9][a-z0-9_.-]{0,127}$")]
+    [GeneratedRegex("^[a-z0-9][a-z0-9_.-]{0,127}\\z")]
     private static partial Regex ComposeName();
 
-    [GeneratedRegex("^[0-9a-f]{64}$")]
+    [GeneratedRegex("^[0-9a-f]{64}\\z")]
     private static partial Regex Sha256Hex();
 
-    [GeneratedRegex("^[a-z0-9-]{1,64}$")]
+    [GeneratedRegex("^[a-z0-9-]{1,64}\\z")]
     private static partial Regex RiggingAppId();
 
-    [GeneratedRegex("^sha256:[0-9a-f]{64}$")]
+    [GeneratedRegex("^sha256:[0-9a-f]{64}\\z")]
     private static partial Regex PlanHash();
 
     [GeneratedRegex(@"^[A-Za-z]:\\")]
