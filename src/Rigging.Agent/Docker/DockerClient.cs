@@ -209,13 +209,14 @@ internal sealed record DockerEndpoint(bool IsPipe, string Address)
         if (dockerHost.StartsWith(unixPrefix, StringComparison.Ordinal) && dockerHost.Length > unixPrefix.Length)
             return new(false, dockerHost[unixPrefix.Length..]);
 
-        // npipe:////./pipe/docker_engine: the pipe name is what follows "/pipe/".
+        // npipe:////./pipe/docker_engine (or \\.\pipe\docker_engine). Only the local machine's "." is accepted: a pipe
+        // on another host would be silently swapped for a local one, since the client always connects to ".".
         const string pipePrefix = "npipe://";
+        const string localPipes = "//./pipe/";
         if (dockerHost.StartsWith(pipePrefix, StringComparison.Ordinal))
         {
             var rest = dockerHost[pipePrefix.Length..].Replace('\\', '/');
-            var at = rest.IndexOf("/pipe/", StringComparison.OrdinalIgnoreCase);
-            var name = at >= 0 ? rest[(at + "/pipe/".Length)..] : "";
+            var name = rest.StartsWith(localPipes, StringComparison.OrdinalIgnoreCase) ? rest[localPipes.Length..] : "";
             if (name.Length > 0 && !name.Contains('/', StringComparison.Ordinal))
                 return new(true, name);
         }

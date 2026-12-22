@@ -183,6 +183,23 @@ public static class KeyFiles
     /// <summary>Writes atomically (temp file, then rename), mode 0600 on Unix from the moment the file exists.</summary>
     public static void WriteOwnerOnly(string path, string content)
     {
+        var temp = WriteTemp(path, content);
+        try
+        {
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="content"/> to a new owner-only temp file next to <paramref name="path"/> and returns its
+    /// path, for the caller to move into place.
+    /// </summary>
+    public static string WriteTemp(string path, string content)
+    {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(directory);
         var temp = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
@@ -204,11 +221,12 @@ public static class KeyFiles
                 File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
-            File.Move(temp, path, overwrite: true);
+            return temp;
         }
-        finally
+        catch
         {
             File.Delete(temp);
+            throw;
         }
     }
 }

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Rigging.Agent.Docker;
 using Rigging.Contracts;
@@ -17,7 +18,9 @@ internal static class ContainerMapper
     /// <param name="container">The container inspect answer.</param>
     /// <param name="volumes">Inspected <c>local</c> volumes by name; missing ones are reported without type and device.</param>
     /// <param name="imageDigest">The image's digest when known (from its <c>RepoDigests</c>).</param>
-    public static ContainerInfo Map(DockerContainer container, IReadOnlyDictionary<string, DockerVolume> volumes, string? imageDigest)
+    /// <param name="daemonSockets">Where the Docker socket lives on the host; <see cref="DefaultDaemonSockets"/> by default.</param>
+    public static ContainerInfo Map(
+        DockerContainer container, IReadOnlyDictionary<string, DockerVolume> volumes, string? imageDigest, IReadOnlyList<string>? daemonSockets = null)
     {
         ArgumentNullException.ThrowIfNull(container);
         ArgumentNullException.ThrowIfNull(volumes);
@@ -40,7 +43,7 @@ internal static class ContainerMapper
             [.. mounts.OrderBy(m => m.Destination, StringComparer.Ordinal).Select(m => MapMount(m, volumes))],
             labels.Keys,
             labels.Allowed,
-            MapRisk(container.HostConfig, mounts));
+            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets));
     }
 
     /// <summary>
@@ -52,17 +55,28 @@ internal static class ContainerMapper
     public static ContainerInfo FromSummary(DockerContainerSummary summary)
     {
         ArgumentNullException.ThrowIfNull(summary);
-        var reference = summary.Image ?? "";
-        var labels = summary.Labels ?? new ContainerLabels([], new Dictionary<string, string>());
         var created = summary.Created is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(summary.Created) : DateTimeOffset.UnixEpoch;
-        return new ContainerInfo(
-            summary.Id,
-            summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)],
-            MapState(summary.State),
-            HealthState.None,
-            "unknown",
-            created,
-            new ImageInfo(reference, ImageDigests.FromReference(reference)),
+        var name = summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)];
+        return Uninspected(summary.Id, name, summary.State, created, summary.Image, summary.Labels);
+    }
+
+    /// <summary>
+    /// A container whose risk can't be told because a local volume it uses couldn't be inspected (a bind-backed volume
+    /// can hand over the Docker socket). Reported like one that couldn't be inspected at all (<see cref="FromSummary"/>).
+    /// </summary>
+    public static ContainerInfo Uninspected(DockerContainer container)
+    {
+        ArgumentNullException.ThrowIfNull(container);
+        return Uninspected(container.Id, container.Name.TrimStart('/'), container.State?.Status, ParseCreated(container.Created),
+            container.Config?.Image ?? container.Image, container.Config?.Labels);
+    }
+
+    private static ContainerInfo Uninspected(
+        string id, string name, string? state, DateTimeOffset created, string? image, ContainerLabels? labels)
+    {
+        labels ??= new ContainerLabels([], new Dictionary<string, string>());
+        return new(id, name, MapState(state), HealthState.None, "unknown", created,
+            new ImageInfo(image ?? "", ImageDigests.FromReference(image ?? "")),
             MapCompose(labels.Allowed), [], [], [], labels.Keys, labels.Allowed,
             new RiskFlags(false, false, false, false, false, []),
             Inspected: false);
@@ -114,14 +128,19 @@ internal static class ContainerMapper
     }
 
     /// <summary>
-    /// Published ports. A running container's actual bindings are in <c>NetworkSettings.Ports</c>; a stopped one has
-    /// none there, so its configured <c>HostConfig.PortBindings</c> are reported instead. An empty host address means
-    /// every IPv4 address. Exposed but unpublished ports (a null binding list) aren't reported.
+    /// Published ports. A running or paused container's actual bindings are in <c>NetworkSettings.Ports</c>, and
+    /// they're the truth even when empty; any other container has none there, so its configured
+    /// <c>HostConfig.PortBindings</c> are reported instead. Host networking publishes nothing (Docker ignores the
+    /// bindings; the risk flag covers it). An empty host address means every IPv4 address. Exposed but unpublished
+    /// ports (a null binding list) aren't reported.
     /// </summary>
     internal static IReadOnlyList<PortBinding> MapPorts(DockerContainer container)
     {
-        var live = container.NetworkSettings?.Ports;
-        var source = live is not null && live.Values.Any(b => b is { Count: > 0 }) ? live : container.HostConfig?.PortBindings;
+        if (container.HostConfig?.NetworkMode == "host")
+            return [];
+        var source = container.State?.Status is "running" or "paused"
+            ? container.NetworkSettings?.Ports
+            : container.HostConfig?.PortBindings;
         if (source is null)
             return [];
 
@@ -197,13 +216,70 @@ internal static class ContainerMapper
     private static string? CheckedVolumeType(string? type) =>
         type is { Length: > 0 and <= 32 } && type.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-') ? type : null;
 
-    private static RiskFlags MapRisk(DockerHostConfig? host, IReadOnlyList<DockerMount> mounts) => new(
+    /// <summary>The usual places of the Docker socket on a Linux host.</summary>
+    public static readonly IReadOnlyList<string> DefaultDaemonSockets = ["/var/run/docker.sock", "/run/docker.sock"];
+
+    /// <summary>The default socket paths, plus the socket <c>DOCKER_HOST</c> names when it's a <c>unix://</c> one.</summary>
+    public static IReadOnlyList<string> DaemonSockets(string? dockerHost) =>
+        dockerHost is not null && dockerHost.StartsWith("unix:///", StringComparison.Ordinal)
+            ? [.. DefaultDaemonSockets.Append(NormalizePath(dockerHost["unix://".Length..])).Distinct(StringComparer.Ordinal)]
+            : DefaultDaemonSockets;
+
+    private static RiskFlags MapRisk(
+        DockerHostConfig? host, IReadOnlyList<DockerMount> mounts, IReadOnlyDictionary<string, DockerVolume> volumes,
+        IReadOnlyList<string> daemonSockets) => new(
         host?.Privileged ?? false,
         host?.NetworkMode == "host",
         host?.PidMode == "host",
-        mounts.Any(m => IsDockerSocket(m.Source) || IsDockerSocket(m.Destination)),
-        host?.Devices is { Count: > 0 },
+        mounts.Any(m => IsDockerSocket(NormalizePath(m.Source)) || IsDockerSocket(NormalizePath(m.Destination))
+            || (NormalizePath(HostPath(m, volumes)) is { } path
+                && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))),
+        host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
         host?.CapAdd ?? []);
+
+    // The host path a mount exposes: a bind's source, or the device of a local volume mounted with "o=bind". Ordinary
+    // named volumes live in Docker's own storage and have none.
+    private static string? HostPath(DockerMount mount, IReadOnlyDictionary<string, DockerVolume> volumes) => mount switch
+    {
+        { Type: "bind" } => mount.Source,
+        { Type: "volume", Driver: "local", Name: { } name } when volumes.TryGetValue(name, out var volume)
+            && volume.Options is { IsBind: true, Device: { } device } => device,
+        _ => null,
+    };
+
+    // Whether the (normalised) host path is the socket or a folder above it, compared by whole path components, so
+    // "/var/run" and "/" contain "/var/run/docker.sock" but "/var/running" doesn't.
+    private static bool ContainsPath(string path, string socket) =>
+        path.StartsWith('/')
+        && (path == "/" || socket == path || socket.StartsWith(path + "/", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Lexically normalises an absolute Unix path (without following symlinks): repeated separators collapse,
+    /// <c>.</c> components go, and <c>..</c> removes the component before it (never going above <c>/</c>). Anything
+    /// that isn't an absolute Unix path (a Windows path, say) comes back unchanged.
+    /// </summary>
+    [return: NotNullIfNotNull(nameof(path))]
+    internal static string? NormalizePath(string? path)
+    {
+        if (path is null || !path.StartsWith('/'))
+            return path;
+
+        var parts = new List<string>();
+        foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == "..")
+            {
+                if (parts.Count > 0)
+                    parts.RemoveAt(parts.Count - 1);
+            }
+            else if (part != ".")
+            {
+                parts.Add(part);
+            }
+        }
+
+        return "/" + string.Join('/', parts);
+    }
 
     private static bool IsDockerSocket(string? path) =>
         path is not null

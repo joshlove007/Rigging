@@ -30,7 +30,8 @@ internal static partial class ImageDigests
         return matches.Count == 1 ? matches[0] : null;
     }
 
-    // "lscr.io/linuxserver/sonarr:latest" -> "lscr.io/linuxserver/sonarr"; "nginx" -> "docker.io/library/nginx".
+    // "lscr.io/linuxserver/sonarr:latest" -> "lscr.io/linuxserver/sonarr"; "nginx" and "docker.io/nginx" ->
+    // "docker.io/library/nginx", which is how Docker Hub names its official images.
     private static string Repository(string reference)
     {
         var name = reference.Split('@')[0];
@@ -42,9 +43,14 @@ internal static partial class ImageDigests
         var firstSlash = name.IndexOf('/', StringComparison.Ordinal);
         var hasRegistry = firstSlash > 0 && (name[..firstSlash].Contains('.', StringComparison.Ordinal)
             || name[..firstSlash].Contains(':', StringComparison.Ordinal) || name[..firstSlash] == "localhost");
-        if (hasRegistry)
-            return name;
-        return firstSlash < 0 ? $"docker.io/library/{name}" : $"docker.io/{name}";
+        if (!hasRegistry)
+            name = $"docker.io/{name}";
+        else if (name[..firstSlash] is "index.docker.io" or "registry-1.docker.io")
+            name = $"docker.io{name[firstSlash..]}";
+
+        const string hub = "docker.io/";
+        var hubPath = name.StartsWith(hub, StringComparison.Ordinal) ? name[hub.Length..] : null;
+        return hubPath is not null && !hubPath.Contains('/', StringComparison.Ordinal) ? $"{hub}library/{hubPath}" : name;
     }
 
     [GeneratedRegex(@"^sha256:[0-9a-f]{64}\z")]

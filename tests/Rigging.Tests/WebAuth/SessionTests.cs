@@ -29,6 +29,18 @@ public sealed class SessionTests(RiggingFactory factory) : IClassFixture<Rigging
     }
 
     [Fact]
+    public async Task Agent_pairing_is_reachable_without_a_session()
+    {
+        using var client = Client(factory);
+        using var body = new StringContent("{}", System.Text.Encoding.UTF8, "application/json");
+
+        using var response = await client.PostAsync(new Uri("/agent/v1/pair", UriKind.Relative), body, Ct);
+
+        // The endpoint itself answers (a bad request), instead of the admin policy's 401 or a redirect to sign-in.
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Healthz_and_sign_in_page_are_open()
     {
         using var client = Client(factory);

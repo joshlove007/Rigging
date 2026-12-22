@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Rigging.Agent.Inventory;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -85,7 +86,7 @@ internal sealed class AgentChannel(
         using var socket = await connect(SocketUri, ct);
         using var sendLock = new SemaphoreSlim(1, 1);
         var hello = ChannelMessages.Create(key, pairing.HostId, ChannelKinds.Hello, NewId(), null,
-            new AgentHello(AgentVersion.Current), time.GetUtcNow());
+            new AgentHello(AgentOperations.AgentVersion), time.GetUtcNow());
         await ChannelSocket.SendAsync(socket, sendLock, hello, ct);
 
         if (!await AcceptedAsync(socket, ct))

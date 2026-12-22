@@ -66,6 +66,11 @@ internal sealed class DockerHostConfig
     public string? PidMode { get; init; }
     public IReadOnlyList<string>? CapAdd { get; init; }
     public IReadOnlyList<DockerDevice>? Devices { get; init; }
+
+    /// <summary>Whether there are device requests (<c>--gpus</c>); the requests themselves aren't kept.</summary>
+    [JsonPropertyName("DeviceRequests")]
+    [JsonConverter(typeof(NonEmptyArrayConverter))]
+    public bool HasDeviceRequests { get; init; }
     public DockerRestartPolicy? RestartPolicy { get; init; }
     public IReadOnlyDictionary<string, IReadOnlyList<DockerPortBinding>?>? PortBindings { get; init; }
 }
@@ -117,7 +122,10 @@ internal sealed class DockerVolume
     public DockerVolumeOptions? Options { get; init; }
 }
 
-/// <summary>Only <c>type</c> and <c>device</c>; the <c>o</c> option can hold credentials (CIFS) and is never read.</summary>
+/// <summary>
+/// Only <c>type</c>, <c>device</c>, and whether <c>o</c> asks for a bind mount. The rest of <c>o</c> can hold
+/// credentials (CIFS) and is never kept.
+/// </summary>
 internal sealed class DockerVolumeOptions
 {
     [JsonPropertyName("type")]
@@ -125,6 +133,11 @@ internal sealed class DockerVolumeOptions
 
     [JsonPropertyName("device")]
     public string? Device { get; init; }
+
+    /// <summary>True when the mount options include <c>bind</c> or <c>rbind</c>: <see cref="Device"/> is a host path.</summary>
+    [JsonPropertyName("o")]
+    [JsonConverter(typeof(BindOptionConverter))]
+    public bool IsBind { get; init; }
 }
 
 internal sealed class DockerImage
@@ -172,6 +185,52 @@ internal sealed class ContainerLabelsConverter : JsonConverter<ContainerLabels>
 
     public override void Write(Utf8JsonWriter writer, ContainerLabels value, JsonSerializerOptions options) =>
         throw new NotSupportedException("Docker labels are only read.");
+}
+
+/// <summary>Reads a volume's <c>o</c> option only far enough to tell whether it's a bind mount, then drops it.</summary>
+internal sealed class BindOptionConverter : JsonConverter<bool>
+{
+    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return false;
+        }
+
+        return reader.GetString()!.Split(',').Any(option => option.Trim() is "bind" or "rbind");
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Docker volume options are only read.");
+}
+
+/// <summary>Reads only whether an array has any items; the items are skipped, never parsed.</summary>
+internal sealed class NonEmptyArrayConverter : JsonConverter<bool>
+{
+    public override bool HandleNull => true;
+
+    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return false;
+        }
+
+        reader.Read();
+        var any = reader.TokenType != JsonTokenType.EndArray;
+        while (reader.TokenType != JsonTokenType.EndArray)
+        {
+            reader.Skip();
+            reader.Read();
+        }
+
+        return any;
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Docker answers are only read.");
 }
 
 [JsonSerializable(typeof(DockerVersionInfo))]

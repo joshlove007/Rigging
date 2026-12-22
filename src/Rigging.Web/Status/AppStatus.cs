@@ -85,7 +85,11 @@ public enum RouteState { None, Routed, Maintenance, Disabled, Unknown }
 /// <summary>The gate routes that point at exactly this app, with HomePort's mode and rule summary.</summary>
 public sealed record RouteStatus(RouteState State, IReadOnlyList<GateApp> Routes, string Text);
 
-public enum TabState { None, Found, Unknown }
+/// <summary>
+/// <see cref="Found"/>: at least one enabled tab points at the app. <see cref="Disabled"/>: only tabs that are turned
+/// off (hidden from everyone) do.
+/// </summary>
+public enum TabState { None, Found, Disabled, Unknown }
 
 public sealed record TabStatus(TabState State, IReadOnlyList<Tab> Tabs, string Text);
 

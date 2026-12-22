@@ -25,7 +25,9 @@ public sealed class NotInspectedTests
             var broken = snapshot.Containers.Single(c => c.Id == Samples.HalfBrokenId);
             Assert.False(broken.Inspected);
             Assert.Equal(("paperless", "broker"), (broken.Compose?.Project, broken.Compose?.Service));
-            Assert.All(snapshot.Containers.Where(c => c.Id != Samples.HalfBrokenId), c => Assert.True(c.Inspected));
+            Assert.True(snapshot.Containers.Single(c => c.Id == Samples.SonarrId).Inspected);
+            // Its "flaky" local volume can't be inspected, so its risk can't be told either.
+            Assert.False(snapshot.Containers.Single(c => c.Id == Samples.UsesFlakyId).Inspected);
         }
     }
 
@@ -109,14 +111,16 @@ public sealed class NotInspectedTests
     [Fact]
     public void A_localhost_route_on_the_edge_host_is_not_doubted_by_a_container_on_another_host()
     {
-        var edgeHost = Host("h1", Snapshot(Container("immich", ports: [Port("127.0.0.1", 2283, 2283)]), EdgeOnHostNetwork()), ["10.0.0.5"], edge: true);
+        // Bound to both loopback addresses, so "localhost" is certainly covered whichever one it resolves to.
+        var immich = Container("immich", ports: [Port("127.0.0.1", 2283, 2283), Port("::1", 2283, 2283)]);
+        var edgeHost = Host("h1", Snapshot(immich, EdgeOnHostNetwork()), ["10.0.0.5"], edge: true);
         var other = Host("h2", Snapshot(Uninspected("mystery")), ["10.0.0.6"]);
 
         var statuses = Compute(HomePort(Gate("photos.example.com", "http://localhost:2283")), edgeHost, other);
 
-        var immich = statuses.App("container:immich", "h1");
-        Assert.Equal(AddressState.Known, immich.Address.State);
-        Assert.Equal(["photos.example.com"], immich.Address.Hosts);
+        var app = statuses.App("container:immich", "h1");
+        Assert.Equal(AddressState.Known, app.Address.State);
+        Assert.Equal(["photos.example.com"], app.Address.Hosts);
         Assert.Equal(AddressState.Unknown, statuses.App("container:mystery", "h2").Address.State);
     }
 

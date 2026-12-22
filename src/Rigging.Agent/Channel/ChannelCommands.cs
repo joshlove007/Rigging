@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
 namespace Rigging.Agent.Channel;
@@ -40,6 +41,18 @@ internal static class ChannelCommands
             return 2;
         }
 
+        IAgentOperations operations;
+        try
+        {
+            operations = AgentComposition.CreateOperations();
+        }
+        catch (NotSupportedException e)
+        {
+            await Console.Error.WriteLineAsync($"rigging-agent: {e.Message}");
+            controlPlane!.Dispose();
+            return 1;
+        }
+
         using var stop = new CancellationTokenSource();
         void Stop(PosixSignalContext context)
         {
@@ -49,11 +62,11 @@ internal static class ChannelCommands
 
         using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
         using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+        using (operations as IDisposable)
         using (controlPlane)
         using (var key = state.LoadSigningKey())
         {
-            var channel = new AgentChannel(
-                pairing, key, controlPlane!, AgentComposition.CreateOperations(), TimeProvider.System, Console.Out);
+            var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out);
             await channel.RunAsync(ConnectAsync, stop.Token);
         }
 
