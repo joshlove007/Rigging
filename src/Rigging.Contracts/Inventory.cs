@@ -18,6 +18,10 @@ public sealed record HostFacts(
 /// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
 public sealed record InventorySnapshot(DateTimeOffset At, IReadOnlyList<ContainerInfo> Containers);
 
+/// <param name="Inspected">
+/// False when Docker listed the container but couldn't inspect it. Then its ports, networks, mounts, labels and risk
+/// are not known (they're empty, not "safe"), and only the id, name, state, created time and image are real.
+/// </param>
 public sealed record ContainerInfo(
     string Id,
     string Name,
@@ -32,7 +36,8 @@ public sealed record ContainerInfo(
     IReadOnlyList<MountInfo> Mounts,
     IReadOnlyList<string> LabelKeys,
     IReadOnlyDictionary<string, string> AllowedLabels,
-    RiskFlags Risk)
+    RiskFlags Risk,
+    bool Inspected = true)
 {
     /// <summary>Values of allow-listed labels that passed their check (<see cref="LabelPolicy"/>); always filtered.</summary>
     public IReadOnlyDictionary<string, string> AllowedLabels { get; } = LabelPolicy.Filter(AllowedLabels);

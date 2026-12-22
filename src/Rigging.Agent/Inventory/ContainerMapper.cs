@@ -45,7 +45,8 @@ internal static class ContainerMapper
 
     /// <summary>
     /// What the container list alone says about a container that couldn't be inspected: id, name, state and image.
-    /// Everything that needs the inspect (ports, mounts, labels, risk) is left empty, and the restart policy is "unknown".
+    /// Everything that needs the inspect (ports, mounts, labels, risk) is left empty, the restart policy is "unknown",
+    /// and <see cref="ContainerInfo.Inspected"/> is false so nobody reads the empty risk as "safe".
     /// </summary>
     public static ContainerInfo FromSummary(DockerContainerSummary summary)
     {
@@ -61,7 +62,8 @@ internal static class ContainerMapper
             created,
             new ImageInfo(reference, ImageDigests.FromReference(reference)),
             null, [], [], [], [], new Dictionary<string, string>(),
-            new RiskFlags(false, false, false, false, false, []));
+            new RiskFlags(false, false, false, false, false, []),
+            Inspected: false);
     }
 
     private static ContainerState MapState(string? status) => status switch

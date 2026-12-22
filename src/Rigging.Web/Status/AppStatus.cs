@@ -104,7 +104,8 @@ public enum BackupState { Unknown }
 
 public sealed record BackupStatus(BackupState State, string Text);
 
-public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd }
+/// <summary><see cref="NotInspected"/>: Docker couldn't inspect the container, so its exposure isn't known at all.</summary>
+public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected }
 
 /// <param name="HostIp">For published ports: the address it's bound to.</param>
 /// <param name="BypassesGate">For published ports: the app also has a gate route, so this is a way around it.</param>

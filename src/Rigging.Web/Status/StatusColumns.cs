@@ -163,6 +163,14 @@ internal static class StatusColumns
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)
     {
         var name = AppGrouping.ContainerName(container);
+        if (!container.Inspected)
+        {
+            // Its empty ports and risk flags mean "not known", never "safe".
+            yield return new ExposureWarning(ExposureKind.NotInspected, name,
+                $"Couldn't inspect {name}; its ports, mounts and risk aren't known");
+            yield break;
+        }
+
         foreach (var port in container.Ports.Where(p => !p.IsLoopback))
         {
             var ip = port.HostIp.Length == 0 ? "0.0.0.0" : port.HostIp;
