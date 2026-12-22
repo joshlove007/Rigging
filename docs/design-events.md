@@ -85,10 +85,13 @@ GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
   registration (`409 already-registered`), a `source` has at most one live registration (`409 source-taken`), and a
   key is never registered twice, for any source (`409 key-reused`). A `source` whose kind isn't the token's owner is
   `400 source-mismatch`.
-- A registration ends when HomePort revokes the source, or when its token is revoked or expires (service tokens
-  default to 90 days). After that only a new token, a fresh key and a new ceremony work; old keys never verify again,
-  and the ended registration never blocks the new one. Acceptance records belong to the source, so an event accepted
-  before is still `duplicate` after pairing again.
+- A registration ends when HomePort revokes the source, or when its token is revoked or expires. A `logbook:write`
+  token's end date defaults to 365 days ahead, which is also the most it can be from whenever it's set, and the Admin
+  can Extend it before it ends (each time to at most 365 days ahead), so a healthy source never pairs again just because
+  of time; HomePort's sources page shows each token's end and reminds the Admin 14 days before. After a registration
+  ends, only a new token, a fresh key and a new ceremony work; old keys never verify again, and the ended registration
+  never blocks the new one. Acceptance records belong to the source, so an event accepted before is still `duplicate`
+  after pairing again.
 - The status read shows a token only its own source (another install id is `404`); a valid token of a revoked source
   reads `revoked`, and a token with no registration gets `403 source-unregistered`.
 
@@ -145,7 +148,7 @@ exactly:
 - Notifications are deduplicated per `(source, type, subject)` per hour (a left-out `subject` counts as a value of its
   own), at most 10 an hour per source, and carry only HomePort's own words and fields it has checked: nothing from
   `data`, `subject`, the source's `name` or its link.
-- An event with `delivered: "source"` is stored and shown, marked as also delivered by Rigging, but not sent through
+- An event with `delivered: "source"` is stored and shown, marked "Also delivered by Rigging", but not sent through
   HomePort's email, webhook or ntfy, and not counted towards the deduplication or the limit.
 - All of `data` is untrusted. Names and untrusted text are shown as text only; HomePort hides text that fails its
   character rules or looks like a credential, and never refuses an event for that. Unknown types are shown generically.
@@ -214,11 +217,12 @@ re-signs the queued events with the new key.
 **Outbox** (C5 §7.3). Events go into a SQLite outbox in the same transaction as the change that caused them. Each entry
 keeps the exact body bytes, the current signature header and a local `enqueuedAt`. Retries resend the same bytes and the
 same `id`; a new key changes only the header. The only change ever made to a queued body is adding `delivered`
-(fallback, below), which keeps the `id`. The age limit uses `enqueuedAt`, never the event's `time`. One sender drains
-the outbox, one request at a time, with C5 §4's backoff: from 2 s, doubling up to 5 minutes, each wait a random time
-between half and all of the step, and a longer `Retry-After` honoured. "No answer" means a connection failure, or no
-complete answer within 30 seconds. "Paused" means Rigging sends no events, heartbeats or rotations, keeps everything
-queued, and shows the problem in Settings.
+(fallback, below), which keeps the `id`; an A/B event's body is fixed only when it's released after its hold-back
+(fallback, below). The age limit uses `enqueuedAt`, never the event's `time`. One sender drains the outbox, one request
+at a time, with C5 §4's backoff: from 2 s, doubling up to 5 minutes, each wait a random time between half and all of the
+step, and a longer `Retry-After` honoured. "No answer" means a connection failure, or no complete answer within 30
+seconds. "Paused" means Rigging sends no events, heartbeats or rotations, keeps everything queued, and shows the problem
+in Settings.
 
 - Capacity: 2,000 entries; age limit: 7 days by `enqueuedAt`, removed oldest first.
 - Admission when full: remove the oldest entry of the lowest severity present that is no higher than the new event's
@@ -266,27 +270,31 @@ answered. A heartbeat answered `too-old` or `time-ahead` shows the clock-health 
 **Fallback** (a Suite-wide rule). Rigging also delivers events itself ("directly"). Until Rigging has email or webhook
 delivery, "directly" means its alert banner plus its audit log.
 
-- **Per event:** any event (heartbeats aside) without a `202` within 10 minutes of its `enqueuedAt`, or lost for any
-  reason (dropped, evicted, aged out, refused), is delivered directly, labelled "Logbook didn't confirm", whatever the
-  heartbeats say. A later `202` doesn't recall it. (C5 §9 rule 2 labels it "HomePort unreachable" and covers only events
-  the app would have notified about; both raised on HomePort #184.)
-- **Direct + Logbook:** the types marked so in section 4 (the integration's own trust, and Tier-0 changes) are always
-  delivered directly when they happen and also queued for the Logbook, whatever HomePort answers. The per-event rule
-  adds no second direct copy for them. C5 §9 rule 3 has its own minimum list; reconciling the two is open question 5.
+- **Per event** (C5 §9, rule 2): any event (heartbeats aside) without a `202` within 10 minutes of its `enqueuedAt`, or
+  lost for any reason (dropped, evicted, aged out, refused), is delivered directly, labelled "Logbook didn't confirm",
+  whatever the heartbeats say. A later `202` doesn't recall it. C5 asks this for every routine admin alert; Rigging does
+  it for every event.
+- **Direct + Logbook** (C5 §9, rule 3): the A/B types marked so in section 4 are always severity `alert`. Rigging
+  delivers them directly at once and also queues them for the Logbook, whatever HomePort answers. Each is written to the
+  outbox in the same transaction as the change but held back until Rigging's own delivery has resolved, for at most
+  about 1 minute, while the rest of the outbox keeps going. Only then does Rigging fix its body, with
+  `delivered: "source"` if its own delivery counts and succeeded (below) or without it otherwise (a banner only, a
+  failure, no result within the minute, or a restart before it resolved), sign it and start sending it. Without
+  `delivered`, HomePort notifies as it does any alert. The per-event rule adds no second direct copy for them.
 - **`delivered: "source"`** (C5 §2.2, §9) tells HomePort to store and show an event without sending its own
-  notification. C5 sets it only when the source really notified its people itself, by email, webhook or push; an in-app
-  banner alone doesn't count. So Rigging sets it only once its direct delivery reaches people outside Rigging. Until
-  then no event carries it, HomePort notifies as usual, and an event may be noticed twice. (C5 §9 rule 3 still says the
-  exceptions always carry it; raised on HomePort #184.) Once it applies, every event Rigging also delivered directly
-  carries it: direct + Logbook events are built with it, and for a per-event fallback Rigging rebuilds the still-queued
-  body once with it added (same `id`, `time` and `data`), checks it with its strict parser, signs it and retries those
-  bytes from then on. It always fits: C5 keeps any body that might be marked at most 16,363 bytes, and Rigging builds
-  every body at most 16,352 (section 4's limits, with each exposure `kind` at most once per event, keep them far
-  smaller; a body that would still be larger leaves out its untrusted text, keeping ids and kinds), leaving room for the
-  21 bytes of `,"delivered":"source"`. Dedupe is on `(source, id)` only and the first accepted copy wins: if HomePort
-  commits the original bytes anyway (an earlier send whose answer was lost or that Rigging timed out on), the rebuilt
-  ones come back `duplicate`, HomePort keeps the first copy, and it may have been notified by both sides: the only
-  double notice.
+  notification. It's set only when Rigging's own delivery counts, meaning it really notified people by email, webhook or
+  push (an in-app banner alone doesn't count), and succeeded. While Rigging's only channel is its banner, no event
+  carries it, HomePort notifies as usual, and an event may be noticed twice. Once Rigging has such a channel, A/B events
+  get it when they're released after the hold-back (above), and for a per-event fallback Rigging rebuilds the
+  still-queued body once with it added (same `id`, `time` and `data`), checks it with its strict parser, signs it and
+  retries those bytes from then on. It always fits: C5 keeps any body that might be marked at most 16,363 bytes, and
+  Rigging builds every body at most 16,352 (section 4's limits, with each exposure `kind` at most once per event, keep
+  them far smaller; a body that would still be larger leaves out its untrusted text, keeping ids and kinds), leaving
+  room for the 21 bytes of `,"delivered":"source"`. Dedupe is on `(source, id)` only and the first accepted copy wins:
+  if HomePort commits the original bytes anyway (an earlier send whose answer was lost or that Rigging timed out on),
+  the rebuilt ones come back `duplicate`, HomePort keeps the first copy, and it may have been notified by both sides.
+  The same double notice happens when an A/B event's own delivery succeeds only after the hold-back, or Rigging restarts
+  before recording that it did; C5 accepts a double notice rather than none.
 - **"HomePort unreachable"** is a separate status, not a delivery: shown once HomePort has given **no answer**
   (connection failure, timeout, `500`, `502`, `504`) to every request for 10 minutes, counted from the first such
   failure after the last answer; cleared by the next answer of any kind. `429`, `503` and refusals are answers, so they
@@ -303,27 +311,33 @@ lowercase hex (host 20, container 64 as in the inventory, plan 32); counts as in
 short names in the table: host `host/<hostId>`, container `host/<hostId>/container/<containerId>`, plan `plan/<planId>`,
 and `rigging` for Rigging itself; all fit C5's `subject` form.
 
-Types marked **direct + Logbook** are always delivered directly too (section 3, fallback): (A) changes to the
-integration's own trust, and (B) Tier-0 changes. Rows for features Rigging doesn't have yet are proposals; each shape
-is settled when its feature lands, and a later change gets a new `v`.
+Types marked **direct + Logbook** are the A/B exceptions of C5 §9, rule 3 (section 3, fallback): (A) changes to the
+integration's own trust, and (B) Tier-0 changes. All of them are severity `alert`. C5's lists are the minimum, and
+Rigging's covers them: Dock pairing (`dock.changed`), Logbook source pairing and key rotation (`logbook.changed`),
+framing or embedding (`framing.changed`), HomePort's sign-in client at Rigging (`provider.changed`), protected groups
+and Rigging's own admin group (`group.changed`, `admin.changed`), and break-glass or local admin use
+(`breakglass.used`). The rest are Rigging's own additions. Rows for features Rigging doesn't have yet are proposals;
+each shape is settled when its feature lands, and a later change gets a new `v`.
 
 | Type | Severity | Subject | `data` (all required unless marked) |
 | --- | --- | --- | --- |
 | `io.rigging.exposure.changed.v1` | `alert` if any change is, else `warning` | container | `hostId`, `hostName`, `container: {id, name?: untrusted, image?: untrusted}`, `changes`: 1-16 of `{kind, detail}`, each `kind` at most once |
 | `io.rigging.agent.connected.v1` | `info` | host | `hostId`, `hostName`, `agentVersion` (1-64 `[0-9A-Za-z.+_-]`) |
 | `io.rigging.agent.offline.v1` | `warning` | host | `hostId`, `hostName`, `lastSeen` (time, same format) |
-| `io.rigging.host.paired.v1` (A, **direct + Logbook**) | `warning` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
-| `io.rigging.host.removed.v1` (A, **direct + Logbook**) | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
+| `io.rigging.host.paired.v1` (A, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
+| `io.rigging.host.removed.v1` (A, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `by` (admin name) |
 | `io.rigging.homeport.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `what` (`read-token`, `events-token`, `url`), `change` (`added`, `changed`, `removed`), `by` |
 | `io.rigging.logbook.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `change` (`registered`, `approved`, `rotated`, `revoked`, `disconnected`), `keyId?` (22 base64url), `by?` (absent when HomePort did it) |
 | `io.rigging.dock.changed.v1` (A, **direct + Logbook**, later) | `alert` | `rigging` | set when Dock pairing lands |
 | `io.rigging.dns.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `provider`, `change` (`added`, `changed`, `removed`), `by`; never the credential |
 | `io.rigging.docker.changed.v1` (A, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `writePath` (`enabled`, `disabled`, `changed`), `by` |
 | `io.rigging.policy.changed.v1` (B, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `settings` (1-32 names from Rigging's fixed list), `by` |
-| `io.rigging.admin.changed.v1` (B, **direct + Logbook**) | `alert` for `created`, `jit-approved`, `re-enabled`, `link-replaced`; else `warning` | `rigging` | `admin`, `change` (those four, `disabled`, `deprovisioned`), `by?` (absent when Rigging did it) |
+| `io.rigging.admin.changed.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `admin`, `change` (`created`, `jit-approved`, `re-enabled`, `link-replaced`, `disabled`, `deprovisioned`), `by?` (absent when Rigging did it) |
 | `io.rigging.breakglass.used.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `kind` (`break-glass`, `local-admin`), `admin`, `client` (as in sign-in failures) |
 | `io.rigging.breakglass.widened.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `added`: 1-16 networks (IPv4 or IPv6 CIDR), `by` |
-| `io.rigging.provider.changed.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `provider`, `change` (`added`, `removed`, `changed`, `denied-means-deprovision`, `trust-provider`, `sso-off`, `sso-on`), `by` |
+| `io.rigging.provider.changed.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `provider`, `change` (`added`, `removed`, `changed`, `denied-means-deprovision`, `trust-provider`, `sso-off`, `sso-on`), `by`; covers HomePort's sign-in client at Rigging |
+| `io.rigging.framing.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `what` (`frame-ancestors`), `change` (`added`, `changed`, `removed`), `by?` (absent for a configuration change). `Rigging:FrameAncestors` is set in configuration and read at startup, so Rigging stores the last value it saw and sends this at startup when the value differs |
+| `io.rigging.group.changed.v1` (B, **direct + Logbook**, later) | `alert` | `rigging` | `group` (Rigging's own name), `change` (`member-added`, `member-removed`, `protected`, `unprotected`, `mapped`, `unmapped`), `by?` (absent when Rigging did it) |
 | `io.rigging.firewall.unverified.v1` (B, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `state` (`missing`, `stale`, `not-covering`) |
 | `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
 | `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app: {id, name?: untrusted}` (`id` is Rigging's own wiring record id, 32 lowercase hex), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
@@ -416,13 +430,16 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
     never shows, and one failed heartbeat doesn't show it; it shows 10 minutes after the first unanswered request and
     goes on the next answer; `429` and `503` never show it; a heartbeat answered `too-old` shows the clock warning;
   - any event without a `202` for 10 minutes, or dropped, evicted, aged out or refused, is delivered directly as
-    "Logbook didn't confirm", and a later `202` doesn't recall it; each **direct + Logbook** type is delivered
-    directly at once and also reaches HomePort, with no second direct copy;
-  - `delivered: "source"`: no event carries it until Rigging's direct delivery reaches people outside Rigging; once it
-    does, direct + Logbook events carry it from the start, and a per-event fallback rebuilds the queued body with it,
-    keeps the `id`, `time` and `data`, passes the strict parser and is re-signed, and a body of exactly 16,352 bytes
-    still fits once rebuilt; if the original bytes were committed, the new ones get `duplicate`; events not delivered
-    directly never carry it;
+    "Logbook didn't confirm", and a later `202` doesn't recall it; each **direct + Logbook** type is severity `alert`,
+    is delivered directly at once, is held back for at most about a minute while the rest of the outbox keeps going, and
+    then reaches HomePort, with no second direct copy;
+  - `delivered: "source"`: no event carries it while Rigging's only channel is its banner; once it has email, webhook or
+    push, an A/B event is released with it only if that delivery succeeded, and without it after a failure, no result
+    within the minute, or a restart before it resolved; a per-event fallback rebuilds the queued body with it, keeps the
+    `id`, `time` and `data`, passes the strict parser and is re-signed, and a body of exactly 16,352 bytes still fits
+    once rebuilt; if the original bytes were committed, the new ones get `duplicate`; when a per-event fallback's email,
+    webhook or push fails, the queued body isn't rebuilt and keeps its original bytes and signature; events not
+    delivered directly never carry it;
   - the shared types go out without `subject` or `link`, with their fixed severities; the six words match the vector
     registration's (with the `logbook/pairing/v1\n` tag), and HomePort's `pairing-words.txt` matches Rigging's
     agent-pairing list;
@@ -444,11 +461,3 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
 2. Batches (`application/cloudevents-batch+json`) later, if volume ever needs them?
 3. Should each agent sign its own events later (end to end from the host), with Rigging forwarding?
 4. Severity overrides per `type` in HomePort; Logbook retention; whether exports strip client addresses.
-5. Raised on HomePort #184: C5 §9 rule 3 marks the exceptions `delivered` even when a source only has an in-app banner;
-   rule 2 labels the per-event copy "HomePort unreachable" (Rigging uses "Logbook didn't confirm", with "HomePort
-   unreachable" as a separate status) and covers only events the app would have notified about (Rigging covers any event
-   without a `202`); and C5's A/B list differs from Rigging's in section 4 (C5 adds framing or embedding, HomePort's
-   sign-in client at the app, protected groups and the app's own admin group). Rigging follows this doc until C5 settles
-   them.
-6. Logbook tokens default to 90 days and the registration ends with its token, so Rigging re-pairs (new key, new words)
-   that often. Should Settings warn ahead of the token's end, and should the status read carry it?
