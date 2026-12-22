@@ -122,6 +122,40 @@ public sealed class HostLockTests
         Assert.True((await AgentTestHost.WithDbAsync(app, db => db.Hosts.AsNoTracking().SingleAsync(h => h.Id == newId, ct))).Removed);
     }
 
+    [Fact]
+    public async Task A_code_burned_while_its_request_waits_for_the_host_is_not_redeemed()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        var ct = TestContext.Current.CancellationToken;
+        var locks = app.Services.GetRequiredService<HostLocks>();
+        var hostId = await PairNewHostAsync(app);
+        var before = await AgentTestHost.WithDbAsync(app, db => db.Hosts.AsNoTracking().SingleAsync(ct));
+        var code = await AgentTestHost.NewCodeAsync(app);
+
+        // The request reads the code (to find its host) and then queues behind the host's lock.
+        var held = await locks.AcquireAsync(hostId, ct);
+        var pairing = AgentTestHost.PairAsync(app.CreateClient(), AgentTestHost.NewRequest(code.Code));
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        patience.CancelAfter(TimeSpan.FromSeconds(30));
+        while (locks.Busy().Count < 2)
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        // Meanwhile wrong guesses burn the code.
+        await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.ExecuteUpdateAsync(
+            s => s.SetProperty(c => c.FailedAttempts, PairingCodes.MaxFailedAttempts), ct));
+        held.Dispose();
+
+        using var response = await pairing;
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("code-not-usable", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        var after = await AgentTestHost.WithDbAsync(app, db => db.Hosts.AsNoTracking().SingleAsync(ct));
+        Assert.Equal(before.AgentSigningKey, after.AgentSigningKey);
+        Assert.Null((await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.AsNoTracking().SingleAsync(c => c.HostId == hostId, ct))).UsedAt);
+    }
+
     private static async Task<string> PairNewHostAsync(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> app)
     {
         var code = await AgentTestHost.NewCodeAsync(app);

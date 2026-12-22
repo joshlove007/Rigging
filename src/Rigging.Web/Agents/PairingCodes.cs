@@ -138,11 +138,12 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         {
             refusal = "burned";
         }
+        // Claim it only if it's still usable as stored right now, whatever happened since it was read.
         else if (await db.PairingCodes
-            .Where(c => c.Id == found.Id && c.UsedAt == null)
+            .Where(c => c.Id == found.Id && c.UsedAt == null && c.ExpiresAt > now && c.FailedAttempts < MaxFailedAttempts)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.UsedAt, now), ct) != 1)
         {
-            refusal = "used";
+            refusal = "no-longer-usable";
         }
 
         if (refusal is not null)
@@ -214,9 +215,13 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     internal static string Stored(string id, string secret) =>
         $"{id}:{Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)))}";
 
-    /// <summary>The newest code with this id; ids are only reused once the older code can't be used.</summary>
+    /// <summary>
+    /// The newest code with this id, read fresh from the database and not tracked: ids are only reused once the older
+    /// code can't be used, and a tracked copy from an earlier lookup would hide failures or use by other requests.
+    /// </summary>
     private static Task<PairingCode?> FindAsync(RiggingDb db, string id, CancellationToken ct) =>
-        db.PairingCodes.Where(c => c.CodeHash.StartsWith(id + ":")).OrderByDescending(c => c.Id).FirstOrDefaultAsync(ct);
+        db.PairingCodes.AsNoTracking()
+            .Where(c => c.CodeHash.StartsWith(id + ":")).OrderByDescending(c => c.Id).FirstOrDefaultAsync(ct);
 
     private static bool SecretMatches(string stored, string secret)
     {
