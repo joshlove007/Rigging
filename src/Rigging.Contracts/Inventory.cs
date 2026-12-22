@@ -1,0 +1,122 @@
+namespace Rigging.Contracts;
+
+// What the agent reports about a host and its containers (docs/design.md §6.1). Everything here is redacted by
+// construction: there is no field for environment variables, commands, file contents or arbitrary label values, so
+// nothing secret can be serialized by accident. Names and labels are untrusted text written by whoever made the
+// container; show them as text only.
+
+/// <summary>Facts about the host the agent runs on (<c>host.facts</c>).</summary>
+public sealed record HostFacts(
+    string AgentVersion,
+    string OperatingSystem,
+    string Architecture,
+    string DockerVersion,
+    string? ComposeVersion,
+    long? DiskFreeBytes,
+    DateTimeOffset At);
+
+/// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
+public sealed record InventorySnapshot(DateTimeOffset At, IReadOnlyList<ContainerInfo> Containers);
+
+public sealed record ContainerInfo(
+    string Id,
+    string Name,
+    ContainerState State,
+    HealthState Health,
+    string RestartPolicy,
+    DateTimeOffset Created,
+    ImageInfo Image,
+    ComposeInfo? Compose,
+    IReadOnlyList<PortBinding> Ports,
+    IReadOnlyList<NetworkAttachment> Networks,
+    IReadOnlyList<MountInfo> Mounts,
+    IReadOnlyList<string> LabelKeys,
+    IReadOnlyDictionary<string, string> AllowedLabels,
+    RiskFlags Risk)
+{
+    /// <summary>Values of allow-listed labels that passed their check (<see cref="LabelPolicy"/>); always filtered.</summary>
+    public IReadOnlyDictionary<string, string> AllowedLabels { get; } = LabelPolicy.Filter(AllowedLabels);
+
+    /// <summary>Compose metadata, or null when its project or service name fails the label checks.</summary>
+    public ComposeInfo? Compose { get; } = Compose is not null && Compose.IsValid ? Compose : null;
+}
+
+public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
+
+public enum HealthState { None, Starting, Healthy, Unhealthy }
+
+/// <summary>The image reference as configured, and its digest when Docker knows it.</summary>
+public sealed record ImageInfo(string Reference, string? Digest);
+
+/// <summary>Compose metadata, from the allow-listed <c>com.docker.compose.*</c> labels.</summary>
+public sealed record ComposeInfo(
+    string Project,
+    string Service,
+    string? WorkingDir,
+    IReadOnlyList<string> ConfigFiles,
+    string? ConfigHash)
+{
+    // The same checks as the labels these values come from (LabelPolicy); a value that fails is dropped.
+    public string? WorkingDir { get; } = LabelPolicy.Allows("com.docker.compose.project.working_dir", WorkingDir) ? WorkingDir : null;
+
+    public IReadOnlyList<string> ConfigFiles { get; } =
+        [.. (ConfigFiles ?? []).Where(f => LabelPolicy.Allows("com.docker.compose.project.config_files", f))];
+
+    public string? ConfigHash { get; } = LabelPolicy.Allows("com.docker.compose.config-hash", ConfigHash) ? ConfigHash : null;
+
+    /// <summary>False when the project or service name fails its check; <see cref="ContainerInfo"/> then drops it.</summary>
+    public bool IsValid =>
+        LabelPolicy.Allows("com.docker.compose.project", Project) && LabelPolicy.Allows("com.docker.compose.service", Service);
+}
+
+/// <summary>
+/// A published port. <see cref="HostIp"/> is the address it's bound to on the host ("0.0.0.0", "::", "127.0.0.1", or a
+/// specific address). Anything not loopback is reachable from outside the host.
+/// </summary>
+public sealed record PortBinding(string HostIp, int HostPort, int ContainerPort, string Protocol)
+{
+    /// <summary>True only for a parseable loopback address (any spelling, including IPv4-mapped IPv6).</summary>
+    public bool IsLoopback =>
+        System.Net.IPAddress.TryParse(HostIp, out var ip)
+        && System.Net.IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
+}
+
+public sealed record NetworkAttachment(string Name, string? IpAddress, IReadOnlyList<string> Aliases)
+{
+    public bool IsDefaultBridge => Name == "bridge";
+}
+
+public enum MountKind { Bind, Volume, Tmpfs, Other }
+
+/// <summary>
+/// A mount. For volumes, <see cref="VolumeName"/> and <see cref="VolumeDriver"/> are set, and for <c>local</c> volumes
+/// with options <see cref="VolumeType"/> and <see cref="Source"/> (the device path) too. For binds, <see cref="Source"/>
+/// is the host path.
+/// </summary>
+public sealed record MountInfo(
+    MountKind Kind,
+    string Destination,
+    string? Source,
+    string? VolumeName,
+    string? VolumeDriver,
+    string? VolumeType,
+    bool ReadOnly);
+
+public sealed record RiskFlags(
+    bool Privileged,
+    bool HostNetwork,
+    bool HostPid,
+    bool DockerSocketMounted,
+    bool Devices,
+    IReadOnlyList<string> CapAdd);
+
+/// <summary>What <c>cert.status</c> found when it opened a TLS connection to an address.</summary>
+public sealed record CertificateStatus(
+    string Host,
+    int Port,
+    bool Reachable,
+    string? Issuer,
+    IReadOnlyList<string> Names,
+    DateTimeOffset? NotAfter,
+    bool ChainValid,
+    string? Problem);
