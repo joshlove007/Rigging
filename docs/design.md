@@ -445,9 +445,9 @@ sealed to the agent's key. Neither is needed for v0.
 
 ### v1: wire one app end to end
 
-"Wire this app" for an existing Immich: DNS in Azure, the existing wildcard certificate, a HomePort gate route and tab,
+"Wire this app" for an existing Immich: the DNS name checked (Azure DNS writes only in an isolated subzone), the existing wildcard certificate, a HomePort gate route and tab,
 isolation on a private network (removing the published port, which recreates the container), health. The agent's
-steps are approved on the host (or TOTP plus check code where the host allows it) and the gate route and tab in
+steps are approved on the host (host CLI in v1; TOTP plus check code later) and the gate route and tab in
 HomePort: two approvals (a host that opts into SHIP's approval later can cover both with one). **Unwire** removes every trace and restores the
 original exposure. Target: under 5 minutes, no file edited. SHIP sign-in client when SHIP's provider ships. Tests include a plan seeded
 with ANSI and bidi sequences, which `plans approve` must refuse or show escaped. The detailed v1 proposal is
