@@ -222,8 +222,6 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("CodeHash")
-                    .IsUnique();
 
                 b.HasIndex("PublicId")
                     .IsUnique()

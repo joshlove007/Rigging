@@ -31,7 +31,7 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         modelBuilder.Entity<AdminSession>().HasIndex(s => s.AdminId);
         // Removed hosts keep their row for history, so only active hosts need unique names.
         modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique().HasFilter("\"Removed\" = 0");
-        modelBuilder.Entity<PairingCode>().HasIndex(c => c.CodeHash).IsUnique();
+
         // Two codes that can still be used never share an id; a used code's id may be handed out again.
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.PublicId).IsUnique()
             .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
@@ -108,7 +108,7 @@ public sealed class PairingCode
     /// <summary>The code's public id (4 characters), unique among unused codes; cleared a day after an unused code expires.</summary>
     [System.ComponentModel.DataAnnotations.MaxLength(8)]
     public string? PublicId { get; set; }
-    /// <summary>Base64url SHA-256 of the code's secret.</summary>
+    /// <summary>Base64url SHA-256 of the code's secret. Not unique: codes are found by <see cref="PublicId"/>.</summary>
     public required string CodeHash { get; set; }
     /// <summary>The name the admin chose for the host.</summary>
     public required string HostName { get; set; }

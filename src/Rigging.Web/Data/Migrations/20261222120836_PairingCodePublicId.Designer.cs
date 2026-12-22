@@ -220,8 +220,6 @@ partial class _20261222120836_PairingCodePublicId
 
                 b.HasKey("Id");
 
-                b.HasIndex("CodeHash")
-                    .IsUnique();
 
                 b.HasIndex("PublicId")
                     .IsUnique()
