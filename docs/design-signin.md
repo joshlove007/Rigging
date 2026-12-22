@@ -47,7 +47,11 @@ directory accounts when LDAP is on). Every method ends in the same place: a serv
   Every link command (`admin link`, `admin link-ldap`) refuses the last local admin, counting only enabled local
   admins with TOTP enrolled.
 - `AdminLinks` (new): `Id`, `AdminId`, `Provider` (the config id: `entra`, `ship`, `ldap`), `Issuer`, `Subject`,
-  `CreatedAt`, `LastUsedAt`. Unique on (`Provider`, `Issuer`, `Subject`).
+  `CreatedAt`, `LastUsedAt`. Unique on (`Provider`, `Issuer`, `Subject`). **An admin has links to one provider
+  at most**, so one deadline always has one window and one recheck (a 15-minute LDAP bound can't be stretched by an
+  8-hour Entra sign-in). Link commands and JIT refuse a second provider; `admin link ... --replace` moves an admin
+  to another provider in one transaction, removing the old links, clearing `AuthorizedUntil`, recording
+  `DeauthorizedAt`, replacing the `CredentialStamp` and ending sessions, so nothing in flight from the old provider lands.
 - `AdminSessions` (exists): add `Method` (`password`, `oidc:<provider>`, `ldap`), `SecondFactor` (`totp`,
   `provider`), `ProviderIssuer` and `ProviderSid` (for back-channel logout), `IdTokenProtected` (encrypted, only for the logout hint),
   `CheckedAt` (the last group recheck).
@@ -109,7 +113,7 @@ verified).
 A removed admin must lose access in bounded time on every path, not only when they next load a page.
 
 - **Deadline:** every external admin (one with a link) has `AuthorizedUntil`; a null one means not authorized,
-  never "no deadline". Each sign-in or successful recheck that finds the role sets it to now + the provider's window:
+  never "no deadline". Each sign-in or successful recheck that finds the role (or, for a provider with no mapping, the link) sets it to now + the provider's window:
   `RecheckHours` for OIDC (default 8 hours), 15 minutes for LDAP.
 - **No stale renewals or sign-ins:** a refusal, a back-channel logout and `admin sso off` record `DeauthorizedAt`. A
   renewal, and also a fresh sign-in, is applied only in the transaction that renews or creates the session, and only
@@ -364,8 +368,8 @@ signed in; a security alert follows once Rigging has an alert channel. The addre
 | Command | What it does |
 | --- | --- |
 | `admin list` | As today, plus links per admin and the providers each can use |
-| `admin link <user> <provider> <subject> [--issuer <issuer>]` | Links an OIDC identity (Entra: object id; SHIP: objectGUID); issuer from discovery unless given. Creates the account if it doesn't exist; a local account loses its password. Refuses the last local admin |
-| `admin link-ldap <user> [--as <sAMAccountName>]` | Looks the person up with the search account and links their `objectGUID`. Same rules as `admin link`: creates the account if needed, clears a local password, refuses the last local admin, prints an enrollment code |
+| `admin link <user> <provider> <subject> [--issuer <issuer>] [--replace]` | Links an OIDC identity (Entra: object id; SHIP: objectGUID); issuer from discovery unless given. Creates the account if it doesn't exist; a local account loses its password. Refuses the last local admin, and an admin linked to another provider unless `--replace` |
+| `admin link-ldap <user> [--as <sAMAccountName>] [--replace]` | Looks the person up with the search account and links their `objectGUID`. Same rules as `admin link`: creates the account if needed, clears a local password, refuses the last local admin, prints an enrollment code |
 | `admin approve <user>` | Activates a pending external admin and prints a one-time enrollment code for their TOTP setup. For an active admin who has never enrolled, issues a fresh code (the old one stops working) |
 | `admin unlink <user> <provider> [--force]` | Removes a link and ends that admin's sessions from it. Refused when it's their last way in, unless `--force`, and then it's deprovisioning (below) |
 | `admin disable <user>` | As today, and also clears `AuthorizedUntil` and revokes the admin's API tokens, all in one transaction |
@@ -495,7 +499,7 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   `groupMapping` and `objectGuid` in R1, `idToken` and `pkce` in R2, `ldapFilterEscape`, `ldapDnEscape` and
   `ldapBind` in R4, and `logoutToken` in R5. Signatures aren't in the vectors, so the JWKS and pin tests use
   Rigging's own keys. The copy is vendored when R1 is built, not in this design change.
-- **CLI:** link, link-ldap, approve, unlink (last way in, with and without `--force`), disable, `sso off/on`, each
+- **CLI:** link (including a second provider, refused, and `--replace`), link-ldap, approve, unlink (last way in, with and without `--force`), disable, `sso off/on`, each
   with its audit and stamp change. `unlink --force` of the last link leaves no session, no `AuthorizedUntil` and no
   usable API token.
 - **Back-channel logout:** a token with a `sid` known only under another issuer ends nothing; one with only `sub`
