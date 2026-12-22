@@ -19,7 +19,8 @@ internal static class SecurityHeaders
         "default-src 'self'; " +
         "script-src 'self'; " +
         "style-src 'self' 'unsafe-inline'; " +
-        "img-src 'self' data:; " +
+        // App icons on the Apps page come from homarr-labs/dashboard-icons on jsDelivr (Status/StatusChips.IconBaseUrl).
+        "img-src 'self' data: https://cdn.jsdelivr.net; " +
         "font-src 'self'; " +
         "connect-src 'self'; " +
         "form-action 'self'; " +
