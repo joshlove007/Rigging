@@ -370,7 +370,7 @@ Other failures:
 | --- | --- |
 | A phase A step fails | Phase A undone by the agent; `failed`, with the reason in words. No HomePort plan was made |
 | The readiness check never passes after HomePort applied (for example a DSM rule wins) | Rigging shows the diagnosis while the agent holds; when phase B's permission lapses, `parked` (Finish or Undo, as above) |
-| Phase B fails, or the agent's checks on it fail (before start: wrong image, wrong or LAN-addressable networks, ports still bound; after start: health down) | The agent undoes phase B back to the state after phase A, with the pinned image and a compensation override (v1 §4.1): the port is back **and** the network attach stays, so the gate route still works. `parked`, "isolation incomplete: the side door is still open", with **Finish** (retry phase B, host approval) or **Undo**. Rolling phase A back over a compensated container first restores the service from the user's files (create, inspect, start, as Unwire's restore), and `stack.release` then deletes the compensation override, so Undo leaves nothing behind either. Because that restore can't be approved anew, Undo checks its preconditions **before** proposing HomePort's undo (the user files' hash equals the adoption hash, and the tag still resolves to the plan's image ID); if either fails, Undo isn't offered and Rigging offers an Unwire plan instead, which shows the change and gets host approval. If the restore still fails at create, the compensated container keeps running and the app is listed under Leftovers with an Unwire offer. The gate sends it no identity headers (v1 §6.1) |
+| Phase B fails, or the agent's checks on it fail (before start: wrong image, wrong or LAN-addressable networks, ports still bound; after start: health down) | The agent undoes phase B back to the state after phase A, with the pinned image and a compensation override (v1 §4.1): the port is back **and** the network attach stays, so the gate route still works. `parked`, "isolation incomplete: the side door is still open", with **Finish** (retry phase B, host approval) or **Undo**. Rolling phase A back over a compensated container first restores the service from the user's files (create, inspect, start, as Unwire's restore), and `stack.release` then deletes the compensation override, so Undo leaves nothing behind either. Because that restore can't be approved anew, Undo checks its preconditions **before** proposing HomePort's undo (the user files' hash equals the adoption hash, and the tag still resolves to the plan's image ID); if either fails, Undo isn't offered and Rigging offers an Unwire plan instead, which shows the changed files or the image the tag now names and gets host approval for them (v1 §7). If the restore fails at any point after HomePort's undo (its precondition or the create), the compensated container keeps running and the app is listed under Leftovers with that same Unwire offer. The gate sends it no identity headers (v1 §6.1) |
 | Agent offline mid-phase | On restart it reads its journal, checks each step's postcondition and finishes or undoes that phase |
 
 ### 3.6 What "applied" means
@@ -791,10 +791,12 @@ network changes around that restart are live, so no second recreate is needed.
 
 - The live attach in phase A isn't durable (a recreate by someone else drops it, and the agent's reattach of v1 §4.3
   is off during Unwire). That only matters until HomePort's part is gone, and the plan says so.
-- **The image can't change under Unwire.** The user's files name a mutable tag, and someone could retag between the
-  early check and the create. The created container is inspected **before it starts**: if its image ID isn't the
-  plan's, it's removed unstarted, so the unapproved image's entrypoint never runs. (Restoring by digest would also
-  work, but it needs an override that stays behind, and Unwire must leave nothing.)
+- **The image can't change under Unwire without approval.** The Unwire plan names the image ID the user's tag
+  resolves to locally when the plan is made: usually the wired image, or a newer one if the tag moved since (a
+  routine `docker compose pull`), which the plan then shows as a change for the host approval to cover. Someone could
+  still retag between the early check and the create, so the created container is inspected **before it starts**: if
+  its image ID isn't the plan's, it's removed unstarted, so an unapproved image's entrypoint never runs. (Restoring
+  by digest would also work, but it needs an override that stays behind, and Unwire must leave nothing.)
 - **If the one recreate fails**, or a check fails (before start: image ID, networks, ports; after: health), the agent
   undoes it with the pinned override, again by create, inspect, start: the app is back exactly as wired, and the
   Unwire is `failed` with nothing else changed.
@@ -886,8 +888,9 @@ Other tests:
   recreate and every undo.
 - **Parked, then on:** after a failed phase B, Finish passes check 1 against the recorded compensation hash and
   completes; Undo restores the service from the user's files, releases the project and leaves no override behind, so
-  a later Wire starts clean; with the files or the image tag changed meanwhile, Undo isn't offered and an Unwire plan
-  is; an out-of-band `docker compose up` of a wired service still allows Re-apply and Unwire.
+  a later Wire starts clean; with the files or the image tag changed meanwhile, Undo isn't offered and the offered
+  Unwire plan, showing the new files or image, completes once approved on the host; an out-of-band `docker compose
+  up` of a wired service still allows Re-apply and Unwire.
 - **Ports come back:** a successful Unwire, and a failed Wire's compensation (phase B failing before start and after
   start), each restart the app with exactly its original bindings (`0.0.0.0:2283->2283/tcp`), reachable on that port.
   A created container whose bindings differ from its operation's target is removed unstarted.
