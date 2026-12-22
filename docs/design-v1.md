@@ -25,7 +25,7 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
 | D6 | Certificates: **check only**. The DSM wildcard is probed through the edge with the app's name as SNI. No ACME in v1 | The wildcard already covers every `*.josh-nas.com` name |
 | D7 | **v1 always isolates**, and only wires projects whose compose files are on the host. Isolation uses a **compose override kept in the agent's protected state**, applied with a pinned, bundled `docker compose`. It **replaces** the service's networks (`!override`) and keeps only private bridge networks, **pins the image digest** from the approved plan, never builds or pulls, and **creates every container without starting it**, inspects it, then starts that exact container | "No file edited"; what was approved is exactly what runs, and nothing unapproved ever starts. A wiring that keeps the side door open is a different plan shape, so it waits (v1 §4.4) |
 | D8 | Recipes in v1 are **only the built-in index**, in the `x-rigging` schema with nine fields | v1 wires existing apps; nothing else is needed |
-| D9 | v1 **depends on HomePort** for a `gate.app.delete` plan op (HP-1) and a returned, searchable `clientRef` on plans (HP-2), both owned by HomePort and contract-tested against the real HomePort release before the NAS pilot. Access choices other than `open` also wait for a per-app identity-header switch (HP-6) | Without HP-1, Unwire leaves a disabled gate app behind; without HP-2, a lost answer can't be recovered |
+| D9 | v1 **depends on HomePort** for a `gate.app.delete` plan op (HP-1) and a returned, searchable `clientRef` on plans (HP-2), both owned by HomePort and contract-tested against the real HomePort release before the NAS pilot. Access choices other than `open` also wait for a per-app `identityHeaders` switch (HP-6, agreed and pending merge) | Without HP-1, Unwire leaves a disabled gate app behind; without HP-2, a lost answer can't be recovered |
 | D10 | Rigging calls HomePort's API at `http://homeport:8080` on the `homeport` network, and uses HomePort's public address only for links. Rigging's UI stays **behind HomePort's gate** and opens as a new-window tab, not docked (question 4) | HomePort refuses to dock an app on a host its gate serves (Dock §2.3); the gate is the second sign-in layer §13.3 asked for |
 | D11 | **Unwire restarts the app once.** The network attach and detach around it are live | One restart to budget and one to fail (v1 §7) |
 
@@ -495,7 +495,7 @@ Each access choice maps to exact gate fields, tested end to end and read back fr
 | Only my home network | `mode: lan-only`, `identityHeaders: false` (refused if the gate has no LAN networks) | Only with HP-6 |
 | Admins only | `mode: gate`, `group: 0`, `identityHeaders: false` | Only with HP-6 |
 
-**Identity headers.** At 7b17af8 the gate strips `Remote-*` (and similar) headers a client sends, then adds
+**Identity headers.** The gate always strips `Remote-*` (and similar) headers a client sends. At 7b17af8 it then adds
 `Remote-User`, `Remote-Email`, `Remote-Groups` and `Remote-Name` for every allowed caller in every mode except `open`
 without sign-in path rules, with no per-app switch. An app that trusts those headers is safe only if nothing but the
 gate can reach it. Wiring has non-isolated states: after phase A until phase B, `parked` after a failed phase B, Unwire
@@ -503,11 +503,15 @@ between its phase A (ports back) and HomePort removing the route, and drift that
 LAN client could send its own `Remote-User` straight to the published port. So:
 
 - **In v1 the gate never sends identity headers to an app Rigging wires**, in any state. No v1 recipe signs in by
-  header. v1 asks HomePort for a per-app `identityHeaders` switch (HP-6), and every gate app Rigging creates sets it to
-  `false`. Until HP-6 ships, the form and API offer only `open` without path rules (Immich's default), the one setting
-  that sends none today.
+  header. **HP-6 is agreed with HomePort and pending merge** (in the same PR as HP-1 and HP-2): an `identityHeaders`
+  bool on `gate.import`, `gate.app.update`, `PATCH /gate/apps/{id}` and the `GET` read-back, defaulting to `true` as
+  today. `false` → `true` is High risk (`admin:high`, or TOTP on the plan, flagged in the approval diff); `true` →
+  `false` is Normal, so every gate app Rigging creates sets it to `false` in its own plan. Until HP-6 is released, the
+  form and API offer only `open` without path rules (Immich's default), which never sends the headers anyway.
 - **Restricting trusted proxies in the app** (accept `Remote-*` only from HomePort's address) would also work, but it's
-  per-app configuration Rigging doesn't do in v1, and it fails open if the app's setting is wrong.
+  per-app configuration Rigging doesn't do in v1, and it fails open if the app's setting is wrong. **Network-based
+  stripping** was considered with HomePort and rejected: the leaked published port is on the private NAS LAN, so it
+  wouldn't help.
 - **Later, for apps that sign in by header:** headers go on only by a separate High-risk HomePort plan after phase B's
   isolation is verified (so no automatic undo can reopen the side door while they're on), and go off, confirmed
   applied, before any later step that reopens it (Unwire phase A). Drift that reopens a side door while they're on
@@ -652,7 +656,7 @@ Other tests:
 | **HP-3:** gate steps in plans without `gate:write` (or `gate:write` usable only inside plans for plan-only tokens) | HomePort | Today Rigging's token can make Normal-risk gate writes without approval | Nothing; known residual until then |
 | **HP-4:** confirm a Rigging tab can go into a category HomePort owns | HomePort | The form offers existing categories | The "existing category" choice |
 | **HP-5:** a "never proxy" host list (`ship.*`) | HomePort | Defence in depth for the SHIP rule | Nothing |
-| **HP-6:** a per-app `identityHeaders` switch (import and `gate.app.update`; default on for HomePort's own apps; turning it on is High risk) | HomePort | At 7b17af8 every mode but plain `open` sends `Remote-*` headers, which a side door lets a LAN client forge (v1 §6.1) | Every access choice but `open` |
+| **HP-6 (agreed, pending merge with HP-1 and HP-2):** `identityHeaders` (bool) on `gate.import`, `gate.app.update`, `PATCH /gate/apps/{id}` and the `GET` read-back; default `true`; `false` → `true` High (`admin:high` or TOTP on the plan, flagged in the approval diff), `true` → `false` Normal | HomePort | At 7b17af8 every mode but `open` without sign-in paths sends `Remote-*` headers, which a side door lets a LAN client forge (v1 §6.1) | Every access choice but `open` |
 
 Rigging pins the HomePort release it was tested against. WP7's **contract stage** runs WP5's client, lost-answer
 recovery (including lookup past 50 plans) and the Unwire path against that real HomePort image (not the fake) before
