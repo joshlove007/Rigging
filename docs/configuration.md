@@ -169,12 +169,17 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
 Both are audited. Without them, those routes show as "unknown" rather than guessed.
 ## Showing Rigging inside HomePort
 
-HomePort can show Rigging as a tab in a frame. For that:
+HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
 - Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
 - Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
   cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
-  registrable domain (`example.com`). On different sites the frame always looks signed out.
+  registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
+  confirm this when you dock Rigging.
+- Dock Rigging by a **direct host name**, not through HomePort's gate. HomePort refuses to dock an app on HomePort's
+  own host name or on a host name its gate serves. So if Rigging is reached through HomePort's gate, give it a direct
+  host name instead (for example `rigging.example.com`, pointing at Rigging or your own proxy, not at HomePort's gate),
+  set `Rigging:PublicUrl` to it, and dock that address.
 - Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.

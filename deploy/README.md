@@ -134,4 +134,18 @@ If it says it can't read from Docker, the group is wrong.
 - Set `Rigging__TrustedProxies` to the proxy's address or range, so Rigging believes its `X-Forwarded-*` headers.
   Without it, a proxy that ends TLS makes every request look like plain HTTP.
 - The proxy must pass WebSockets on `/agent/v1`; that's how agents connect.
-- To show Rigging as a HomePort tab, set `Rigging__FrameAncestors` to HomePort's origin.
+- To show Rigging as a HomePort tab, see below.
+
+## Showing Rigging in HomePort
+
+HomePort can show Rigging as a tab in a frame (docking). Three things make it work:
+
+- Set `Rigging__FrameAncestors` to HomePort's origin, for example `https://homeport.example.com`.
+- Put Rigging and HomePort on the **same site**, for example `rigging.example.com` and `homeport.example.com`.
+  Rigging's session cookie is `SameSite=Strict`, so on different sites the frame always looks signed out. HomePort
+  asks you to confirm this when you dock Rigging.
+- Dock Rigging by a **direct host name**. HomePort refuses to dock an app on its own host name or on one its gate
+  serves, so if Rigging is reached through HomePort's gate, give it a direct host name instead and dock that.
+
+Signing in always happens in a top-level tab, never inside the frame. The details are in
+[docs/configuration.md](../docs/configuration.md#showing-rigging-inside-homeport).
