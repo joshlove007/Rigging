@@ -163,19 +163,32 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
 
 - **HomePort's edge runs on this host**, and optionally the edge **container's name** (leave it empty and Rigging
   finds HomePort's container by its image). Only then can a gate route that names a container (`http://sonarr:8989`)
-  be matched to an app, and certificates are checked from this host when its agent is connected.
+  be matched to an app, and certificates are checked from this host when its agent is connected. In v0 such a route
+  is only confirmed when the container also publishes the route's port over TCP (container port 8989 mapped to any
+  host port): the agent doesn't report ports that are only exposed yet, so a container on a shared network that only
+  exposes the port stays "unknown" ([#7](https://github.com/joshlove007/Rigging/issues/7) will handle that).
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
   `192.168.0.10`), separated by commas.
 
-Both are audited. Without them, those routes show as "unknown" rather than guessed.
+Both are audited. What happens without them:
+
+- **Without the host's addresses**, gate routes to an IP address or host name match no app on this host. Its apps
+  show Address "none" and Route "no route" ("No gate route"), as if HomePort had no route for them.
+- **Without the edge**, gate routes to a container name, `localhost` or `host.docker.internal` can't be matched, and
+  the apps they might point at show "unknown" rather than a guess.
 ## Showing Rigging inside HomePort
 
-HomePort can show Rigging as a tab in a frame. For that:
+HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
 - Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
 - Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
   cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
-  registrable domain (`example.com`). On different sites the frame always looks signed out.
+  registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
+  confirm this when you dock Rigging.
+- Dock Rigging by a **direct host name**, not through HomePort's gate. HomePort refuses to dock an app on HomePort's
+  own host name or on a host name its gate serves. So if Rigging is reached through HomePort's gate, give it a direct
+  host name instead (for example `rigging.example.com`, pointing at Rigging or your own proxy, not at HomePort's gate),
+  set `Rigging:PublicUrl` to it, and dock that address.
 - Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
