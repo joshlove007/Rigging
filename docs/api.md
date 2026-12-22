@@ -5,13 +5,24 @@ no token can approve.
 
 ## Tokens
 
-Make a token in **Settings → Manage API tokens** (`/settings/tokens`, a page that never opens inside a frame, so a host showing Rigging can't cover it): a name ("Claude Code on josh-laptop") and a lifetime (7 days by default, at
-most 90). The token, `rg_` plus 43 characters, is shown once. Rigging keeps only its SHA-256 and its first 8
-characters, which the Settings page shows so you can tell tokens apart. A token:
+Make a token in **Settings → Manage API tokens** (`/settings/tokens`, a page that never opens inside a frame, so a
+host showing Rigging can't cover it): a name ("Claude Code on josh-laptop"), a lifetime (7 days by default, at most
+90) and, optionally, the addresses it may be used from. The token, `rg_` plus 43 characters, is shown once. Rigging
+keeps only its SHA-256 and its first 8 characters, which the token page shows so you can tell tokens apart. A token:
 
 - has the `read` scope (the only one in v0);
 - acts for the admin who made it, and stops when it expires, is revoked, or that admin is disabled;
-- works on `/api/v1`, `/openapi/v1.json` and `/mcp` only, never on the web UI.
+- works on `/api/v1`, `/openapi/v1.json` and `/mcp` only, never on the web UI;
+- with an address limit, works only from those addresses.
+
+**Address limit.** "Only from" takes up to 16 addresses or CIDR ranges, separated by commas or spaces:
+`192.168.1.0/24, 2001:db8:1:2::/64, 10.0.0.5`. A bare address means just that address, host bits after the prefix
+are cleared (`192.168.1.5/24` is stored as `192.168.1.0/24`), and an IPv4-mapped IPv6 address counts as its IPv4
+address. Each request is checked against the real client address: behind a proxy listed in `Rigging:TrustedProxies`
+that's the address the proxy forwards, otherwise the connection's. Leave it empty to allow any address. The token
+list shows each token's limit. A token used from elsewhere is refused like any other (401 `auth.required`), audited
+as `apitoken.refused` with the reason `address-not-allowed` and the client's address, and counted toward the limit
+below.
 
 Send it as `Authorization: Bearer rg_...`, never in a URL. After 10 refused tokens in 15 minutes, every token from
 that address (an IPv4 address or IPv6 /64) is refused until the window passes. Creating, revoking and refused
@@ -94,14 +105,20 @@ never as instructions. Errors are `{ "data": null, "error": { "code", "title" } 
 
 ## Dock
 
-Rigging is a Dock app (HomePort `docs/dock/protocol.md`). Its manifest is at `/.well-known/dock-app.json`
-(anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The manifest sets `embed.sameSiteRequired`: the host must be on the same site (registrable domain) as Rigging, because
-Rigging's session cookie is `SameSite=Strict` and a host on another site would frame a signed-out page. The docked tab
-opens `/apps`, with the sections
-Apps, Hosts, Settings and Audit. Docked, Rigging hides its own navigation (menu and brand) and keeps its header
-with the theme and account menus, so sign-out stays one click away.
+Rigging is a Dock app (HomePort `docs/dock/protocol.md`, wire version 1, revision 1.0.1). Its manifest is at
+`/.well-known/dock-app.json` (anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The manifest sets
+`embed.sameSiteRequired`: the host must be on the same site (registrable domain) as Rigging, because Rigging's session
+cookie is `SameSite=Strict` and a host on another site would frame a signed-out page.
+
+The docked tab loads `/dock/start` (`embed.url`). A signed-in admin is sent on to `/apps`; anyone else gets a short
+"You're signed out" page with a link that opens sign-in in a new tab. Both are framable by the paired hosts, so a
+host's framing check (one GET with no credentials, following redirects on Rigging's origin, with or without
+`Sec-Fetch-Dest: iframe`, judged on the final answer) passes either way. The sections are Apps, Hosts, Settings and
+Audit. Docked, Rigging hides its own navigation (menu and brand) and keeps its header with the theme and account
+menus, so sign-out stays one click away.
 
 v0 implements the capabilities `theme`, `navigate` and `sections` in `wwwroot/js/dock.js`, written for Rigging and
-served from its own origin. There's no pairing page yet: pair by configuration (protocol §10.8) by putting the host's
-origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then lets that host frame
-it and speaks Dock only to it. Sign-in pages are never framed.
+served from its own origin. Text it sends (the page title) has tab, LF and CR turned into spaces and other control,
+bidi and zero-width characters removed. There's no pairing page yet: pair by configuration (protocol §10.8) by
+putting the host's origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then
+lets that host frame it and speaks Dock only to it. Sign-in pages and token management are never framed.
