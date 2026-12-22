@@ -510,10 +510,18 @@ internal static class StatusColumns
 
     internal const string RiggingAgentId = "rigging-agent";
 
-    // A mount whose host side is the socket or a folder above it, or that puts something at a socket path inside.
+    // A mount that can reach the socket, counted as widely as the agent's check: a source or destination that ends in
+    // docker.sock or docker_engine (wherever it lives), or a host folder above one of the usual socket paths.
     private static bool ReachesSocket(MountInfo mount) =>
-        (NormalizePath(mount.Source) is { } source && DaemonSockets.Any(s => s == source || source == "/" || s.StartsWith(source + "/", StringComparison.Ordinal)))
-        || DaemonSockets.Contains(NormalizePath(mount.Destination));
+        IsSocketPath(NormalizePath(mount.Source))
+        || IsSocketPath(NormalizePath(mount.Destination))
+        || (NormalizePath(mount.Source) is { } source
+            && DaemonSockets.Any(s => source == "/" || s.StartsWith(source + "/", StringComparison.Ordinal)));
+
+    private static bool IsSocketPath(string? path) =>
+        path is not null
+        && (path.EndsWith("docker.sock", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("docker_engine", StringComparison.OrdinalIgnoreCase));
 
     // Lexical, like the agent's: repeated separators collapse, "." goes, ".." removes the part before it.
     private static string? NormalizePath(string? path)

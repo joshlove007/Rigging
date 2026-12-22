@@ -45,6 +45,23 @@ public sealed class RiggingAgentExposureTests
             ws => Assert.DoesNotContain(ws, w => w.Kind == ExposureKind.RiggingAgentSocket));
     }
 
+    [Theory]
+    [InlineData("/srv/docker.sock", "/alternate/docker.sock")]
+    [InlineData("/srv/./run//Docker.sock", "/data")]
+    [InlineData("/srv/data", "/srv/docker.sock")]
+    [InlineData(@"\\.\pipe\docker_engine", @"\\.\pipe\docker_engine")]
+    public void A_writable_mount_of_any_docker_socket_next_to_the_documented_one_keeps_the_red_warning(string source, string destination)
+    {
+        var other = new MountInfo(MountKind.Bind, destination, source, null, null, null, false);
+
+        var warnings = Exposure(Agent(mounts: [SocketReadOnly, State, other]));
+
+        Assert.Contains(warnings, w => w.Kind == ExposureKind.DockerSocket);
+        Assert.DoesNotContain(warnings, w => w.Kind == ExposureKind.RiggingAgentSocket);
+        Assert.Contains(Exposure(Agent(mounts: [SocketReadOnly, State, other with { ReadOnly = true }])),
+            w => w.Kind == ExposureKind.RiggingAgentSocket);
+    }
+
     [Fact]
     public void The_index_knows_both_rigging_images_apart()
     {
