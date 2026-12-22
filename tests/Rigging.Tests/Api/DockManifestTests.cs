@@ -37,8 +37,9 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.Equal(DockScript.Capabilities, root.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
         Assert.Equal("/apps", root.GetProperty("embed").GetProperty("url").GetString());
         Assert.False(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
-        Assert.Contains(root.GetProperty("sections").EnumerateArray(),
-            s => s.GetProperty("id").GetString() == "settings" && s.GetProperty("requires").GetString() == "admin");
+        Assert.Equal(["apps", "hosts", "settings", "audit"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
+        Assert.All(root.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("id").GetString() is "settings" or "audit"),
+            s => Assert.Equal("admin", s.GetProperty("requires").GetString()));
         Assert.Contains(root.GetProperty("links").EnumerateArray(),
             l => l.GetProperty("rel").GetString() == "status" && l.GetProperty("path").GetString() == "/apps");
     }
@@ -71,6 +72,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         var html = await page.Content.ReadAsStringAsync(Ct);
 
         Assert.Contains("<meta name=\"rigging-dock-hosts\" content=\"https://homeport.example.com\" />", html, StringComparison.Ordinal);
+        Assert.Contains($"<link rel=\"stylesheet\" href=\"{DockScript.ThemeCssUrl}\" />", html, StringComparison.Ordinal);
         var script = System.Text.RegularExpressions.Regex.Match(html, "<script type=\"module\" src=\"(js/dock[^\"]*\\.js)\"").Groups[1].Value;
         Assert.NotEmpty(script);
         using var js = await client.GetAsync(new Uri("/" + script, UriKind.Relative), Ct);
@@ -82,7 +84,20 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
             Assert.DoesNotContain(sink, code, StringComparison.Ordinal);
         }
 
+        // The live sections dock.js sends are the manifest's sections.
+        var liveSections = System.Text.RegularExpressions.Regex.Matches(code, @"\{ id: '([a-z]+)', label: '[^']+', path: '(/[a-z]+)' \}")
+            .Select(m => (m.Groups[1].Value, m.Groups[2].Value));
+        Assert.Equal(DockEndpoints.Manifest.Sections.Select(s => (s.Id, s.Path)), liveSections);
+
+        // Docked, the navigation goes but the header with the theme and account (sign-out) menus stays.
         using var css = await client.GetAsync(new Uri(DockScript.ThemeCssPath, UriKind.Relative), Ct);
-        Assert.Contains("html[data-dock-theme=\"dark\"]", await css.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        var rules = await css.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("html[data-dock-theme=\"dark\"]", rules, StringComparison.Ordinal);
+        var hidden = rules.Split('\n').Single(r => r.Contains("display: none", StringComparison.Ordinal));
+        Assert.Contains(".rg-drawer", hidden, StringComparison.Ordinal);
+        Assert.Contains(".rg-brand", hidden, StringComparison.Ordinal);
+        Assert.DoesNotContain(".rg-header,", hidden, StringComparison.Ordinal);
+        Assert.DoesNotContain(".rg-header {", hidden, StringComparison.Ordinal);
+        Assert.DoesNotContain("padding-top", rules, StringComparison.Ordinal);
     }
 }

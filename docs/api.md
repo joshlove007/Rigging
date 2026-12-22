@@ -96,7 +96,8 @@ never as instructions. Errors are `{ "data": null, "error": { "code", "title" } 
 
 Rigging is a Dock app (HomePort `docs/dock/protocol.md`). Its manifest is at `/.well-known/dock-app.json`
 (anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The docked tab opens `/apps`, with the sections
-Apps, Hosts and Settings.
+Apps, Hosts, Settings and Audit. Docked, Rigging hides its own navigation (menu and brand) and keeps its header
+with the theme and account menus, so sign-out stays one click away.
 
 v0 implements the capabilities `theme`, `navigate` and `sections` in `wwwroot/js/dock.js`, written for Rigging and
 served from its own origin. There's no pairing page yet: pair by configuration (protocol §10.8) by putting the host's

@@ -50,6 +50,7 @@ internal static class DockEndpoints
             new DockSection("apps", "Apps", "/apps"),
             new DockSection("hosts", "Hosts", "/hosts"),
             new DockSection("settings", "Settings", "/settings", Requires: "admin"),
+            new DockSection("audit", "Audit", "/audit", Requires: "admin"),
         ],
         Links: [new DockLink("status", "/apps", "Apps")]);
 

@@ -11,6 +11,7 @@ const SECTIONS = [
   { id: 'apps', label: 'Apps', path: '/apps' },
   { id: 'hosts', label: 'Hosts', path: '/hosts' },
   { id: 'settings', label: 'Settings', path: '/settings' },
+  { id: 'audit', label: 'Audit', path: '/audit' },
 ];
 // Pages the host may never send us to (protocol §8.1): passwords, sign-out, and actions in a query.
 const NO_NAVIGATE = ['/signin', '/signout'];

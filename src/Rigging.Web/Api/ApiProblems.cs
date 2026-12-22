@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 
@@ -32,7 +34,11 @@ internal static class ApiProblems
         TypedResults.Problem(statusCode: error.Status, title: error.Title, type: TypeBase + error.Code,
             extensions: new Dictionary<string, object?> { ["code"] = error.Code });
 
-    /// <summary>Writes the problem straight to the response, for middleware and authentication handlers.</summary>
+    /// <summary>
+    /// Writes the problem straight to the response, for middleware and authentication handlers. It's always
+    /// <c>application/problem+json</c>, also when the client's <c>Accept</c> leaves JSON out (an MCP client asks for
+    /// <c>text/event-stream</c>), so a refusal never turns into a 500.
+    /// </summary>
     public static async Task WriteAsync(HttpContext http, ApiError error)
     {
         if (http.Response.HasStarted)
@@ -41,17 +47,23 @@ internal static class ApiProblems
         }
 
         http.Response.StatusCode = error.Status;
-        var problems = http.RequestServices.GetRequiredService<IProblemDetailsService>();
-        await problems.WriteAsync(new ProblemDetailsContext
+        var problem = new ProblemDetails
         {
-            HttpContext = http,
-            ProblemDetails = new ProblemDetails
-            {
-                Status = error.Status,
-                Title = error.Title,
-                Type = TypeBase + error.Code,
-                Extensions = { ["code"] = error.Code },
-            },
-        });
+            Status = error.Status,
+            Title = error.Title,
+            Type = TypeBase + error.Code,
+            Extensions = { ["code"] = error.Code },
+        };
+        var problems = http.RequestServices.GetRequiredService<IProblemDetailsService>();
+        if (await problems.TryWriteAsync(new ProblemDetailsContext { HttpContext = http, ProblemDetails = problem }))
+        {
+            return;
+        }
+
+        // No writer accepted the request's Accept header; write the same body the default writer would.
+        problem.Extensions["traceId"] = Activity.Current?.Id ?? http.TraceIdentifier;
+        await http.Response.WriteAsJsonAsync(problem, FallbackJson, "application/problem+json", http.RequestAborted);
     }
+
+    private static readonly JsonSerializerOptions FallbackJson = new(JsonSerializerDefaults.Web);
 }
