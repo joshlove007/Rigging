@@ -12,10 +12,18 @@
    MarkupString on this page. *@
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Apps</MudText>
 
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@_error</MudAlert>
+}
+
 @if (_report is null)
 {
-    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
-    <MudText Typo="Typo.body2" Class="rg-muted">Working out what each app is wired to…</MudText>
+    @if (_error is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+        <MudText Typo="Typo.body2" Class="rg-muted">Working out what each app is wired to…</MudText>
+    }
 }
 else if (_report.HostCount == 0)
 {
@@ -58,98 +66,102 @@ else
         <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@note</MudAlert>
     }
 
-    <MudTable T="AppRow" Items="Rows" Dense="true" Hover="true" Outlined="true" Elevation="0" HorizontalScrollbar="true"
-              Breakpoint="Breakpoint.None" Class="rg-apps">
-        <HeaderContent>
-            <MudTh><span class="rg-visually-hidden">Details</span></MudTh>
-            <MudTh>App</MudTh>
-            <MudTh>Host</MudTh>
-            <MudTh>Address</MudTh>
-            <MudTh>DNS</MudTh>
-            <MudTh>Certificate</MudTh>
-            <MudTh>Route and gate</MudTh>
-            <MudTh>Tab</MudTh>
-            <MudTh>Sign-in</MudTh>
-            <MudTh>Health</MudTh>
-            <MudTh>Backups</MudTh>
-            <MudTh>Exposure</MudTh>
-        </HeaderContent>
-        <RowTemplate>
-            @{
-                var app = context.Status;
-                var open = _expanded.Contains(Key(context));
-            }
-            <MudTd>
-                <MudIconButton Size="Size.Small" Icon="@(open ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                               OnClick="() => Toggle(context)" aria-expanded="@(open ? "true" : "false")"
-                               aria-label="@($"Details of {app.Name}")" />
-            </MudTd>
-            <MudTd>
-                <div class="rg-app-name">
-                    @if (StatusChips.IconUrl(app) is { } icon && !_brokenIcons.Contains(icon.AbsoluteUri))
+    @* The table fills the content width. Where that's narrow, Tab, Sign-in and Backups move into each row's details
+       (a container query in app.css) and the rest scrolls sideways with the app column kept in view. *@
+    <div class="rg-apps-wrap">
+        <p class="rg-optional-note rg-muted rg-small">Some columns are hidden at this width; open a row to see every column.</p>
+        <MudTable T="AppRow" Items="Rows" Dense="true" Hover="true" Outlined="true" Elevation="0" HorizontalScrollbar="true" FixedHeader="true"
+                  Breakpoint="Breakpoint.None" Class="rg-apps">
+            <HeaderContent>
+                <MudTh Class="rg-app-cell">App</MudTh>
+                <MudTh>Host</MudTh>
+                <MudTh>Address</MudTh>
+                <MudTh>DNS</MudTh>
+                <MudTh>Certificate</MudTh>
+                <MudTh>Route and gate</MudTh>
+                <MudTh Class="rg-optional">Tab</MudTh>
+                <MudTh Class="rg-optional">Sign-in</MudTh>
+                <MudTh>Health</MudTh>
+                <MudTh Class="rg-optional">Backups</MudTh>
+                <MudTh>Exposure</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                @{
+                    var app = context.Status;
+                    var open = _expanded.Contains(Key(context));
+                }
+                <MudTd Class="rg-app-cell">
+                    <div class="rg-app-name">
+                        <MudIconButton Size="Size.Small" Icon="@(open ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                       OnClick="() => Toggle(context)" aria-expanded="@(open ? "true" : "false")"
+                                       aria-label="@($"Details of {app.Name}")" />
+                        @* The icon stays invisible over the letter until it has loaded (wwwroot/js/icons.js), so an icon
+                           the CDN doesn't have just leaves the letter. *@
+                        <span class="rg-icon-box">
+                            @if (StatusChips.IconUrl(app) is { } icon)
+                            {
+                                <img src="@icon" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" class="rg-app-icon" />
+                            }
+                            <span class="rg-app-letter" aria-hidden="true">@StatusChips.Initial(app.Name)</span>
+                        </span>
+                        <div>
+                            <div class="rg-strong">@app.Name</div>
+                            <div class="rg-muted rg-small">@Subtitle(app)</div>
+                        </div>
+                    </div>
+                </MudTd>
+                <MudTd Class="rg-nowrap">@context.HostName</MudTd>
+                <MudTd>@Chip(StatusChips.Address(app.Address))</MudTd>
+                <MudTd>@Chips(StatusChips.Dns(app))</MudTd>
+                <MudTd>@Chips(StatusChips.Certificates(app))</MudTd>
+                <MudTd>@Chip(StatusChips.Route(app.Route))</MudTd>
+                <MudTd Class="rg-optional">@Chip(StatusChips.Tab(app.Tab))</MudTd>
+                <MudTd Class="rg-optional">
+                    @Chip(StatusChips.SignIn(app.SignIn))
+                    <div class="rg-muted rg-small rg-nowrap">configured: unknown</div>
+                </MudTd>
+                <MudTd>@Chip(StatusChips.Health(app.Health))</MudTd>
+                <MudTd Class="rg-optional">@Chip(StatusChips.Backups(app.Backups))</MudTd>
+                <MudTd Class="rg-exposure">
+                    @if (app.Exposure.Count == 0)
                     {
-                        <img src="@icon" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" class="rg-app-icon"
-                             @onerror="() => _brokenIcons.Add(icon.AbsoluteUri)" />
+                        <span class="rg-muted">none</span>
                     }
                     else
                     {
-                        <MudAvatar Size="Size.Small" Variant="Variant.Outlined" Class="rg-app-letter">@StatusChips.Initial(app.Name)</MudAvatar>
+                        @Chips(StatusChips.Exposure(app))
                     }
-                    <div>
-                        <div class="rg-strong">@app.Name</div>
-                        <div class="rg-muted rg-small">@Subtitle(app)</div>
-                    </div>
-                </div>
-            </MudTd>
-            <MudTd Class="rg-nowrap">@context.HostName</MudTd>
-            <MudTd>@Chip(StatusChips.Address(app.Address))</MudTd>
-            <MudTd>@Chips(StatusChips.Dns(app))</MudTd>
-            <MudTd>@Chips(StatusChips.Certificates(app))</MudTd>
-            <MudTd>@Chip(StatusChips.Route(app.Route))</MudTd>
-            <MudTd>@Chip(StatusChips.Tab(app.Tab))</MudTd>
-            <MudTd>@Chip(StatusChips.SignIn(app.SignIn))</MudTd>
-            <MudTd>@Chip(StatusChips.Health(app.Health))</MudTd>
-            <MudTd>@Chip(StatusChips.Backups(app.Backups))</MudTd>
-            <MudTd>
-                @if (app.Exposure.Count == 0)
+                </MudTd>
+            </RowTemplate>
+            <ChildRowContent>
+                @if (_expanded.Contains(Key(context)))
                 {
-                    <span class="rg-muted">none</span>
+                    <MudTr>
+                        <td colspan="11" class="rg-details">
+                            @Details(context)
+                        </td>
+                    </MudTr>
+                }
+            </ChildRowContent>
+            <NoRecordsContent>
+                @if (_report.Apps.Count == 0)
+                {
+                    <EmptyState Icon="@Icons.Material.Outlined.Apps" Text="No containers reported yet. Apps appear once a paired host's agent connects and reports." />
                 }
                 else
                 {
-                    @Chips(StatusChips.Exposure(app))
+                    <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="No app matches the filter." />
                 }
-            </MudTd>
-        </RowTemplate>
-        <ChildRowContent>
-            @if (_expanded.Contains(Key(context)))
-            {
-                <MudTr>
-                    <td colspan="12" class="rg-details">
-                        @Details(context)
-                    </td>
-                </MudTr>
-            }
-        </ChildRowContent>
-        <NoRecordsContent>
-            @if (_report.Apps.Count == 0)
-            {
-                <EmptyState Icon="@Icons.Material.Outlined.Apps" Text="No containers reported yet. Apps appear once a paired host's agent connects and reports." />
-            }
-            else
-            {
-                <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="No app matches the filter." />
-            }
-        </NoRecordsContent>
-    </MudTable>
+            </NoRecordsContent>
+        </MudTable>
+    </div>
 }
 
 @code {
     private readonly CancellationTokenSource _cts = new();
     private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
-    // Icons the CDN doesn't have (or that can't load offline) fall back to the letter.
-    private readonly HashSet<string> _brokenIcons = new(StringComparer.Ordinal);
     private StatusReport? _report;
+    private string? _error;
     private string? _filter;
     private bool _problemsOnly;
     private bool _refreshing;
@@ -159,13 +171,25 @@ else
     protected override async Task OnInitializedAsync()
     {
         _report = Status.Latest;
+        await LoadAsync(Status.GetAsync);
+    }
+
+    // Shows the last good report with a sentence when working out a new one fails; never the exception's text.
+    private async Task LoadAsync(Func<CancellationToken, Task<StatusReport>> load)
+    {
         try
         {
-            _report = await Status.GetAsync(_cts.Token);
+            _report = await load(_cts.Token);
+            _error = null;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
             // The page closed while the status was worked out.
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't work out the status just now. It tries again every minute, or use Refresh.";
+            _report ??= Status.Latest;
         }
     }
 
@@ -185,10 +209,9 @@ else
             using var timer = new PeriodicTimer(StatusService.Interval);
             while (await timer.WaitForNextTickAsync(ct))
             {
-                var report = await Status.GetAsync(ct);
-                await InvokeAsync(() =>
+                await InvokeAsync(async () =>
                 {
-                    _report = report;
+                    await LoadAsync(Status.GetAsync);
                     StateHasChanged();
                 });
             }
@@ -204,11 +227,7 @@ else
         _refreshing = true;
         try
         {
-            _report = await Status.RefreshAsync(_cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // The page closed.
+            await LoadAsync(Status.RefreshAsync);
         }
         finally
         {
@@ -306,11 +325,11 @@ else
                 </ul>
             }
 
-            <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">Unknown or not checked, and why</MudText>
+            <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">Every column, in words</MudText>
             <ul class="rg-reasons">
-                @foreach (var reason in StatusChips.UnknownReasons(row.Status))
+                @foreach (var (column, chip) in StatusChips.Columns(row.Status))
                 {
-                    <li>@reason</li>
+                    <li><span class="rg-strong">@column</span> (@chip.Label): @chip.Explanation</li>
                 }
             </ul>
         </div>;

@@ -377,21 +377,93 @@ code, .rg-secret {
   white-space: nowrap;
 }
 
+/* The table uses the whole content width; the app column stays in view while the rest scrolls sideways. Where the
+   table is narrower than all its columns, the less important ones live only in each row's details. */
+.rg-apps-wrap {
+  container-type: inline-size;
+}
+
+.rg-optional-note {
+  display: none;
+  margin: 0 0 8px;
+}
+
+@container (max-width: 1500px) {
+  .rg-apps .rg-optional {
+    display: none;
+  }
+
+  .rg-optional-note {
+    display: block;
+  }
+}
+
+/* The table scrolls inside the window (header fixed), so its sideways scrollbar is always in reach. */
+.rg-apps .mud-table-container {
+  max-height: calc(100vh - 160px);
+}
+
+.rg-apps .rg-app-cell {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--mud-palette-surface);
+  border-right: 1px solid var(--mud-palette-table-lines);
+}
+
+.rg-apps th.rg-app-cell {
+  z-index: 3;
+}
+
+.rg-apps .rg-exposure {
+  min-width: 160px;
+  max-width: 320px;
+}
+
 .rg-app-name {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
-  min-width: 180px;
+  min-width: 200px;
+}
+
+/* The letter shows until the icon has loaded (wwwroot/js/icons.js); an icon that never loads stays invisible. */
+.rg-icon-box {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
 }
 
 .rg-app-icon {
-  flex: none;
+  position: absolute;
+  top: 2px;
+  left: 2px;
   width: 24px;
   height: 24px;
+  opacity: 0;
+}
+
+.rg-app-icon.rg-loaded {
+  opacity: 1;
+}
+
+.rg-app-icon.rg-loaded + .rg-app-letter {
+  visibility: hidden;
 }
 
 .rg-app-letter {
-  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 1px solid var(--mud-palette-lines-inputs);
+  color: var(--mud-palette-text-secondary);
+  font-size: .8125rem;
+  font-weight: 600;
 }
 
 .rg-chips {

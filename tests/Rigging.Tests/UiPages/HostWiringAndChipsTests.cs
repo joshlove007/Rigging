@@ -74,19 +74,31 @@ public sealed class HostWiringAndChipsTests
     }
 
     [Fact]
-    public void Unknown_columns_say_why_and_icons_come_only_from_the_index()
+    public void Every_column_says_why_in_the_details_and_icons_come_only_from_the_index()
     {
         var statuses = Compute(null, Host("h1", Snapshot(Container("sonarr", "linuxserver/sonarr"), Container("mystery", "example/mystery"))));
         var sonarr = statuses.App("container:sonarr");
         var mystery = statuses.App("container:mystery");
+        var columns = StatusChips.Columns(sonarr);
 
         Assert.Equal(new Uri("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/sonarr.svg"), StatusChips.IconUrl(sonarr));
         Assert.Null(StatusChips.IconUrl(mystery));
         Assert.Equal("M", StatusChips.Initial(mystery.Name));
-        Assert.Equal("gate only · configured: unknown", StatusChips.SignIn(sonarr.SignIn).Label);
-        Assert.Equal("unknown", StatusChips.Address(sonarr.Address).Label);
-        Assert.Contains(StatusChips.UnknownReasons(sonarr), r => r.StartsWith("Address: HomePort isn't connected", StringComparison.Ordinal));
-        Assert.Contains(StatusChips.UnknownReasons(sonarr), r => r.StartsWith("Backups:", StringComparison.Ordinal));
+        Assert.Equal("gate only", StatusChips.SignIn(sonarr.SignIn).Label);
+        Assert.Contains("isn't in Rigging's index", StatusChips.SignIn(mystery.SignIn).Explanation, StringComparison.Ordinal);
+        Assert.Equal(["Address", "DNS", "Certificate", "Route and gate", "Tab", "Sign-in", "Health", "Backups"], columns.Select(c => c.Column));
+        Assert.Equal(("unknown", "HomePort isn't connected, so routes can't be seen"),
+            (columns[0].Chip.Label, columns[0].Chip.Explanation));
+    }
+
+    [Fact]
+    public void The_compose_service_only_asks_for_what_v0_uses()
+    {
+        var compose = Rigging.Web.Agents.AgentSetupText.Compose("joshlove007/rigging-agent");
+        var volumes = compose.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("- /", StringComparison.Ordinal)).ToList();
+
+        Assert.Equal(["- /var/run/docker.sock:/var/run/docker.sock:ro", "- /var/lib/rigging-agent:/state  # where the pair command saved the keys"], volumes);
+        Assert.Contains("group_add:", compose, StringComparison.Ordinal);
     }
 
     [Fact]

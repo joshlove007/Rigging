@@ -86,12 +86,19 @@ public static partial class StatusChips
         ArgumentNullException.ThrowIfNull(signIn);
         var label = signIn.Supports switch
         {
-            SignInSupport.Oidc => "supports OIDC · configured: unknown",
-            SignInSupport.GateOnly => "gate only · configured: unknown",
-            SignInSupport.Own => "own sign-in · configured: unknown",
+            SignInSupport.Oidc => "supports OIDC",
+            SignInSupport.GateOnly => "gate only",
+            SignInSupport.Own => "own sign-in",
             _ => "unknown",
         };
-        var explanation = signIn.Text + ". Rigging v0 can't see inside an app, so what's configured is unknown." +
+        var explanation = signIn.Supports switch
+            {
+                SignInSupport.Oidc => "Supports OIDC.",
+                SignInSupport.GateOnly => "Relies on the gate for sign-in.",
+                SignInSupport.Own => "Has its own sign-in.",
+                _ => "The image isn't in Rigging's index, so what it supports is unknown.",
+            } +
+            " Rigging v0 can't see inside an app, so what's configured is unknown." +
             (signIn.Notes is { Length: > 0 } notes ? $" {notes}" : "");
         return new StatusChip(label, ChipTone.Neutral, explanation);
     }
@@ -147,33 +154,24 @@ public static partial class StatusChips
             .Any(c => c.Tone is ChipTone.Warning or ChipTone.Bad);
     }
 
-    /// <summary>Why each column that isn't known is unknown or not checked, for the row's details.</summary>
-    public static IReadOnlyList<string> UnknownReasons(AppStatus app)
+    /// <summary>
+    /// Every column with its chips, for the row's details: the table hides some columns on narrow screens, and the
+    /// details are where each sentence (including why something is unknown) can be read without hovering.
+    /// </summary>
+    public static IReadOnlyList<(string Column, StatusChip Chip)> Columns(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        var reasons = new List<string>();
-        if (app.Address.State == AddressState.Unknown)
-        {
-            reasons.Add($"Address: {app.Address.Text}");
-        }
-
-        reasons.AddRange(app.Dns.Where(d => d.State == DnsState.NotChecked).Select(d => $"DNS: {d.Text}"));
-        reasons.AddRange(app.Certificates.Where(c => c.State == CertificateState.NotChecked).Select(c => $"Certificate: {c.Text}"));
-        if (app.Route.State == RouteState.Unknown && app.Address.State != AddressState.Unknown)
-        {
-            reasons.Add($"Route: {app.Route.Text}");
-        }
-
-        if (app.Tab.State == TabState.Unknown)
-        {
-            reasons.Add($"Tab: {app.Tab.Text}");
-        }
-
-        reasons.Add(app.SignIn.Supports == SignInSupport.Unknown
-            ? "Sign-in: the image isn't in Rigging's index, and v0 can't see inside the app"
-            : "Sign-in: what's configured is unknown, because v0 can't see inside the app");
-        reasons.Add("Backups: Rigging v0 doesn't know about backups yet");
-        return reasons;
+        return
+        [
+            ("Address", Address(app.Address)),
+            .. Dns(app).Select(c => ("DNS", c)),
+            .. Certificates(app).Select(c => ("Certificate", c)),
+            ("Route and gate", Route(app.Route)),
+            ("Tab", Tab(app.Tab)),
+            ("Sign-in", SignIn(app.SignIn)),
+            ("Health", Health(app.Health)),
+            ("Backups", Backups(app.Backups)),
+        ];
     }
 
     /// <summary>Rows whose app name (or recognised name) contains the text, and optionally only those with problems.</summary>

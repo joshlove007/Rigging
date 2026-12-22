@@ -149,7 +149,7 @@ else
             @{
                 var wiring = WiringOf(context.Id);
             }
-            <MudTd Class="rg-strong">@context.Name</MudTd>
+            <MudTd Class="rg-strong rg-nowrap">@context.Name</MudTd>
             <MudTd Class="rg-nowrap">
                 <span class="@(context.Connected ? "rg-dot rg-dot-on" : "rg-dot")" aria-hidden="true"></span>
                 @(context.Connected ? "connected" : "not connected")

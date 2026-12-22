@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Contracts;
 using Rigging.Web.Auth;
@@ -84,6 +85,9 @@ public sealed class PagesTests
         Assert.Equal(HttpStatusCode.OK, apps.StatusCode);
         Assert.Contains("sonarr", appsBody, StringComparison.Ordinal);
         Assert.Contains("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/sonarr.svg", appsBody, StringComparison.Ordinal);
+        // Every app has its letter; an icon only covers it once loaded, which the head script watches for.
+        Assert.Equal(2, Regex.Count(appsBody, "class=\"rg-app-letter\""));
+        Assert.Matches("<script src=\"[^\"]*js/icons[^\"]*\\.js\"></script>", appsBody);
         Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", appsBody, StringComparison.Ordinal);
         Assert.DoesNotContain(hostile, appsBody, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, hosts.StatusCode);
