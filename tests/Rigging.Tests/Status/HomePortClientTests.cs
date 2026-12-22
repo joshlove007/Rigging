@@ -88,17 +88,47 @@ public sealed class HomePortClientTests
     }
 
     [Fact]
-    public async Task A_tab_url_that_cannot_be_read_hides_all_tabs()
+    public async Task Tabs_without_a_usable_web_url_are_left_out_without_hiding_the_others()
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
             ? Json("[]")
-            : Json("""[ { "name": "Ok", "url": "https://ok.example.com" }, { "name": "Files", "url": "ftp://files.example.com/?pass=p" } ]"""));
+            : Json("""
+                { "result": "success", "data": {
+                  "tabs": [
+                    { "name": "Photos", "url": "https://photos.example.com/", "url_local": null, "category_id": 2 },
+                    { "name": "Local only", "url": "", "url_local": "http://192.168.0.10:8096/web?token=lan-secret", "category_id": 9 },
+                    { "name": "Templated", "url": "https://{domain}/wiki", "category_id": 0 },
+                    { "name": "Share", "url": "smb://nas/share" },
+                    { "name": "Game", "url": "steam://run/440", "url_local": "" },
+                    { "name": "Homepage", "url": "api/v2/page/homepage", "category_id": 0 }
+                  ],
+                  "categories": [ { "category": "Unsorted", "category_id": 0 }, { "category": "Media", "category_id": 2 } ],
+                  "groups": []
+                } }
+                """));
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
-        Assert.Empty(snapshot.GateApps!);
+        Assert.Null(snapshot.Problem);
+        Assert.Equal(
+            [new Tab("Photos", "https://photos.example.com", "Media"), new Tab("Local only", "http://192.168.0.10:8096/web", null)],
+            snapshot.Tabs);
+    }
+
+    [Theory]
+    [InlineData("""[ { "name": "Ok", "url": "https://ok.example.com" }, "not an object" ]""")]
+    [InlineData("""[ { "name": "Ok", "url": "https://ok.example.com" }, { "url": "https://nameless.example.com" } ]""")]
+    [InlineData("""[ { "name": "Ok", "url": "https://ok.example.com" }, { "name": "No URL at all", "url_local": null } ]""")]
+    public async Task Structurally_broken_tabs_hide_the_list(string json)
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json("[]")
+            : Json(json));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
         Assert.Null(snapshot.Tabs);
-        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (missing or unreadable name or URL), so tabs aren't shown.", snapshot.Problem);
+        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (not an object, or no name or URL), so tabs aren't shown.", snapshot.Problem);
     }
 
     [Fact]
