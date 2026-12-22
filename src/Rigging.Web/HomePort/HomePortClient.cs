@@ -18,8 +18,9 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
 
     internal const string GateAppsPath = "api/admin/v1/gate/apps";
 
-    // Not in HomePort's admin API yet; until it is, a 404 here means "tabs not available", not an error.
+    // A 404 here means this HomePort doesn't offer tabs in its admin API yet (TabsNotOffered), not an error.
     internal const string TabsPath = "api/admin/v1/tabs";
+    internal const string CategoriesPath = "api/admin/v1/categories";
 
     private const int MaxResponseBytes = 4 * 1024 * 1024;
     private const int MaxProblemBytes = 16 * 1024;
@@ -58,12 +59,25 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
         var tabsProblem = tabsFetch.Status == HttpStatusCode.NotFound ? null : tabsFetch.Problem;
         if (tabsFetch.Root is { } tabsRoot)
         {
-            (tabs, tabsProblem) = HomePortJson.ParseTabs(tabsRoot);
+            // Category names are a nicety: without them tabs still match, they just show no category.
+            var categories = await CategoriesAsync(baseUrl, token, ct);
+            (tabs, tabsProblem) = HomePortJson.ParseTabs(tabsRoot, categories ?? new Dictionary<int, string>());
+            if (tabs is not null && categories is null)
+            {
+                tabsProblem = "HomePort's tab categories couldn't be read, so tabs show no category.";
+            }
         }
 
         var problem = string.Join(" ", new[] { gateProblem, tabsProblem is null ? null : $"Tabs: {tabsProblem}" }.OfType<string>());
         return new HomePortSnapshot(gateApps, tabs, fetchedAt, problem.Length == 0 ? null : problem, gate.Code,
             TabsNotOffered: tabsFetch.Status == HttpStatusCode.NotFound);
+    }
+
+    /// <summary>Category names by <c>categoryId</c>; null when they couldn't be read.</summary>
+    private async Task<Dictionary<int, string>?> CategoriesAsync(Uri baseUrl, string token, CancellationToken ct)
+    {
+        var fetch = await GetAsync(baseUrl, CategoriesPath, "read", token, ct);
+        return fetch.Root is { } root ? HomePortJson.ParseCategories(root) : null;
     }
 
     private static string? CheckSettings(Uri? baseUrl, string? token)
