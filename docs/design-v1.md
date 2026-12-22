@@ -748,12 +748,13 @@ The tab's group follows the gate group (User for `open` and `lan-only`). Later, 
     acknowledges the trust level at pairing, both sides record `gated: true`, and Rigging also treats a pairing as
     gated when HomePort's gate lists its own public host name. It shows "Docked in HomePort (proxied)" in its list of
     paired hosts and as a chip in its docked header;
-  - **gate app 23's settings**, which HomePort checks before it pairs and while it docks: `identityHeaders` off, send
-    the public host name on, HomePort bar off, "Showing inside HomePort" on "Let the app decide", "Fix http://
-    redirects" off, "Pass the Organizr cookie" off, host-only cookie on, and "Cookies the app gets" limited to
-    Rigging's own (`__Host-rigging`, `__Host-rigging-pending` and ASP.NET's antiforgery cookie). HomePort's own
-    "Where the Organizr cookie signs people in" should be on "Only for forward auth" (Rigging has asked HomePort to
-    make it a pairing condition). `Rigging:TrustedProxies` lists the gate's address on the `homeport` network;
+  - **gate app 23's settings.** HomePort requires these before it pairs and while it docks (§13.7 of its draft):
+    send the public host name on, HomePort bar off, "Showing inside HomePort" on "Let the app decide", "Fix http://
+    redirects" off, "Pass the Organizr cookie" off. It recommends, and Rigging has asked it to require: host-only
+    cookie on, "Cookies the app gets" limited to Rigging's own (`__Host-rigging*`, `rigging_theme` and
+    `.AspNetCore.Antiforgery.*`, or sign-in and sign-out fail), and HomePort's "Where the Organizr cookie signs
+    people in" on "Only for forward auth". Rigging also keeps `identityHeaders` off, and `Rigging:TrustedProxies`
+    lists the gate's address on the `homeport` network;
   - the gate passes Rigging's own headers through untouched, and the host fetches the manifest and runs the framing
     and surface checks through its proxy path;
   - the gate's handshake, refusal and maintenance pages are framable by the host only and never take credentials;
