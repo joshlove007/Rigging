@@ -32,20 +32,26 @@ public sealed partial class AgentConnections(
     /// <summary>The largest message accepted from an agent; a big inventory is a few hundred KB.</summary>
     internal const int MaxMessageBytes = 16 * 1024 * 1024;
 
+    private readonly Lock _lock = new();
     private readonly ConcurrentDictionary<string, AgentConnection> _connections = new(StringComparer.Ordinal);
+
+    // The agent key each host may connect with right now; null once the host is removed. Registration, re-pairing and
+    // removal all change this and _connections under _lock, so a hello verified against a key that was replaced
+    // meanwhile can't end up registered.
+    private readonly Dictionary<string, string?> _pinned = new(StringComparer.Ordinal);
+
+    private readonly ConcurrentDictionary<string, byte> _queued = new(StringComparer.Ordinal);
     private readonly System.Threading.Channels.Channel<string> _connected =
         System.Threading.Channels.Channel.CreateUnbounded<string>();
 
-    /// <summary>Every message from every agent goes through this, keyed by host.</summary>
-    internal ReplayGuard Guard { get; } = new(time);
+    private int _handshakes;
 
-    /// <summary>Host ids, as each connects; the inventory refresh reads them.</summary>
-    internal System.Threading.Channels.ChannelReader<string> Connected => _connected.Reader;
+    /// <summary>Every message from every agent goes through this, with a quota per host.</summary>
+    internal ReplayGuard Guard { get; } = new(time);
 
     public bool IsConnected(string hostId) => _connections.ContainsKey(hostId);
 
     public IReadOnlyCollection<string> ConnectedHostIds => [.. _connections.Keys];
-
     /// <summary>
     /// Calls <paramref name="op"/> on the host's agent and reads the result as <typeparamref name="T"/> (default when
     /// the agent answers null, for example <c>inventory.get</c> for no such container).
@@ -86,34 +92,96 @@ public sealed partial class AgentConnections(
         }
     }
 
-    /// <summary>Drops the host's connection, if it has one (for example when the host is removed or re-paired).</summary>
+    /// <summary>Drops the host's connection, if it has one. It may reconnect.</summary>
     public void Disconnect(string hostId)
     {
-        if (_connections.TryRemove(hostId, out var connection))
+        lock (_lock)
         {
-            connection.Close();
+            DropLocked(hostId, keep: null);
         }
     }
 
-    /// <summary>Runs an authenticated connection until it closes. A newer connection for the same host replaces it.</summary>
-    internal async Task RunAsync(string hostId, WebSocket socket, PeerKey peer, CancellationToken ct)
+    /// <summary>
+    /// Pins the host's new agent key after a (re-)pairing is saved, and drops any connection made with another key.
+    /// </summary>
+    public void Repin(string hostId, string agentSigningKey)
     {
-        using var connection = new AgentConnection(hostId, socket, peer, key.Key, Guard, time);
+        lock (_lock)
+        {
+            _pinned[hostId] = agentSigningKey;
+            DropLocked(hostId, keep: agentSigningKey);
+        }
+    }
+
+    /// <summary>After a host is removed: drops its connection and refuses any connection for it from now on.</summary>
+    public void Revoke(string hostId)
+    {
+        lock (_lock)
+        {
+            _pinned[hostId] = null;
+            DropLocked(hostId, keep: null);
+        }
+    }
+
+    /// <summary>Takes a slot for a connection that hasn't said hello yet; false when all slots are taken.</summary>
+    internal bool TryBeginHandshake()
+    {
+        if (Interlocked.Increment(ref _handshakes) <= options.Value.MaxPendingHandshakes)
+        {
+            return true;
+        }
+
+        Interlocked.Decrement(ref _handshakes);
+        return false;
+    }
+
+    internal void EndHandshake() => Interlocked.Decrement(ref _handshakes);
+
+    /// <summary>Hosts as they connect, each queued at most once until it's read; the inventory refresh reads them.</summary>
+    internal async IAsyncEnumerable<string> ConnectedAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        await foreach (var hostId in _connected.Reader.ReadAllAsync(ct))
+        {
+            _queued.TryRemove(hostId, out _);
+            yield return hostId;
+        }
+    }
+
+    /// <summary>
+    /// Runs a connection whose hello was verified with <paramref name="agentKey"/> until it closes. Returns false
+    /// without registering it when that key is no longer the host's pinned key (re-paired or removed meanwhile). A
+    /// newer connection for the same host replaces an older one.
+    /// </summary>
+    internal async Task<bool> RunAsync(string hostId, string agentKey, WebSocket socket, PeerKey peer, CancellationToken ct)
+    {
+        using var connection = new AgentConnection(hostId, agentKey, socket, peer, key.Key, Guard, time);
         try
         {
             await connection.SendHelloAsync(ct);
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or IOException)
         {
-            return;
+            return true;
         }
 
-        _connections.AddOrUpdate(hostId, connection, (_, old) =>
+        lock (_lock)
         {
-            old.Close();
-            return connection;
-        });
-        _connected.Writer.TryWrite(hostId);
+            if (_pinned.TryGetValue(hostId, out var pinned) && pinned != agentKey)
+            {
+                return false;
+            }
+
+            _pinned[hostId] = agentKey;
+            DropLocked(hostId, keep: null);
+            _connections[hostId] = connection;
+        }
+
+        if (_queued.TryAdd(hostId, 0))
+        {
+            _connected.Writer.TryWrite(hostId);
+        }
+
         LogConnected(hostId);
         try
         {
@@ -125,8 +193,23 @@ public sealed partial class AgentConnections(
         }
         finally
         {
-            _connections.TryRemove(KeyValuePair.Create(hostId, connection));
+            lock (_lock)
+            {
+                _connections.TryRemove(KeyValuePair.Create(hostId, connection));
+            }
+
             LogDisconnected(hostId);
+        }
+
+        return true;
+    }
+
+    private void DropLocked(string hostId, string? keep)
+    {
+        if (_connections.TryGetValue(hostId, out var current) && current.AgentKey != keep)
+        {
+            _connections.TryRemove(hostId, out _);
+            current.Close();
         }
     }
 
@@ -142,8 +225,12 @@ public sealed partial class AgentConnections(
 
 /// <summary>One agent's live connection: sends requests and matches responses to them by id.</summary>
 internal sealed class AgentConnection(
-    string hostId, WebSocket socket, PeerKey peer, SigningKey key, ReplayGuard guard, TimeProvider time) : IDisposable
+    string hostId, string agentKey, WebSocket socket, PeerKey peer, SigningKey key, ReplayGuard guard, TimeProvider time)
+    : IDisposable
 {
+    /// <summary>The agent key this connection's hello was verified with.</summary>
+    public string AgentKey => agentKey;
+
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ChannelResponse>> _pending = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly CancellationTokenSource _closed = new();

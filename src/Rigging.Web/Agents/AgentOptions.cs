@@ -18,6 +18,9 @@ public sealed class AgentOptions
     /// <summary>Agent connections per minute from one address.</summary>
     public int ConnectPermitsPerMinute { get; set; } = 30;
 
+    /// <summary>Connections that haven't said hello yet, from all addresses together; more are turned away.</summary>
+    public int MaxPendingHandshakes { get; set; } = 64;
+
     /// <summary>
     /// The address agents use to reach Rigging, for the pairing command. Defaults to <c>Rigging:PublicUrl</c>.
     /// </summary>

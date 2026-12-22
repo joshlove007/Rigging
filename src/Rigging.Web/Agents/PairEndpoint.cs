@@ -78,10 +78,7 @@ internal static class PairEndpoint
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
-        if (replaced)
-        {
-            connections.Disconnect(host.Id);
-        }
+        connections.Repin(host.Id, host.AgentSigningKey);
 
         return Results.Ok(new PairResponse(host.Id, key.PublicKey, host.Fingerprint));
     }

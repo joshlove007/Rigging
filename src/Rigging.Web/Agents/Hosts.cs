@@ -52,7 +52,7 @@ public sealed class Hosts(AgentConnections connections, TimeProvider time)
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
             "host.removed", AgentAudit.Agent(host.Name, host.Id), null);
         await db.SaveChangesAsync(ct);
-        connections.Disconnect(hostId);
+        connections.Revoke(hostId);
         return true;
     }
 

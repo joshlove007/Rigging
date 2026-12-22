@@ -36,6 +36,7 @@ public static class AgentsSetup
     public static void MapAgents(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
+        app.UseTrustedProxies();
         app.UseWebSockets();
         app.UseRateLimiter();
         app.MapPost(ChannelPaths.Pair, PairEndpoint.HandleAsync).RequireRateLimiting(PairPolicy);

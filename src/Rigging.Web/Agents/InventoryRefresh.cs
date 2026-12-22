@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -9,6 +10,7 @@ namespace Rigging.Web.Agents;
 /// <summary>
 /// Asks every connected agent for <c>host.facts</c> and <c>inventory.list</c> when it connects and then every
 /// <see cref="AgentOptions.InventoryInterval"/>, and stores the latest answer as the host's <see cref="InventoryRecord"/>.
+/// Hosts are refreshed in parallel, at most one refresh per host at a time, so a slow agent only delays itself.
 /// </summary>
 public sealed partial class InventoryRefresh(
     AgentConnections connections,
@@ -17,34 +19,73 @@ public sealed partial class InventoryRefresh(
     TimeProvider time,
     ILogger<InventoryRefresh> log) : BackgroundService
 {
-    private readonly SemaphoreSlim _one = new(1, 1);
+    private readonly ConcurrentDictionary<string, Task> _running = new(StringComparer.Ordinal);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var onConnect = Task.Run(async () =>
         {
-            await foreach (var hostId in connections.Connected.ReadAllAsync(stoppingToken))
+            await foreach (var hostId in connections.ConnectedAsync(stoppingToken))
             {
-                await RefreshAsync(hostId, stoppingToken);
+                TryStart(hostId, stoppingToken);
             }
         }, stoppingToken);
 
-        using var timer = new PeriodicTimer(options.Value.InventoryInterval, time);
-        while (await timer.WaitForNextTickAsync(stoppingToken))
+        try
         {
-            foreach (var hostId in connections.ConnectedHostIds)
+            using var timer = new PeriodicTimer(options.Value.InventoryInterval, time);
+            while (await timer.WaitForNextTickAsync(stoppingToken))
             {
-                await RefreshAsync(hostId, stoppingToken);
+                foreach (var hostId in connections.ConnectedHostIds)
+                {
+                    TryStart(hostId, stoppingToken);
+                }
             }
         }
+        finally
+        {
+            await Task.WhenAll([.. _running.Values, onConnect.ContinueWith(_ => { }, TaskScheduler.Default)]);
+        }
+    }
 
-        await onConnect;
+    /// <summary>
+    /// Starts a refresh of the host in the background, unless it's not connected or its last refresh is still running.
+    /// </summary>
+    internal bool TryStart(string hostId, CancellationToken ct)
+    {
+        if (!connections.IsConnected(hostId))
+        {
+            return false;
+        }
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_running.TryAdd(hostId, done.Task))
+        {
+            return false;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await RefreshAsync(hostId, ct);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+            {
+                // Shutting down.
+            }
+            finally
+            {
+                _running.TryRemove(hostId, out _);
+                done.SetResult();
+            }
+        }, CancellationToken.None);
+        return true;
     }
 
     /// <summary>Refreshes one host. Failures are logged by code and retried on the next round.</summary>
-    internal async Task RefreshAsync(string hostId, CancellationToken ct)
+    private async Task RefreshAsync(string hostId, CancellationToken ct)
     {
-        await _one.WaitAsync(ct);
         try
         {
             var facts = await connections.CallAsync<HostFacts>(hostId, AgentOps.HostFacts, null, ct);
@@ -83,16 +124,6 @@ public sealed partial class InventoryRefresh(
         {
             LogFailed(hostId, "db-update");
         }
-        finally
-        {
-            _one.Release();
-        }
-    }
-
-    public override void Dispose()
-    {
-        _one.Dispose();
-        base.Dispose();
     }
 
     [LoggerMessage(LogLevel.Warning, "Inventory refresh for host {HostId} failed: {Code}")]

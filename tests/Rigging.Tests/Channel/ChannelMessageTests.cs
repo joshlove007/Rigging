@@ -113,18 +113,42 @@ public sealed class ChannelMessageTests : IDisposable
     }
 
     [Fact]
-    public void The_replay_guard_forgets_old_nonces_and_stays_bounded()
+    public void The_replay_guard_has_a_quota_per_host_and_forgets_old_nonces()
     {
         var time = new ManualTime();
-        var guard = new ReplayGuard(time, capacity: 2);
+        var guard = new ReplayGuard(time, capacityPerScope: 2);
         var ts = time.GetUtcNow().ToUnixTimeMilliseconds();
 
-        Assert.Null(guard.TryAccept("h", ts, "a"));
-        Assert.Null(guard.TryAccept("h", ts, "b"));
-        Assert.Equal("busy", guard.TryAccept("h", ts, "c"));
+        Assert.Null(guard.TryAccept("noisy", ts, "a"));
+        Assert.Null(guard.TryAccept("noisy", ts, "b"));
+        Assert.Equal("busy", guard.TryAccept("noisy", ts, "c"));
+        Assert.Null(guard.TryAccept("quiet", ts, "a"));
+        Assert.Null(guard.TryAccept("quiet", ts, "b"));
 
         time.Advance(TimeSpan.FromMinutes(5));
-        Assert.Null(guard.TryAccept("h", time.GetUtcNow().ToUnixTimeMilliseconds(), "c"));
+        Assert.Null(guard.TryAccept("noisy", time.GetUtcNow().ToUnixTimeMilliseconds(), "c"));
+    }
+
+    [Theory]
+    [InlineData("\"hostId\":\"host1\"", "\"hostId\":\"\\ud800\"")]
+    [InlineData("\"idOrName\":\"sonarr\"", "\"idOrName\":\"\\ud800\"")]
+    [InlineData("\"idOrName\":\"sonarr\"", "\"\\udfff\":\"sonarr\"")]
+    public void Lone_surrogate_escapes_are_refused_without_throwing(string find, string replace)
+    {
+        var wire = Encoding.UTF8.GetString(ChannelMessages.Serialize(Sample()));
+        Assert.Contains(find, wire, StringComparison.Ordinal);
+
+        Assert.Null(ChannelMessages.TryParse(Encoding.UTF8.GetBytes(wire.Replace(find, replace, StringComparison.Ordinal))));
+    }
+
+    [Fact]
+    public void A_body_that_cannot_be_canonicalised_fails_verification_without_throwing()
+    {
+        var bad = Sample() with { Body = Json("""{"idOrName":"\ud800"}""") };
+
+        Assert.False(ChannelMessages.Verify(bad, _peer));
+        Assert.Equal("bad-signature", ChannelMessages.Check(bad, _peer, "host1", new ReplayGuard(TimeProvider.System)));
+        Assert.Null(ChannelMessages.ReadBody<InventoryGetArgs>(bad.Body));
     }
 
     [Theory]

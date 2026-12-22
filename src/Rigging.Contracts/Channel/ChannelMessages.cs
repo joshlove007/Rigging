@@ -59,9 +59,23 @@ public static class ChannelMessages
         ArgumentNullException.ThrowIfNull(envelope);
         ArgumentNullException.ThrowIfNull(peer);
         Span<byte> sig = stackalloc byte[66];
-        return Base64Url.TryDecodeFromChars(envelope.Sig, sig, out var length)
-            && length == 64
-            && peer.Verify(CanonicalBytes(envelope), sig[..64]);
+        if (!Base64Url.TryDecodeFromChars(envelope.Sig, sig, out var length) || length != 64)
+        {
+            return false;
+        }
+
+        byte[] canonical;
+        try
+        {
+            canonical = CanonicalBytes(envelope);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            // Text that can't be written back as UTF-8, such as a lone surrogate escape ("\ud800"), was never signed.
+            return false;
+        }
+
+        return peer.Verify(canonical, sig[..64]);
     }
 
     /// <summary>
@@ -129,8 +143,9 @@ public static class ChannelMessages
             using var document = JsonDocument.Parse(utf8, ParseOptions);
             return FromElement(document.RootElement);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
         {
+            // InvalidOperationException: a string with a lone surrogate escape ("\ud800") that can't be read as text.
             return null;
         }
     }
@@ -142,7 +157,7 @@ public static class ChannelMessages
         {
             return body.Deserialize<T>(RiggingJson.Options);
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
             return default;
         }
@@ -196,6 +211,7 @@ public static class ChannelMessages
                     break;
                 case "body":
                     body = value.Clone();
+                    BodyBytes(body.Value); // throws for a body that can't be canonicalised, so it's refused here
                     break;
                 default:
                     return null;
