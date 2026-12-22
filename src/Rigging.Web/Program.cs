@@ -1,6 +1,7 @@
 // Rigging's control plane: the web UI, API and Dock app. It holds no host rights; see docs/design.md.
 using Rigging.Web;
 using Rigging.Web.Data;
+using Rigging.Web.HomePort;
 
 if (args.Contains("--healthcheck"))
 {
@@ -9,6 +10,7 @@ if (args.Contains("--healthcheck"))
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddRiggingData();
+builder.Services.AddHomePortClient();
 
 var app = builder.Build();
 await app.MigrateAsync();

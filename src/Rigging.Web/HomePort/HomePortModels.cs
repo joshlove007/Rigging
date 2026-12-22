@@ -1,0 +1,25 @@
+namespace Rigging.Web.HomePort;
+
+/// <summary>
+/// One route on HomePort's gate. <see cref="Host"/> is the public host name (lower case, no scheme or port);
+/// <see cref="Upstream"/> is the target as HomePort wrote it (for example <c>http://sonarr:8989</c> or
+/// <c>192.168.0.113:2283</c>). Mode and summary are HomePort's own words, shown as text.
+/// </summary>
+public sealed record GateApp(string Host, string Upstream, string? Mode, string? Summary, GateHealth Health);
+
+public enum GateHealth { Unknown, Healthy, Unhealthy }
+
+/// <summary>A HomePort tab. <see cref="Url"/> is kept as text; it may be relative or malformed.</summary>
+public sealed record Tab(string Name, string Url, string? Category);
+
+/// <summary>
+/// What Rigging read from HomePort at one moment. <see cref="GateApps"/> is null when they couldn't be read (an
+/// empty list really means "no routes"). <see cref="Tabs"/> is null when HomePort doesn't offer tabs (404) or they
+/// couldn't be read. <see cref="Problem"/> is a short sentence for people when something went wrong; it never contains
+/// the token or anything HomePort sent.
+/// </summary>
+public sealed record HomePortSnapshot(
+    IReadOnlyList<GateApp>? GateApps,
+    IReadOnlyList<Tab>? Tabs,
+    DateTimeOffset FetchedAt,
+    string? Problem);
