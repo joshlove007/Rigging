@@ -68,4 +68,50 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
     [InlineData("https://user:pass@homeport.example.com")]
     [InlineData("https://homeport.example.com/?token=x")]
     public void HomePort_url_must_be_a_plain_http_address(string url) => Assert.False(HomePortSettings.TryParseUrl(url, out _));
+
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("203.0.113.7", "203.0.113.7")]
+    [InlineData(" 203.0.113.7,2001:DB8::7 ; [2001:db8::8] 203.0.113.7", "203.0.113.7, 2001:db8::7, 2001:db8::8")]
+    [InlineData("::ffff:203.0.113.7", "203.0.113.7")]
+    public void Expected_public_addresses_are_ip_addresses(string text, string saved)
+    {
+        Assert.Null(PublicAddressSettings.TryParse(text, out var addresses));
+        Assert.Equal(saved, PublicAddressSettings.Format(addresses));
+    }
+
+    [Theory]
+    [InlineData("home.example.com")]
+    [InlineData("10.1")]
+    [InlineData("010.0.0.1")]
+    [InlineData("fe80::1%eth0")]
+    [InlineData("203.0.113.0/24")]
+    [InlineData("1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17")]
+    public void Expected_public_addresses_refuse_anything_else(string text) =>
+        Assert.Equal(PublicAddressSettings.Rule, PublicAddressSettings.TryParse(text, out _));
+
+    [Fact]
+    public async Task Expected_public_addresses_are_saved_audited_and_shown_on_the_settings_page()
+    {
+        var (admin, _) = await CreateAdminAsync(factory, "publicip");
+        var token = await AddSessionAsync(factory, admin.Id);
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            Assert.Null(PublicAddressSettings.TryParse("203.0.113.7 2001:db8::7", out var addresses));
+            await PublicAddressSettings.SetAsync(db, addresses, "admin publicip", null, Ct);
+
+            Assert.Equal(addresses, await PublicAddressSettings.GetAsync(db, Ct));
+            Assert.Contains(await db.Audit.AsNoTracking().ToListAsync(Ct),
+                a => a is { Action: "settings.dns.expected", Details: "set to 203.0.113.7, 2001:db8::7" });
+        }
+
+        using var client = Client(factory, cookies: false);
+        using var response = await GetWithSessionAsync(client, "/settings", token);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("Expected public addresses", body, StringComparison.Ordinal);
+        Assert.Contains("203.0.113.7, 2001:db8::7", body, StringComparison.Ordinal);
+    }
 }

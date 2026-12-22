@@ -22,12 +22,13 @@ internal sealed record GateMatch(GateApp Gate, GateMatchKind Kind, string Reason
 /// <summary>
 /// Finds which gate apps point at which app (docs/design.md §6.2, Address). An upstream matches an app exactly when it
 /// is certainly one of the app's endpoints: (a) an address of the app's host plus a TCP port published on a binding
-/// that covers that address, or (b) on the edge's host, a container name or alias on a network the edge container
-/// shares, plus a TCP container port the inventory shows published (the index's usual port is only a hint). Loopback
-/// and <c>host.docker.internal</c> upstreams count only when the edge is known well enough to say what they mean.
-/// Anything less certain, and any upstream that fits two apps, is unknown for every app it might be. Upstreams that
-/// can't be parsed are ignored; the HomePort parser refuses whole answers that contain one. A container Docker couldn't
-/// inspect may be behind any upstream that can reach its host, so it makes each of those unknown.
+/// that covers that address, (b) on the edge's host, a container name or alias on a network the edge container
+/// shares, or (c) the container's own address on such a network, plus a TCP container port the inventory shows
+/// published or exposed (the index's usual port is only a hint). Loopback and <c>host.docker.internal</c> upstreams
+/// count only when the edge is known well enough to say what they mean. Anything less certain, and any upstream that
+/// fits two apps, is unknown for every app it might be. Upstreams that can't be parsed are ignored; the HomePort parser
+/// refuses whole answers that contain one. A container Docker couldn't inspect may be behind any upstream that can
+/// reach its host, so it makes each of those unknown.
 /// </summary>
 internal static class EndpointMatcher
 {
@@ -38,9 +39,10 @@ internal static class EndpointMatcher
         IReadOnlyList<HostedApp> apps, IReadOnlyList<GateApp> gateApps, KnownAppIndex index)
     {
         var result = apps.ToDictionary(a => a, _ => new List<GateMatch>());
-        var edges = apps.Select(a => a.Host).Distinct().Where(h => h.IsEdgeHost)
-            .ToDictionary(h => h, h => FindEdgeContainer(h, index));
-        var context = new Context(edges, index);
+        var hosts = apps.Select(a => a.Host).Distinct().ToList();
+        var edges = hosts.Where(h => h.IsEdgeHost).ToDictionary(h => h, h => FindEdgeContainer(h, index));
+        var hostAddresses = hosts.SelectMany(h => h.Addresses).Select(NormalizeAddress).ToHashSet(StringComparer.Ordinal);
+        var context = new Context(edges, index, hostAddresses);
 
         foreach (var gate in gateApps)
         {
@@ -55,7 +57,11 @@ internal static class EndpointMatcher
             {
                 var verdicts = app.App.Containers
                     .SelectMany(c => c.Inspected
-                        ? new[] { HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream) }
+                        ? new[]
+                        {
+                            HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream),
+                            ContainerAddress(context, app.Host, c, upstream),
+                        }
                         : [NotInspected(context, app.Host, c, upstream)])
                     .OfType<Verdict>()
                     .ToList();
@@ -157,9 +163,14 @@ internal static class EndpointMatcher
         }
         else if (IPAddress.TryParse(upstream.Host, out _) && !IsAddressOf(host))
         {
-            // An IP literal is never a container name, so one that isn't this host's address can't reach it. A host
-            // name can't be ruled out the same way, even one listed for another host: it may also be an alias here.
-            return null;
+            // An IP literal is never a container name. One that isn't this host's address reaches it only as a
+            // container's address on a network the edge shares (rule c), so only on the edge's host, and never when
+            // it's another host's address. A host name can't be ruled out the same way, even one listed for another
+            // host: it may also be an alias here.
+            if (!context.Edges.ContainsKey(host) || context.HostAddresses.Contains(upstream.Host))
+            {
+                return null;
+            }
         }
 
         return new Verdict($"Rigging couldn't inspect {AppGrouping.ContainerName(container)}, so it can't tell whether this route points at it");
@@ -276,15 +287,70 @@ internal static class EndpointMatcher
             return new Verdict("the name matches this app, but not on a network HomePort's edge is on");
         }
 
-        if (PublishedContainerPorts(container).Contains(upstream.Port))
+        return PortVerdict(context, container, upstream.Port, "the name matches this app");
+    }
+
+    /// <summary>
+    /// Rule (c): the upstream is this container's address on a network the edge container shares. Docker gives out the
+    /// same private addresses on every host, so a match on a host the edge isn't on is no evidence at all.
+    /// </summary>
+    private static Verdict? ContainerAddress(Context context, HostInventory host, ContainerInfo container, Endpoint upstream)
+    {
+        if (!IPAddress.TryParse(upstream.Host, out _) || IsLoopback(upstream.Host))
+        {
+            return null;
+        }
+
+        var networks = container.Networks
+            .Where(n => n.Name is not ("host" or "none") && (Is(n.IpAddress, upstream.Host) || Is(n.Ipv6Address, upstream.Host)))
+            .ToList();
+        if (networks.Count == 0)
+        {
+            return null;
+        }
+
+        const string what = "the address is this app's on a Docker network";
+        if (!context.Edges.TryGetValue(host, out var edge))
+        {
+            return context.Edges.Count == 0
+                ? new Verdict($"{what}, but Rigging doesn't know which host HomePort's edge runs on")
+                : null;
+        }
+
+        if (edge is null)
+        {
+            return new Verdict($"{what}, but Rigging doesn't know HomePort's edge container");
+        }
+
+        var edgeNetworks = edge.Networks.Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+        var shared = networks.Where(n => edgeNetworks.Contains(n.Name)).ToList();
+        if (shared.Count == 0)
+        {
+            return new Verdict(edge.Risk.HostNetwork
+                ? $"{what}; HomePort's edge is on the host network, which may or may not reach it"
+                : $"{what} HomePort's edge isn't on");
+        }
+
+        // Containers on the default bridge reach each other by address only when Docker allows it (icc), which isn't reported.
+        return shared.All(n => n.IsDefaultBridge)
+            ? new Verdict($"{what}, but on Docker's default bridge, which may not let HomePort's edge reach it")
+            : PortVerdict(context, container, upstream.Port, what);
+
+        static bool Is(string? address, string upstreamHost) => address is not null && NormalizeAddress(address) == upstreamHost;
+    }
+
+    /// <summary>Exact when the inventory confirms the container port, otherwise why it can't be confirmed.</summary>
+    private static Verdict PortVerdict(Context context, ContainerInfo container, int port, string what)
+    {
+        if (ConfirmedContainerPorts(container).Contains(port))
         {
             return Verdict.Exact;
         }
 
         // The index's usual web port is only a hint: an exact match needs the port seen in the inventory.
-        return context.Index.Match(container.Image.Reference)?.HttpPort == upstream.Port
-            ? new Verdict($"the name matches this app and port {upstream.Port} is its usual one, but the inventory doesn't confirm the port")
-            : new Verdict("the name matches this app but Rigging can't confirm the port");
+        return context.Index.Match(container.Image.Reference)?.HttpPort == port
+            ? new Verdict($"{what} and port {port} is its usual one, but the inventory doesn't confirm the port")
+            : new Verdict($"{what} but Rigging can't confirm the port");
     }
 
     /// <summary>
@@ -309,11 +375,12 @@ internal static class EndpointMatcher
     }
 
     /// <summary>
-    /// Container ports the inventory confirms: TCP ports it publishes. (The agent doesn't report exposed-only ports yet;
-    /// when it does, they belong here too.)
+    /// Container ports the inventory confirms: TCP ports it publishes or exposes. Either way the app listens there, as
+    /// far as its image says; a port it only publishes over UDP is no evidence for an HTTP upstream.
     /// </summary>
-    private static HashSet<int> PublishedContainerPorts(ContainerInfo container) =>
-        container.Ports.Where(IsTcp).Select(p => p.ContainerPort).ToHashSet();
+    private static HashSet<int> ConfirmedContainerPorts(ContainerInfo container) =>
+        [.. container.Ports.Where(IsTcp).Select(p => p.ContainerPort),
+            .. container.ExposedPorts.Where(p => string.Equals(p.Protocol, "tcp", StringComparison.OrdinalIgnoreCase)).Select(p => p.Port)];
 
     /// <summary>The configured edge container, or the one container the index recognises as HomePort.</summary>
     private static ContainerInfo? FindEdgeContainer(HostInventory host, KnownAppIndex index)
@@ -355,5 +422,5 @@ internal static class EndpointMatcher
         public static readonly Verdict Exact = new((string?)null);
     }
 
-    private sealed record Context(Dictionary<HostInventory, ContainerInfo?> Edges, KnownAppIndex Index);
+    private sealed record Context(Dictionary<HostInventory, ContainerInfo?> Edges, KnownAppIndex Index, HashSet<string> HostAddresses);
 }

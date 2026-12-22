@@ -19,8 +19,10 @@ internal static class ContainerMapper
     /// <param name="volumes">Inspected <c>local</c> volumes by name; missing ones are reported without type and device.</param>
     /// <param name="imageDigest">The image's digest when known (from its <c>RepoDigests</c>).</param>
     /// <param name="daemonSockets">Where the Docker socket lives on the host; <see cref="DefaultDaemonSockets"/> by default.</param>
+    /// <param name="imageExposedPorts">The image's <c>ExposedPorts</c> keys, used when the container lists none.</param>
     public static ContainerInfo Map(
-        DockerContainer container, IReadOnlyDictionary<string, DockerVolume> volumes, string? imageDigest, IReadOnlyList<string>? daemonSockets = null)
+        DockerContainer container, IReadOnlyDictionary<string, DockerVolume> volumes, string? imageDigest, IReadOnlyList<string>? daemonSockets = null,
+        IReadOnlyList<string>? imageExposedPorts = null)
     {
         ArgumentNullException.ThrowIfNull(container);
         ArgumentNullException.ThrowIfNull(volumes);
@@ -44,7 +46,8 @@ internal static class ContainerMapper
             labels.Keys,
             labels.Allowed,
             MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets),
-            container.State?.ExitCode);
+            container.State?.ExitCode,
+            ExposedPorts: MapExposedPorts(container.Config?.ExposedPorts is { Count: > 0 } own ? own : imageExposedPorts));
     }
 
     /// <summary>
@@ -135,7 +138,7 @@ internal static class ContainerMapper
     /// they're the truth even when empty; any other container has none there, so its configured
     /// <c>HostConfig.PortBindings</c> are reported instead. Host networking publishes nothing (Docker ignores the
     /// bindings; the risk flag covers it). An empty host address means every IPv4 address. Exposed but unpublished
-    /// ports (a null binding list) aren't reported.
+    /// ports (a null binding list) aren't published; <see cref="MapExposedPorts"/> reports them.
     /// </summary>
     internal static IReadOnlyList<PortBinding> MapPorts(DockerContainer container)
     {
@@ -163,6 +166,18 @@ internal static class ContainerMapper
             .ThenBy(p => p.HostIp, StringComparer.Ordinal).ThenBy(p => p.HostPort)];
     }
 
+    /// <summary>
+    /// Exposed ports from <c>ExposedPorts</c> keys ("8989/tcp", "53/udp" or a bare "80"). Keys that aren't a port from 1
+    /// to 65535 over tcp, udp or sctp are dropped.
+    /// </summary>
+    internal static IReadOnlyList<ExposedPort> MapExposedPorts(IReadOnlyList<string>? keys) =>
+        [.. (keys ?? [])
+            .Select(key => TryParsePortKey(key, out var port, out var protocol) && port is > 0 and <= 65535
+                && protocol is "tcp" or "udp" or "sctp" ? new ExposedPort(port, protocol) : null)
+            .OfType<ExposedPort>()
+            .Distinct()
+            .OrderBy(p => p.Port).ThenBy(p => p.Protocol, StringComparer.Ordinal)];
+
     // "80/tcp", "53/udp", or a bare "80".
     private static bool TryParsePortKey(string key, out int port, out string protocol)
     {
@@ -185,7 +200,8 @@ internal static class ContainerMapper
             : [.. networks.OrderBy(n => n.Key, StringComparer.Ordinal).Select(n => new NetworkAttachment(
                 n.Key,
                 NullIfEmpty(n.Value.IPAddress) ?? NullIfEmpty(n.Value.GlobalIPv6Address),
-                [.. (n.Value.Aliases ?? []).Concat(n.Value.DNSNames ?? []).Distinct(StringComparer.Ordinal)]))];
+                [.. (n.Value.Aliases ?? []).Concat(n.Value.DNSNames ?? []).Distinct(StringComparer.Ordinal)],
+                NullIfEmpty(n.Value.GlobalIPv6Address)))];
 
     private static MountInfo MapMount(DockerMount mount, IReadOnlyDictionary<string, DockerVolume> volumes)
     {

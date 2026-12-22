@@ -123,7 +123,7 @@ other's keys.
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
 | **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |
-| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings. | Pair a host without running the command on it, or change a container. |
+| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings and the expected public addresses. | Pair a host without running the command on it, or change a container. |
 | **A pairing code** | If used first, pairs a fake agent under that host name (or, for a re-pair code, replaces that host's keys). The real pair command then fails, so you'd notice. | Use it a second time, or after its 10 minutes. |
 
 ## What's honest to say about v0

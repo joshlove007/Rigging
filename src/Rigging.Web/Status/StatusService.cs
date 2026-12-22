@@ -273,6 +273,7 @@ public sealed partial class StatusService(
         var records = await db.Inventories.AsNoTracking().Where(i => hostIds.Contains(i.HostId))
             .ToDictionaryAsync(i => i.HostId, StringComparer.Ordinal, ct);
         var wirings = await HostWirings.GetAllAsync(db, ct);
+        var expected = await PublicAddressSettings.GetAsync(db, ct);
 
         var notes = new List<string>();
         var inventories = new List<HostInventory>();
@@ -312,7 +313,8 @@ public sealed partial class StatusService(
         var certificates = await certificatesTask;
 
         var now = time.GetUtcNow();
-        var statuses = AppStatusEngine.Compute(inventories, homePort, dns, certificates, new StatusOptions(now));
+        var statuses = AppStatusEngine.Compute(
+            inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected });
         // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
         // never stop the status of every host.
         var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();

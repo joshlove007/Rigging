@@ -1,3 +1,4 @@
+using Rigging.Contracts;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status;
 using static Rigging.Tests.Status.Inv;
@@ -298,6 +299,69 @@ public sealed class EndpointMatchingTests
 
         Assert.Equal(AddressState.Unknown, wiki.Address.State);
         Assert.Contains("can't confirm the port", wiki.Address.Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("tcp", AddressState.Known)]
+    [InlineData("udp", AddressState.Unknown)]
+    public void A_name_match_on_an_exposed_but_unpublished_port_is_exact_over_tcp(string protocol, AddressState expected)
+    {
+        // HomePort's gate reaching sonarr by name on a shared network, with 8989 exposed by the image but not published.
+        var host = Host("h1", Snapshot(
+            Container("sonarr", "lscr.io/linuxserver/sonarr", networks: [Net("proxy")], exposed: [new ExposedPort(8989, protocol)]),
+            Edge("proxy")), edge: true);
+
+        var sonarr = Compute(HomePort(Gate("sonarr.example.com", "http://sonarr:8989")), host).App("container:sonarr");
+
+        Assert.Equal(expected, sonarr.Address.State);
+    }
+
+    [Fact]
+    public void A_container_address_on_a_network_shared_with_the_edge_is_an_exact_match()
+    {
+        // Rigging's own container on HomePort's network, reached by its address there rather than its name.
+        var host = Host("h1", Snapshot(
+            Container("rigging", "ghcr.io/joshlove007/rigging:0", exposed: [new ExposedPort(8080, "tcp")],
+                networks: [Net("homeport") with { IpAddress = "10.250.80.11", Ipv6Address = "fd00:80::11" }]),
+            Edge("homeport")), Lan, edge: true);
+
+        foreach (var upstream in new[] { "http://10.250.80.11:8080", "http://[fd00:80::11]:8080" })
+        {
+            var rigging = Compute(HomePort(Gate("rigging.example.com", upstream)), host).App("container:rigging");
+            Assert.Equal(AddressState.Known, rigging.Address.State);
+            Assert.Equal(["rigging.example.com"], rigging.Address.Hosts);
+        }
+    }
+
+    [Theory]
+    [InlineData("other", 8080, "on a Docker network HomePort's edge isn't on")]
+    [InlineData("homeport", 9000, "can't confirm the port")]
+    [InlineData("bridge", 8080, "default bridge")]
+    public void A_container_address_the_edge_may_not_reach_is_unknown(string network, int port, string reason)
+    {
+        var host = Host("h1", Snapshot(
+            Container("app", exposed: [new ExposedPort(8080, "tcp")], networks: [Net(network) with { IpAddress = "10.250.80.11" }]),
+            Edge("homeport", "bridge")), edge: true);
+
+        var app = Compute(HomePort(Gate("a.example.com", $"http://10.250.80.11:{port}")), host).App("container:app");
+
+        Assert.Equal(AddressState.Unknown, app.Address.State);
+        Assert.Contains(reason, app.Address.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_same_container_address_on_a_host_without_the_edge_is_not_a_match()
+    {
+        // Docker hands out the same private addresses on every host; only the edge's host can be the one behind it.
+        static ContainerInfo App(string name) =>
+            Container(name, exposed: [new ExposedPort(80, "tcp")], networks: [Net("web") with { IpAddress = "172.18.0.2" }]);
+        var edgeHost = Host("h1", Snapshot(App("web-a"), Edge("web")), edge: true);
+        var other = Host("h2", Snapshot(App("web-b")));
+
+        var statuses = Compute(HomePort(Gate("web.example.com", "http://172.18.0.2:80")), edgeHost, other);
+
+        Assert.Equal(AddressState.Known, statuses.App("container:web-a", "h1").Address.State);
+        Assert.Equal(AddressState.None, statuses.App("container:web-b", "h2").Address.State);
     }
 
     [Fact]

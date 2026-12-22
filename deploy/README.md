@@ -84,10 +84,10 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
      or alias on a network HomePort's container shares. Routes to `localhost` or `host.docker.internal` also need
      it. Without it, those routes show as "unknown". Certificates are checked from this host too.
 
-     In v0 a container-name route is only confirmed when the container also **publishes** the route's port over TCP
-     (here, container port 8989 mapped to any host port), because the agent doesn't report ports that are only
-     exposed yet. A container on a shared network that only exposes the port stays "unknown" even after this
-     wiring; [#7](https://github.com/joshlove007/Rigging/issues/7) will handle exposed ports.
+     In v0 a container-name route is confirmed when the container **publishes or exposes** the route's port over TCP
+     (here, container port 8989, either mapped to a host port or only exposed by the container or its image). A route
+     to the container's own address on a network HomePort's container shares (for example
+     `http://10.250.80.11:8080`) is matched the same way.
    - **Edge container (optional):** HomePort's container name or id on this host. Leave it empty and Rigging finds
      HomePort's container by its image, which works when there's exactly one.
 
