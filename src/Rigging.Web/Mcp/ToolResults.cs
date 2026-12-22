@@ -19,8 +19,15 @@ internal static class ToolResults
     public static CallToolResult Ok(object? data, IReadOnlyList<string> untrusted) =>
         Build(new { data, untrusted }, isError: false);
 
+    // A dictionary, because the serializer leaves out null properties but always writes dictionary entries, and an
+    // error promises an explicit "data": null.
     public static CallToolResult Error(ApiError error) =>
-        Build(new { data = (object?)null, error = new { error.Code, error.Title }, untrusted = Array.Empty<string>() }, isError: true);
+        Build(new Dictionary<string, object?>
+        {
+            ["data"] = null,
+            ["error"] = new { error.Code, error.Title },
+            ["untrusted"] = Array.Empty<string>(),
+        }, isError: true);
 
     public static CallToolResult From<T>(ApiResult<T> result, IReadOnlyList<string> untrusted) =>
         result.Error is { } error ? Error(error) : Ok(result.Value, untrusted);

@@ -137,6 +137,18 @@ public sealed class ApiReadTests(ApiFixture fixture) : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public async Task An_unknown_api_path_is_a_problem_for_a_session_too_never_a_page()
+    {
+        var admin = await AddAdminAsync(fixture.App, "reads-unknown-session");
+        var session = await SessionAsync(fixture.App, admin);
+        using var client = Client(fixture.App);
+
+        using var response = await GetWithSessionAsync(client, "/api/v1/no-such-thing", session);
+
+        await AssertProblemAsync(response, HttpStatusCode.NotFound, "api.not-found");
+    }
+
+    [Fact]
     public async Task An_admin_session_reads_the_api_too()
     {
         var admin = await AddAdminAsync(fixture.App, "reads-session");

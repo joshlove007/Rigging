@@ -10,8 +10,8 @@ using Rigging.Web.Data;
 namespace Rigging.Web.Data.Migrations;
 
 [DbContext(typeof(RiggingDb))]
-[Migration("20261222114744_ApiTokens")]
-partial class _20261222114744_ApiTokens
+[Migration("20261222123722_ApiTokens")]
+partial class _20261222123722_ApiTokens
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)

@@ -36,7 +36,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.Equal("app.rigging", root.GetProperty("id").GetString());
         Assert.Equal(DockScript.Capabilities, root.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
         Assert.Equal("/apps", root.GetProperty("embed").GetProperty("url").GetString());
-        Assert.False(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
+        Assert.True(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
         Assert.Equal(["apps", "hosts", "settings", "audit"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
         Assert.All(root.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("id").GetString() is "settings" or "audit"),
             s => Assert.Equal("admin", s.GetProperty("requires").GetString()));

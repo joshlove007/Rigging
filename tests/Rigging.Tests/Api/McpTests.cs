@@ -83,6 +83,8 @@ public sealed class McpTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         var diagnose = await mcp.CallToolAsync("rigging_diagnose", cancellationToken: Ct);
 
         Assert.True(unknown.IsError);
+        Assert.Equal(JsonValueKind.Null, Body(unknown).GetProperty("data").ValueKind);
+        Assert.Empty(Body(unknown).GetProperty("untrusted").EnumerateArray());
         Assert.Equal("get.unknown-path", Body(unknown).GetProperty("error").GetProperty("code").GetString());
         Assert.Equal("audit.bad-since", Body(badSince).GetProperty("error").GetProperty("code").GetString());
         Assert.Equal(JsonValueKind.Object, Body(schema).GetProperty("data").GetProperty("schema").ValueKind);

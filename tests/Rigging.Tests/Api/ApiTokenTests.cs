@@ -174,10 +174,26 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         attacker.DefaultRequestHeaders.Authorization = new("Bearer", token);
         using var blocked = await attacker.GetAsync(new Uri("/api/v1/hosts", UriKind.Relative), Ct);
         await AssertProblemAsync(blocked, HttpStatusCode.TooManyRequests, "auth.throttled");
+        for (var i = 0; i < 3; i++)
+        {
+            using var again = await attacker.GetAsync(new Uri("/api/v1/hosts", UriKind.Relative), Ct);
+            Assert.Equal(HttpStatusCode.TooManyRequests, again.StatusCode);
+        }
 
         using var other = Client(fixture.App, token);
         using var fine = await other.GetAsync(new Uri("/api/v1/hosts", UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.OK, fine.StatusCode);
+
+        // The block is audited once for the address, however often it's hit, and never with a token in it.
+        var address = attacker.DefaultRequestHeaders.GetValues("X-Test-Client").Single();
+        await WithDbAsync(fixture.App, async db =>
+        {
+            var entry = Assert.Single(await db.Audit.AsNoTracking()
+                .Where(a => a.Action == "apitoken.throttled" && a.Address == address).ToListAsync(Ct));
+            Assert.StartsWith(address + ": every token refused until ", entry.Details, StringComparison.Ordinal);
+            Assert.DoesNotContain(token[8..], entry.Details!, StringComparison.Ordinal);
+            Assert.DoesNotContain(new string('A', 20), entry.Details!, StringComparison.Ordinal);
+        });
     }
 
     [Fact]
@@ -253,12 +269,23 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         }
 
         Assert.True(throttle.IsBlocked("a"));
+        Assert.Equal((true, true), throttle.Check("a"));
+        Assert.Equal((true, false), throttle.Check("a"));
+        Assert.Equal((false, false), throttle.Check("never-failed"));
         throttle.Fail("b");
         throttle.Fail("c");
         Assert.False(throttle.IsBlocked("c"));
 
         time.Advance(ApiTokenThrottle.Window);
         Assert.False(throttle.IsBlocked("a"));
+
+        // A new window that ends in a block is reported again.
+        for (var i = 0; i < ApiTokenThrottle.Limit; i++)
+        {
+            throttle.Fail("a");
+        }
+
+        Assert.Equal((true, true), throttle.Check("a"));
     }
 
     [GeneratedRegex("^rg_[A-Za-z0-9_-]{43}$")]

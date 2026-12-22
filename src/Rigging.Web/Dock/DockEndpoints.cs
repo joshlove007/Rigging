@@ -43,7 +43,8 @@ internal static class DockEndpoints
         Version: RiggingVersion.Current,
         Description: "Wires your self-hosted apps into DNS, certificates, HomePort routes and tabs, and shows what each one is wired to.",
         Icons: [new DockIcon(IconPath, "any", "image/svg+xml")],
-        Embed: new DockEmbed("/apps", SameSiteRequired: false),
+        // Rigging's session cookie is SameSite=Strict, so a host on another site would frame a signed-out page.
+        Embed: new DockEmbed("/apps", SameSiteRequired: true),
         Capabilities: DockScript.Capabilities,
         Sections:
         [

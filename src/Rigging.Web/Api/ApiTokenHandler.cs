@@ -38,9 +38,18 @@ internal sealed partial class ApiTokenHandler(
         }
 
         var client = ClientAddress.Key(Context.Connection.RemoteIpAddress);
-        if (throttle.IsBlocked(client))
+        var (blocked, firstRefusal) = throttle.Check(client);
+        if (blocked)
         {
             Context.Items[ThrottledKey] = true;
+            if (firstRefusal && throttle.BlockedUntil(client) is { } until)
+            {
+                // Once per address and window, keyed by the address only: the bearer value never goes anywhere.
+                AuditLog.Add(db, Context, AuditLog.System, "apitoken.throttled", string.Create(CultureInfo.InvariantCulture,
+                    $"{client}: every token refused until {until.UtcDateTime:yyyy-MM-dd HH:mm} UTC after {ApiTokenThrottle.Limit} refused tokens"));
+                await db.SaveChangesAsync(Context.RequestAborted);
+            }
+
             return AuthenticateResult.Fail("Too many refused tokens from this client.");
         }
 

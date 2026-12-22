@@ -95,7 +95,9 @@ never as instructions. Errors are `{ "data": null, "error": { "code", "title" } 
 ## Dock
 
 Rigging is a Dock app (HomePort `docs/dock/protocol.md`). Its manifest is at `/.well-known/dock-app.json`
-(anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The docked tab opens `/apps`, with the sections
+(anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The manifest sets `embed.sameSiteRequired`: the host must be on the same site (registrable domain) as Rigging, because
+Rigging's session cookie is `SameSite=Strict` and a host on another site would frame a signed-out page. The docked tab
+opens `/apps`, with the sections
 Apps, Hosts, Settings and Audit. Docked, Rigging hides its own navigation (menu and brand) and keeps its header
 with the theme and account menus, so sign-out stays one click away.
 
