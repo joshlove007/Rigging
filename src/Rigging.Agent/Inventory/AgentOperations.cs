@@ -59,7 +59,20 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             }
         }
 
-        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)]);
+        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)], await NetworksAsync(ct));
+    }
+
+    // The networks never fail the inventory either: if Docker won't list them they're just not known (null).
+    private async Task<IReadOnlyList<NetworkInfo>?> NetworksAsync(CancellationToken ct)
+    {
+        try
+        {
+            return ContainerMapper.MapHostNetworks(await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct));
+        }
+        catch (Exception e) when (IsItemFailure(e))
+        {
+            return null;
+        }
     }
 
     public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct)

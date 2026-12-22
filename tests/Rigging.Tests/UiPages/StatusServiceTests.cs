@@ -230,6 +230,23 @@ public sealed class StatusServiceTests
     }
 
     [Fact]
+    public async Task A_public_network_no_container_is_on_is_a_note_and_one_in_use_is_app_exposure()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", new InventorySnapshot(Now,
+            [Container("gluetun", networks: [Net("vpn_bridge")])],
+            [new NetworkInfo("vpn_bridge", ["172.10.0.0/16"]), new NetworkInfo("psrunner_bridge", ["172.72.0.0/16"])]));
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        var note = Assert.Single(report.Notes, n => n.Contains("public internet address space", StringComparison.Ordinal));
+        Assert.StartsWith("On nas, Docker network psrunner_bridge uses 172.72.0.0/16", note, StringComparison.Ordinal);
+        Assert.Contains("such as 172.16.0.0/16", note, StringComparison.Ordinal);
+        var app = Assert.Single(report.Apps);
+        Assert.Contains(app.Status.Exposure, w => w is { Kind: ExposureKind.PublicSubnet, Network: "vpn_bridge", SuggestedSubnet: "172.17.0.0/16" });
+    }
+
+    [Fact]
     public async Task Two_containers_with_the_same_name_make_their_host_unreadable_not_every_host()
     {
         await using var harness = await CreateAsync();

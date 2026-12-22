@@ -16,7 +16,20 @@ public sealed record HostFacts(
     DateTimeOffset At);
 
 /// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
-public sealed record InventorySnapshot(DateTimeOffset At, IReadOnlyList<ContainerInfo> Containers);
+/// <param name="Networks">
+/// The host's Docker networks, or null when they aren't known: an older agent that doesn't report them, or Docker
+/// failed to list them.
+/// </param>
+public sealed record InventorySnapshot(
+    DateTimeOffset At,
+    IReadOnlyList<ContainerInfo> Containers,
+    IReadOnlyList<NetworkInfo>? Networks = null);
+
+/// <summary>
+/// A Docker network on the host and the subnets of its IPAM config, IPv4 and IPv6, in CIDR form
+/// (<c>172.10.0.0/16</c>). The name is untrusted text; options and labels aren't reported.
+/// </summary>
+public sealed record NetworkInfo(string Name, IReadOnlyList<string> Subnets);
 
 /// <param name="Inspected">
 /// False when Rigging couldn't fully inspect the container: Docker listed it but the inspect failed, or one of its local
