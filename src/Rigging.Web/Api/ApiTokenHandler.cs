@@ -54,14 +54,16 @@ internal sealed partial class ApiTokenHandler(
         }
 
         var now = time.GetUtcNow();
-        var (valid, reason, prefix) = await ApiTokens.ValidateAsync(db, header.Parameter, now, Context.RequestAborted);
+        var (valid, reason, prefix) = await ApiTokens.ValidateAsync(
+            db, header.Parameter, Context.Connection.RemoteIpAddress, now, Context.RequestAborted);
         if (valid is null)
         {
             throttle.Fail(client);
             LogRefused(Logger, reason, prefix ?? "-", client);
             if (prefix is not null)
             {
-                // A real token that's revoked, expired or whose admin is disabled: worth a line in the audit trail.
+                // A real token that's revoked, expired, used from an address outside its limit, or whose admin is
+                // disabled: worth a line in the audit trail.
                 AuditLog.Add(db, Context, $"token {prefix}", "apitoken.refused", reason);
                 await db.SaveChangesAsync(Context.RequestAborted);
             }
