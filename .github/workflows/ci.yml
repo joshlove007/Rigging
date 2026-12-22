@@ -97,7 +97,15 @@ jobs:
           docker run -d --name rigging-smoke -p 18080:8080 rigging:smoke
           for i in $(seq 1 30); do curl -fsS http://localhost:18080/healthz && break; sleep 1; done
           echo
-          curl -fsS http://localhost:18080/ | grep -q Rigging
+          # "/" needs a signed-in admin, so a fresh install redirects to the sign-in page. Follow the redirects and check
+          # that page really renders: it must end on /signin, with Rigging's name and the sign-in form.
+          page="$RUNNER_TEMP/first-page.html"
+          final=$(curl -fsSL -o "$page" -w '%{url_effective}' http://localhost:18080/)
+          echo "First page: $final"
+          case "$final" in http://localhost:18080/signin*) ;; *) echo "Expected the sign-in page"; exit 1 ;; esac
+          grep -q 'Rigging' "$page"
+          grep -q '<h1>Sign in</h1>' "$page"
+          grep -q 'name="Password"' "$page"
           test "$(docker inspect -f '{{.Config.User}}' rigging:smoke)" != ""
           # The image's own health check (it has no shell, so it runs the app with --healthcheck) must pass too.
           for i in $(seq 1 40); do
