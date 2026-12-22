@@ -54,7 +54,7 @@ public static class AppStatusEngine
                 [.. address.Hosts.Select(h => StatusColumns.Dns(h, dnsByHost.GetValueOrDefault(h), options.ExpectedPublicAddresses))],
                 [.. address.Hosts.Select(h => StatusColumns.Certificate(h, certsByHost.GetValueOrDefault(h), options.Now))],
                 Route(address, routes),
-                StatusColumns.Tab(homePort, address.Hosts),
+                StatusColumns.Tab(homePort, address.Hosts, routes),
                 StatusColumns.SignIn(recognized),
                 StatusColumns.Health(app.App.Containers, servedRoutes),
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
@@ -105,7 +105,7 @@ public static class AppStatusEngine
                 { Served: false } => "set up in HomePort, but the gate isn't serving it",
                 { Maintenance: true } => "in maintenance",
                 _ => r.Summary ?? r.Mode ?? "no rule summary",
-            }) + OwnerText(r.Owner)));
+            }) + StatusColumns.OwnerText(r.Owner)));
             var state = routes.Any(r => r is { Enabled: true, Served: true, Maintenance: false }) ? RouteState.Routed
                 : routes.Any(r => r is { Enabled: true, Served: true }) ? RouteState.Maintenance
                 : routes.Any(r => r.Enabled) ? RouteState.NotServed
@@ -117,14 +117,6 @@ public static class AppStatusEngine
             ? new RouteStatus(RouteState.Unknown, [], address.Text)
             : new RouteStatus(RouteState.None, [], "No gate route");
     }
-
-    private static string OwnerText(GateOwner owner) => owner switch
-    {
-        GateOwner.Rigging => " (managed by Rigging)",
-        GateOwner.HomePort => " (managed in HomePort)",
-        GateOwner.External => " (managed by another tool)",
-        _ => "",
-    };
 
     private static Dictionary<string, T> ByHostName<T>(IReadOnlyDictionary<string, T> byName)
     {

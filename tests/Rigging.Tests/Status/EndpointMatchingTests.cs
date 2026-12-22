@@ -27,17 +27,17 @@ public sealed class EndpointMatchingTests
     }
 
     [Theory]
-    [InlineData(GateOwner.Rigging, null, "sonarr.example.com: Admins only (managed by Rigging)")]
-    [InlineData(GateOwner.HomePort, null, "sonarr.example.com: Admins only (managed in HomePort)")]
-    [InlineData(GateOwner.External, "/sonarr", "sonarr.example.com/sonarr: Admins only (managed by another tool)")]
-    [InlineData(GateOwner.Unknown, null, "sonarr.example.com: Admins only")]
-    public void The_route_says_who_manages_it(GateOwner owner, string? pathPrefix, string text)
+    [InlineData(HomePortOwner.Rigging, null, "sonarr.example.com: Admins only (managed by Rigging)")]
+    [InlineData(HomePortOwner.HomePort, null, "sonarr.example.com: Admins only (managed in HomePort)")]
+    [InlineData(HomePortOwner.External, "/sonarr", "sonarr.example.com/sonarr: Admins only (managed by another tool)")]
+    [InlineData(HomePortOwner.Unknown, null, "sonarr.example.com: Admins only")]
+    public void The_route_says_who_manages_it(HomePortOwner owner, string? pathPrefix, string text)
     {
         var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
         var gate = Gate("sonarr.example.com", "http://192.168.0.10:8989", "Admins only") with
         {
             Owner = owner,
-            OwnerRef = owner == GateOwner.Rigging ? "container:sonarr" : null,
+            OwnerRef = owner == HomePortOwner.Rigging ? "container:sonarr" : null,
             PathPrefix = pathPrefix,
         };
 
@@ -380,6 +380,23 @@ public sealed class EndpointMatchingTests
         Assert.Equal(AddressState.Unknown, failed.Address.State);
         Assert.Contains("HTTP 401", failed.Address.Text, StringComparison.Ordinal);
         Assert.Equal(TabState.Unknown, failed.Tab.State);
+    }
+
+    [Fact]
+    public void A_tab_linked_to_the_route_is_found_through_the_engine()
+    {
+        var host = Host("h1", Snapshot(Container("immich", "ghcr.io/immich-app/immich-server", ports: [Port("0.0.0.0", 2283, 2283)])), Lan);
+        var homePort = new HomePortSnapshot(
+            [Gate("photos.example.com", "192.168.0.10:2283", "Everyone signed in") with { Id = 7 }],
+            [new Tab("Photos", "https://pics.example.net", null, GatedAppId: 7)],
+            Now,
+            null);
+
+        var immich = AppStatusEngine.Compute([host], homePort, new Dictionary<string, IReadOnlyList<System.Net.IPAddress>>(),
+            new Dictionary<string, Rigging.Contracts.CertificateStatus>(), Options).Single();
+
+        Assert.Equal(TabState.Found, immich.Tab.State);
+        Assert.Equal("Photos", immich.Tab.Text);
     }
 
     [Fact]

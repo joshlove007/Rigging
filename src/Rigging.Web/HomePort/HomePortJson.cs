@@ -6,18 +6,13 @@ namespace Rigging.Web.HomePort;
 internal readonly record struct Parsed<T>(List<T>? Items, string? Problem);
 
 /// <summary>
-/// Reads HomePort's answers. Gate apps follow HomePort's admin API exactly (<c>GET /api/admin/v1/gate/apps</c>,
-/// docs/gate.md "Automating the gate" in HomePort); fields Rigging doesn't use are ignored. Tabs aren't in the admin
-/// API yet, so their parsing stays tolerant. Neither ever returns a partial list: a route it couldn't read might be the
-/// one that points at an app, so "no route" would then be a guess. Everything read is untrusted text.
+/// Reads HomePort's admin API answers (<c>/api/admin/v1</c>): gate apps (docs/gate.md "Automating the gate" in
+/// HomePort), tabs and categories (docs/admin-api.md "Tabs, categories and groups"), in their exact shapes; fields
+/// Rigging doesn't use are ignored. A list is never returned in part: a route or tab it couldn't read might be the one
+/// that points at an app, so "none" would then be a guess. Everything read is untrusted text.
 /// </summary>
 internal static class HomePortJson
 {
-    private static readonly string[] ListNames = ["items", "apps", "tabs", "data", "value", "results"];
-
-    // In order of preference: the main URL first, HomePort's url_local as the fallback.
-    private static readonly string[] TabUrlNames = ["url", "href", "link", "url_local", "urlLocal"];
-
     /// <summary>
     /// <c>{ "items": [ { "id", "host", "pathPrefix", "upstream", "mode", "enabled", "maintenance", "whoGetsIn",
     /// "health": { "status": "up|down|unknown", "statusCode" }, "owner", "ownerRef", ... } ] }</c>. An item without a
@@ -36,12 +31,7 @@ internal static class HomePortJson
         {
             var host = NormalizeHost(Text(item, "host"));
             var upstream = SafeUrl(Text(item, "upstream"), requirePort: true);
-            var enabled = Property(item, "enabled")?.ValueKind switch
-            {
-                JsonValueKind.True => true,
-                JsonValueKind.False => false,
-                _ => (bool?)null,
-            };
+            var enabled = Bool(item, "enabled");
             if (item.ValueKind != JsonValueKind.Object || host is null || upstream is null || enabled is null)
             {
                 skipped++;
@@ -49,8 +39,7 @@ internal static class HomePortJson
             }
 
             var health = Property(item, "health") is { ValueKind: JsonValueKind.Object } h ? h : (JsonElement?)null;
-            var statusCode = health is { } hv && Property(hv, "statusCode") is { ValueKind: JsonValueKind.Number } code
-                && code.TryGetInt32(out var c) && c is >= 100 and <= 599 ? c : (int?)null;
+            var statusCode = health is { } hv && Int(hv, "statusCode") is { } c && c is >= 100 and <= 599 ? c : (int?)null;
             apps.Add(new GateApp(
                 host,
                 upstream,
@@ -58,14 +47,14 @@ internal static class HomePortJson
                 Text(item, "whoGetsIn"),
                 Health(health, statusCode),
                 enabled.Value,
-                Flag(item, "maintenance") ?? false,
+                Bool(item, "maintenance") ?? false,
                 Owner(Text(item, "owner")),
                 Text(item, "ownerRef"),
-                Property(item, "id") is { ValueKind: JsonValueKind.Number } id && id.TryGetInt32(out var n) ? n : null,
+                Int(item, "id"),
                 PathPrefix(Text(item, "pathPrefix")),
                 statusCode,
                 // False when the running gate doesn't have the route (proxy off, no public URL, not loaded yet).
-                health is { } served ? Flag(served, "served") ?? true : true));
+                health is { } served ? Bool(served, "served") ?? true : true));
         }
 
         return skipped == 0
@@ -87,12 +76,12 @@ internal static class HomePortJson
     }
     : GateHealth.Unknown;
 
-    private static GateOwner Owner(string? owner) => owner switch
+    private static HomePortOwner Owner(string? owner) => owner switch
     {
-        "homeport" => GateOwner.HomePort,
-        "rigging" => GateOwner.Rigging,
-        "external" => GateOwner.External,
-        _ => GateOwner.Unknown,
+        "homeport" => HomePortOwner.HomePort,
+        "rigging" => HomePortOwner.Rigging,
+        "external" => HomePortOwner.External,
+        _ => HomePortOwner.Unknown,
     };
 
     /// <summary>A path-mode app's prefix, kept only when it's a plain path.</summary>
@@ -102,49 +91,81 @@ internal static class HomePortJson
             : null;
 
     /// <summary>
-    /// Tabs are all-or-nothing only for structural problems: an item that isn't an object, or one without a name or
-    /// without any URL field. A tab whose URL can't serve as a web address (empty, templated like <c>{domain}</c>,
-    /// <c>smb://</c>, an internal page path) is left out silently: it could never match an app's address anyway.
-    /// <c>url_local</c> is used when <c>url</c> isn't usable.
+    /// <c>GET /api/admin/v1/tabs</c>: <c>{ "items": [ { "id", "name", "url", "localUrl", "categoryId", "group",
+    /// "groupMax", "addToAdmin", "enabled", "owner", "ownerRef", "gatedAppId", "docked", ... } ] }</c>. An item that isn't
+    /// an object or lacks an <c>id</c>, a <c>name</c> or a boolean <c>enabled</c> makes the whole list unreadable. A tab
+    /// whose address can't serve as a web address (none, templated like <c>{domain}</c>, <c>smb://</c>, a HomePort page
+    /// path) is kept only when it's linked to a gate app, which matches without a URL; otherwise it's left out, as it
+    /// could never match an app. <c>localUrl</c> is used when <c>url</c> isn't usable. Category names come from
+    /// <paramref name="categories"/> (<c>GET /categories</c>), by <c>categoryId</c>.
     /// </summary>
-    public static Parsed<Tab> ParseTabs(JsonElement root)
+    public static Parsed<Tab> ParseTabs(JsonElement root, IReadOnlyDictionary<int, string> categories)
     {
-        if (Items(root) is not { } items)
+        if (Property(root, "items") is not { ValueKind: JsonValueKind.Array } items)
         {
-            return new(null, "HomePort's tabs answer has no list Rigging recognises.");
+            return new(null, "HomePort's tabs answer has no \"items\" list.");
         }
 
-        var categories = CategoryNames(root);
         var tabs = new List<Tab>();
         var skipped = 0;
-        foreach (var item in items)
+        foreach (var item in items.EnumerateArray())
         {
-            var name = Text(item, "name", "title", "label");
-            var urls = TabUrlNames
-                .Select(n => Property(item, n))
-                .Where(p => p?.ValueKind == JsonValueKind.String)
-                .Select(p => p!.Value.GetString())
-                .ToList();
-            if (item.ValueKind != JsonValueKind.Object || name is null || urls.Count == 0)
+            var id = Int(item, "id");
+            var name = Text(item, "name");
+            var enabled = Bool(item, "enabled");
+            if (item.ValueKind != JsonValueKind.Object || id is null || name is null || enabled is null)
             {
                 skipped++;
                 continue;
             }
 
-            if (urls.Select(TabUrl).FirstOrDefault(u => u is not null) is not { } url)
+            var gatedAppId = Int(item, "gatedAppId");
+            var url = TabUrl(Text(item, "url")) ?? TabUrl(Text(item, "localUrl"));
+            if (url is null && gatedAppId is null)
             {
                 continue;
             }
 
-            var category = Text(item, "category", "categoryName", "group")
-                ?? (Property(item, "category") is { ValueKind: JsonValueKind.Object } c ? Text(c, "name", "title") : null)
-                ?? CategoryById(item, categories);
-            tabs.Add(new Tab(name, url, category, Enabled: Flag(item, "enabled") ?? !(Flag(item, "disabled") ?? false)));
+            tabs.Add(new Tab(
+                name,
+                url ?? "",
+                Int(item, "categoryId") is { } categoryId && categories.TryGetValue(categoryId, out var category) ? category : null,
+                enabled.Value,
+                Owner(Text(item, "owner")),
+                Text(item, "ownerRef"),
+                gatedAppId,
+                Bool(item, "docked") ?? false,
+                id,
+                Int(item, "group"),
+                Int(item, "groupMax"),
+                Bool(item, "addToAdmin") ?? false));
         }
 
         return skipped == 0
             ? new(tabs, null)
-            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (not an object, or no name or URL), so tabs aren't shown.");
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (not an object, or no id, name or enabled), so tabs aren't shown.");
+    }
+
+    /// <summary><c>GET /api/admin/v1/categories</c>: <c>{ "items": [ { "id", "categoryId", "name", ... } ] }</c>, by <c>categoryId</c>.</summary>
+    public static Dictionary<int, string>? ParseCategories(JsonElement root)
+    {
+        if (Property(root, "items") is not { ValueKind: JsonValueKind.Array } items)
+        {
+            return null;
+        }
+
+        var names = new Dictionary<int, string>();
+        foreach (var item in items.EnumerateArray())
+        {
+            if (Int(item, "categoryId") is not { } categoryId || Text(item, "name") is not { } name)
+            {
+                return null;
+            }
+
+            names.TryAdd(categoryId, name);
+        }
+
+        return names;
     }
 
     /// <summary>A tab URL Rigging can match: an absolute http(s) URL or a path, made secret-free; null otherwise.</summary>
@@ -160,34 +181,6 @@ internal static class HomePortJson
             || text.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
             ? SafeUrl(text, requirePort: false)
             : null;
-    }
-
-    private static string? CategoryById(JsonElement item, Dictionary<int, string> categories) =>
-        CategoryId(item) is { } id && categories.TryGetValue(id, out var name) ? name : null;
-
-    private static int? CategoryId(JsonElement row) =>
-        (Property(row, "category_id") ?? Property(row, "categoryId")) is { ValueKind: JsonValueKind.Number } id
-        && id.TryGetInt32(out var n)
-            ? n
-            : null;
-
-    /// <summary>HomePort lists categories next to tabs (<c>data.categories</c>), and tabs refer to them by <c>category_id</c>.</summary>
-    private static Dictionary<int, string> CategoryNames(JsonElement root)
-    {
-        var names = new Dictionary<int, string>();
-        var holder = Property(root, "data") is { ValueKind: JsonValueKind.Object } data ? data : root;
-        if (Property(holder, "categories") is { ValueKind: JsonValueKind.Array } list)
-        {
-            foreach (var row in list.EnumerateArray())
-            {
-                if (CategoryId(row) is { } id && Text(row, "category", "name") is { } name)
-                {
-                    names.TryAdd(id, name);
-                }
-            }
-        }
-
-        return names;
     }
 
     private static string Count(int n, string what) => n == 1 ? $"1 {what}" : $"{n} {what}";
@@ -247,30 +240,16 @@ internal static class HomePortJson
         return uri.IdnHost.Trim('[', ']').TrimEnd('.').ToLowerInvariant();
     }
 
-    /// <summary>The array of items, or null when the answer holds no recognisable list. Non-objects are kept so they count as unreadable.</summary>
-    private static List<JsonElement>? Items(JsonElement root)
+    /// <summary>A JSON true or false; anything else (a 0/1, a string, missing) is null. HomePort's admin API writes booleans.</summary>
+    private static bool? Bool(JsonElement item, string name) => Property(item, name)?.ValueKind switch
     {
-        if (root.ValueKind == JsonValueKind.Array)
-        {
-            return [.. root.EnumerateArray()];
-        }
-
-        // HomePort wraps answers as { "data": { "tabs": [...], "categories": [...] } }; look one level in as well.
-        var list = ListNames.Select(n => Property(root, n)).FirstOrDefault(p => p?.ValueKind == JsonValueKind.Array)
-            ?? ListNames.Select(n => Property(root, n)).Where(p => p?.ValueKind == JsonValueKind.Object)
-                .SelectMany(o => ListNames.Select(n => Property(o!.Value, n)))
-                .FirstOrDefault(p => p?.ValueKind == JsonValueKind.Array);
-        return list is { } array ? [.. array.EnumerateArray()] : null;
-    }
-
-    /// <summary>A boolean written as true/false or, as HomePort's rows do, as the number 0 or 1.</summary>
-    private static bool? Flag(JsonElement item, string name) => Property(item, name) switch
-    {
-        { ValueKind: JsonValueKind.True } => true,
-        { ValueKind: JsonValueKind.False } => false,
-        { ValueKind: JsonValueKind.Number } n when n.TryGetInt32(out var i) && i is 0 or 1 => i == 1,
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
         _ => null,
     };
+
+    private static int? Int(JsonElement item, string name) =>
+        Property(item, name) is { ValueKind: JsonValueKind.Number } n && n.TryGetInt32(out var i) ? i : null;
 
     private static string? Text(JsonElement item, params ReadOnlySpan<string> names)
     {
