@@ -317,7 +317,7 @@ From hands-on testing of Cosmos Cloud 0.24.2 (notes in our own words; no code re
 
 | Cosmos problem | Rigging rule |
 | --- | --- |
-| OAuth `state` derived from the path, PKCE verifier deterministic | Random 128-bit `state` and verifier per sign-in, single use, bound to the session |
+| OAuth `state` derived from the path, PKCE verifier deterministic | A random `state` (at least 128 bits) and a separate PKCE verifier of 32 random bytes, base64url without padding (43 characters, RFC 7636 §4.1), both per sign-in, single use and bound to the session |
 | Any port other than 443 broke redirects and OIDC discovery | Every absolute URL is built from one configured public base URL, including its port. CI runs on a non-443 port |
 | Backup export dumped every container's environment variables | The agent never reads environment variables. Exports are desired state with secret **names**. A canary test fails if a seeded secret appears in any response, plan, log or export |
 | The market's "admin only" was silently ignored after a field rename | One access model; unknown fields are errors; recipe and plan schemas are versioned and tested end to end ("admin only" in a recipe must end as an Admin-only gate rule) |
