@@ -47,6 +47,16 @@ internal static class Totp
     /// </summary>
     public static long? Match(ReadOnlySpan<byte> key, string? code, DateTimeOffset now, long? lastUsedStep)
     {
+        var keyBytes = key.ToArray();
+        return Match(step => Code(keyBytes, step), code, now, lastUsedStep);
+    }
+
+    /// <summary>
+    /// <see cref="Match(ReadOnlySpan{byte}, string?, DateTimeOffset, long?)"/> with the codes from
+    /// <paramref name="codeAt"/>, so tests can make two steps share a code.
+    /// </summary>
+    internal static long? Match(Func<long, string> codeAt, string? code, DateTimeOffset now, long? lastUsedStep)
+    {
         code = code?.Replace(" ", string.Empty, StringComparison.Ordinal).Trim();
         if (code is not { Length: Digits } || !code.All(char.IsAsciiDigit))
         {
@@ -56,17 +66,28 @@ internal static class Totp
         var given = Encoding.ASCII.GetBytes(code);
         var current = StepAt(now);
         long? match = null;
+        var replayed = false;
         for (var step = current - Window; step <= current + Window; step++)
         {
             // Every step is checked, so the time taken doesn't say which one matched.
-            if (CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Code(key, step)), given) &&
-                step > (lastUsedStep ?? long.MinValue))
+            if (!CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(codeAt(step)), given))
+            {
+                continue;
+            }
+
+            if (step <= (lastUsedStep ?? long.MinValue))
+            {
+                replayed = true;
+            }
+            else
             {
                 match ??= step;
             }
         }
 
-        return match;
+        // Two steps can share a six-digit code. If it's the code of a step already used, it's a replay: refuse it even
+        // though another step in the window has the same value.
+        return replayed ? null : match;
     }
 
     /// <summary>The <c>otpauth://</c> link authenticator apps read from the QR code.</summary>
