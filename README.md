@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/branding/rigging-logo-dark.svg">
+    <img src="docs/branding/rigging-logo-light.svg" alt="Rigging" width="360">
+  </picture>
+</p>
+
 # Rigging
 
 **Wiring for your own cloud.** Rigging connects the apps you already run to the rest of your setup: a DNS name, a
