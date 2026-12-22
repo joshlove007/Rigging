@@ -1,9 +1,11 @@
 using System.Buffers.Text;
 using System.Globalization;
+using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Audit;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 
 namespace Rigging.Web.Api;
@@ -74,6 +76,36 @@ internal static class ApiTokens
             $"'{cleanName}' ({row.Prefix}), scopes {row.Scopes}, expires {row.ExpiresAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC"));
         await db.SaveChangesAsync(ct);
         return (token, ToSummary(row));
+    }
+
+    /// <summary>
+    /// For the Settings page: <see cref="CreateAsync"/> as <paramref name="user"/>, but only while that sign-in is still
+    /// live in the database (<see cref="LiveSession"/>). A live page keeps the user it started with, so without this an
+    /// open page could still make a token after "Sign out everywhere". Null when the session has ended; nothing is
+    /// written then.
+    /// </summary>
+    public static async Task<(string Token, ApiTokenSummary Summary)?> CreateForSessionAsync(
+        RiggingDb db, ClaimsPrincipal user, string? name, int days, TimeProvider time, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        if (await LiveSession.ActorAsync(db, user, ct) is not { } actor || user.AdminId() is not { } adminId)
+        {
+            return null;
+        }
+
+        return await CreateAsync(db, adminId, actor, name, days, time, ct);
+    }
+
+    /// <summary>
+    /// For the Settings page: <see cref="RevokeAsync"/> as <paramref name="user"/>, only while that sign-in is still live.
+    /// Null when the session has ended (nothing is written); otherwise whether a token was revoked.
+    /// </summary>
+    public static async Task<bool?> RevokeForSessionAsync(RiggingDb db, ClaimsPrincipal user, int tokenId, TimeProvider time, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+        return await LiveSession.ActorAsync(db, user, ct) is { } actor
+            ? await RevokeAsync(db, tokenId, actor, time, ct)
+            : null;
     }
 
     /// <summary>The trimmed name, or null when it's empty, too long, or has control or invisible formatting characters.</summary>

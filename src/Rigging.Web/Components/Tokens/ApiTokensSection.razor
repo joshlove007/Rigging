@@ -4,6 +4,7 @@
 @inject TimeProvider Time
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
+@inject NavigationManager Navigation
 
 @* API tokens for /api/v1 and /mcp. A new token is shown once, here, and never again: only its prefix is kept. *@
 <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
@@ -110,15 +111,16 @@
         }
 
         _nameError = null;
-        var user = (await AuthenticationState).User;
-        if (user.AdminId() is not { } adminId)
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // Checked against the database now, not the sign-in this page started with.
+        if (await ApiTokens.CreateForSessionAsync(db, (await AuthenticationState).User, _name, _days, Time, CancellationToken.None) is not { } created)
         {
+            SignInAgain();
             return;
         }
 
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        (_created, _) = await ApiTokens.CreateAsync(db, adminId, user.AuditActor(), _name, _days, Time, CancellationToken.None);
+        _created = created.Token;
         _name = null;
         _days = ApiTokens.DefaultDays;
         await LoadAsync();
@@ -136,11 +138,19 @@
 
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await ApiTokens.RevokeAsync(db, token.Id, (await AuthenticationState).User.AuditActor(), Time, CancellationToken.None))
+        switch (await ApiTokens.RevokeForSessionAsync(db, (await AuthenticationState).User, token.Id, Time, CancellationToken.None))
         {
-            Snackbar.Add("Token revoked.", Severity.Success);
+            case null:
+                SignInAgain();
+                return;
+            case true:
+                Snackbar.Add("Token revoked.", Severity.Success);
+                break;
         }
 
         await LoadAsync();
     }
+
+    // The sign-in ended (signed out elsewhere, expired, or the admin was disabled): nothing was written.
+    private void SignInAgain() => Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
 }

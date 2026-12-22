@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Tests.Channel;
 using Rigging.Web.Api;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using static Rigging.Tests.Api.ApiSupport;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
@@ -208,6 +209,37 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         request.Headers.Authorization = new("Bearer", token);
         request.Headers.Add("X-Forwarded-For", client);
         return await proxy.SendAsync(request, Ct);
+    }
+
+    [Fact]
+    public async Task An_ended_session_can_neither_create_nor_revoke_a_token()
+    {
+        var admin = await AddAdminAsync(fixture.App, "tokens-live");
+        var session = await SessionAsync(fixture.App, admin);
+        // What an open Settings page holds: the sign-in it started with, long after it may have ended.
+        var user = AdminClaims.Principal(admin.Id, admin.UserName, AdminSessions.HashToken(session), AdminSessionHandler.SchemeName);
+        string? kept = null;
+        await WithDbAsync(fixture.App, async db =>
+        {
+            var created = await ApiTokens.CreateForSessionAsync(db, user, "while signed in", 7, TimeProvider.System, Ct);
+            Assert.NotNull(created);
+            kept = created.Value.Token[..8];
+
+            await AdminSessions.RevokeAllAsync(db, admin.Id, Ct);
+        });
+
+        await WithDbAsync(fixture.App, async db =>
+        {
+            Assert.Null(await ApiTokens.CreateForSessionAsync(db, user, "after sign out", ApiTokens.MaxDays, TimeProvider.System, Ct));
+            var id = await db.ApiTokens.Where(t => t.Prefix == kept).Select(t => t.Id).SingleAsync(Ct);
+            Assert.Null(await ApiTokens.RevokeForSessionAsync(db, user, id, TimeProvider.System, Ct));
+
+            var rows = await db.ApiTokens.AsNoTracking().Where(t => t.CreatedByAdminId == admin.Id).ToListAsync(Ct);
+            var row = Assert.Single(rows);
+            Assert.Null(row.RevokedAt);
+            var actor = "admin " + admin.UserName;
+            Assert.Equal(1, await db.Audit.CountAsync(a => a.Actor == actor && (a.Action == "apitoken.create" || a.Action == "apitoken.revoke"), Ct));
+        });
     }
 
     [Fact]
