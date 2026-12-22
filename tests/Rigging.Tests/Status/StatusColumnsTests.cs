@@ -111,8 +111,50 @@ public sealed class StatusColumnsTests
         var noCheck = StatusColumns.Health([Container("a"), Container("b", state: ContainerState.Exited)], down);
         Assert.Equal(ContainerHealth.NoCheck, noCheck.Containers);
         Assert.Equal(GateHealth.Unhealthy, noCheck.Gate);
-        Assert.Equal("No health check (1 of 2 running); gate: unhealthy", noCheck.Text);
+        Assert.Equal(HealthVerdict.Unhealthy, noCheck.Overall);
+        Assert.Equal("No health check (1 of 2 running); gate: can't reach the app", noCheck.Text);
         Assert.Null(StatusColumns.Health([Container("a")], []).Gate);
+    }
+
+    [Theory]
+    [InlineData(HealthState.None, GateHealth.Healthy, 200, HealthVerdict.Healthy, "No health check (1 of 1 running); gate: up (HTTP 200)")]
+    [InlineData(HealthState.None, GateHealth.Healthy, 401, HealthVerdict.Healthy, "No health check (1 of 1 running); gate: up (HTTP 401)")]
+    [InlineData(HealthState.None, GateHealth.Unknown, null, HealthVerdict.Unknown, "No health check (1 of 1 running); gate: unknown")]
+    [InlineData(HealthState.Healthy, GateHealth.Unknown, null, HealthVerdict.Healthy, "Healthy (1 of 1 running); gate: unknown")]
+    [InlineData(HealthState.Healthy, GateHealth.Unhealthy, 503, HealthVerdict.Unhealthy, "Healthy (1 of 1 running); gate: the app answers HTTP 503")]
+    [InlineData(HealthState.Healthy, GateHealth.Unhealthy, null, HealthVerdict.Unhealthy, "Healthy (1 of 1 running); gate: can't reach the app")]
+    [InlineData(HealthState.Starting, GateHealth.Healthy, 200, HealthVerdict.Starting, "Starting (1 of 1 running); gate: up (HTTP 200)")]
+    public void The_gates_check_is_extra_evidence_but_never_invents_up(
+        HealthState docker, GateHealth gate, int? statusCode, HealthVerdict overall, string text)
+    {
+        GateApp[] routes = [Gate("a.example.com", "a:1", health: gate) with { HealthStatusCode = statusCode }];
+
+        var health = StatusColumns.Health([Container("a", health: docker)], routes);
+
+        Assert.Equal(overall, health.Overall);
+        Assert.Equal(text, health.Text);
+        Assert.Equal(statusCode, health.GateStatusCode);
+    }
+
+    [Fact]
+    public void Without_a_gate_route_no_check_stays_no_check() =>
+        Assert.Equal(HealthVerdict.NoCheck, StatusColumns.Health([Container("a")], []).Overall);
+
+    [Fact]
+    public void A_healthy_route_counts_even_when_another_is_not_checked_yet_but_any_unhealthy_one_wins()
+    {
+        var up = Gate("a.example.com", "a:1", health: GateHealth.Healthy) with { HealthStatusCode = 200 };
+        var notChecked = Gate("b.example.com", "a:1", health: GateHealth.Unknown);
+        var down = Gate("c.example.com", "a:1", health: GateHealth.Unhealthy);
+
+        var mixed = StatusColumns.Health([Container("a")], [notChecked, up]);
+        var withDown = StatusColumns.Health([Container("a")], [up, notChecked, down]);
+
+        Assert.Equal(HealthVerdict.Healthy, mixed.Overall);
+        Assert.Equal(GateHealth.Healthy, mixed.Gate);
+        Assert.Equal("No health check (1 of 1 running); gate: up (HTTP 200)", mixed.Text);
+        Assert.Equal(HealthVerdict.Unhealthy, withDown.Overall);
+        Assert.Equal("No health check (1 of 1 running); gate: can't reach the app", withDown.Text);
     }
 
     [Fact]

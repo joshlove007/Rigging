@@ -1,26 +1,30 @@
-# Configuring Rigging's control plane
+# Configuration
 
-Settings come from `appsettings.json`, environment variables (`Rigging__PublicUrl`, with two underscores for each
-`:`) or the command line (`--Rigging:PublicUrl=...`). This page covers the web UI and sign-in.
+Rigging's control plane reads its settings from `appsettings.json`, environment variables (`Rigging__PublicUrl`, two
+underscores for each `:`) or the command line (`--Rigging:PublicUrl=...`). Everything else, such as the HomePort
+connection, is set in the web UI.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `Rigging:DataPath` | `/data` in the image | Where the database and the Data Protection keys live |
+| `Rigging:DataPath` | `/data` in the image, `App_Data` next to the app when run from source | The database and the Data Protection keys. Keep it private to Rigging |
 | `Rigging:PublicUrl` | not set | The address people and agents use, for example `https://rigging.example.com:8443`. Every absolute URL Rigging builds comes from it, port included |
 | `Rigging:TrustedProxies` | none | Proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: addresses or CIDR ranges, comma-separated or as an array (`Rigging__TrustedProxies__0`). With none, the headers are ignored |
 | `Rigging:FrameAncestors` | `'none'` | Origins that may show Rigging in a frame, space-separated, for example `https://homeport.example.com` |
 
-## The public URL must be the root of a host name
+## Public address
 
-In v0 the web UI is served at `/`. `Rigging:PublicUrl` therefore can't have a path: `https://rigging.example.com:8443`
-works, but `https://example.com/rigging` stops Rigging at startup with a message saying so. Give Rigging its own host
-name, or its own port, on your proxy.
+`Rigging:PublicUrl` must be the root of a host name. In v0 the web UI is served at `/`, so the setting can't have a
+path: `https://rigging.example.com:8443` works, but `https://example.com/rigging` stops Rigging at startup with a
+message saying so. Give Rigging its own host name, or its own port, on your proxy.
 
 ## Behind a reverse proxy
 
 If a proxy ends TLS in front of Rigging, put its address in `Rigging:TrustedProxies`. Otherwise every request looks
 like plain HTTP from the proxy: sign-in limits see one address, and the session cookie can't be a `Secure`,
 `__Host-` cookie. Rigging logs a warning at startup when `Rigging:PublicUrl` is https and no proxy is trusted.
+
+Don't set ASP.NET's own `ASPNETCORE_FORWARDEDHEADERS_ENABLED`: it believes forwarded headers from anyone, so Rigging
+refuses to start with it and asks for `Rigging:TrustedProxies` instead.
 
 ## Admin accounts
 
@@ -36,9 +40,9 @@ docker exec rigging dotnet Rigging.Web.dll admin enable josh
 ```
 
 Passwords are never accepted on the command line. Without a terminal (`-i` only), the first line of stdin is the
-password, for scripts. Every admin signs in with a password and a code from an
-authenticator app; the first sign-in sets the authenticator up with a QR code. Resetting the password or two-factor,
-or disabling an admin, signs them out everywhere at once.
+password, for scripts. Every admin signs in with a password and a code from an authenticator app; the first sign-in
+sets the authenticator up with a QR code. Resetting the password or two-factor, or disabling an admin, signs them out
+everywhere at once.
 
 ## Sign-in limits
 
@@ -48,9 +52,63 @@ An address is an IPv4 address or an IPv6 /64.
 
 The windows are fixed, not sliding. Each one lasts 15 minutes from its first failure, and the count starts again when
 it ends. So "5 per address and user name" means up to 5 failures per window that starts at the first failure: in the
-worst case, about 10 in any 15 minutes (one at the start of a window, 4 more just before it ends and 5 just after). The other limits behave the same
-way. When a user name has reached its limit, an address with no recent failures for it may still try once every 30
-seconds, so the real admin can't be locked out.
+worst case, about 10 in any 15 minutes (one at the start of a window, 4 more just before it ends and 5 just after). The
+other limits behave the same way. When a user name has reached its limit, an address with no recent failures for it
+may still try once every 30 seconds, so the real admin can't be locked out.
+
+## HomePort connection
+
+With HomePort connected, Rigging shows each app's address, gate route, who gets in, the gate's health check and its
+tab. Rigging reads this from HomePort's admin API (`/api/admin/v1`) and never changes anything in HomePort in v0.
+
+You need HomePort's public address (for example `https://home.example.com`) and an API token for Rigging. Enter both
+on Rigging's **Settings** page. The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
+shows whether one is set, and lets you replace or remove it.
+
+### The token: `read` and `gate:read`, nothing else
+
+Make a **service token** for Rigging, owned by `rigging`, with only the two read scopes v0 uses:
+
+```bash
+(umask 077; docker exec homeport dotnet HomePort.Web.dll admin create-token --for <your admin> \
+  --service "Rigging on <host>" --owns rigging --scopes read,gate:read --from <Rigging's network> > ~/rigging-token)
+```
+
+(The command prints only the token on standard output, so it goes straight into a file only you can read.)
+
+Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, owner *Rigging*, and tick only `read` and
+`gate:read`.
+
+- **`read`** lets Rigging read tabs once HomePort serves them in the admin API; **`gate:read`** lets it read the gate's
+  apps, who gets in and their health.
+- **Don't add more scopes for v0.** The service token's default `config:plan` isn't used yet, and `gate:write`,
+  `config:apply` and `admin:high` would let a compromised Rigging change your gate. (A service token never gets
+  `admin:high` anyway, and when Rigging later proposes changes, HomePort still makes a person approve them.)
+- **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
+  isn't stable.
+- The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
+  sign in.
+- The token is named after Rigging and you ("Rigging on nas for josh"), so HomePort's audit log shows what it read.
+  Revoke it on *Admin > API tokens* at any time; Rigging then shows "HomePort refused the token".
+
+Rigging sends the token only as `Authorization: Bearer hp_...`, the only form HomePort's admin API takes, never puts it
+in a log or an error message, and doesn't follow redirects, so the token can't be sent anywhere but the address you
+gave.
+
+### What Rigging tells you when HomePort refuses
+
+HomePort answers errors as problem details with a stable `code`. Rigging turns the code into a sentence (it never
+repeats HomePort's own text):
+
+| HomePort's code | Rigging says |
+| --- | --- |
+| `auth.token-refused`, `auth.required` | HomePort refused the token, or didn't get one: make a new one. |
+| `auth.scope` | The token lacks the `gate:read` (or `read`) scope. |
+| `auth.level` | The token's Admin isn't an Admin any more. |
+| `rate-limited` | HomePort's rate limit was reached: try again in a minute. |
+| `owner.not-yours` | (Writes only, from v1 on.) The item isn't Rigging's in HomePort, so Rigging may not change it. |
+
+Tabs aren't in HomePort's admin API yet; until they are, the Tab column shows "unknown" and that isn't an error.
 
 ## Showing Rigging inside HomePort
 

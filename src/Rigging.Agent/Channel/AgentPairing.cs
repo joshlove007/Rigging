@@ -27,6 +27,7 @@ internal static partial class AgentPairing
         }
 
         // Redeeming the code uses it up, so make sure the keys can be saved before sending it.
+        ct.ThrowIfCancellationRequested();
         if (state.CheckWritable() is { } problem)
         {
             output.WriteLine(problem);
@@ -48,9 +49,23 @@ internal static partial class AgentPairing
             output.WriteLine($"Couldn't reach {controlPlane}: {ex.Message}");
             return 1;
         }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // HttpClient.Timeout, not Ctrl+C (that propagates). The request may have reached Rigging.
+            output.WriteLine($"Rigging at {controlPlane} didn't answer in time. Nothing was saved here.");
+            output.WriteLine("The code may or may not have been used: try pair again with it, and if Rigging says it's used up, make a new one.");
+            return 1;
+        }
 
         using (response)
         {
+            if ((int)response.StatusCode is >= 300 and < 400)
+            {
+                output.WriteLine($"Rigging answered with a redirect to {RedirectOrigin(response, controlPlane)}; use the final address in --url.");
+                output.WriteLine("The code wasn't sent there and nothing was saved.");
+                return 1;
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 output.WriteLine(await RefusalAsync(response, ct));
@@ -91,7 +106,12 @@ internal static partial class AgentPairing
                     (state.SigningKeyPath, signing.ExportPkcs8Pem()),
                     (state.SealingKeyPath, sealing?.ExportPkcs8PrivateKeyPem()),
                     (state.PairingPath, AgentState.PairingJson(new PairingInfo(hostId, paired.ControlPlaneKey, url, fingerprint, now))),
-                ]);
+                ], ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                output.WriteLine($"Cancelled after Rigging accepted the code. Nothing in {state.Directory} was changed; make a new code to pair.");
+                throw;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -119,6 +139,28 @@ internal static partial class AgentPairing
             output.WriteLine("Check that Rigging shows the same six words for this host. If they differ, remove the host in Rigging.");
             return 0;
         }
+    }
+
+    /// <summary>
+    /// The HTTP client for pairing. It never follows redirects: a 307 or 308 would send the one-time code to wherever
+    /// the redirect points.
+    /// </summary>
+    public static HttpClient CreateHttpClient() => new(CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+
+    internal static SocketsHttpHandler CreateHandler() => new() { AllowAutoRedirect = false };
+
+    /// <summary>Where a redirect points, as scheme, host and port only: a full Location could carry secrets.</summary>
+    internal static string RedirectOrigin(HttpResponseMessage response, Uri controlPlane)
+    {
+        if (response.Headers.Location is not { } location)
+        {
+            return "an address it didn't give";
+        }
+
+        var target = location.IsAbsoluteUri ? location : new Uri(controlPlane, location);
+        return target.Scheme is "http" or "https"
+            ? $"{target.Scheme}://{target.Host}{(target.IsDefaultPort ? "" : $":{target.Port}")}"
+            : "a non-web address";
     }
 
     /// <summary>The control plane's address plus an agent path, keeping any path base (https://x/rigging).</summary>
