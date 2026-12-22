@@ -163,12 +163,61 @@ public sealed class StatusColumnsTests
         Tab[] tabs = [new("Photos", "https://photos.example.com", "Media", Enabled: false)];
         var homePort = new HomePortSnapshot([], tabs, Now, null);
 
-        var off = StatusColumns.Tab(homePort, ["photos.example.com"]);
-        var mixed = StatusColumns.Tab(homePort with { Tabs = [.. tabs, new("Pics", "https://photos.example.com/pics", null)] }, ["photos.example.com"]);
+        var off = StatusColumns.Tab(homePort, ["photos.example.com"], []);
+        var mixed = StatusColumns.Tab(homePort with { Tabs = [.. tabs, new("Pics", "https://photos.example.com/pics", null)] }, ["photos.example.com"], []);
 
         Assert.Equal(TabState.Disabled, off.State);
         Assert.Equal("Photos (Media): turned off in HomePort", off.Text);
         Assert.Equal(TabState.Found, mixed.State);
+    }
+
+    [Fact]
+    public void A_tab_linked_to_the_apps_gate_route_matches_whatever_its_url_says()
+    {
+        GateApp[] routes = [Gate("photos.example.com", "http://immich:2283") with { Id = 7 }];
+        Tab linked = new("Photos", "https://pics.example.net", "Media", Owner: HomePortOwner.Rigging, GatedAppId: 7);
+        Tab linkedElsewhere = new("Other", "https://photos.example.com", null, GatedAppId: 8);
+        Tab byUrl = new("By URL", "https://photos.example.com/albums", null);
+        Tab gatedNoUrl = new("Gated, no URL", "", null, GatedAppId: 7);
+        var homePort = new HomePortSnapshot([], [linked, linkedElsewhere, byUrl, gatedNoUrl], Now, null);
+
+        var tab = StatusColumns.Tab(homePort, ["photos.example.com"], routes);
+
+        Assert.Equal(TabState.Found, tab.State);
+        Assert.Equal([linked, byUrl, gatedNoUrl], tab.Tabs);
+        Assert.Equal("Photos (Media) (managed by Rigging); By URL; Gated, no URL", tab.Text);
+    }
+
+    [Fact]
+    public void Without_a_link_the_url_host_is_the_fallback()
+    {
+        var homePort = new HomePortSnapshot([], [new Tab("Photos", "https://photos.example.com", null, GatedAppId: 3)], Now, null);
+
+        Assert.Equal(TabState.None, StatusColumns.Tab(homePort, ["photos.example.com"], []).State);
+        Assert.Equal(TabState.Found, StatusColumns.Tab(homePort with { Tabs = [new Tab("Photos", "https://photos.example.com", null)] }, ["photos.example.com"], []).State);
+    }
+
+    [Theory]
+    [InlineData(0, 0, false, "seen by Admins only")]
+    [InlineData(1, 0, false, "seen by Admins and Co-Admins")]
+    [InlineData(4, 0, false, "seen by groups at level 4 or more privileged")]
+    [InlineData(999, 0, false, "seen by everyone, guests included")]
+    [InlineData(4, 2, true, "seen by groups at levels 2 to 4, plus Admins and Co-Admins")]
+    [InlineData(4, 4, false, "seen by group level 4 only")]
+    [InlineData(2, 4, false, null)]
+    public void Who_sees_a_tab_is_said_in_fixed_words(int group, int groupMax, bool addToAdmin, string? text) =>
+        Assert.Equal(text, StatusColumns.WhoSees(new Tab("T", "https://t.example.com", null, Group: group, GroupMax: groupMax, AddToAdmin: addToAdmin)));
+
+    [Fact]
+    public void The_tab_text_says_what_HomePort_says_about_it()
+    {
+        Tab tab = new("Plex", "https://plex.example.com", "Media", Enabled: false, Owner: HomePortOwner.External, Docked: true, Group: 1, GroupMax: 0);
+        var homePort = new HomePortSnapshot([], [tab], Now, null);
+
+        var status = StatusColumns.Tab(homePort, ["plex.example.com"], []);
+
+        Assert.Equal(TabState.Disabled, status.State);
+        Assert.Equal("Plex (Media): turned off in HomePort, docked, seen by Admins and Co-Admins (managed by another tool)", status.Text);
     }
 
     [Fact]

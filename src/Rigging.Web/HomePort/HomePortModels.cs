@@ -22,7 +22,7 @@ public sealed record GateApp(
     GateHealth Health,
     bool Enabled = true,
     bool Maintenance = false,
-    GateOwner Owner = GateOwner.Unknown,
+    HomePortOwner Owner = HomePortOwner.Unknown,
     string? OwnerRef = null,
     int? Id = null,
     string? PathPrefix = null,
@@ -37,8 +37,8 @@ public sealed record GateApp(
 /// </summary>
 public enum GateHealth { Unknown, Healthy, Unhealthy }
 
-/// <summary>Who manages a gate app in HomePort: people in HomePort, Rigging, or another tool.</summary>
-public enum GateOwner
+/// <summary>Who manages a gate app or tab in HomePort: people in HomePort, Rigging, or another tool.</summary>
+public enum HomePortOwner
 {
     Unknown,
 
@@ -51,10 +51,27 @@ public enum GateOwner
 }
 
 /// <summary>
-/// A HomePort tab. <see cref="Url"/> is reduced to scheme, host, port and path (or just a path), never with user info,
-/// query or fragment. A tab that isn't <see cref="Enabled"/> is hidden from everyone in HomePort.
+/// A HomePort tab, as <c>GET /api/admin/v1/tabs</c> gives it. <see cref="Url"/> is its address (or, when that isn't a
+/// web address, its local one) reduced to scheme, host, port and path, or just a path, never with user info, query or
+/// fragment; it's empty for a tab known only by <see cref="GatedAppId"/>. A tab that isn't <see cref="Enabled"/> is
+/// hidden from everyone. <see cref="GatedAppId"/> is the gate app the tab is the address of (HomePort's "This window,
+/// with a HomePort bar"); <see cref="Docked"/> means a Dock app owns its address. <see cref="Group"/> and
+/// <see cref="GroupMax"/> are the least and most privileged group levels that see it (0 Admin, 1 Co-Admin, 999 Guest),
+/// and <see cref="AddToAdmin"/> also shows it to Admins and Co-Admins outside that range.
 /// </summary>
-public sealed record Tab(string Name, string Url, string? Category, bool Enabled = true);
+public sealed record Tab(
+    string Name,
+    string Url,
+    string? Category,
+    bool Enabled = true,
+    HomePortOwner Owner = HomePortOwner.Unknown,
+    string? OwnerRef = null,
+    int? GatedAppId = null,
+    bool Docked = false,
+    int? Id = null,
+    int? Group = null,
+    int? GroupMax = null,
+    bool AddToAdmin = false);
 
 /// <summary>
 /// What Rigging read from HomePort at one moment. <see cref="GateApps"/> is null when they couldn't be read fully (an

@@ -88,7 +88,12 @@ internal static class StatusColumns
             && !host[..^suffix.Length].Contains('.', StringComparison.Ordinal);
     }
 
-    public static TabStatus Tab(HomePortSnapshot? homePort, IReadOnlyList<string> hosts)
+    /// <summary>
+    /// The tabs that lead to the app. A tab linked to one of the app's gate routes (<see cref="Tab.GatedAppId"/>) is the
+    /// strongest evidence and matches whatever its URL says; a tab linked to another gate app never matches here. A
+    /// tab without such a link matches when its URL's host is one of the app's addresses.
+    /// </summary>
+    public static TabStatus Tab(HomePortSnapshot? homePort, IReadOnlyList<string> hosts, IReadOnlyList<GateApp> routes)
     {
         if (homePort?.Tabs is not { } tabs)
         {
@@ -100,21 +105,90 @@ internal static class StatusColumns
             });
         }
 
-        if (hosts.Count == 0)
+        var routeIds = routes.Select(r => r.Id).OfType<int>().ToHashSet();
+        if (hosts.Count == 0 && routeIds.Count == 0)
         {
             return new TabStatus(TabState.Unknown, [], "No known address to match tabs against");
         }
 
-        var found = tabs.Where(t => HomePortJson.NormalizeHost(t.Url) is { } h && hosts.Contains(h)).ToList();
+        var found = tabs.Where(t => t.GatedAppId is { } gatedAppId
+                ? routeIds.Contains(gatedAppId)
+                : HomePortJson.NormalizeHost(t.Url) is { } h && hosts.Contains(h))
+            .ToList();
         if (found.Count == 0)
         {
             return new TabStatus(TabState.None, [], "No tab");
         }
 
-        var text = string.Join(", ", found.Select(t =>
-            (t.Category is null ? t.Name : $"{t.Name} ({t.Category})") + (t.Enabled ? "" : ": turned off in HomePort")));
+        var text = string.Join("; ", found.Select(TabText));
         return new TabStatus(found.Any(t => t.Enabled) ? TabState.Found : TabState.Disabled, found, text);
     }
+
+    /// <summary>"Photos (Media): turned off in HomePort, docked, seen by Admins only (managed by Rigging)", in fixed words but the names.</summary>
+    private static string TabText(Tab tab)
+    {
+        var text = tab.Category is null ? tab.Name : $"{tab.Name} ({tab.Category})";
+        var notes = new List<string>();
+        if (!tab.Enabled)
+        {
+            notes.Add("turned off in HomePort");
+        }
+
+        if (tab.Docked)
+        {
+            notes.Add("docked");
+        }
+
+        if (WhoSees(tab) is { } whoSees)
+        {
+            notes.Add(whoSees);
+        }
+
+        if (notes.Count > 0)
+        {
+            text += $": {string.Join(", ", notes)}";
+        }
+
+        return text + OwnerText(tab.Owner);
+    }
+
+    /// <summary>
+    /// Who sees a tab, from its group levels (0 Admin, 1 Co-Admin, 999 Guest; a lower level is more privileged), in
+    /// Rigging's own words: group names are HomePort's data and aren't fetched.
+    /// </summary>
+    internal static string? WhoSees(Tab tab)
+    {
+        var most = tab.GroupMax ?? 0;
+        if (tab.Group is not { } least || most < 0 || most > least)
+        {
+            return null;
+        }
+
+        var who = (most, least) switch
+        {
+            (0, 0) => "Admins only",
+            (0, 1) => "Admins and Co-Admins",
+            (0, >= 999) => "everyone, guests included",
+            (0, _) => $"groups at level {least} or more privileged",
+            _ when most == least => $"group level {least} only",
+            _ => $"groups at levels {most} to {least}",
+        };
+        if (tab.AddToAdmin && most > 1)
+        {
+            who += ", plus Admins and Co-Admins";
+        }
+
+        return $"seen by {who}";
+    }
+
+    /// <summary>Who manages a route or tab, as a suffix: " (managed by Rigging)", or nothing when HomePort didn't say.</summary>
+    internal static string OwnerText(HomePortOwner owner) => owner switch
+    {
+        HomePortOwner.Rigging => " (managed by Rigging)",
+        HomePortOwner.HomePort => " (managed in HomePort)",
+        HomePortOwner.External => " (managed by another tool)",
+        _ => "",
+    };
 
     public static SignInStatus SignIn(IReadOnlyList<KnownApp> recognized)
     {
