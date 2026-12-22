@@ -1,0 +1,95 @@
+@page "/signin/setup"
+@inject SignInFlow Flow
+@inject NavigationManager Navigation
+
+<PageTitle>Set up two-factor sign-in · Rigging</PageTitle>
+
+<section class="rg-card rg-signin rg-signin-setup">
+    <h1>Set up two-factor sign-in</h1>
+    <p class="rg-signin-intro">
+        Every Rigging admin signs in with a code from an authenticator app. Scan this with the app, then enter the code it shows.
+    </p>
+    @if (_error is not null)
+    {
+        <p class="rg-signin-error" role="alert">@_error</p>
+    }
+    @if (_secret is not null)
+    {
+        <div class="rg-qr">@((MarkupString)(_qrSvg ?? string.Empty))</div>
+        <details class="rg-signin-manual">
+            <summary>Can't scan it?</summary>
+            <p>Enter this key in the app instead (time-based, 6 digits):</p>
+            <code class="rg-secret">@Grouped(Totp.ToBase32(_secret))</code>
+        </details>
+    }
+    <form method="post" @formname="signin-setup" @onsubmit="FinishAsync" class="rg-signin-form">
+        <AntiforgeryToken />
+        <input type="hidden" name="SetupKey" value="@_setupKey" />
+        <label for="setup-code">Code from your authenticator app</label>
+        <input id="setup-code" name="Code" class="rg-signin-code" inputmode="numeric" autocomplete="one-time-code"
+               maxlength="8" required autofocus />
+        <button type="submit" class="rg-button">Finish and sign in</button>
+    </form>
+    <p class="rg-signin-links"><a href="@SignInPaths.SignIn">Start over</a></p>
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "signin-setup")]
+    private string? SetupKey { get; set; }
+
+    [SupplyParameterFromForm(FormName = "signin-setup")]
+    private string? Code { get; set; }
+
+    private SignInFlow.Pending? _pending;
+    private string? _setupKey;
+    private byte[]? _secret;
+    private string? _qrSvg;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _pending = await Flow.ReadPendingAsync(HttpContext);
+        if (_pending is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignIn);
+            return;
+        }
+
+        if (_pending.Admin.TotpSecretProtected is not null)
+        {
+            Navigation.NavigateTo(SignInPaths.Code);
+            return;
+        }
+
+        // After a wrong code, keep showing the same secret; it's already in the person's app.
+        _secret = Flow.ReadSetupKey(_pending, SetupKey);
+        _setupKey = _secret is null ? Flow.NewSetupKey(_pending, out _secret) : SetupKey;
+        _qrSvg = QrCode.Encode(Totp.OtpAuthUri(SignInFlow.Issuer, _pending.Admin.UserName, _secret)).ToSvg();
+    }
+
+    private async Task FinishAsync()
+    {
+        if (_pending is null)
+        {
+            return;
+        }
+
+        switch (await Flow.FinishSetupAsync(HttpContext, _pending, SetupKey, Code))
+        {
+            case SignInResult.SignedIn:
+                Navigation.NavigateTo(_pending.ReturnUrl);
+                break;
+            case SignInResult.Limited:
+                _error = SignInMessages.TooMany;
+                break;
+            default:
+                _error = SignInMessages.Failed;
+                break;
+        }
+    }
+
+    private static string Grouped(string key) => string.Join(' ', key.Chunk(4).Select(chunk => new string(chunk)));
+}

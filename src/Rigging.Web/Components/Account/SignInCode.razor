@@ -1,0 +1,66 @@
+@page "/signin/code"
+@inject SignInFlow Flow
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in · Rigging</PageTitle>
+
+<section class="rg-card rg-signin">
+    <h1>Two-factor sign-in</h1>
+    @if (_error is not null)
+    {
+        <p class="rg-signin-error" role="alert">@_error</p>
+    }
+    <form method="post" @formname="signin-code" @onsubmit="VerifyAsync" class="rg-signin-form">
+        <AntiforgeryToken />
+        <label for="signin-code">Code from your authenticator app</label>
+        <input id="signin-code" name="Code" class="rg-signin-code" inputmode="numeric" autocomplete="one-time-code"
+               maxlength="8" required autofocus />
+        <button type="submit" class="rg-button">Sign in</button>
+    </form>
+    <p class="rg-signin-links"><a href="@SignInPaths.SignIn">Start over</a></p>
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "signin-code")]
+    private string? Code { get; set; }
+
+    private SignInFlow.Pending? _pending;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _pending = await Flow.ReadPendingAsync(HttpContext);
+        if (_pending is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignIn);
+        }
+        else if (_pending.Admin.TotpSecretProtected is null)
+        {
+            Navigation.NavigateTo(SignInPaths.Setup);
+        }
+    }
+
+    private async Task VerifyAsync()
+    {
+        if (_pending is null)
+        {
+            return;
+        }
+
+        switch (await Flow.VerifyCodeAsync(HttpContext, _pending, Code))
+        {
+            case SignInResult.SignedIn:
+                Navigation.NavigateTo(_pending.ReturnUrl);
+                break;
+            case SignInResult.Limited:
+                _error = SignInMessages.TooMany;
+                break;
+            default:
+                _error = SignInMessages.Failed;
+                break;
+        }
+    }
+}

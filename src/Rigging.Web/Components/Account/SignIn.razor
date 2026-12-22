@@ -1,0 +1,73 @@
+@page "/signin"
+@inject SignInFlow Flow
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in · Rigging</PageTitle>
+
+<section class="rg-card rg-signin">
+    <h1>Sign in</h1>
+    @if (_error is not null)
+    {
+        <p class="rg-signin-error" role="alert">@_error</p>
+    }
+    <form method="post" @formname="signin" @onsubmit="SignInAsync" class="rg-signin-form">
+        <AntiforgeryToken />
+        <input type="hidden" name="ReturnUrl" value="@_returnUrl" />
+        <label for="signin-username">User name</label>
+        <input id="signin-username" name="UserName" value="@UserName" autocomplete="username" autocapitalize="none"
+               spellcheck="false" maxlength="@AdminNames.MaxLength" required autofocus="@string.IsNullOrEmpty(UserName)" />
+        <label for="signin-password">Password</label>
+        @* The password is never written back into the page. *@
+        <input id="signin-password" name="Password" type="password" autocomplete="current-password"
+               maxlength="@AdminPasswords.MaxLength" required autofocus="@(!string.IsNullOrEmpty(UserName))" />
+        <button type="submit" class="rg-button">Continue</button>
+    </form>
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = SignInPaths.ReturnUrlParameter)]
+    private string? ReturnUrlQuery { get; set; }
+
+    [SupplyParameterFromForm(FormName = "signin")]
+    private string? UserName { get; set; }
+
+    [SupplyParameterFromForm(FormName = "signin")]
+    private string? Password { get; set; }
+
+    [SupplyParameterFromForm(FormName = "signin")]
+    private string? ReturnUrl { get; set; }
+
+    private string _returnUrl = "/";
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        _returnUrl = SignInPaths.LocalOrHome(ReturnUrl ?? ReturnUrlQuery);
+        if (HttpMethods.IsGet(HttpContext.Request.Method) && HttpContext.User.Identity?.IsAuthenticated == true)
+        {
+            Navigation.NavigateTo(_returnUrl);
+        }
+    }
+
+    private async Task SignInAsync()
+    {
+        switch (await Flow.CheckPasswordAsync(HttpContext, UserName, Password, _returnUrl))
+        {
+            case SignInResult.NeedsCode:
+                Navigation.NavigateTo(SignInPaths.Code);
+                break;
+            case SignInResult.NeedsSetup:
+                Navigation.NavigateTo(SignInPaths.Setup);
+                break;
+            case SignInResult.Limited:
+                _error = SignInMessages.TooMany;
+                break;
+            default:
+                _error = SignInMessages.Failed;
+                break;
+        }
+    }
+}

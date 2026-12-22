@@ -53,6 +53,11 @@ public sealed class Admin
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? LastSignInAt { get; set; }
     public bool Disabled { get; set; }
+    /// <summary>
+    /// A random value replaced on every credential change: password, two-factor (set up or reset), enable and disable. A
+    /// sign-in in progress is bound to it, so any such change voids it.
+    /// </summary>
+    public string CredentialStamp { get; set; } = "";
 }
 
 /// <summary>

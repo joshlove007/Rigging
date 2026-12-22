@@ -1,0 +1,7 @@
+@inject NavigationManager Navigation
+
+@code {
+    // A live page whose session ended (signed out elsewhere, expired, disabled): load the sign-in page.
+    protected override void OnInitialized() =>
+        Navigation.NavigateTo(SignInPaths.SignInFor("/" + Navigation.ToBaseRelativePath(Navigation.Uri)), forceLoad: true);
+}
