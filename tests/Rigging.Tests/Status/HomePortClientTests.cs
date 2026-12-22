@@ -182,6 +182,7 @@ public sealed class HomePortClientTests
         Assert.Empty(snapshot.GateApps!);
         Assert.Null(snapshot.Tabs);
         Assert.Null(snapshot.ProblemCode);
+        Assert.False(snapshot.TabsNotOffered);
         Assert.Equal("Tabs: The token lacks the read scope (HTTP 403). Give Rigging's token read and gate:read.", snapshot.Problem);
     }
 
@@ -229,6 +230,54 @@ public sealed class HomePortClientTests
         Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (not an object, or no name or URL), so tabs aren't shown.", snapshot.Problem);
     }
 
+    [Theory]
+    [InlineData(401, false, "HomePort didn't accept the token (HTTP 401).")]
+    [InlineData(403, false, "The token isn't allowed to read this; it needs the gate:read scope (HTTP 403).")]
+    [InlineData(401, true, "HomePort didn't accept the token (HTTP 401).")]
+    [InlineData(403, true, "The token isn't allowed to read this; it needs the gate:read scope (HTTP 403).")]
+    public async Task A_refusal_whose_problem_body_breaks_or_stalls_keeps_its_status(int status, bool hang, string problem)
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? ProblemBody(status, new BreakingStream("""{ "type": "x", "code": "auth.sc""", hang))
+            : Problem(404, "not-found"));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.GateApps);
+        Assert.Null(snapshot.ProblemCode);
+        Assert.Equal(problem, snapshot.Problem);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_tabs_404_whose_body_breaks_is_still_not_available()
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json(NoGateApps)
+            : ProblemBody(404, new BreakingStream("""{ "code": "not-""")));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Empty(snapshot.GateApps!);
+        Assert.Null(snapshot.Tabs);
+        Assert.True(snapshot.TabsNotOffered);
+        Assert.Null(snapshot.Problem);
+    }
+
+    [Fact]
+    public async Task The_callers_cancellation_while_reading_a_problem_body_still_cancels()
+    {
+        using var cts = new CancellationTokenSource();
+        var handler = new StubHandler(_ =>
+        {
+            cts.CancelAfter(TimeSpan.FromMilliseconds(50));
+            return ProblemBody(401, new BreakingStream("{", hang: true));
+        });
+        var client = new HomePortClient(new HttpClient(handler), TimeProvider.System) { Timeout = TimeSpan.FromSeconds(30) };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.FetchAsync(BaseUrl, Token, cts.Token));
+    }
+
     [Fact]
     public async Task Missing_tabs_are_not_available_rather_than_a_problem()
     {
@@ -240,8 +289,40 @@ public sealed class HomePortClientTests
 
         Assert.Empty(snapshot.GateApps!);
         Assert.Null(snapshot.Tabs);
+        Assert.True(snapshot.TabsNotOffered);
         Assert.Null(snapshot.Problem);
         Assert.Equal(["/api/admin/v1/gate/apps", "/api/admin/v1/tabs"], handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
+    }
+
+    [Theory]
+    [InlineData(404, true, "HomePort doesn't offer tabs yet")]
+    [InlineData(500, false, "HomePort's tabs couldn't be read")]
+    [InlineData(403, false, "HomePort's tabs couldn't be read")]
+    public async Task Only_a_404_means_HomePort_doesnt_offer_tabs(int status, bool notOffered, string tabText)
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json(NoGateApps)
+            : Problem(status, status == 404 ? "not-found" : "server-error"));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+        var tab = Rigging.Web.Status.StatusColumns.Tab(snapshot, ["photos.example.com"]);
+
+        Assert.Null(snapshot.Tabs);
+        Assert.Equal(notOffered, snapshot.TabsNotOffered);
+        Assert.Equal(notOffered, snapshot.Problem is null);
+        Assert.Equal(Rigging.Web.Status.TabState.Unknown, tab.State);
+        Assert.Equal(tabText, tab.Text);
+    }
+
+    [Fact]
+    public async Task Tabs_are_not_called_unoffered_when_HomePort_cant_be_reached()
+    {
+        var handler = new StubHandler(_ => throw new HttpRequestException(HttpRequestError.ConnectionError, "refused"));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.Tabs);
+        Assert.False(snapshot.TabsNotOffered);
     }
 
     [Fact]
@@ -362,6 +443,13 @@ public sealed class HomePortClientTests
     private static HomePortClient Client(StubHandler handler) =>
         new(new HttpClient(handler), TimeProvider.System) { Timeout = TimeSpan.FromMilliseconds(200) };
 
+    private static HttpResponseMessage ProblemBody(int status, Stream body)
+    {
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/problem+json");
+        return new HttpResponseMessage((HttpStatusCode)status) { Content = content };
+    }
+
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 
@@ -381,8 +469,15 @@ public sealed class HomePortClientTests
             "application/problem+json"),
     };
 
-    private sealed class BreakingStream : Stream
+    /// <summary>
+    /// A body that sends <paramref name="prefix"/>, then fails as a cut-off HTTP body does (<see cref="HttpIOException"/>)
+    /// or, with <paramref name="hang"/>, waits until it's cancelled.
+    /// </summary>
+    private sealed class BreakingStream(string prefix = "", bool hang = false) : Stream
     {
+        private readonly byte[] start = Encoding.UTF8.GetBytes(prefix);
+        private int sent;
+
         public override bool CanRead => true;
 
         public override bool CanSeek => false;
@@ -396,8 +491,23 @@ public sealed class HomePortClientTests
         public override int Read(byte[] buffer, int offset, int count) =>
             throw new HttpIOException(HttpRequestError.ResponseEnded, $"ended early for {Token}");
 
-        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (sent < start.Length)
+            {
+                var n = Math.Min(buffer.Length, start.Length - sent);
+                start.AsMemory(sent, n).CopyTo(buffer);
+                sent += n;
+                return n;
+            }
+
+            if (hang)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             throw new HttpIOException(HttpRequestError.ResponseEnded, $"ended early for {Token}");
+        }
 
         public override void Flush()
         {

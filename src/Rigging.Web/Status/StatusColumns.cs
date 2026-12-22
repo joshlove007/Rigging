@@ -92,7 +92,12 @@ internal static class StatusColumns
     {
         if (homePort?.Tabs is not { } tabs)
         {
-            return new TabStatus(TabState.Unknown, [], homePort is null ? "HomePort isn't connected" : "HomePort's tabs aren't available");
+            return new TabStatus(TabState.Unknown, [], homePort switch
+            {
+                null => "HomePort isn't connected",
+                { TabsNotOffered: true } => "HomePort doesn't offer tabs yet",
+                _ => "HomePort's tabs couldn't be read",
+            });
         }
 
         if (hosts.Count == 0)
@@ -137,16 +142,17 @@ internal static class StatusColumns
             : containers.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
             : ContainerHealth.NoCheck;
 
+        // Any unhealthy route wins; otherwise any healthy one is evidence, and routes not checked yet add nothing.
         GateHealth? gate = routes.Count == 0 ? null
             : routes.Any(r => r.Health == GateHealth.Unhealthy) ? GateHealth.Unhealthy
-            : routes.All(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
+            : routes.Any(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
             : GateHealth.Unknown;
 
-        // The status code of the route the text describes: the first unhealthy one, or the first that answered.
+        // The status code of the route the text describes: the first unhealthy one, or the first healthy one.
         var gateStatusCode = gate switch
         {
             GateHealth.Unhealthy => routes.First(r => r.Health == GateHealth.Unhealthy).HealthStatusCode,
-            GateHealth.Healthy => routes.Select(r => r.HealthStatusCode).FirstOrDefault(c => c is not null),
+            GateHealth.Healthy => routes.Where(r => r.Health == GateHealth.Healthy).Select(r => r.HealthStatusCode).FirstOrDefault(c => c is not null),
             _ => null,
         };
 
