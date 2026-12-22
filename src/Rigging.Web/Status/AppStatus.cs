@@ -137,7 +137,11 @@ public enum BackupState { Unknown }
 public sealed record BackupStatus(BackupState State, string Text);
 
 /// <summary><see cref="NotInspected"/>: Docker couldn't inspect the container, so its exposure isn't known at all.</summary>
-public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected }
+/// <summary>
+/// What makes a container reachable or powerful. <see cref="RiggingAgentSocket"/> isn't a warning: Rigging's own agent with
+/// the socket mounted read-only, as documented (it still names the socket).
+/// </summary>
+public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected, RiggingAgentSocket }
 
 /// <param name="HostIp">For published ports: the address it's bound to.</param>
 /// <param name="BypassesGate">For published ports: the app also has a gate route, so this is a way around it.</param>

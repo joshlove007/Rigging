@@ -364,7 +364,7 @@ internal static class StatusColumns
         return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text);
     }
 
-    public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)
+    public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute, KnownAppIndex? index = null)
     {
         var name = AppGrouping.ContainerName(container);
         if (!container.Inspected)
@@ -411,7 +411,14 @@ internal static class StatusColumns
             yield return new ExposureWarning(ExposureKind.HostPid, name, $"{name} shares the host's processes");
         }
 
-        if (risk.DockerSocketMounted)
+        if (risk.DockerSocketMounted && IsRiggingAgentReadingDocker(container, index ?? KnownAppIndex.Default))
+        {
+            // Expected, so not a warning. Still says the socket is there: an image name proves nothing on its own.
+            yield return new ExposureWarning(ExposureKind.RiggingAgentSocket, name,
+                $"{name} runs Rigging's agent image with the Docker socket mounted read-only, which the agent needs to read " +
+                "Docker. The socket is still root on this host, and anyone can name an image like this: make sure it's your agent");
+        }
+        else if (risk.DockerSocketMounted)
         {
             yield return new ExposureWarning(ExposureKind.DockerSocket, name, $"{name} has the Docker socket, which is root on the host");
         }
@@ -425,5 +432,60 @@ internal static class StatusColumns
         {
             yield return new ExposureWarning(ExposureKind.CapAdd, name, $"{name} adds capabilities: {string.Join(", ", risk.CapAdd)}");
         }
+    }
+
+    private static readonly string[] DaemonSockets = ["/var/run/docker.sock", "/run/docker.sock"];
+
+    /// <summary>
+    /// Rigging's own agent set up as documented: its image, the socket bind-mounted read-only, no writable mount that
+    /// reaches the socket (or a folder above it), and nothing else elevated. Anything less keeps the red warning.
+    /// </summary>
+    internal static bool IsRiggingAgentReadingDocker(ContainerInfo container, KnownAppIndex index)
+    {
+        if (index.Match(container.Image.Reference)?.Id != RiggingAgentId
+            || container.Risk is { Privileged: true } or { HostNetwork: true } or { HostPid: true } or { Devices: true }
+            || container.Risk.CapAdd.Count > 0)
+        {
+            return false;
+        }
+
+        var reachesSocket = container.Mounts.Where(m => ReachesSocket(m)).ToList();
+        return reachesSocket.Count > 0
+            && reachesSocket.All(m => m.ReadOnly)
+            && reachesSocket.Any(m => m.Kind == MountKind.Bind && DaemonSockets.Contains(NormalizePath(m.Source)));
+    }
+
+    internal const string RiggingAgentId = "rigging-agent";
+
+    // A mount whose host side is the socket or a folder above it, or that puts something at a socket path inside.
+    private static bool ReachesSocket(MountInfo mount) =>
+        (NormalizePath(mount.Source) is { } source && DaemonSockets.Any(s => s == source || source == "/" || s.StartsWith(source + "/", StringComparison.Ordinal)))
+        || DaemonSockets.Contains(NormalizePath(mount.Destination));
+
+    // Lexical, like the agent's: repeated separators collapse, "." goes, ".." removes the part before it.
+    private static string? NormalizePath(string? path)
+    {
+        if (path is null || !path.StartsWith('/'))
+        {
+            return path;
+        }
+
+        var parts = new List<string>();
+        foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == "..")
+            {
+                if (parts.Count > 0)
+                {
+                    parts.RemoveAt(parts.Count - 1);
+                }
+            }
+            else if (part != ".")
+            {
+                parts.Add(part);
+            }
+        }
+
+        return "/" + string.Join('/', parts);
     }
 }

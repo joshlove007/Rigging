@@ -203,6 +203,8 @@ public static partial class StatusChips
             ExposureKind.HostNetwork => new StatusChip("host network", ChipTone.Bad, w.Text),
             ExposureKind.HostPid => new StatusChip("host PID", ChipTone.Bad, w.Text),
             ExposureKind.DockerSocket => new StatusChip("Docker socket", ChipTone.Bad, w.Text),
+            // Expected for Rigging's own agent set up as documented, so not a problem; the sentence still names the socket.
+            ExposureKind.RiggingAgentSocket => new StatusChip("Rigging agent (reads Docker)", ChipTone.Neutral, w.Text),
             ExposureKind.Devices => new StatusChip("devices", ChipTone.Warning, w.Text),
             ExposureKind.NotInspected => new StatusChip("not inspected", ChipTone.Warning, w.Text),
             _ => new StatusChip("added capabilities", ChipTone.Warning, w.Text),
