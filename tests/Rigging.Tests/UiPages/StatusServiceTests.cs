@@ -343,6 +343,42 @@ public sealed class StatusServiceTests
     }
 
     [Fact]
+    public async Task A_change_marked_during_a_slow_computation_still_waits_for_the_gap_but_not_for_someone_asking()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.SetWiringAsync("h1", edge: true, container: null, addresses: "");
+        await harness.ConnectHomePortAsync();
+        var time = new Channel.ManualTime();
+        var service = harness.CreateService(time: time);
+        await service.GetAsync(Ct);
+
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Dns = async (_, _) =>
+        {
+            started.TrySetResult();
+            await release.Task;
+            return [];
+        };
+        time.Advance(StatusService.Interval);
+        var slowRound = service.TickAsync(Ct);
+        await started.Task.WaitAsync(Ct);
+        service.MarkStale();
+        time.Advance(StatusService.Interval + TimeSpan.FromSeconds(10));
+        release.SetResult();
+        await slowRound;
+        var slow = service.Latest;
+        harness.Dns = (_, _) => Task.FromResult(Array.Empty<IPAddress>());
+
+        await service.TickAsync(Ct);
+        Assert.Same(slow, service.Latest);
+
+        var asked = await service.GetAsync(Ct);
+        Assert.NotSame(slow, asked);
+    }
+
+    [Fact]
     public async Task A_round_that_joins_requested_work_keeps_that_report_fresh_for_an_interval()
     {
         await using var harness = await CreateAsync(HomePort);

@@ -22,7 +22,8 @@ internal static class Inv
         ContainerState state = ContainerState.Running,
         RiskFlags? risk = null,
         string restartPolicy = "unless-stopped",
-        long? exitCode = null) =>
+        long? exitCode = null,
+        Dictionary<string, string>? labels = null) =>
         new(
             $"id-{name}",
             name,
@@ -35,8 +36,8 @@ internal static class Inv
             ports ?? [],
             networks ?? [],
             [],
-            [],
-            new Dictionary<string, string>(),
+            labels is null ? [] : [.. labels.Keys],
+            labels ?? new Dictionary<string, string>(),
             risk ?? NoRisk,
             exitCode);
 

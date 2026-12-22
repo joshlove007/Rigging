@@ -300,28 +300,44 @@ internal static class StatusColumns
 
     /// <summary>
     /// A one-shot step of a compose app that ran to completion, like an init or migration container. Exit code 0 with
-    /// restart policy <c>no</c> (the default) or <c>on-failure</c> alone isn't enough: a service stopped with
-    /// <c>docker stop</c> exits 0 too. So it must also be a quiet helper of an app that is otherwise up: another
-    /// container of its compose project is running, it publishes no ports, and no gate route (matched or only
-    /// possibly) points at its name or aliases. A standalone container is never "finished".
+    /// restart policy <c>no</c> (the default) or <c>on-failure</c> isn't evidence on its own: a service stopped with
+    /// <c>docker stop</c> exits 0 too, an internal database included. So it takes positive evidence from Compose: a
+    /// running container of the same project waits for this one's service with <c>service_completed_successfully</c>
+    /// (its <c>com.docker.compose.depends_on</c> label), or this one is a <c>docker compose run</c> one-off
+    /// (<c>com.docker.compose.oneoff=True</c>) next to a running container of its project. As extra guards it
+    /// publishes no ports and no gate route (matched or only possibly) names it or its aliases. A standalone container
+    /// is never "finished", and nothing is while the gate's routes are unknown (<paramref name="upstreamHosts"/> null).
     /// </summary>
-    /// <param name="upstreamHosts">The hosts of every gate upstream that matched the app, exactly or not.</param>
-    internal static bool IsFinished(ContainerInfo container, IReadOnlyList<ContainerInfo> app, IReadOnlySet<string> upstreamHosts) =>
-        container is { State: ContainerState.Exited, ExitCode: 0, Compose: not null, Ports.Count: 0 }
-        && (container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))
-        && app.Any(other => other.State == ContainerState.Running && other.Compose?.Project == container.Compose.Project)
-        && !container.Networks.SelectMany(n => n.Aliases).Append(AppGrouping.ContainerName(container))
-            .Any(name => upstreamHosts.Contains(name.ToLowerInvariant()));
+    /// <param name="upstreamHosts">The hosts of every gate upstream that matched the app, exactly or not; null when unknown.</param>
+    internal static bool IsFinished(ContainerInfo container, IReadOnlyList<ContainerInfo> app, IReadOnlySet<string>? upstreamHosts)
+    {
+        if (upstreamHosts is null
+            || container is not { State: ContainerState.Exited, ExitCode: 0, Compose: { } compose, Ports.Count: 0 }
+            || !(container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))
+            || container.Networks.SelectMany(n => n.Aliases).Append(AppGrouping.ContainerName(container))
+                .Any(name => upstreamHosts.Contains(name.ToLowerInvariant())))
+        {
+            return false;
+        }
+
+        var runningSiblings = app.Where(other => other.State == ContainerState.Running && other.Compose?.Project == compose.Project).ToList();
+        var awaited = runningSiblings.Any(other =>
+            LabelPolicy.CompletedDependencies(other.AllowedLabels.GetValueOrDefault(DependsOnLabel)).Contains(compose.Service, StringComparer.Ordinal));
+        var oneOff = string.Equals(container.AllowedLabels.GetValueOrDefault(OneOffLabel), "true", StringComparison.OrdinalIgnoreCase);
+        return awaited || (oneOff && runningSiblings.Count > 0);
+    }
+
+    private const string DependsOnLabel = "com.docker.compose.depends_on";
+    private const string OneOffLabel = "com.docker.compose.oneoff";
 
     /// <param name="upstreamHosts">
     /// The hosts of every gate upstream that matched the app, exactly or not: a container they name is never taken for a
-    /// finished one-shot step.
+    /// finished one-shot step. Null when HomePort's routes couldn't be read: then no container counts as finished.
     /// </param>
     public static HealthStatus Health(
         IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes, IReadOnlySet<string>? upstreamHosts = null)
     {
         // Finished one-shot steps are left out of the verdict and only named in the text.
-        upstreamHosts ??= new HashSet<string>();
         var finished = containers.Where(c => IsFinished(c, containers, upstreamHosts)).ToList();
         var counted = containers.Except(finished).ToList();
         var total = counted.Count;

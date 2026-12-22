@@ -115,8 +115,9 @@ public sealed partial class StatusService(
     /// <list type="bullet">
     /// <item>the last round that computed started at least <see cref="AutomaticSpacing"/> ago;</item>
     /// <item>the latest report finished at least <see cref="AutomaticGap"/> ago, so a round that fires right after a slow
-    /// computation (the timer coalesces missed ticks) doesn't redo it;</item>
-    /// <item>a report someone asked for (even if a round joined that work) is at least an <see cref="Interval"/> old.</item>
+    /// computation (the timer coalesces missed ticks) doesn't redo it, even when something changed meanwhile;</item>
+    /// <item>a report someone asked for (even if a round joined that work) is at least an <see cref="Interval"/> old,
+    /// unless something it depends on changed.</item>
     /// </list>
     /// It shares work already running. Whatever goes wrong is logged and the next round tries again; only shutdown
     /// stops it.
@@ -130,8 +131,11 @@ public sealed partial class StatusService(
             return;
         }
 
-        if (!Volatile.Read(ref _stale) && Latest is { } latest
-            && (now - latest.ComputedAt < AutomaticGap || (Volatile.Read(ref _latestRequested) && now - latest.ComputedAt < Interval)))
+        // The completion gap holds even when something changed meanwhile: a change marked during a slow computation
+        // waits for the next round, not the very next tick. (Someone asking still recomputes at once.)
+        if (Latest is { } latest
+            && (now - latest.ComputedAt < AutomaticGap
+                || (!Volatile.Read(ref _stale) && Volatile.Read(ref _latestRequested) && now - latest.ComputedAt < Interval)))
         {
             return;
         }
