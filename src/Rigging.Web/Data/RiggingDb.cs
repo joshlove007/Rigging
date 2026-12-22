@@ -32,6 +32,9 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         // Removed hosts keep their row for history, so only active hosts need unique names.
         modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique().HasFilter("\"Removed\" = 0");
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.CodeHash).IsUnique();
+        // Two codes that can still be used never share an id; a used code's id may be handed out again.
+        modelBuilder.Entity<PairingCode>().HasIndex(c => c.PublicId).IsUnique()
+            .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
@@ -95,11 +98,17 @@ public sealed class AgentHost
     public bool Removed { get; set; }
 }
 
-/// <summary>A one-time pairing code (design §4.1): 10 minutes, single use. Only its hash is stored.</summary>
+/// <summary>
+/// A one-time pairing code (design §4.1): 10 minutes, single use. The code is a public id and a secret; only the id
+/// and a hash of the secret are stored.
+/// </summary>
 public sealed class PairingCode
 {
     public int Id { get; set; }
-    /// <summary>Base64url SHA-256 of the normalized code.</summary>
+    /// <summary>The code's public id (4 characters), unique among unused codes; cleared a day after an unused code expires.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(8)]
+    public string? PublicId { get; set; }
+    /// <summary>Base64url SHA-256 of the code's secret.</summary>
     public required string CodeHash { get; set; }
     /// <summary>The name the admin chose for the host.</summary>
     public required string HostName { get; set; }

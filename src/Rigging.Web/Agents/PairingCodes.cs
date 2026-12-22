@@ -2,6 +2,7 @@ using System.Buffers.Text;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Data;
@@ -17,7 +18,7 @@ public sealed record NewPairingCode(string Code, string Command, DateTimeOffset 
 /// <summary>
 /// One-time pairing codes (docs/design.md §4.1), valid 10 minutes and single use. A code is a public id (4 characters
 /// of Crockford base32, 20 bits) and a secret (8 characters, 40 bits), both from the system RNG, shown as
-/// <c>ID-SECR-ETXX</c>. Only the id and a SHA-256 of the secret are stored. A submission is matched by its id and the
+/// <c>ID-SECR-ETXX</c>. Only the id (in its own column, unique among unused codes) and a SHA-256 of the secret are stored. A submission is matched by its id and the
 /// secret compared in constant time; a wrong secret counts against that code only, which is burned after
 /// <see cref="MaxFailedAttempts"/>. A submission with an unknown id burns nothing, so junk can't use up live codes;
 /// the pair endpoint's per-address rate limit covers those.
@@ -37,6 +38,10 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private const int IdLength = 4;
     private const int SecretLength = 8;
+    private const int MaxIdAttempts = 8;
+
+    /// <summary>Picks a public id. Replaceable so tests can force a clash.</summary>
+    internal Func<string> NewPublicId { get; set; } = () => RandomNumberGenerator.GetString(Alphabet, IdLength);
 
     /// <summary>Makes a code for <paramref name="hostName"/>, using <c>Rigging:PublicUrl</c> in the command.</summary>
     /// <exception cref="ArgumentException">The host name isn't valid.</exception>
@@ -69,25 +74,42 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         var existing = await db.Hosts.Where(h => h.Name == hostName && !h.Removed).Select(h => h.Id).FirstOrDefaultAsync(ct);
         var now = time.GetUtcNow();
 
-        // A fresh id that no live code has, so a submission's id names at most one code that can still be used.
-        string id;
-        do
-        {
-            id = RandomNumberGenerator.GetString(Alphabet, IdLength);
-        }
-        while (await db.PairingCodes.AnyAsync(
-            c => c.CodeHash.StartsWith(id + ":") && c.UsedAt == null && c.ExpiresAt > now, ct));
+        // Ids of codes left unused a day past expiry are freed, so they don't use up the id space.
+        var stale = now - TimeSpan.FromDays(1);
+        await db.PairingCodes.Where(c => c.PublicId != null && c.UsedAt == null && c.ExpiresAt < stale)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.PublicId, (string?)null), ct);
 
-        var secret = RandomNumberGenerator.GetString(Alphabet, SecretLength);
-        db.PairingCodes.Add(new PairingCode
+        // The unique index on unused codes' ids decides: a clash (the same id picked twice, even at the same moment)
+        // fails the insert, and a fresh id is tried.
+        string? id = null, secret = null;
+        for (var attempt = 0; attempt < MaxIdAttempts && id is null; attempt++)
         {
-            CodeHash = Stored(id, secret),
-            HostName = hostName,
-            HostId = existing,
-            CreatedByAdminId = adminId,
-            CreatedAt = now,
-            ExpiresAt = now + Lifetime,
-        });
+            var candidate = new PairingCode
+            {
+                PublicId = NewPublicId(),
+                CodeHash = SecretHash(secret = RandomNumberGenerator.GetString(Alphabet, SecretLength)),
+                HostName = hostName,
+                HostId = existing,
+                CreatedByAdminId = adminId,
+                CreatedAt = now,
+                ExpiresAt = now + Lifetime,
+            };
+            db.PairingCodes.Add(candidate);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                id = candidate.PublicId;
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is SqliteException { SqliteErrorCode: 19 })
+            {
+                db.Entry(candidate).State = EntityState.Detached;
+            }
+        }
+
+        if (id is null || secret is null)
+        {
+            throw new InvalidOperationException("Couldn't find a free pairing code id. Try again.");
+        }
         var admin = await db.Admins.Where(a => a.Id == adminId).Select(a => a.UserName).FirstOrDefaultAsync(ct);
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
             "pairing.created", existing is null ? $"host {hostName}" : $"host {hostName}, re-pairs {existing}", null);
@@ -208,27 +230,22 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         return (text[..IdLength], text[IdLength..]);
     }
 
-    /// <summary>
-    /// What's stored for a code: <c>id:hash</c>, the public id and the base64url SHA-256 of the secret. (It's kept in
-    /// <see cref="PairingCode.CodeHash"/> for now; a separate indexed id column would be cleaner but needs a migration.)
-    /// </summary>
-    internal static string Stored(string id, string secret) =>
-        $"{id}:{Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)))}";
+    /// <summary>What's stored for a code's secret: its base64url SHA-256.</summary>
+    internal static string SecretHash(string secret) =>
+        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
 
     /// <summary>
-    /// The newest code with this id, read fresh from the database and not tracked: ids are only reused once the older
-    /// code can't be used, and a tracked copy from an earlier lookup would hide failures or use by other requests.
+    /// The code with this id, read fresh from the database and not tracked (a tracked copy from an earlier lookup
+    /// would hide failures or use by other requests): the unused one if there is one, else the newest.
     /// </summary>
     private static Task<PairingCode?> FindAsync(RiggingDb db, string id, CancellationToken ct) =>
         db.PairingCodes.AsNoTracking()
-            .Where(c => c.CodeHash.StartsWith(id + ":")).OrderByDescending(c => c.Id).FirstOrDefaultAsync(ct);
+            .Where(c => c.PublicId == id)
+            .OrderByDescending(c => c.UsedAt == null).ThenByDescending(c => c.Id)
+            .FirstOrDefaultAsync(ct);
 
-    private static bool SecretMatches(string stored, string secret)
-    {
-        var expected = Encoding.ASCII.GetBytes(stored);
-        var actual = Encoding.ASCII.GetBytes(Stored(stored[..IdLength], secret));
-        return CryptographicOperations.FixedTimeEquals(expected, actual);
-    }
+    private static bool SecretMatches(string stored, string secret) =>
+        CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(stored), Encoding.ASCII.GetBytes(SecretHash(secret)));
     /// <summary>The URL as it goes in a shell command: http(s), no user info, query or fragment, no shell characters.</summary>
     private static string CommandUrl(Uri url)
     {

@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Data;
 
 namespace Rigging.Tests.Channel;
 
@@ -25,8 +27,8 @@ public sealed class PairingTests
         var stored = await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.SingleAsync());
         var bare = code.Code.Replace("-", "", StringComparison.Ordinal);
         var (id, secret) = (bare[..4], bare[4..]);
-        Assert.Equal(PairingCodes.Stored(id, secret), stored.CodeHash);
-        Assert.StartsWith(id + ":", stored.CodeHash, StringComparison.Ordinal);
+        Assert.Equal(id, stored.PublicId);
+        Assert.Equal(PairingCodes.SecretHash(secret), stored.CodeHash);
         Assert.DoesNotContain(secret, stored.CodeHash, StringComparison.OrdinalIgnoreCase);
         var audit = await AgentTestHost.WithDbAsync(app, db => db.Audit.ToListAsync());
         Assert.DoesNotContain(audit, a => (a.Details ?? "").Contains(secret, StringComparison.OrdinalIgnoreCase));
@@ -180,6 +182,72 @@ public sealed class PairingTests
         Assert.Equal(firstHost.Id, host.Id);
         Assert.NotEqual(firstHost.AgentSigningKey, host.AgentSigningKey);
         Assert.NotEqual(firstHost.Fingerprint, host.Fingerprint);
+    }
+
+    [Fact]
+    public async Task A_clashing_id_is_retried_and_the_older_code_still_works()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        var codes = app.Services.GetRequiredService<PairingCodes>();
+        var http = app.CreateClient();
+
+        // The second code is offered the first one's id (as if both were made at the same moment) and then a new one.
+        var offered = new Queue<string>(["AAAA", "AAAA", "BBBB"]);
+        codes.NewPublicId = offered.Dequeue;
+        var first = await AgentTestHost.NewCodeAsync(app, "nas");
+        var second = await AgentTestHost.NewCodeAsync(app, "pi");
+
+        Assert.StartsWith("AAAA-", first.Code, StringComparison.Ordinal);
+        Assert.StartsWith("BBBB-", second.Code, StringComparison.Ordinal);
+        using var a = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(first.Code));
+        using var b = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(second.Code));
+        Assert.Equal(HttpStatusCode.OK, a.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, b.StatusCode);
+    }
+
+    [Fact]
+    public async Task The_database_refuses_two_unused_codes_with_one_id_but_allows_reuse_after_use()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        var now = DateTimeOffset.UtcNow;
+        PairingCode Code(string hash, DateTimeOffset? usedAt = null) => new()
+        {
+            PublicId = "CCCC", CodeHash = hash, HostName = "nas", CreatedAt = now, ExpiresAt = now.AddMinutes(10), UsedAt = usedAt,
+        };
+
+        await AgentTestHost.WithDbAsync(app, async db =>
+        {
+            db.PairingCodes.AddRange(Code("used", usedAt: now), Code("live"));
+            return await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        });
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => AgentTestHost.WithDbAsync(app, async db =>
+        {
+            db.PairingCodes.Add(Code("clash"));
+            return await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }));
+    }
+
+    [Fact]
+    public async Task Ids_of_codes_left_unused_a_day_past_expiry_are_freed()
+    {
+        await using var factory = new RiggingFactory();
+        var time = new ManualTime();
+        var app = AgentTestHost.Create(factory, time);
+        var old = await AgentTestHost.NewCodeAsync(app, "nas");
+
+        time.Advance(TimeSpan.FromDays(2));
+        await AgentTestHost.NewCodeAsync(app, "pi");
+
+        var codes = await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.AsNoTracking().OrderBy(c => c.Id).ToListAsync());
+        Assert.Null(codes[0].PublicId);
+        Assert.NotNull(codes[1].PublicId);
+
+        // The old code is then unknown rather than reported as expired, and no host is made.
+        using var response = await AgentTestHost.PairAsync(app.CreateClient(), AgentTestHost.NewRequest(old.Code));
+        Assert.Contains("invalid-code", await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
     }
 
     [Theory]

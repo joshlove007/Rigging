@@ -14,7 +14,7 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222112339_AdminCredentialStamp";
+    public override string LastMigrationId => "20261222120836_PairingCodePublicId";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -213,6 +213,10 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("TEXT");
 
+                b.Property<string>("PublicId")
+                    .HasMaxLength(8)
+                    .HasColumnType("TEXT");
+
                 b.Property<long?>("UsedAt")
                     .HasColumnType("INTEGER");
 
@@ -220,6 +224,10 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
 
                 b.HasIndex("CodeHash")
                     .IsUnique();
+
+                b.HasIndex("PublicId")
+                    .IsUnique()
+                    .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
 
                 b.ToTable("PairingCodes");
             });
