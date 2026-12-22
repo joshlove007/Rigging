@@ -12,6 +12,7 @@ using Rigging.Contracts;
 using Rigging.Web.Api;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
+using Rigging.Web.Status;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
 namespace Rigging.Tests.Api;
@@ -194,6 +195,8 @@ internal static class ApiSupport
             }
 
             await db.SaveChangesAsync(Ct);
+            // As the Hosts page does after a change, so the next read doesn't serve the cached report.
+            app.Services.GetRequiredService<StatusService>().MarkStale();
         });
 
     public static async Task<JsonElement> JsonAsync(HttpResponseMessage response)

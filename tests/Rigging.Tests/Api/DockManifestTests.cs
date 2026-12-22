@@ -84,6 +84,12 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
             Assert.DoesNotContain(sink, code, StringComparison.Ordinal);
         }
 
+        // MainLayout imports this module to switch MudBlazor's whole palette to the host's mode.
+        using var themeModule = await client.GetAsync(new Uri("/js/dock-theme.js", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.OK, themeModule.StatusCode);
+        Assert.Contains("invokeMethodAsync('OnDockTheme'", await themeModule.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.NotNull(typeof(Rigging.Web.Components.Layout.MainLayout).GetMethod("OnDockTheme"));
+
         // The live sections dock.js sends are the manifest's sections.
         var liveSections = System.Text.RegularExpressions.Regex.Matches(code, @"\{ id: '([a-z]+)', label: '[^']+', path: '(/[a-z]+)' \}")
             .Select(m => (m.Groups[1].Value, m.Groups[2].Value));

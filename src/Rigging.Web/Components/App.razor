@@ -11,6 +11,8 @@
     {
         <ResourcePreloader />
         <link rel="stylesheet" href="@Assets["_content/MudBlazor/MudBlazor.min.css"]" />
+        @* Before any image, so it sees every app icon load (see the file). *@
+        <script src="@Assets["js/icons.js"]"></script>
     }
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <DockHead />

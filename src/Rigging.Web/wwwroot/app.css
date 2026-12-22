@@ -345,3 +345,210 @@ code, .rg-secret {
 .mud-nav-link.active:not(.mud-nav-link-disabled) {
   background-color: rgba(var(--mud-palette-primary-rgb), .14);
 }
+
+/* Apps and Hosts pages */
+
+.rg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.rg-filter {
+  max-width: 320px;
+}
+
+.rg-strong {
+  font-weight: 600;
+}
+
+.rg-small {
+  font-size: .8125rem;
+}
+
+.rg-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The table uses the whole content width; the app column stays in view while the rest scrolls sideways. Where the
+   table is narrower than all its columns, the less important ones live only in each row's details. */
+.rg-apps-wrap {
+  container-type: inline-size;
+}
+
+.rg-optional-note {
+  display: none;
+  margin: 0 0 8px;
+}
+
+@container (max-width: 1500px) {
+  .rg-apps .rg-optional {
+    display: none;
+  }
+
+  .rg-optional-note {
+    display: block;
+  }
+}
+
+/* The table scrolls inside the window (header fixed), so its sideways scrollbar is always in reach. */
+.rg-apps .mud-table-container {
+  max-height: calc(100vh - 160px);
+}
+
+.rg-apps .rg-app-cell {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--mud-palette-surface);
+  border-right: 1px solid var(--mud-palette-table-lines);
+}
+
+.rg-apps th.rg-app-cell {
+  z-index: 3;
+}
+
+.rg-apps .rg-exposure {
+  min-width: 160px;
+  max-width: 320px;
+}
+
+.rg-app-name {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 200px;
+}
+
+/* The letter shows until the icon has loaded (wwwroot/js/icons.js); an icon that never loads stays invisible. */
+.rg-icon-box {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.rg-app-icon {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 24px;
+  height: 24px;
+  opacity: 0;
+}
+
+.rg-app-icon.rg-loaded {
+  opacity: 1;
+}
+
+.rg-app-icon.rg-loaded + .rg-app-letter {
+  visibility: hidden;
+}
+
+.rg-app-letter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  border: 1px solid var(--mud-palette-lines-inputs);
+  color: var(--mud-palette-text-secondary);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+
+.rg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rg-chip.mud-chip {
+  margin: 0;
+  max-width: 260px;
+}
+
+.rg-chip .mud-chip-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rg-details {
+  padding: 12px 16px 20px 56px;
+  background: rgba(var(--mud-palette-primary-rgb), .04);
+}
+
+.rg-containers {
+  max-width: 100%;
+}
+
+.rg-reasons {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-command {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.rg-command pre {
+  flex: 1;
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  border-radius: var(--rg-radius-md);
+  border: 1px solid var(--mud-palette-divider);
+  background: var(--mud-palette-background);
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+
+.rg-code {
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: .05em;
+}
+
+.rg-waiting {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.rg-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--mud-palette-text-disabled, #94a3b8);
+}
+
+.rg-dot-on {
+  background: var(--mud-palette-success);
+}
+
+.rg-narrow-field {
+  max-width: 480px;
+}
+
+.rg-test-connection {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-top: 24px;
+}

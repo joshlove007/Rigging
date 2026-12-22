@@ -60,7 +60,8 @@ public sealed class TabStateTests(ApiFixture fixture) : IClassFixture<ApiFixture
         };
         var apps = Inv.Compute(homePort, host);
         Assert.Equal(TabState.Disabled, apps.App("container:sonarr", "tab-host").Tab.State);
-        var fixedSource = new FixedStatuses(new AppStatusList(apps, homePort, Inv.Now));
+        var fixedSource = new FixedStatuses(new StatusReport(
+            Inv.Now, [.. apps.Select(a => new AppRow(a, "tab", []))], 1, new HomePortState(true, null), []));
         return fixture.App.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IAppStatusSource>(fixedSource)));
     }
 
@@ -71,8 +72,8 @@ public sealed class TabStateTests(ApiFixture fixture) : IClassFixture<ApiFixture
         return doc.RootElement.Clone();
     }
 
-    private sealed class FixedStatuses(AppStatusList list) : IAppStatusSource
+    private sealed class FixedStatuses(StatusReport report) : IAppStatusSource
     {
-        public Task<AppStatusList> GetAsync(CancellationToken ct) => Task.FromResult(list);
+        public Task<StatusReport> GetAsync(CancellationToken ct) => Task.FromResult(report);
     }
 }

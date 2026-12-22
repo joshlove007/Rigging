@@ -14,7 +14,9 @@ public sealed record SetupCheck(string Id, bool Ok, string Text);
 
 public sealed record DiagnosedHost(string Id, string Name, bool Connected, DateTimeOffset? LastSeenAt, string? AgentVersion);
 
-public sealed record HomePortDiagnosis(bool UrlSet, bool TokenSet, bool? Reachable, int? GateApps, int? Tabs, string? Problem);
+/// <param name="Read">Whether the last status report read HomePort without a problem; null when it isn't set up.</param>
+/// <param name="Problem">Rigging's own sentence about what went wrong, never anything HomePort sent.</param>
+public sealed record HomePortDiagnosis(bool UrlSet, bool TokenSet, bool? Read, string? Problem);
 
 /// <summary>What <c>rigging_diagnose</c> answers: typed facts only, so no setting or secret can leak through it.</summary>
 public sealed record Diagnosis(
@@ -28,12 +30,13 @@ public sealed record Diagnosis(
     int AdminsWithoutTotp,
     int ActiveApiTokens,
     HomePortDiagnosis HomePort,
-    IReadOnlyList<DiagnosedHost> Hosts);
+    IReadOnlyList<DiagnosedHost> Hosts,
+    IReadOnlyList<string> StatusNotes);
 
 /// <summary>The setup checklist behind <c>rigging_overview</c> and <c>rigging_diagnose</c>.</summary>
 internal static class SetupChecks
 {
-    public static async Task<Diagnosis> DiagnoseAsync(IServiceProvider services, AppStatusList statuses, CancellationToken ct)
+    public static async Task<Diagnosis> DiagnoseAsync(IServiceProvider services, StatusReport statuses, CancellationToken ct)
     {
         var db = services.GetRequiredService<RiggingDb>();
         var config = services.GetRequiredService<IConfiguration>();
@@ -55,10 +58,8 @@ internal static class SetupChecks
         var homePortDiagnosis = new HomePortDiagnosis(
             homePortUrl is not null,
             homePortToken,
-            homePort is null ? null : homePort.GateApps is not null,
-            homePort?.GateApps?.Count,
-            homePort?.Tabs?.Count,
-            homePort?.Problem);
+            homePort.Configured ? homePort.Problem is null : null,
+            homePort.Problem);
 
         var withoutTotp = admins.Count(a => !a.HasTotp);
         var stale = hosts.Where(h => !h.Connected).ToList();
@@ -73,9 +74,9 @@ internal static class SetupChecks
             new("homeport", homePortUrl is not null && homePortToken, homePortUrl is not null && homePortToken
                 ? "HomePort's address and a read-only token are saved."
                 : "Save HomePort's address and a read-only API token in Settings, so Rigging can see routes and tabs."),
-            new("homeport-reachable", homePort?.GateApps is not null, homePort is null
+            new("homeport-reachable", homePort is { Configured: true, Problem: null }, !homePort.Configured
                 ? "HomePort isn't set up, so it wasn't checked."
-                : homePort.GateApps is not null ? "HomePort answered with its gate apps." : "HomePort couldn't be read; see homePort.problem."),
+                : homePort.Problem is null ? "HomePort answered with its gate apps and tabs." : "HomePort couldn't be read fully; see homePort.problem."),
             new("hosts", hosts.Count > 0, hosts.Count > 0
                 ? $"{hosts.Count} host(s) paired."
                 : "Pair a host: start the Rigging agent on it with a pairing code from the Hosts page."),
@@ -90,6 +91,7 @@ internal static class SetupChecks
         return new Diagnosis(
             RiggingVersion.Current, checks, publicUrl.IsConfigured, https, proxies, frameAncestors, admins.Count, withoutTotp,
             activeTokens, homePortDiagnosis,
-            [.. hosts.Select(h => new DiagnosedHost(h.Id, h.Name, h.Connected, h.LastSeenAt, h.AgentVersion))]);
+            [.. hosts.Select(h => new DiagnosedHost(h.Id, h.Name, h.Connected, h.LastSeenAt, h.AgentVersion))],
+            statuses.Notes);
     }
 }

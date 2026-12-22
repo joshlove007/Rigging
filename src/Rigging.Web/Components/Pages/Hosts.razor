@@ -1,6 +1,430 @@
 @page "/hosts"
+@using System.Globalization
+@using Microsoft.Extensions.Options
+@using Rigging.Web.Agents
+@using Rigging.Web.Status
+@implements IDisposable
+@inject IServiceScopeFactory Scopes
+@inject Rigging.Web.Agents.Hosts HostList
+@inject PairingCodes Pairing
+@inject IOptions<AgentOptions> AgentSettings
+@inject StatusService Status
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
-<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Hosts</MudText>
-<EmptyState Icon="@Icons.Material.Outlined.Dns" Text="No hosts yet. Pair a host's Rigging agent to see its apps." />
+@* Host names, fingerprints and agent versions are shown as text; nothing here uses MarkupString. *@
+<div class="rg-toolbar mb-6">
+    <MudText Typo="Typo.h4" HtmlTag="h1">Hosts</MudText>
+    <MudSpacer />
+    @if (!_adding)
+    {
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Add" OnClick="StartAdding">Add host</MudButton>
+    }
+</div>
+
+@if (_adding)
+{
+    <MudPaper Outlined="true" Class="pa-6 mb-6 rg-add-host">
+        <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Add a host</MudText>
+        @if (string.IsNullOrEmpty(AgentSettings.Value.PublicUrl))
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                Rigging doesn't know the address agents use to reach it, so it can't write the pairing command yet. Set
+                <code>Rigging__PublicUrl</code> (for example <code>https://rigging.example.com</code>) in Rigging's environment and restart it.
+            </MudAlert>
+        }
+        else if (_code is null)
+        {
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Name the host, then run the command Rigging gives you on it. The code works once, for 10 minutes. Using the
+                name of a host that's already paired pairs it again with a new key.
+            </MudText>
+            <div class="rg-field-row">
+                <MudTextField T="string" @bind-Value="_newName" Label="Host name" Placeholder="nas" Variant="Variant.Outlined"
+                              Error="@(_nameError is not null)" ErrorText="@_nameError" autocomplete="off" Immediate="true" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(string.IsNullOrWhiteSpace(_newName) || _busy)"
+                           OnClick="CreateCodeAsync">Create pairing code</MudButton>
+                <MudButton Variant="Variant.Text" OnClick="StopAdding">Cancel</MudButton>
+            </div>
+        }
+        else
+        {
+            <MudText Typo="Typo.body1" Class="mb-2">
+                Pairing code for <strong>@_codeHostName</strong>: <code class="rg-code">@_code.Code</code>
+            </MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Works once, until @_code.ExpiresAt.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture) UTC.
+                @if (_code.RePairsHostId is not null)
+                {
+                    <span>It pairs the existing host @_codeHostName again and replaces its key.</span>
+                }
+            </MudText>
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h3">1. On the host, run</MudText>
+            <div class="rg-command">
+                <pre><code>@_code.Command</code></pre>
+                <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the pairing command" title="Copy"
+                               OnClick="() => CopyAsync(_code.Command)" />
+            </div>
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">2. Compare the words</MudText>
+            @if (_paired is null)
+            {
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    The agent prints 6 words when it pairs. They appear here too; check that they're the same.
+                </MudText>
+                @if (_waiting)
+                {
+                    <div class="rg-waiting">
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                        <span class="rg-muted">Waiting for the agent to pair…</span>
+                    </div>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="rg-muted">The code has expired. Create a new one if the host didn't pair.</MudText>
+                }
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Success" Class="mb-2">
+                    @_paired.Name paired. Its words: <code class="rg-code">@_paired.Fingerprint</code>
+                </MudAlert>
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    These must be exactly the words in the agent's terminal. If they differ, someone else may have used the
+                    code: remove the host and pair it again.
+                </MudText>
+            }
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">3. Run the agent for good</MudText>
+            <MudText Typo="Typo.body2" Class="mb-2">
+                For example as a compose service, using the same state folder the pairing command wrote to:
+            </MudText>
+            <div class="rg-command">
+                <pre><code>@ComposeSnippet</code></pre>
+                <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the compose service" title="Copy"
+                               OnClick="() => CopyAsync(ComposeSnippet)" />
+            </div>
+
+            <div class="mt-4">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="StopAdding">Done</MudButton>
+            </div>
+        }
+    </MudPaper>
+}
+
+@if (_hosts is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else if (_hosts.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.Dns" Text="No hosts yet. Add a host and pair its Rigging agent to see its apps.">
+        <Action>
+            @if (!_adding)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="StartAdding">Add host</MudButton>
+            }
+        </Action>
+    </EmptyState>
+}
+else
+{
+    <MudTable T="HostSummary" Items="_hosts" Dense="true" Hover="true" Outlined="true" Elevation="0" HorizontalScrollbar="true"
+              Breakpoint="Breakpoint.None">
+        <HeaderContent>
+            <MudTh>Name</MudTh>
+            <MudTh>Agent</MudTh>
+            <MudTh>Last seen (UTC)</MudTh>
+            <MudTh>Version</MudTh>
+            <MudTh>Fingerprint</MudTh>
+            <MudTh>HomePort edge</MudTh>
+            <MudTh>Addresses</MudTh>
+            <MudTh><span class="rg-visually-hidden">Actions</span></MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            @{
+                var wiring = WiringOf(context.Id);
+            }
+            <MudTd Class="rg-strong rg-nowrap">@context.Name</MudTd>
+            <MudTd Class="rg-nowrap">
+                <span class="@(context.Connected ? "rg-dot rg-dot-on" : "rg-dot")" aria-hidden="true"></span>
+                @(context.Connected ? "connected" : "not connected")
+            </MudTd>
+            <MudTd Class="rg-nowrap">@(context.LastSeenAt?.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "never")</MudTd>
+            <MudTd>@(context.AgentVersion ?? "unknown")</MudTd>
+            <MudTd><code>@context.Fingerprint</code></MudTd>
+            <MudTd>
+                @if (!wiring.RunsEdge)
+                {
+                    <span class="rg-muted">no</span>
+                }
+                else
+                {
+                    <span>yes, @(wiring.EdgeContainer is { } container ? $"container {container}" : "container found by image")</span>
+                }
+            </MudTd>
+            <MudTd>
+                @if (wiring.Addresses.Count == 0)
+                {
+                    <span class="rg-muted">none set</span>
+                }
+                else
+                {
+                    <span>@string.Join(", ", wiring.Addresses)</span>
+                }
+            </MudTd>
+            <MudTd Class="rg-nowrap">
+                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" aria-label="@($"Edit {context.Name}")" title="Edit edge and addresses"
+                               OnClick="() => StartEditing(context)" />
+                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" Color="Color.Error" aria-label="@($"Remove {context.Name}")"
+                               title="Remove" OnClick="() => RemoveAsync(context)" />
+            </MudTd>
+        </RowTemplate>
+        <ChildRowContent>
+            @if (_editing == context.Id)
+            {
+                <MudTr>
+                    <td colspan="8" class="rg-details">
+                        <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mb-2">What Rigging can't see on @context.Name</MudText>
+                        <MudSwitch T="bool" @bind-Value="_editEdge" Color="Color.Primary" Label="HomePort's edge (its gate) runs on this host" />
+                        <MudTextField T="string" @bind-Value="_editContainer" Disabled="!_editEdge" Label="Edge container (optional)"
+                                      HelperText="Its name or id. Leave empty to find HomePort's container by its image."
+                                      Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" Class="rg-narrow-field" />
+                        <MudTextField T="string" @bind-Value="_editAddresses" Label="This host's addresses"
+                                      HelperText="IP addresses or host names gate routes use to reach this host's published ports, separated by commas."
+                                      Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" Class="rg-narrow-field" />
+                        @if (_editError is not null)
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_editError</MudAlert>
+                        }
+                        <div class="mt-2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => SaveWiringAsync(context)">Save</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="() => _editing = null">Cancel</MudButton>
+                        </div>
+                    </td>
+                </MudTr>
+            }
+        </ChildRowContent>
+    </MudTable>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<HostSummary>? _hosts;
+    private IReadOnlyDictionary<string, HostWiring> _wirings = new Dictionary<string, HostWiring>();
+
+    private bool _adding;
+    private bool _busy;
+    private string? _newName;
+    private string? _nameError;
+    private NewPairingCode? _code;
+    private string? _codeHostName;
+    private bool _waiting;
+    private HostSummary? _paired;
+    private CancellationTokenSource? _watch;
+
+    private string? _editing;
+    private bool _editEdge;
+    private string? _editContainer;
+    private string? _editAddresses;
+    private string? _editError;
+
+    private string ComposeSnippet => AgentSetupText.Compose(AgentSettings.Value.AgentImage);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _hosts = await HostList.ListAsync(db, _cts.Token);
+        _wirings = await HostWirings.GetAllAsync(db, _cts.Token);
+    }
+
+    private HostWiring WiringOf(string hostId) => _wirings.GetValueOrDefault(hostId) ?? HostWiring.None;
+
+    private void StartAdding()
+    {
+        _adding = true;
+        _code = null;
+        _paired = null;
+        _newName = null;
+        _nameError = null;
+    }
+
+    private void StopAdding()
+    {
+        _watch?.Cancel();
+        _adding = false;
+        _code = null;
+        _paired = null;
+    }
+
+    private async Task CreateCodeAsync()
+    {
+        if ((await AuthenticationState).User.AdminId() is not { } adminId)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var known = (await HostList.ListAsync(db, _cts.Token)).ToDictionary(h => h.Id, h => h.Fingerprint, StringComparer.Ordinal);
+            var name = _newName!.Trim();
+            _code = await Pairing.CreateAsync(db, adminId, name, _cts.Token);
+            _codeHostName = name;
+            _nameError = null;
+            _paired = null;
+            WatchForPairing(name, known, _code.ExpiresAt);
+        }
+        catch (ArgumentException e)
+        {
+            // PairingCodes' own sentences about the name or the configured address.
+            _nameError = e.Message.Split(" (Parameter", 2)[0];
+        }
+        catch (InvalidOperationException)
+        {
+            _nameError = "Set Rigging__PublicUrl to the address agents use to reach Rigging, then restart it.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Looks for the host to appear (or, when re-pairing, its words to change) until the code expires.
+    private void WatchForPairing(string name, Dictionary<string, string> known, DateTimeOffset expiresAt)
+    {
+        _watch?.Cancel();
+        _watch?.Dispose();
+        _watch = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        var ct = _watch.Token;
+        _waiting = true;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+                while (DateTimeOffset.UtcNow < expiresAt && await timer.WaitForNextTickAsync(ct))
+                {
+                    await using var scope = Scopes.CreateAsyncScope();
+                    var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+                    var hosts = await HostList.ListAsync(db, ct);
+                    var paired = hosts.FirstOrDefault(h => h.Name == name
+                        && (!known.TryGetValue(h.Id, out var words) || words != h.Fingerprint));
+                    if (paired is not null)
+                    {
+                        Status.MarkStale();
+                        await InvokeAsync(() =>
+                        {
+                            _paired = paired;
+                            _hosts = hosts;
+                            StateHasChanged();
+                        });
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Done, or the page closed.
+                return;
+            }
+
+            await InvokeAsync(() =>
+            {
+                _waiting = false;
+                StateHasChanged();
+            });
+        }, CancellationToken.None);
+    }
+
+    private async Task CopyAsync(string text)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", text);
+            Snackbar.Add("Copied.", Severity.Success);
+        }
+        catch (JSException)
+        {
+            Snackbar.Add("The browser didn't allow copying; select the text instead.", Severity.Warning);
+        }
+    }
+
+    private void StartEditing(HostSummary host)
+    {
+        var wiring = WiringOf(host.Id);
+        _editing = host.Id;
+        _editEdge = wiring.RunsEdge;
+        _editContainer = wiring.EdgeContainer;
+        _editAddresses = string.Join(", ", wiring.Addresses);
+        _editError = null;
+    }
+
+    private async Task SaveWiringAsync(HostSummary host)
+    {
+        if (HostWirings.TryParse(_editEdge, _editContainer, _editAddresses, out var wiring) is { } problem)
+        {
+            _editError = problem;
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            await HostWirings.SetAsync(db, host.Id, wiring, (await AuthenticationState).User.AuditActor(), _cts.Token);
+            Status.MarkStale();
+            _editing = null;
+            await LoadAsync();
+            Snackbar.Add($"Saved {host.Name}.", Severity.Success);
+        }
+        catch (InvalidOperationException)
+        {
+            _editError = "This host was removed meanwhile.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RemoveAsync(HostSummary host)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            $"Remove {host.Name}?",
+            "Its agent's key stops working straight away and its inventory is deleted. To add the host again, pair it with a new code.",
+            yesText: "Remove", cancelText: "Cancel");
+        if (confirmed != true || (await AuthenticationState).User.AdminId() is not { } adminId)
+        {
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var removed = await HostList.RemoveAsync(db, adminId, host.Id, _cts.Token);
+        await HostWirings.ClearAsync(db, host.Id, _cts.Token);
+        Status.MarkStale();
+        await LoadAsync();
+        Snackbar.Add(removed ? $"Removed {host.Name}." : $"{host.Name} was already removed.", removed ? Severity.Success : Severity.Info);
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+        _watch?.Dispose();
+    }
+}

@@ -1,0 +1,98 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.DependencyInjection;
+using Rigging.Contracts;
+using Rigging.Web.Auth;
+using Rigging.Web.Data;
+using static Rigging.Tests.Status.Inv;
+using static Rigging.Tests.WebAuth.WebAuthSupport;
+
+namespace Rigging.Tests.UiPages;
+
+public sealed class PagesTests
+{
+    [Theory]
+    [InlineData("/apps")]
+    [InlineData("/hosts")]
+    public async Task Pages_send_anyone_not_signed_in_to_sign_in(string path)
+    {
+        await using var factory = new RiggingFactory();
+        using var client = Client(factory, cookies: false);
+
+        using var response = await client.GetAsync(new Uri(path, UriKind.Relative), Ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.StartsWith(SignInPaths.SignIn, response.Headers.Location?.OriginalString, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_hosts_both_pages_point_at_adding_one()
+    {
+        await using var factory = new RiggingFactory();
+        var (admin, _) = await CreateAdminAsync(factory, "pages");
+        var token = await AddSessionAsync(factory, admin.Id);
+        using var client = Client(factory, cookies: false);
+
+        using var apps = await GetWithSessionAsync(client, "/apps", token);
+        using var hosts = await GetWithSessionAsync(client, "/hosts", token);
+        var appsBody = await apps.Content.ReadAsStringAsync(Ct);
+        var hostsBody = await hosts.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, apps.StatusCode);
+        Assert.Contains("No hosts yet.", appsBody, StringComparison.Ordinal);
+        Assert.Contains("href=\"/hosts\"", appsBody, StringComparison.Ordinal);
+        Assert.Contains("img-src 'self' data: https://cdn.jsdelivr.net;", apps.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, hosts.StatusCode);
+        Assert.Contains("Add host", hostsBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Pages_list_hosts_and_apps_and_show_container_text_only_as_text()
+    {
+        await using var factory = new RiggingFactory();
+        var (admin, _) = await CreateAdminAsync(factory, "pages");
+        var token = await AddSessionAsync(factory, admin.Id);
+        const string hostile = "<script>alert(1)</script>";
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            db.Hosts.Add(new AgentHost
+            {
+                Id = "h1",
+                Name = "nas",
+                AgentSigningKey = "key",
+                Fingerprint = "otter maple comet lunar pilot ember",
+                PairedAt = DateTimeOffset.UtcNow,
+                AgentVersion = "0.1.0",
+            });
+            db.Inventories.Add(new InventoryRecord
+            {
+                HostId = "h1",
+                TakenAt = DateTimeOffset.UtcNow,
+                SnapshotJson = JsonSerializer.Serialize(
+                    Snapshot(Container("sonarr", "linuxserver/sonarr:latest"), Container(hostile, "example/app:1")), RiggingJson.Options),
+            });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        using var client = Client(factory, cookies: false);
+        using var apps = await GetWithSessionAsync(client, "/apps", token);
+        using var hosts = await GetWithSessionAsync(client, "/hosts", token);
+        var appsBody = await apps.Content.ReadAsStringAsync(Ct);
+        var hostsBody = await hosts.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, apps.StatusCode);
+        Assert.Contains("sonarr", appsBody, StringComparison.Ordinal);
+        Assert.Contains("https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/sonarr.svg", appsBody, StringComparison.Ordinal);
+        // Every app has its letter; an icon only covers it once loaded, which the head script watches for.
+        Assert.Equal(2, Regex.Count(appsBody, "class=\"rg-app-letter\""));
+        Assert.Matches("<script src=\"[^\"]*js/icons[^\"]*\\.js\"></script>", appsBody);
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;", appsBody, StringComparison.Ordinal);
+        Assert.DoesNotContain(hostile, appsBody, StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.OK, hosts.StatusCode);
+        Assert.Contains("nas", hostsBody, StringComparison.Ordinal);
+        Assert.Contains("otter maple comet lunar pilot ember", hostsBody, StringComparison.Ordinal);
+        Assert.Contains("0.1.0", hostsBody, StringComparison.Ordinal);
+    }
+}

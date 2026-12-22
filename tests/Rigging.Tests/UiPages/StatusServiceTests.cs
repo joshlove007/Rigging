@@ -1,0 +1,233 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Rigging.Contracts;
+using Rigging.Web.Status;
+using static Rigging.Tests.Status.Inv;
+using static Rigging.Tests.UiPages.StatusHarness;
+
+namespace Rigging.Tests.UiPages;
+
+public sealed class StatusServiceTests
+{
+    private static readonly InventorySnapshot Nas = Snapshot(
+        Edge("proxy"),
+        Container("sonarr", "linuxserver/sonarr:latest", project: "media", service: "sonarr",
+            ports: [Port("0.0.0.0", 8989, 8989)], networks: [Net("proxy", "sonarr")]),
+        Container("radarr", "linuxserver/radarr:latest", project: "media2", service: "radarr",
+            ports: [Port("127.0.0.1", 7878, 7878)], networks: [Net("proxy", "radarr")]),
+        Container("whoami", "traefik/whoami"));
+
+    private static HttpResponseMessage HomePort(HttpRequestMessage request) => request.RequestUri!.AbsolutePath switch
+    {
+        "/api/admin/v1/gate/apps" => StatusHarness.Json("""
+            { "items": [
+              { "host": "sonarr.example.com", "upstream": "http://sonarr:8989", "mode": "signed-in", "summary": "Admins only" },
+              { "host": "radarr.example.com", "upstream": "http://radarr:7878", "mode": "signed-in", "summary": "Admins only" }
+            ] }
+            """),
+        "/api/admin/v1/tabs" => StatusHarness.Json("""[ { "title": "Sonarr", "url": "https://sonarr.example.com", "category": { "name": "Media" } } ]"""),
+        _ => new HttpResponseMessage(HttpStatusCode.NotFound),
+    };
+
+    private static CertificateStatus ValidCertificate(string name) =>
+        new(name, 443, true, "Test CA", [name], DateTimeOffset.UtcNow.AddDays(61), true, null);
+
+    [Fact]
+    public async Task Status_combines_inventories_homeport_dns_and_certificates_from_the_edge_host()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.AddHostAsync("h2", "a-pi", Snapshot(Container("pihole", "pihole/pihole:latest")));
+        await harness.AddHostAsync("h3", "spare");
+        await harness.SetWiringAsync("h1", edge: true, container: "homeport", addresses: "192.168.0.10");
+        await harness.ConnectHomePortAsync();
+        harness.Connected.UnionWith(["h1", "h2"]);
+        harness.Dns = (name, _) => Task.FromResult(new[] { IPAddress.Parse("203.0.113.5") });
+        harness.Certificate = (name, _) => Task.FromResult<CertificateStatus?>(ValidCertificate(name));
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.Equal(3, report.HostCount);
+        Assert.Equal(new HomePortState(true, null), report.HomePort);
+        Assert.Contains("spare hasn't reported its containers yet.", report.Notes);
+        var sonarr = Assert.Single(report.Apps, r => r.Status.AppId == "compose:media");
+        Assert.Equal("nas", sonarr.HostName);
+        Assert.Equal("sonarr", Assert.Single(sonarr.Containers).Name);
+        Assert.Equal(AddressState.Known, sonarr.Status.Address.State);
+        Assert.Equal(["sonarr.example.com"], sonarr.Status.Address.Hosts);
+        Assert.Equal(DnsState.Resolves, Assert.Single(sonarr.Status.Dns).State);
+        Assert.Equal(CertificateState.Valid, Assert.Single(sonarr.Status.Certificates).State);
+        Assert.Equal(RouteState.Routed, sonarr.Status.Route.State);
+        Assert.Equal(TabState.Found, sonarr.Status.Tab.State);
+        Assert.Contains(sonarr.Status.Exposure, w => w is { Kind: ExposureKind.PublishedPort, BypassesGate: true });
+        Assert.Equal(AddressState.None, report.Apps.Single(r => r.Status.AppId == "container:whoami").Status.Address.State);
+        Assert.Equal("a-pi", report.Apps.Single(r => r.Status.AppId == "container:pihole").HostName);
+
+        // Certificates are asked from the edge host even though another connected host sorts first.
+        Assert.All(harness.CertificatesAsked, c => Assert.Equal("h1", c.HostId));
+        Assert.Equal(["radarr.example.com", "sonarr.example.com"], harness.CertificatesAsked.Select(c => c.Name).Order());
+        Assert.Equal(["radarr.example.com", "sonarr.example.com"], harness.Resolved.Order());
+
+        Assert.All(harness.HomePortRequests, r => Assert.Equal(HomePortToken, r.Headers.Authorization?.Parameter));
+        Assert.DoesNotContain(HomePortToken, JsonSerializer.Serialize(report, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_homeport_nothing_is_probed_and_addresses_are_unknown()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        harness.Connected.Add("h1");
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.Equal(HomePortState.NotConfigured, report.HomePort);
+        Assert.Empty(harness.HomePortRequests);
+        Assert.Empty(harness.Resolved);
+        Assert.Empty(harness.CertificatesAsked);
+        Assert.All(report.Apps, r => Assert.Equal(AddressState.Unknown, r.Status.Address.State));
+    }
+
+    [Fact]
+    public async Task Slow_or_failing_probes_are_not_checked_and_a_missing_name_does_not_resolve()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.SetWiringAsync("h1", edge: true, container: null, addresses: "");
+        await harness.ConnectHomePortAsync();
+        harness.Connected.Add("h1");
+        harness.Dns = async (name, ct) =>
+        {
+            if (name.StartsWith("radarr", StringComparison.Ordinal))
+            {
+                throw new SocketException((int)SocketError.HostNotFound);
+            }
+
+            await Task.Delay(Timeout.Infinite, ct);
+            return [];
+        };
+        harness.Certificate = async (name, ct) =>
+        {
+            if (name.StartsWith("radarr", StringComparison.Ordinal))
+            {
+                // Anything an agent call might throw, not only AgentCallException.
+                throw new InvalidOperationException("unexpected");
+            }
+
+            // Ignores the token: the service's own timeout must still end the wait.
+            await Task.Delay(TimeSpan.FromSeconds(5), CancellationToken.None);
+            return null;
+        };
+
+        var report = await harness.CreateService(TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(200)).RefreshAsync(Ct);
+
+        var sonarr = report.Apps.Single(r => r.Status.AppId == "compose:media").Status;
+        var radarr = report.Apps.Single(r => r.Status.AppId == "compose:media2").Status;
+        Assert.Equal(DnsState.NotChecked, Assert.Single(sonarr.Dns).State);
+        Assert.Equal(DnsState.DoesNotResolve, Assert.Single(radarr.Dns).State);
+        Assert.Equal(CertificateState.NotChecked, Assert.Single(sonarr.Certificates).State);
+        Assert.Equal(CertificateState.NotChecked, Assert.Single(radarr.Certificates).State);
+    }
+
+    [Fact]
+    public async Task Without_a_connected_agent_certificates_are_not_checked_and_the_report_says_why()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.SetWiringAsync("h1", edge: true, container: null, addresses: "");
+        await harness.ConnectHomePortAsync();
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.Empty(harness.CertificatesAsked);
+        Assert.Contains("No agent is connected, so certificates weren't checked.", report.Notes);
+        Assert.All(report.Apps.SelectMany(r => r.Status.Certificates), c => Assert.Equal(CertificateState.NotChecked, c.State));
+    }
+
+    [Fact]
+    public async Task A_homeport_problem_is_reported_without_the_token()
+    {
+        await using var harness = await CreateAsync(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized));
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.ConnectHomePortAsync();
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.True(report.HomePort.Configured);
+        Assert.StartsWith("HomePort didn't accept the token (HTTP 401).", report.HomePort.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain(HomePortToken, JsonSerializer.Serialize(report, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Malformed_stored_snapshots_are_reported_as_unreadable_without_breaking_other_hosts()
+    {
+        var valid = JsonSerializer.SerializeToNode(Snapshot(Container("app")), RiggingJson.Options)!;
+        var noName = valid.DeepClone();
+        noName["containers"]![0]!.AsObject().Remove("name");
+        var nullPort = valid.DeepClone();
+        nullPort["containers"]![0]!["ports"] = new JsonArray((JsonNode?)null);
+        var nullImage = valid.DeepClone();
+        nullImage["containers"]![0]!["image"] = null;
+
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "no-containers", rawJson: """{ "at": "2026-12-22T08:00:00Z", "containers": null }""");
+        await harness.AddHostAsync("h2", "no-name", rawJson: noName.ToJsonString());
+        await harness.AddHostAsync("h3", "null-port", rawJson: nullPort.ToJsonString());
+        await harness.AddHostAsync("h4", "null-image", rawJson: nullImage.ToJsonString());
+        await harness.AddHostAsync("h5", "fine", Nas);
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.Equal(5, report.HostCount);
+        foreach (var name in new[] { "no-containers", "no-name", "null-port", "null-image" })
+        {
+            Assert.Contains($"Rigging couldn't read the containers {name} reported last.", report.Notes);
+        }
+
+        Assert.All(report.Apps, r => Assert.Equal("fine", r.HostName));
+        Assert.Contains(report.Apps, r => r.Status.AppId == "compose:media");
+        Assert.True(SnapshotCheck.IsComplete(JsonSerializer.Deserialize<InventorySnapshot>(valid, RiggingJson.Options)));
+        Assert.False(SnapshotCheck.IsComplete(JsonSerializer.Deserialize<InventorySnapshot>(noName, RiggingJson.Options)));
+    }
+
+    [Fact]
+    public async Task A_failing_timer_round_is_logged_and_the_next_one_works()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.ConnectHomePortAsync();
+        var calls = 0;
+        harness.ConnectedCheck = _ => ++calls == 1 ? throw new NotImplementedException("boom") : false;
+        var service = harness.CreateService();
+
+        await service.TickAsync(Ct);
+        Assert.Null(service.Latest);
+
+        await service.TickAsync(Ct);
+        Assert.NotNull(service.Latest);
+    }
+
+    [Fact]
+    public async Task Reports_are_cached_until_something_changes()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", rawJson: "{ not json");
+        var service = harness.CreateService();
+
+        var first = await service.GetAsync(Ct);
+        var cached = await service.GetAsync(Ct);
+        service.MarkStale();
+        var afterChange = await service.GetAsync(Ct);
+        var refreshed = await service.RefreshAsync(Ct);
+
+        Assert.Same(first, cached);
+        Assert.NotSame(first, afterChange);
+        Assert.NotSame(afterChange, refreshed);
+        Assert.Same(refreshed, service.Latest);
+        Assert.Equal(1, first.HostCount);
+        Assert.Empty(first.Apps);
+        Assert.Contains("Rigging couldn't read the containers nas reported last.", first.Notes);
+    }
+}

@@ -100,7 +100,7 @@ internal sealed class ApiReads(RiggingDb db, Hosts hosts, IAppStatusSource statu
             return ApiError.BadCursor;
         }
 
-        var apps = (await statuses.GetAsync(ct)).Apps
+        var apps = (await statuses.GetAsync(ct)).Apps.Select(r => r.Status)
             .Select(a => (Key: AppKey(a), App: a))
             .Where(a => after is null || string.CompareOrdinal(a.Key, after) > 0)
             .OrderBy(a => a.Key, StringComparer.Ordinal)
@@ -112,7 +112,7 @@ internal sealed class ApiReads(RiggingDb db, Hosts hosts, IAppStatusSource statu
 
     public async Task<ApiResult<AppStatus>> AppAsync(string hostId, string appId, CancellationToken ct)
     {
-        var app = (await statuses.GetAsync(ct)).Apps
+        var app = (await statuses.GetAsync(ct)).Apps.Select(r => r.Status)
             .FirstOrDefault(a => string.Equals(a.HostId, hostId, StringComparison.Ordinal) && string.Equals(a.AppId, appId, StringComparison.Ordinal));
         return app is null ? ApiError.AppNotFound : app;
     }

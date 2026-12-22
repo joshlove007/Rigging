@@ -27,7 +27,7 @@ out, times are UTC ISO 8601. The OpenAPI document is at `/openapi/v1.json` (same
 | `GET /api/v1/hosts` | Paired hosts: id, name, fingerprint, paired at, last seen, agent version, connected, and the agent's last `facts` |
 | `GET /api/v1/hosts/{id}` | One host |
 | `GET /api/v1/hosts/{id}/inventory` | The host's last inventory snapshot, as the agent redacted it |
-| `GET /api/v1/apps` | Every app's wired status (design §6.2) |
+| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute) |
 | `GET /api/v1/apps/{hostId}/{appId}` | One app, for example `apps/abc123/compose:immich` |
 | `GET /api/v1/audit?since=1h` | The audit log, newest first. `since` takes a time (`2026-12-22T08:00:00Z`) or a duration (`45s`, `30m`, `1h`, `7d`) |
 
@@ -82,7 +82,7 @@ requests whose `Origin` isn't Rigging's own public URL. For example, in VS Code'
 | Tool | Does |
 | --- | --- |
 | `rigging_overview` | Start here: version, hosts connected and total, apps by route, tab and health status, what's left to set up, and what comes in v1 |
-| `rigging_diagnose` | The setup checklist with details: public URL, admins with two-factor, HomePort set up and reachable, each host's last contact, trusted proxies. No secrets |
+| `rigging_diagnose` | The setup checklist with details: public URL, admins with two-factor, HomePort set up and read without a problem, each host's last contact, trusted proxies, and the status report's notes. No secrets |
 | `rigging_get` | Read by path, the same as the API: `hosts`, `hosts/<id>`, `hosts/<id>/inventory`, `apps`, `apps/<hostId>/<appId>`, `audit?since=1h` |
 | `rigging_schema` | The JSON Schema of what `rigging_get` returns: `host`, `inventory`, `app`, `audit`, or `result` |
 

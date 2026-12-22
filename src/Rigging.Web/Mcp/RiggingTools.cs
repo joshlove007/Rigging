@@ -33,7 +33,7 @@ internal sealed class RiggingTools(IServiceScopeFactory scopes)
         await using var scope = scopes.CreateAsyncScope();
         var statuses = await scope.ServiceProvider.GetRequiredService<IAppStatusSource>().GetAsync(ct);
         var diagnosis = await SetupChecks.DiagnoseAsync(scope.ServiceProvider, statuses, ct);
-        var apps = statuses.Apps;
+        var apps = statuses.Apps.Select(r => r.Status).ToList();
         var data = new
         {
             diagnosis.Version,

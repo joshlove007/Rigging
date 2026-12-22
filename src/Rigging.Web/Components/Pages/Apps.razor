@@ -1,6 +1,361 @@
 @page "/apps"
+@attribute [StreamRendering]
+@using System.Globalization
+@using Rigging.Contracts
+@using Rigging.Web.Status
+@implements IDisposable
+@inject StatusService Status
 
 <PageTitle>Apps · Rigging</PageTitle>
 
+@* Everything shown here from containers, labels and HomePort is untrusted text: Blazor renders it as text. Never use
+   MarkupString on this page. *@
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Apps</MudText>
-<EmptyState Icon="@Icons.Material.Outlined.Apps" Text="Apps appear here once a paired host reports what it runs, each with what it's wired to." />
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@_error</MudAlert>
+}
+
+@if (_report is null)
+{
+    @if (_error is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+        <MudText Typo="Typo.body2" Class="rg-muted">Working out what each app is wired to…</MudText>
+    }
+}
+else if (_report.HostCount == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.Apps"
+                Text="No hosts yet. Add a host and pair its Rigging agent: its apps show up here with what each is wired to.">
+        <Action>
+            <MudButton Href="/hosts" Variant="Variant.Filled" Color="Color.Primary">Add a host</MudButton>
+        </Action>
+    </EmptyState>
+}
+else
+{
+    <div class="rg-toolbar">
+        <MudTextField T="string" @bind-Value="_filter" Immediate="true" DebounceInterval="150" Placeholder="Filter by app name"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" Variant="Variant.Outlined"
+                      Margin="Margin.Dense" Clearable="true" aria-label="Filter by app name" Class="rg-filter" />
+        <MudSwitch T="bool" @bind-Value="_problemsOnly" Color="Color.Primary" Label="Problems only" />
+        <MudSpacer />
+        <MudText Typo="Typo.body2" Class="rg-muted rg-nowrap">
+            Checked @_report.ComputedAt.UtcDateTime.ToString("HH:mm:ss", CultureInfo.InvariantCulture) UTC
+        </MudText>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
+                   Disabled="_refreshing" OnClick="RefreshAsync">
+            @(_refreshing ? "Checking…" : "Refresh")
+        </MudButton>
+    </div>
+
+    @if (!_report.HomePort.Configured)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+            HomePort isn't set up, so addresses, routes and tabs are unknown. <MudLink Href="/settings">Connect HomePort in Settings</MudLink>.
+        </MudAlert>
+    }
+    else if (_report.HomePort.Problem is { } problem)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">HomePort: @problem</MudAlert>
+    }
+    @foreach (var note in _report.Notes)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@note</MudAlert>
+    }
+
+    @* The table fills the content width. Where that's narrow, Tab, Sign-in and Backups move into each row's details
+       (a container query in app.css) and the rest scrolls sideways with the app column kept in view. *@
+    <div class="rg-apps-wrap">
+        <p class="rg-optional-note rg-muted rg-small">Some columns are hidden at this width; open a row to see every column.</p>
+        <MudTable T="AppRow" Items="Rows" Dense="true" Hover="true" Outlined="true" Elevation="0" HorizontalScrollbar="true" FixedHeader="true"
+                  Breakpoint="Breakpoint.None" Class="rg-apps">
+            <HeaderContent>
+                <MudTh Class="rg-app-cell">App</MudTh>
+                <MudTh>Host</MudTh>
+                <MudTh>Address</MudTh>
+                <MudTh>DNS</MudTh>
+                <MudTh>Certificate</MudTh>
+                <MudTh>Route and gate</MudTh>
+                <MudTh Class="rg-optional">Tab</MudTh>
+                <MudTh Class="rg-optional">Sign-in</MudTh>
+                <MudTh>Health</MudTh>
+                <MudTh Class="rg-optional">Backups</MudTh>
+                <MudTh>Exposure</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                @{
+                    var app = context.Status;
+                    var open = _expanded.Contains(Key(context));
+                }
+                <MudTd Class="rg-app-cell">
+                    <div class="rg-app-name">
+                        <MudIconButton Size="Size.Small" Icon="@(open ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                       OnClick="() => Toggle(context)" aria-expanded="@(open ? "true" : "false")"
+                                       aria-label="@($"Details of {app.Name}")" />
+                        @* The icon stays invisible over the letter until it has loaded (wwwroot/js/icons.js), so an icon
+                           the CDN doesn't have just leaves the letter. *@
+                        <span class="rg-icon-box">
+                            @if (StatusChips.IconUrl(app) is { } icon)
+                            {
+                                <img src="@icon" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" class="rg-app-icon" />
+                            }
+                            <span class="rg-app-letter" aria-hidden="true">@StatusChips.Initial(app.Name)</span>
+                        </span>
+                        <div>
+                            <div class="rg-strong">@app.Name</div>
+                            <div class="rg-muted rg-small">@Subtitle(app)</div>
+                        </div>
+                    </div>
+                </MudTd>
+                <MudTd Class="rg-nowrap">@context.HostName</MudTd>
+                <MudTd>@Chip(StatusChips.Address(app.Address))</MudTd>
+                <MudTd>@Chips(StatusChips.Dns(app))</MudTd>
+                <MudTd>@Chips(StatusChips.Certificates(app))</MudTd>
+                <MudTd>@Chip(StatusChips.Route(app.Route))</MudTd>
+                <MudTd Class="rg-optional">@Chip(StatusChips.Tab(app.Tab))</MudTd>
+                <MudTd Class="rg-optional">
+                    @Chip(StatusChips.SignIn(app.SignIn))
+                    <div class="rg-muted rg-small rg-nowrap">configured: unknown</div>
+                </MudTd>
+                <MudTd>@Chip(StatusChips.Health(app.Health))</MudTd>
+                <MudTd Class="rg-optional">@Chip(StatusChips.Backups(app.Backups))</MudTd>
+                <MudTd Class="rg-exposure">
+                    @if (app.Exposure.Count == 0)
+                    {
+                        <span class="rg-muted">none</span>
+                    }
+                    else
+                    {
+                        @Chips(StatusChips.Exposure(app))
+                    }
+                </MudTd>
+            </RowTemplate>
+            <ChildRowContent>
+                @if (_expanded.Contains(Key(context)))
+                {
+                    <MudTr>
+                        <td colspan="11" class="rg-details">
+                            @Details(context)
+                        </td>
+                    </MudTr>
+                }
+            </ChildRowContent>
+            <NoRecordsContent>
+                @if (_report.Apps.Count == 0)
+                {
+                    <EmptyState Icon="@Icons.Material.Outlined.Apps" Text="No containers reported yet. Apps appear once a paired host's agent connects and reports." />
+                }
+                else
+                {
+                    <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="No app matches the filter." />
+                }
+            </NoRecordsContent>
+        </MudTable>
+    </div>
+}
+
+@code {
+    private readonly CancellationTokenSource _cts = new();
+    private readonly HashSet<string> _expanded = new(StringComparer.Ordinal);
+    private StatusReport? _report;
+    private string? _error;
+    private string? _filter;
+    private bool _problemsOnly;
+    private bool _refreshing;
+
+    private IEnumerable<AppRow> Rows => _report is null ? [] : StatusChips.Filter(_report.Apps, _filter, _problemsOnly);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _report = Status.Latest;
+        await LoadAsync(Status.GetAsync);
+    }
+
+    // Shows the last good report with a sentence when working out a new one fails; never the exception's text.
+    private async Task LoadAsync(Func<CancellationToken, Task<StatusReport>> load)
+    {
+        try
+        {
+            _report = await load(_cts.Token);
+            _error = null;
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            // The page closed while the status was worked out.
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't work out the status just now. It tries again every minute, or use Refresh.";
+            _report ??= Status.Latest;
+        }
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _ = KeepFreshAsync(_cts.Token);
+        }
+    }
+
+    // While the page is open, pick up newer reports (asking also keeps the service's timer refreshing them).
+    private async Task KeepFreshAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(StatusService.Interval);
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync(Status.GetAsync);
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task RefreshAsync()
+    {
+        _refreshing = true;
+        try
+        {
+            await LoadAsync(Status.RefreshAsync);
+        }
+        finally
+        {
+            _refreshing = false;
+        }
+    }
+
+    private static string Key(AppRow row) => $"{row.Status.HostId}/{row.Status.AppId}";
+
+    private void Toggle(AppRow row)
+    {
+        if (!_expanded.Remove(Key(row)))
+        {
+            _expanded.Add(Key(row));
+        }
+    }
+
+    private static string Subtitle(AppStatus app)
+    {
+        var kind = app.Kind == AppKind.Compose
+            ? (app.Containers.Count == 1 ? "compose, 1 container" : $"compose, {app.Containers.Count} containers")
+            : "container";
+        return app.Known?.Name is { } known && !string.Equals(known, app.Name, StringComparison.OrdinalIgnoreCase)
+            ? $"{known} · {kind}"
+            : kind;
+    }
+
+    private static Color ColorOf(ChipTone tone) => tone switch
+    {
+        ChipTone.Good => Color.Success,
+        ChipTone.Warning => Color.Warning,
+        ChipTone.Bad => Color.Error,
+        _ => Color.Default,
+    };
+
+    private static string? IconOf(ChipTone tone) => tone switch
+    {
+        ChipTone.Good => Icons.Material.Outlined.CheckCircle,
+        ChipTone.Warning => Icons.Material.Outlined.WarningAmber,
+        ChipTone.Bad => Icons.Material.Outlined.ErrorOutline,
+        _ => null,
+    };
+
+    private static RenderFragment Chip(StatusChip chip) =>
+        @<MudTooltip Text="@chip.Explanation" Arrow="true" Placement="Placement.Top">
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@ColorOf(chip.Tone)" Icon="@IconOf(chip.Tone)"
+                     Class="rg-chip">@chip.Label</MudChip>
+        </MudTooltip>;
+
+    private static RenderFragment Chips(IReadOnlyList<StatusChip> chips) =>
+        @<div class="rg-chips">
+            @foreach (var chip in chips)
+            {
+                @Chip(chip)
+            }
+        </div>;
+
+    private static RenderFragment Details(AppRow row) =>
+        @<div class="rg-details-body">
+            <MudText Typo="Typo.subtitle2" HtmlTag="h3">Containers</MudText>
+            <MudSimpleTable Dense="true" Elevation="0" Class="rg-containers">
+                <thead>
+                    <tr><th>Name</th><th>Image</th><th>State</th><th>Ports (bind address → container)</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var container in row.Containers)
+                    {
+                        <tr>
+                            <td>@container.Name.TrimStart('/')</td>
+                            <td><code>@container.Image.Reference</code></td>
+                            <td class="rg-nowrap">@StateText(container)</td>
+                            <td>
+                                @if (container.Ports.Count == 0)
+                                {
+                                    <span class="rg-muted">none published</span>
+                                }
+                                @foreach (var port in container.Ports)
+                                {
+                                    <div><code>@PortText(port)</code>@(port.IsLoopback ? " (this host only)" : "")</div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+
+            @if (row.Status.Exposure.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">Exposure</MudText>
+                <ul class="rg-reasons">
+                    @foreach (var warning in row.Status.Exposure)
+                    {
+                        <li>@warning.Text</li>
+                    }
+                </ul>
+            }
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">Every column, in words</MudText>
+            <ul class="rg-reasons">
+                @foreach (var (column, chip) in StatusChips.Columns(row.Status))
+                {
+                    <li><span class="rg-strong">@column</span> (@chip.Label): @chip.Explanation</li>
+                }
+            </ul>
+        </div>;
+
+    private static string StateText(ContainerInfo container)
+    {
+        var state = container.State.ToString().ToLowerInvariant();
+        return container.Health switch
+        {
+            HealthState.Healthy => $"{state}, healthy",
+            HealthState.Unhealthy => $"{state}, unhealthy",
+            HealthState.Starting => $"{state}, starting",
+            _ => state,
+        };
+    }
+
+    private static string PortText(PortBinding port)
+    {
+        var ip = port.HostIp.Length == 0 ? "0.0.0.0" : port.HostIp;
+        var host = ip.Contains(':', StringComparison.Ordinal) ? $"[{ip}]:{port.HostPort}" : $"{ip}:{port.HostPort}";
+        return $"{host} → {port.ContainerPort}/{port.Protocol}";
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

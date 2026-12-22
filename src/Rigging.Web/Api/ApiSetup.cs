@@ -53,7 +53,6 @@ public static class ApiSetup
         services.AddProblemDetails();
         services.AddSingleton<ApiTokenThrottle>();
         services.AddScoped<ApiReads>();
-        services.TryAddSingleton<IAppStatusSource, StoredAppStatusSource>();
 
         services.AddAuthentication()
             .AddScheme<AuthenticationSchemeOptions, ApiTokenHandler>(ApiTokenHandler.SchemeName, null);

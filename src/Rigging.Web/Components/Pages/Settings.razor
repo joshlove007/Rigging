@@ -1,9 +1,13 @@
 @page "/settings"
 @using Microsoft.AspNetCore.DataProtection
+@using Rigging.Web.HomePort
 @using Rigging.Web.Settings
+@using Rigging.Web.Status
 @inject IServiceScopeFactory Scopes
 @inject IDataProtectionProvider Protection
 @inject ISnackbar Snackbar
+@inject HomePortClient HomePort
+@inject StatusService Status
 
 <PageTitle>Settings · Rigging</PageTitle>
 
@@ -39,6 +43,17 @@
     {
         <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveTokenAsync" Class="mt-2">Remove token</MudButton>
     }
+
+    <div class="rg-test-connection">
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_testing" OnClick="TestConnectionAsync">
+            @(_testing ? "Testing…" : "Test connection")
+        </MudButton>
+        @if (_testResult is { } result)
+        {
+            @* A fixed sentence from Rigging with counts or the problem; never the token or what HomePort sent. *@
+            <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true">@result.Sentence</MudAlert>
+        }
+    </div>
 </MudPaper>
 
 <Rigging.Web.Components.Tokens.ApiTokensSection />
@@ -51,6 +66,8 @@
     private string? _urlError;
     private string? _newToken;
     private bool _hasToken;
+    private bool _testing;
+    private (bool Ok, string Sentence)? _testResult;
 
     protected override async Task OnInitializedAsync()
     {
@@ -75,6 +92,8 @@
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         await HomePortSettings.SetUrlAsync(db, _url, await ActorAsync());
         _url = await HomePortSettings.GetUrlTextAsync(db);
+        _testResult = null;
+        Status.MarkStale();
         Snackbar.Add("Address saved.", Severity.Success);
     }
 
@@ -89,6 +108,32 @@
         await HomePortSettings.SetTokenAsync(db, Protection, token, await ActorAsync());
         _newToken = null;
         _hasToken = await HomePortSettings.HasTokenAsync(db);
+        _testResult = null;
+        Status.MarkStale();
         Snackbar.Add(message, Severity.Success);
+    }
+
+    // Uses the saved address and token, so what's tested is what the Apps page uses.
+    private async Task TestConnectionAsync()
+    {
+        _testing = true;
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var connection = await HomePortSettings.GetAsync(db, Protection);
+            if (connection.Url is null)
+            {
+                _testResult = (false, "Save HomePort's address first.");
+                return;
+            }
+
+            var snapshot = await HomePort.FetchAsync(connection.Url, connection.Token ?? "", CancellationToken.None);
+            _testResult = HomePortCheck.Describe(snapshot);
+        }
+        finally
+        {
+            _testing = false;
+        }
     }
 }

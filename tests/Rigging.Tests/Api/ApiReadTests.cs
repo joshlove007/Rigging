@@ -115,6 +115,12 @@ public sealed class ApiReadTests(ApiFixture fixture) : IClassFixture<ApiFixture>
     }
 
     [Fact]
+    public void The_api_reads_the_same_status_service_as_the_apps_page() =>
+        Assert.Same(
+            fixture.App.Services.GetRequiredService<Rigging.Web.Status.StatusService>(),
+            fixture.App.Services.GetRequiredService<Rigging.Web.Status.IAppStatusSource>());
+
+    [Fact]
     public async Task Audit_reads_since_a_duration_newest_first()
     {
         var (_, token) = await AdminWithTokenAsync(fixture.App, "reads-audit");

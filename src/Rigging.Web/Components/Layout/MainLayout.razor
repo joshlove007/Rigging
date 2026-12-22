@@ -1,6 +1,7 @@
 @inherits LayoutComponentBase
 @implements IAsyncDisposable
 @inject IJSRuntime JS
+@inject IConfiguration Configuration
 
 @* Every admin page: the 64px header with the logo and the theme and account menus, the menu on the left. Live
    (interactive), so MudBlazor works; light or dark follows the system until the person picks one. *@
@@ -53,7 +54,7 @@
         </MudNavMenu>
     </MudDrawer>
     <MudMainContent>
-        <MudContainer MaxWidth="MaxWidth.Large" Class="py-8">
+        <MudContainer MaxWidth="MaxWidth.False" Class="py-8">
             @Body
         </MudContainer>
     </MudMainContent>
@@ -78,6 +79,10 @@
 
     private MudThemeProvider? _themeProvider;
     private IJSObjectReference? _themeScript;
+    private IJSObjectReference? _dockScript;
+    private DotNetObjectReference<MainLayout>? _self;
+    // The mode a Dock host chose for this page (dock.js), or null when Rigging isn't docked or the person chose since.
+    private string? _dockTheme;
     private bool _drawerOpen = true;
     private bool _isDark;
     private bool _systemKnown;
@@ -114,18 +119,51 @@
         }
 
         await _themeProvider.WatchSystemDarkModeAsync(OnSystemDarkModeChangedAsync);
-        if (FollowsSystem)
+        if (FollowsSystem && _dockTheme is null)
         {
             _isDark = await _themeProvider.GetSystemDarkModeAsync();
         }
 
         _systemKnown = true;
         StateHasChanged();
+        await WatchDockThemeAsync();
+    }
+
+    // Only when a host may frame Rigging (Rigging:FrameAncestors), like DockHead.
+    private async Task WatchDockThemeAsync()
+    {
+        if (Rigging.Web.Dock.DockScript.HostOrigins(Configuration).Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _self = DotNetObjectReference.Create(this);
+            _dockScript = await JS.InvokeAsync<IJSObjectReference>("import", $"./{Assets["js/dock-theme.js"]}");
+            await _dockScript.InvokeVoidAsync("watch", _self);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // Not docked after all, or the connection went: the page keeps its own theme.
+        }
+    }
+
+    /// <summary>The Dock host chose light or dark (or the choice was cleared): applied to this page only, not saved.</summary>
+    [JSInvokable]
+    public async Task OnDockTheme(string? mode)
+    {
+        _dockTheme = mode is ThemeChoice.Light or ThemeChoice.Dark ? mode : null;
+        _isDark = _dockTheme is not null
+            ? _dockTheme == ThemeChoice.Dark
+            : ThemeChoice.From(Theme) == ThemeChoice.Dark ||
+              (FollowsSystem && _themeProvider is not null && await _themeProvider.GetSystemDarkModeAsync());
+        StateHasChanged();
     }
 
     private Task OnSystemDarkModeChangedAsync(bool dark)
     {
-        if (FollowsSystem)
+        if (FollowsSystem && _dockTheme is null)
         {
             _isDark = dark;
             StateHasChanged();
@@ -137,6 +175,19 @@
     private async Task ChooseThemeAsync(string choice)
     {
         Theme = choice;
+        if (_dockTheme is not null && _dockScript is not null)
+        {
+            _dockTheme = null;
+            try
+            {
+                await _dockScript.InvokeVoidAsync("clear");
+            }
+            catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+            {
+                // The connection is gone; nothing to clear.
+            }
+        }
+
         _isDark = choice == ThemeChoice.Dark || (choice == ThemeChoice.System && _themeProvider is not null && await _themeProvider.GetSystemDarkModeAsync());
         try
         {
@@ -153,6 +204,20 @@
 
     public async ValueTask DisposeAsync()
     {
+        if (_dockScript is not null)
+        {
+            try
+            {
+                await _dockScript.InvokeVoidAsync("stop");
+                await _dockScript.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The connection is gone, and the module with it.
+            }
+        }
+
+        _self?.Dispose();
         if (_themeScript is not null)
         {
             try

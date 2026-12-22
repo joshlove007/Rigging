@@ -46,5 +46,6 @@ internal static class ToolResults
     public static readonly IReadOnlyList<string> AppList = [.. AppFields.Select(f => $"data.items[*].{f}")];
     public static readonly IReadOnlyList<string> App = [.. AppFields.Select(f => $"data.{f}")];
     public static readonly IReadOnlyList<string> Audit = ["data.items[*].actor", "data.items[*].details"];
-    public static readonly IReadOnlyList<string> Diagnosis = ["data.hosts[*].name", "data.hosts[*].agentVersion"];
+    // Status notes name hosts ("nas hasn't reported its containers yet").
+    public static readonly IReadOnlyList<string> Diagnosis = ["data.hosts[*].name", "data.hosts[*].agentVersion", "data.statusNotes"];
 }

@@ -14,6 +14,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddRiggingData();
 builder.Services.AddHomePortClient();
 builder.AddAgents();
+builder.AddStatus();
 builder.AddRiggingWeb();
 builder.AddRiggingApi();
 
