@@ -261,7 +261,7 @@ event stamped more than 7 days behind (Rigging's clock was slow), or one that wa
 gets `too-old` and is dropped as a loss. A fixed clock lets new events through at once. While any of this happens,
 Rigging's clock-health warning shows how far its clock is from HomePort's (from the `Date` header of HomePort's
 answers, for display only), how many events are waiting on `time-ahead`, and how many were lost as `too-old`; lost
-alerts are also shown locally (fallback, below).
+events are also delivered directly (fallback, below).
 
 **Heartbeat.** Every 15 minutes Rigging sends `io.logbook.source.heartbeat.v1`, signed like any event but sent directly,
 never through the outbox and never counted as a loss; while sending is paused, the status reads take its place. When a
@@ -275,33 +275,53 @@ restart), until the clock its window check uses passes that heartbeat's `time` p
 heard" only for a **newly** accepted heartbeat (not a duplicate, and not other events), to the later of its current
 value and the receipt time. HomePort warns when a paired source has been silent for an hour (configurable).
 
-**Fallback.** Rigging's own delivery (today the alert banner in its own UI) steps back in on two signals:
+**Fallback** (a Suite-wide rule). Rigging also delivers events itself ("directly"). Until Rigging has email or webhook
+delivery, "directly" means its alert banner plus its audit log.
 
-- "HomePort unreachable": shown once HomePort has given **no answer** (connection failure, timeout, `500`, `502`,
-  `504`) to every request for 10 minutes, counted from the first such failure after the last answer; cleared by the
-  next answer of any kind. `429`, `503` and refusals are answers, so they never show it.
-- Alerts: an `alert` not accepted within 10 minutes of its `enqueuedAt`, or lost for any reason (dropped, evicted,
-  aged out, refused), is shown locally, whatever the heartbeats say.
-
-Events shown locally still go to HomePort while they're retained.
+- **Per event:** any event (heartbeats aside) without a `202` (`accepted` or `duplicate`) within 10 minutes of its
+  `enqueuedAt`, or lost for any reason (dropped, evicted, aged out, refused), is delivered directly, labelled
+  "Logbook didn't confirm", whatever the heartbeats say. A later `202` doesn't recall it, and the event still goes to
+  HomePort while it's retained.
+- **Direct + Logbook:** the types marked so in section 5 (the integration's own trust, and Tier-0 changes) are always
+  delivered directly when they happen and also queued for the Logbook, whatever HomePort answers. The per-event rule
+  adds no second direct copy for them.
+- **"HomePort unreachable"** is a separate status, not a delivery: shown once HomePort has given **no answer**
+  (connection failure, timeout, `500`, `502`, `504`) to every request for 10 minutes, counted from the first such
+  failure after the last answer; cleared by the next answer of any kind. `429`, `503` and refusals are answers, so they
+  never show it.
 
 ## 5. First event types
 
-Every `data` has `link`: a path on Rigging that follows the link rule in section 6 and, like `subject`, is built
-only from Rigging's own ids (host, container, plan, wiring record), never from its internal app ids or any name.
-Limits: Rigging's own names (`hostName`, `by`, `knownUser`) are 1-64 printable characters; text from containers (the
-`{"untrusted": ...}` values below) is 1-128 characters under its own rule; ids lowercase hex (host 20, container 64
-as in the inventory, plan 32); counts as in section 1. Subject formats, by their short names in the table: host
-`host/<hostId>`, container `host/<hostId>/container/<containerId>`, plan `plan/<planId>`, and `rigging` for Rigging
+Every `data` has `link`: a path on Rigging that follows the link rule in section 6 and, like `subject`, is built only
+from Rigging's own ids (host, container, plan, wiring record), never from its internal app ids or any name. Limits:
+Rigging's own names (`hostName`, `by`, `knownUser`, `admin`, `provider`) are 1-64 printable characters; text from
+containers (the `{"untrusted": ...}` values below) is 1-128 characters under its own rule; ids lowercase hex (host 20,
+container 64 as in the inventory, plan 32); counts as in section 1. Subject formats, by their short names in the table:
+host `host/<hostId>`, container `host/<hostId>/container/<containerId>`, plan `plan/<planId>`, and `rigging` for Rigging
 itself.
+
+Types marked **direct + Logbook** are always delivered directly too (section 4, fallback): (A) changes to the
+integration's own trust, and (B) Tier-0 changes. Rows for features Rigging doesn't have yet are proposals; each shape
+is settled when its feature lands, and a later change gets a new `v`.
 
 | Type | Severity | Subject | `data` (all required unless marked) |
 | --- | --- | --- | --- |
 | `io.rigging.exposure.changed.v1` | `alert` if any change is, else `warning` | container | `hostId`, `hostName`, `container: {id, name?: untrusted, image?: untrusted}`, `changes`: 1-16 of `{kind, detail}` |
 | `io.rigging.agent.connected.v1` | `info` | host | `hostId`, `hostName`, `agentVersion` (1-64 `[0-9A-Za-z.+_-]`) |
 | `io.rigging.agent.offline.v1` | `warning` | host | `hostId`, `hostName`, `lastSeen` (time, same format) |
-| `io.rigging.host.paired.v1` | `warning` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
-| `io.rigging.host.removed.v1` | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
+| `io.rigging.host.paired.v1` (A, **direct + Logbook**) | `warning` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
+| `io.rigging.host.removed.v1` (A, **direct + Logbook**) | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
+| `io.rigging.homeport.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `what` (`read-token`, `events-token`, `url`), `change` (`added`, `changed`, `removed`), `by` |
+| `io.rigging.logbook.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `change` (`registered`, `approved`, `rotated`, `revoked`, `disconnected`), `keyId?` (22 base64url), `by?` (absent when HomePort did it) |
+| `io.rigging.dock.changed.v1` (A, **direct + Logbook**, later) | `alert` | `rigging` | set when Dock pairing lands |
+| `io.rigging.dns.changed.v1` (A, **direct + Logbook**) | `alert` | `rigging` | `provider`, `change` (`added`, `changed`, `removed`), `by`; never the credential |
+| `io.rigging.docker.changed.v1` (A, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `writePath` (`enabled`, `disabled`, `changed`), `by` |
+| `io.rigging.policy.changed.v1` (B, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `settings` (1-32 names from Rigging's fixed list), `by` |
+| `io.rigging.admin.changed.v1` (B, **direct + Logbook**) | `alert` for `created`, `jit-approved`, `re-enabled`, `link-replaced`; else `warning` | `rigging` | `admin`, `change` (those four, `disabled`, `deprovisioned`), `by?` (absent when Rigging did it) |
+| `io.rigging.breakglass.used.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `kind` (`break-glass`, `local-admin`), `admin`, `client` (as in sign-in failures) |
+| `io.rigging.breakglass.widened.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `added`: 1-16 networks (IPv4 or IPv6 CIDR), `by` |
+| `io.rigging.provider.changed.v1` (B, **direct + Logbook**) | `alert` | `rigging` | `provider`, `change` (`added`, `removed`, `changed`, `denied-means-deprovision`, `trust-provider`, `sso-off`, `sso-on`), `by` |
+| `io.rigging.firewall.unverified.v1` (B, **direct + Logbook**) | `alert` | host | `hostId`, `hostName`, `state` (`missing`, `stale`, `not-covering`) |
 | `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
 | `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app: {id, name?: untrusted}` (`id` is Rigging's own wiring record id, 32 lowercase hex), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
 | `io.logbook.events.dropped.v1` (shared; HomePort's doc sets the shape) | `warning` | `rigging` | `dropped: {info, warning, alert}`, `since` (time) |
@@ -404,10 +424,12 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
     shows the offset and the waiting and lost counts;
   - a new pairing waits on `source-pending`, reads the status every minute and resumes once approved;
   - HomePort commits but the answer is lost: the retry comes back `duplicate` and HomePort holds one record;
-  - heartbeats every 15 minutes and every minute after a failure; on a quiet, healthy system the banner never shows,
-    and one failed heartbeat doesn't show it; it shows 10 minutes after the first unanswered request and goes on the
-    next answer; `429` and `503` never show it; a heartbeat answered `too-old` shows the clock warning;
-  - an alert stuck for 10 minutes, and an alert dropped, evicted, aged out or refused, is shown locally;
+  - heartbeats every 15 minutes and every minute after a failure; on a quiet, healthy system "HomePort unreachable"
+    never shows, and one failed heartbeat doesn't show it; it shows 10 minutes after the first unanswered request and
+    goes on the next answer; `429` and `503` never show it; a heartbeat answered `too-old` shows the clock warning;
+  - any event without a `202` for 10 minutes, or dropped, evicted, aged out or refused, is delivered directly as
+    "Logbook didn't confirm", and a later `202` doesn't recall it; each **direct + Logbook** type is delivered
+    directly at once and also reaches HomePort, with no second direct copy;
   - every `data.link` Rigging sends passes the link rule;
   - the untrusted check drops credential-shaped names and image references (`postgres://user:pass@db`, a GitHub
     token, an AWS key id), a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`) and a standalone
@@ -449,4 +471,4 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
 2. Batches (`application/cloudevents-batch+json`) later, if volume ever needs them?
 3. Should each agent sign its own events later (end to end from the host), with Rigging forwarding?
 4. Severity overrides per `type` in HomePort; Logbook retention; whether exports strip client addresses.
-5. When the fallback has shown an event locally, should HomePort's later copy be marked as already seen?
+5. When Rigging has delivered an event directly, should HomePort's later copy be marked as already seen?
