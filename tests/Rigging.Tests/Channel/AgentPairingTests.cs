@@ -132,6 +132,7 @@ public sealed class AgentPairingTests : IDisposable
     [InlineData("agent.key")]
     [InlineData("agent-sealing.key")]
     [InlineData("journal/pairing.log")]
+    [InlineData("pair.lock")]
     public async Task A_link_planted_in_the_state_folder_stops_pair_and_run(string entry)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix links and permissions.");
@@ -318,7 +319,7 @@ public sealed class AgentPairingTests : IDisposable
         Assert.Equal("old key", await File.ReadAllTextAsync(state.SigningKeyPath, TestContext.Current.CancellationToken));
         Assert.Equal("old sealing key", await File.ReadAllTextAsync(state.SealingKeyPath, TestContext.Current.CancellationToken));
         Assert.Equal(
-            ["agent-sealing.key", "agent.key", "journal", "pairing.json"],
+            ["agent-sealing.key", "agent.key", "journal", "pair.lock", "pairing.json"],
             Directory.EnumerateFileSystemEntries(state.Directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(state.Directory, "journal")));
     }
@@ -414,6 +415,65 @@ public sealed class AgentPairingTests : IDisposable
         // The client pair uses never follows a redirect itself, so the code can't be resent before this check.
         using var handler = AgentPairing.CreateHandler();
         Assert.False(handler.AllowAutoRedirect);
+    }
+
+    [Fact]
+    public async Task A_second_pair_on_the_same_folder_waits_its_turn_without_sending_the_code()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        var (held, problem) = state.TryLock();
+        Assert.Null(problem);
+
+        using (held)
+        {
+            var (exit, output, controlPlane) = await PairAsync(state);
+
+            Assert.Equal(1, exit);
+            Assert.Equal(0, controlPlane.Calls);
+            Assert.Contains("Another rigging-agent pair is probably running", output, StringComparison.Ordinal);
+            Assert.Contains("The code wasn't sent", output, StringComparison.Ordinal);
+        }
+
+        // Once the other run is done, pairing goes ahead.
+        var (again, _, _) = await PairAsync(state);
+        Assert.Equal(0, again);
+    }
+
+    [Fact]
+    public async Task Old_copies_that_cannot_be_removed_are_left_with_the_new_files_in_place()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
+
+        var leftovers = AgentState.ReplaceAll(
+            [(state.SigningKeyPath, "new key")], TestContext.Current.CancellationToken,
+            deleteBackup: _ => throw new IOException("busy"));
+
+        Assert.Equal("new key", await File.ReadAllTextAsync(state.SigningKeyPath, TestContext.Current.CancellationToken));
+        var leftover = Assert.Single(leftovers);
+        Assert.Equal("old key", await File.ReadAllTextAsync(leftover, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task An_unreadable_old_pairing_stops_pair_before_the_code_is_sent()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || AgentState.CurrentUid() == "0", "Needs Unix permissions and a user that isn't root.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.PairingPath, "{}", TestContext.Current.CancellationToken);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(state.PairingPath, UnixFileMode.UserWrite);
+        }
+
+        var (exit, output, controlPlane) = await PairAsync(state);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains($"Can't read the existing pairing in {state.PairingPath}", output, StringComparison.Ordinal);
+        Assert.Contains("The code wasn't sent", output, StringComparison.Ordinal);
     }
 
     private static async Task<(int Exit, string Output, FakeControlPlane ControlPlane)> PairAsync(

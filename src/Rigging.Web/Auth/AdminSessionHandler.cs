@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Data;
+using Rigging.Web.Hosting;
 
 namespace Rigging.Web.Auth;
 
@@ -14,9 +15,6 @@ internal sealed class AdminSessionHandler(
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "RiggingSession";
-
-    // Paths that are called by programs, not people: they get a plain 401 instead of a redirect.
-    private static readonly string[] ProgramPaths = ["/api", "/agent", "/mcp", "/_blazor", "/openapi", "/.well-known"];
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -38,7 +36,7 @@ internal sealed class AdminSessionHandler(
 
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
-        if (IsPageRequest(Request))
+        if (PageRequests.IsPage(Request))
         {
             Response.Redirect(SignInPaths.SignInFor(Request.PathBase + Request.Path + Request.QueryString));
         }
@@ -49,8 +47,4 @@ internal sealed class AdminSessionHandler(
 
         return Task.CompletedTask;
     }
-
-    private static bool IsPageRequest(HttpRequest request) =>
-        (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)) &&
-        !ProgramPaths.Any(prefix => request.Path.StartsWithSegments(prefix, StringComparison.OrdinalIgnoreCase));
 }

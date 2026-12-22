@@ -144,8 +144,15 @@ public sealed class ApiReadTests(ApiFixture fixture) : IClassFixture<ApiFixture>
         using var client = Client(fixture.App);
 
         using var response = await GetWithSessionAsync(client, "/api/v1/no-such-thing", session);
-
         await AssertProblemAsync(response, HttpStatusCode.NotFound, "api.not-found");
+
+        // The not-found page is for people's pages only; programs keep a plain answer, never HTML.
+        foreach (var path in new[] { "/openapi/no-such-document.json", "/mcp/no-such-thing", "/.well-known/no-such-thing" })
+        {
+            using var other = await GetWithSessionAsync(client, path, session);
+            Assert.NotEqual(HttpStatusCode.OK, other.StatusCode);
+            Assert.NotEqual("text/html", other.Content.Headers.ContentType?.MediaType);
+        }
     }
 
     [Fact]

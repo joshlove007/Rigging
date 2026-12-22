@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Rigging.Web.Data.Migrations;
 
 /// <inheritdoc />
-public partial class _20261222123722_ApiTokens : Migration
+public partial class _20261222130300_ApiTokens : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

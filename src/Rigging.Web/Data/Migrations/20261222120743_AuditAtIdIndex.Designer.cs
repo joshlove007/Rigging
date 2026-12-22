@@ -10,8 +10,8 @@ using Rigging.Web.Data;
 namespace Rigging.Web.Data.Migrations;
 
 [DbContext(typeof(RiggingDb))]
-[Migration("20261222123722_ApiTokens")]
-partial class _20261222123722_ApiTokens
+[Migration("20261222120743_AuditAtIdIndex")]
+partial class _20261222120743_AuditAtIdIndex
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -134,56 +134,6 @@ partial class _20261222123722_ApiTokens
                 b.ToTable("Hosts");
             });
 
-        modelBuilder.Entity("Rigging.Web.Data.ApiToken", b =>
-            {
-                b.Property<int>("Id")
-                    .ValueGeneratedOnAdd()
-                    .HasColumnType("INTEGER");
-
-                b.Property<long>("CreatedAt")
-                    .HasColumnType("INTEGER");
-
-                b.Property<int>("CreatedByAdminId")
-                    .HasColumnType("INTEGER");
-
-                b.Property<long>("ExpiresAt")
-                    .HasColumnType("INTEGER");
-
-                b.Property<string>("Hash")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
-                b.Property<string>("LastUsedAddress")
-                    .HasColumnType("TEXT");
-
-                b.Property<long?>("LastUsedAt")
-                    .HasColumnType("INTEGER");
-
-                b.Property<string>("Name")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
-                b.Property<string>("Prefix")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
-                b.Property<long?>("RevokedAt")
-                    .HasColumnType("INTEGER");
-
-                b.Property<string>("Scopes")
-                    .IsRequired()
-                    .HasColumnType("TEXT");
-
-                b.HasKey("Id");
-
-                b.HasIndex("Hash")
-                    .IsUnique();
-
-                b.HasIndex("Prefix");
-
-                b.ToTable("ApiTokens");
-            });
-
         modelBuilder.Entity("Rigging.Web.Data.AuditEntry", b =>
             {
                 b.Property<long>("Id")
@@ -208,6 +158,8 @@ partial class _20261222123722_ApiTokens
                     .HasColumnType("TEXT");
 
                 b.HasKey("Id");
+
+                b.HasIndex("At", "Id");
 
                 b.ToTable("Audit");
             });

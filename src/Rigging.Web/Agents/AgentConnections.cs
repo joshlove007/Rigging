@@ -154,6 +154,18 @@ public sealed partial class AgentConnections(
         }
     }
 
+    /// <summary>Handshake slots in use now. For tests and diagnostics.</summary>
+    internal int PendingHandshakes
+    {
+        get
+        {
+            lock (_handshakeLock)
+            {
+                return _handshakes;
+            }
+        }
+    }
+
     internal void EndHandshake(string address)
     {
         lock (_handshakeLock)
@@ -280,8 +292,19 @@ internal sealed class AgentConnection(
             await ChannelSocket.SendAsync(socket, _sendLock, request, call.Token);
             return await answer.Task.WaitAsync(call.Token);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
+            // Timed out or the caller gave up: tell the agent to stop the work, since nobody will read the answer.
+            if (!IsClosed)
+            {
+                _ = SendCancelAsync(id);
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+
             throw new AgentCallException(IsClosed ? ChannelErrors.Disconnected : ChannelErrors.Timeout);
         }
         catch (Exception ex) when (ex is WebSocketException or IOException or ObjectDisposedException)
@@ -291,6 +314,22 @@ internal sealed class AgentConnection(
         finally
         {
             _pending.TryRemove(id, out _);
+        }
+    }
+
+    /// <summary>Best effort: a lost cancel only means the agent finishes work nobody reads.</summary>
+    private async Task SendCancelAsync(string requestId)
+    {
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var cancel = ChannelMessages.Create(key, hostId, ChannelKinds.Event, requestId, ChannelEvents.Cancel,
+                new Dictionary<string, string>(), time.GetUtcNow());
+            await ChannelSocket.SendAsync(socket, _sendLock, cancel, limit.Token);
+        }
+        catch (Exception ex) when (ex is WebSocketException or IOException or OperationCanceledException or ObjectDisposedException)
+        {
+            // The connection is going or gone.
         }
     }
 

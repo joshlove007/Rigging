@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
 
@@ -80,10 +81,8 @@ public static class HomePortSettings
             throw new ArgumentException("Not an http(s) address.", nameof(url));
         }
 
-        var setting = await GetOrAddAsync(db, UrlKey, cancellationToken);
-        setting.Value = parsed?.AbsoluteUri;
-        AuditLog.Add(db, actor, "settings.homeport.url", parsed is null ? "cleared" : $"set to {parsed.AbsoluteUri}");
-        await db.SaveChangesAsync(cancellationToken);
+        await WriteAsync(db, UrlKey, setting => setting.Value = parsed?.AbsoluteUri,
+            actor, "settings.homeport.url", parsed is null ? "cleared" : $"set to {parsed.AbsoluteUri}", cancellationToken);
     }
 
     /// <summary>Replaces the token (null or blank removes it) and audits that it changed, never its value.</summary>
@@ -92,24 +91,36 @@ public static class HomePortSettings
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(protection);
-        var setting = await GetOrAddAsync(db, TokenKey, cancellationToken);
         var clear = string.IsNullOrWhiteSpace(token);
-        setting.ProtectedValue = clear ? null : protection.CreateProtector(Purpose).Protect(token!.Trim());
-        setting.Value = null;
-        AuditLog.Add(db, actor, "settings.homeport.token", clear ? "removed" : "replaced");
-        await db.SaveChangesAsync(cancellationToken);
+        var protectedValue = clear ? null : protection.CreateProtector(Purpose).Protect(token!.Trim());
+        await WriteAsync(db, TokenKey, setting =>
+        {
+            setting.ProtectedValue = protectedValue;
+            setting.Value = null;
+        }, actor, "settings.homeport.token", clear ? "removed" : "replaced", cancellationToken);
     }
 
-    private static async Task<Setting> GetOrAddAsync(RiggingDb db, string key, CancellationToken cancellationToken)
+    /// <summary>
+    /// Looks the setting up, changes it and audits the change in one write transaction (SQLite's BEGIN IMMEDIATE), so two
+    /// first saves of the same key, from two tabs, run one after the other instead of both inserting it.
+    /// </summary>
+    private static async Task WriteAsync(
+        RiggingDb db, string key, Action<Setting> change, string actor, string action, string details, CancellationToken cancellationToken)
     {
-        var setting = await db.Settings.FindAsync([key], cancellationToken);
+        // On SQLite this is BEGIN IMMEDIATE: the write lock is taken now, before the read, so a second writer waits here.
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        // Read inside the transaction, not from what this context may have cached before it.
+        var setting = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == key, cancellationToken);
         if (setting is null)
         {
             setting = new Setting { Key = key };
             db.Settings.Add(setting);
         }
 
+        change(setting);
         setting.UpdatedAt = DateTimeOffset.UtcNow;
-        return setting;
+        AuditLog.Add(db, actor, action, details);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 }

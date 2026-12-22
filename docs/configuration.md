@@ -26,6 +26,23 @@ like plain HTTP from the proxy: sign-in limits see one address, and the session 
 Don't set ASP.NET's own `ASPNETCORE_FORWARDEDHEADERS_ENABLED`: it believes forwarded headers from anyone, so Rigging
 refuses to start with it and asks for `Rigging:TrustedProxies` instead.
 
+## Agents
+
+Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
+| `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
+| `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
+| `Rigging:Agents:PairPermitsPerMinute` | `10` | Pairing attempts per minute from one client |
+| `Rigging:Agents:ConnectPermitsPerMinute` | `30` | Agent connections per minute from one client |
+| `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
+| `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
+
+A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
+
 ## Admin accounts
 
 Admins are created on the server, never in the browser. In the container:
@@ -88,8 +105,8 @@ Make a **service token** for Rigging, owned by `rigging`, with only the two read
 Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, owner *Rigging*, and tick only `read` and
 `gate:read`.
 
-- **`read`** lets Rigging read tabs once HomePort serves them in the admin API; **`gate:read`** lets it read the gate's
-  apps, who gets in and their health.
+- **`read`** lets Rigging read tabs and their categories (`GET /tabs`, `GET /categories`); **`gate:read`** lets it read
+  the gate's apps, who gets in and their health.
 - **Don't add more scopes for v0.** The service token's default `config:plan` isn't used yet, and `gate:write`,
   `config:apply` and `admin:high` would let a compromised Rigging change your gate. (A service token never gets
   `admin:high` anyway, and when Rigging later proposes changes, HomePort still makes a person approve them.)
@@ -117,7 +134,16 @@ repeats HomePort's own text):
 | `rate-limited` | HomePort's rate limit was reached: try again in a minute. |
 | `owner.not-yours` | (Writes only, from v1 on.) The item isn't Rigging's in HomePort, so Rigging may not change it. |
 
-Tabs aren't in HomePort's admin API yet; until they are, the Tab column shows "unknown" and that isn't an error.
+### How tabs are matched to apps
+
+A tab that HomePort links to a gate app (`gatedAppId`, a tab made with "This window, with a HomePort bar") belongs to
+the app behind that gate route, whatever its address says. Any other tab matches an app when its address leads to one
+of the app's gate routes: the same host and, for a path-mode route on HomePort's own host, a path under its prefix
+(`/jellyfin` covers `/jellyfin/web`, not `/jellyfin2` or `/sonarr`). The Tab column also says who manages the tab (Rigging, HomePort or another tool), whether
+it's turned off or docked, and who sees it, from its group levels ("seen by Admins and Co-Admins").
+
+A HomePort too old to serve tabs in its admin API answers 404; the Tab column then says "HomePort doesn't offer tabs
+yet", which isn't an error.
 
 ### Test connection
 

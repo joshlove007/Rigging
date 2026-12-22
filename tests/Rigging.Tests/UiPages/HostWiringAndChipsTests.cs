@@ -153,9 +153,9 @@ public sealed class HostWiringAndChipsTests
     {
         var app = Compute(null, Host("h1", Snapshot(Container("quiet", "traefik/whoami")))).App("container:quiet");
         var notServed = new RouteStatus(RouteState.NotServed,
-            [Gate("a.example.com", "http://quiet:80") with { Served = false, Owner = GateOwner.HomePort }],
+            [Gate("a.example.com", "http://quiet:80") with { Served = false, Owner = HomePortOwner.HomePort }],
             "a.example.com: set up in HomePort, but the gate isn't serving it (managed in HomePort)");
-        var mixed = notServed with { Routes = [.. notServed.Routes, Gate("b.example.com", "http://quiet:80") with { Owner = GateOwner.Rigging }] };
+        var mixed = notServed with { Routes = [.. notServed.Routes, Gate("b.example.com", "http://quiet:80") with { Owner = HomePortOwner.Rigging }] };
 
         Assert.Equal(("not served", ChipTone.Warning), (StatusChips.Route(notServed).Label, StatusChips.Route(notServed).Tone));
         Assert.Equal(notServed.Text, StatusChips.Route(notServed).Explanation);
@@ -163,6 +163,33 @@ public sealed class HostWiringAndChipsTests
         Assert.Equal("managed in HomePort", StatusChips.RouteOwner(notServed));
         Assert.Equal("managed by several", StatusChips.RouteOwner(mixed));
         Assert.Null(StatusChips.RouteOwner(app.Route));
+    }
+
+    [Fact]
+    public void The_tab_chip_carries_owner_docked_and_who_sees()
+    {
+        Tab plex = new("Plex", "https://plex.example.com", "Media", Owner: HomePortOwner.Rigging, Docked: true, Group: 1, GroupMax: 0);
+        var found = new TabStatus(TabState.Found, [plex],
+            "Plex (Media): docked, seen by Admins and Co-Admins (managed by Rigging)");
+
+        var chip = StatusChips.Tab(found);
+
+        Assert.Equal(("Plex", ChipTone.Good), (chip.Label, chip.Tone));
+        Assert.Equal("HomePort tab: Plex (Media): docked, seen by Admins and Co-Admins (managed by Rigging)", chip.Explanation);
+        Assert.Equal("managed by Rigging, docked, seen by Admins and Co-Admins", StatusChips.TabNote(found));
+    }
+
+    [Fact]
+    public void Several_tabs_share_one_owner_line_and_leave_who_sees_to_the_details()
+    {
+        Tab a = new("A", "https://a.example.com", null, Owner: HomePortOwner.HomePort, Group: 0, GroupMax: 0);
+        Tab b = new("B", "https://a.example.com/b", null, Owner: HomePortOwner.External, Group: 999, GroupMax: 0);
+        Tab off = new("Off", "https://a.example.com/off", null, Enabled: false, Owner: HomePortOwner.Rigging, Docked: true);
+
+        Assert.Equal("managed by several", StatusChips.TabNote(new TabStatus(TabState.Found, [a, b, off], "")));
+        Assert.Equal("managed in HomePort, seen by Admins only", StatusChips.TabNote(new TabStatus(TabState.Found, [a, off], "")));
+        Assert.Equal("managed by Rigging, docked", StatusChips.TabNote(new TabStatus(TabState.Disabled, [off], "")));
+        Assert.Null(StatusChips.TabNote(new TabStatus(TabState.None, [], "No tab")));
     }
 
     [Theory]

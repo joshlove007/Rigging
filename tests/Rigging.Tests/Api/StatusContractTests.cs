@@ -29,7 +29,13 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         using var sonarrResponse = await client.GetAsync(new Uri("/api/v1/apps/contract-host/container:sonarr", UriKind.Relative), Ct);
         var sonarr = await JsonAsync(sonarrResponse);
         Assert.Equal("disabled", sonarr.GetProperty("tab").GetProperty("state").GetString());
-        Assert.False(sonarr.GetProperty("tab").GetProperty("tabs")[0].GetProperty("enabled").GetBoolean());
+        var tab = sonarr.GetProperty("tab").GetProperty("tabs")[0];
+        Assert.False(tab.GetProperty("enabled").GetBoolean());
+        Assert.Equal("rigging", tab.GetProperty("owner").GetString());
+        Assert.Equal("container:sonarr", tab.GetProperty("ownerRef").GetString());
+        Assert.Equal(1, tab.GetProperty("gatedAppId").GetInt32());
+        Assert.True(tab.GetProperty("docked").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(tab.GetProperty("whoSees").GetString()));
 
         using var radarrResponse = await client.GetAsync(new Uri("/api/v1/apps/contract-host/container:radarr", UriKind.Relative), Ct);
         var radarr = await JsonAsync(radarrResponse);
@@ -49,12 +55,17 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         var schemas = (await JsonAsync(openApiResponse)).GetProperty("components").GetProperty("schemas");
         Assert.Contains("disabled", Enum(schemas.GetProperty("TabState")));
         Assert.Contains("notServed", Enum(schemas.GetProperty("RouteState")));
-        Assert.Contains("homeport", Enum(schemas.GetProperty("GateOwner")));
-        Assert.Contains("rigging", Enum(schemas.GetProperty("GateOwner")));
+        Assert.Contains("homeport", Enum(schemas.GetProperty("HomePortOwner")));
+        Assert.Contains("rigging", Enum(schemas.GetProperty("HomePortOwner")));
         Assert.Contains("notRunning", Enum(schemas.GetProperty("HealthVerdict")));
         Assert.Contains("partlyRunning", Enum(schemas.GetProperty("HealthVerdict")));
         Assert.Contains("partlyRunning", Enum(schemas.GetProperty("ContainerHealth")));
         Assert.True(schemas.GetProperty("HealthStatus").GetProperty("properties").TryGetProperty("overall", out _));
+        var tabProperties = schemas.GetProperty("Tab").GetProperty("properties");
+        foreach (var name in new[] { "owner", "ownerRef", "gatedAppId", "docked", "whoSees" })
+        {
+            Assert.True(tabProperties.TryGetProperty(name, out _), name);
+        }
 
         await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(
             new HttpClientTransportOptions
@@ -82,6 +93,15 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         Assert.Contains("homeport", Enum(schema.GetProperty("route").GetProperty("properties").GetProperty("routes").GetProperty("items")
             .GetProperty("properties").GetProperty("owner")));
         Assert.Contains("unhealthy", Enum(schema.GetProperty("health").GetProperty("properties").GetProperty("overall")));
+        var tabItem = schema.GetProperty("tab").GetProperty("properties").GetProperty("tabs").GetProperty("items").GetProperty("properties");
+        Assert.Contains("homeport", Enum(tabItem.GetProperty("owner")));
+        Assert.True(tabItem.TryGetProperty("whoSees", out _));
+        Assert.True(tabItem.TryGetProperty("gatedAppId", out _));
+
+        // Tab names, categories, owner refs and addresses come from HomePort: the whole tab column is fenced.
+        var fenced = Body(await mcp.CallToolAsync("rigging_get", new Dictionary<string, object?> { ["path"] = "apps/contract-host/container:sonarr" }, cancellationToken: Ct));
+        Assert.Contains(fenced.GetProperty("untrusted").EnumerateArray(), p => p.GetString() == "data.tab");
+        Assert.Equal("container:sonarr", fenced.GetProperty("data").GetProperty("tab").GetProperty("tabs")[0].GetProperty("ownerRef").GetString());
         Assert.Contains("partlyRunning", Enum(schema.GetProperty("health").GetProperty("properties").GetProperty("overall")));
     }
 
@@ -93,15 +113,19 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
             Inv.Container("immich-server", project: "immich", service: "server"),
             Inv.Container("immich-db", project: "immich", service: "db", state: Rigging.Contracts.ContainerState.Exited)), ["192.168.0.10"]);
         var homePort = Inv.HomePort(
-            Inv.Gate("sonarr.example.com", "192.168.0.10:8989"),
+            Inv.Gate("sonarr.example.com", "192.168.0.10:8989") with { Id = 1 },
             Inv.Gate("radarr.example.com", "192.168.0.10:7878") with
             {
                 Served = false,
-                Owner = GateOwner.Rigging,
+                Owner = HomePortOwner.Rigging,
                 OwnerRef = "container:radarr",
             }) with
         {
-            Tabs = [new Tab("Sonarr", "https://sonarr.example.com", "Media", Enabled: false)],
+            Tabs =
+            [
+                new Tab("Sonarr", "https://sonarr.example.com", "Media", Enabled: false, Owner: HomePortOwner.Rigging,
+                    OwnerRef: "container:sonarr", GatedAppId: 1, Docked: true, Id: 5, Group: 1, GroupMax: 0),
+            ],
         };
         var apps = Inv.Compute(homePort, host);
         Assert.Equal(TabState.Disabled, apps.App("container:sonarr", "contract-host").Tab.State);
