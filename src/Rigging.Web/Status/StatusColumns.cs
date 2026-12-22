@@ -303,29 +303,61 @@ internal static class StatusColumns
     /// restart policy <c>no</c> (the default) or <c>on-failure</c> isn't evidence on its own: a service stopped with
     /// <c>docker stop</c> exits 0 too, an internal database included. So it takes positive evidence from Compose: a
     /// running container of the same project waits for this one's service with <c>service_completed_successfully</c>
-    /// (its <c>com.docker.compose.depends_on</c> label), or this one is a <c>docker compose run</c> one-off
-    /// (<c>com.docker.compose.oneoff=True</c>) next to a running container of its project. As extra guards it
-    /// publishes no ports and no gate route (matched or only possibly) names it or its aliases. A standalone container
-    /// is never "finished", and nothing is while the gate's routes are unknown (<paramref name="upstreamHosts"/> null).
+    /// (its <c>com.docker.compose.depends_on</c> label), directly or through other finished steps (web waits for seed,
+    /// seed for migrate), or this one is a <c>docker compose run</c> one-off (<c>com.docker.compose.oneoff=True</c>)
+    /// next to a running container of its project. As extra guards it publishes no ports and no gate route (matched or
+    /// only possibly) names it or its aliases. A standalone container is never "finished", and nothing is while the
+    /// gate's routes are unknown (<paramref name="upstreamHosts"/> null).
     /// </summary>
     /// <param name="upstreamHosts">The hosts of every gate upstream that matched the app, exactly or not; null when unknown.</param>
     internal static bool IsFinished(ContainerInfo container, IReadOnlyList<ContainerInfo> app, IReadOnlySet<string>? upstreamHosts)
     {
-        if (upstreamHosts is null
-            || container is not { State: ContainerState.Exited, ExitCode: 0, Compose: { } compose, Ports.Count: 0 }
-            || !(container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))
-            || container.Networks.SelectMany(n => n.Aliases).Append(AppGrouping.ContainerName(container))
-                .Any(name => upstreamHosts.Contains(name.ToLowerInvariant())))
+        if (upstreamHosts is null || container.Compose is not { } compose || !CouldBeFinished(container, upstreamHosts))
         {
             return false;
         }
 
-        var runningSiblings = app.Where(other => other.State == ContainerState.Running && other.Compose?.Project == compose.Project).ToList();
-        var awaited = runningSiblings.Any(other =>
-            LabelPolicy.CompletedDependencies(other.AllowedLabels.GetValueOrDefault(DependsOnLabel)).Contains(compose.Service, StringComparer.Ordinal));
+        var project = app.Where(other => other.Compose?.Project == compose.Project).ToList();
         var oneOff = string.Equals(container.AllowedLabels.GetValueOrDefault(OneOffLabel), "true", StringComparison.OrdinalIgnoreCase);
-        return awaited || (oneOff && runningSiblings.Count > 0);
+        return (oneOff && project.Any(other => other.State == ContainerState.Running))
+            || AwaitedServices(project, upstreamHosts).Contains(compose.Service);
     }
+
+    /// <summary>A compose container that stopped the way a finished one-shot step does, whether or not anything waits for it.</summary>
+    private static bool CouldBeFinished(ContainerInfo container, IReadOnlySet<string> upstreamHosts) =>
+        container is { State: ContainerState.Exited, ExitCode: 0, Compose: not null, Ports.Count: 0 }
+        && (container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))
+        && !container.Networks.SelectMany(n => n.Aliases).Append(AppGrouping.ContainerName(container))
+            .Any(name => upstreamHosts.Contains(name.ToLowerInvariant()));
+
+    /// <summary>
+    /// The services of one compose project that its running containers wait for to complete, directly or through a
+    /// chain of steps that each look finished themselves. Each service is visited once, so a cycle ends the walk.
+    /// </summary>
+    private static HashSet<string> AwaitedServices(List<ContainerInfo> project, IReadOnlySet<string> upstreamHosts)
+    {
+        var awaited = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<string>(project.Where(c => c.State == ContainerState.Running).SelectMany(CompletedDependencies));
+        while (pending.TryDequeue(out var service))
+        {
+            if (!awaited.Add(service))
+            {
+                continue;
+            }
+
+            foreach (var next in project
+                .Where(c => c.Compose!.Service == service && CouldBeFinished(c, upstreamHosts))
+                .SelectMany(CompletedDependencies))
+            {
+                pending.Enqueue(next);
+            }
+        }
+
+        return awaited;
+    }
+
+    private static IReadOnlyList<string> CompletedDependencies(ContainerInfo container) =>
+        LabelPolicy.CompletedDependencies(container.AllowedLabels.GetValueOrDefault(DependsOnLabel));
 
     private const string DependsOnLabel = "com.docker.compose.depends_on";
     private const string OneOffLabel = "com.docker.compose.oneoff";

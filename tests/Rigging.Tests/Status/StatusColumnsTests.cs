@@ -204,6 +204,47 @@ public sealed class StatusColumnsTests
     }
 
     [Theory]
+    [InlineData(0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: seed, migrate")]
+    [InlineData(1L, HealthVerdict.PartlyRunning, "Partly running (1 of 3 running)")]
+    public void A_step_that_a_finished_step_waits_for_is_finished_too(long seedExitCode, HealthVerdict overall, string text)
+    {
+        // web waits for seed, and seed for migrate: only web runs. A seed that failed isn't finished, so it vouches for nothing.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: seedExitCode, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seed, migrate], [], NoRoutes);
+
+        Assert.Equal((overall, text), (health.Overall, health.Text));
+    }
+
+    [Fact]
+    public void A_cycle_of_completion_dependencies_ends_the_walk()
+    {
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("seed"));
+
+        var health = StatusColumns.Health([web, seed, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: seed, migrate"), (health.Overall, health.Text));
+    }
+
+    [Fact]
+    public void A_chain_no_running_service_waits_for_is_not_finished()
+    {
+        // seed waits for migrate, but nothing running waits for seed: both still count against the app.
+        var web = Container("web", project: "app", health: HealthState.Healthy);
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("seed"));
+
+        var health = StatusColumns.Health([web, seed, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 3 running)"), (health.Overall, health.Text));
+        Assert.Empty(health.Finished!);
+    }
+
+    [Theory]
     [InlineData("service_started")]
     [InlineData("service_healthy")]
     public void A_stopped_internal_database_is_not_a_finished_step(string condition)
