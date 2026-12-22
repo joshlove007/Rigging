@@ -75,8 +75,17 @@ may still try once every 30 seconds, so the real admin can't be locked out.
 
 ## HomePort connection
 
-With HomePort connected, Rigging shows each app's address, gate route, who gets in, the gate's health check and its
-tab. Rigging reads this from HomePort's admin API (`/api/admin/v1`) and never changes anything in HomePort in v0.
+With HomePort connected, the Apps page shows for each app:
+
+- its **address**: the public host names of the gate routes that point at exactly this app (anything ambiguous shows
+  as "unknown", never a guess), and for each, a **DNS** lookup and a **certificate** check;
+- its **route**: who gets in, who manages it (in HomePort, by Rigging or by another tool), and whether the gate really
+  serves it, or it's turned off, in maintenance, or set up in HomePort but not served;
+- the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own;
+- its **tab**, once HomePort's admin API offers tabs (until then the Tab column says "unknown").
+
+Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`) and
+never changes anything in HomePort in v0.
 
 You need HomePort's public address (for example `https://home.example.com`) and an API token for Rigging. Enter both
 on Rigging's **Settings** page. The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
@@ -127,6 +136,22 @@ repeats HomePort's own text):
 
 Tabs aren't in HomePort's admin API yet; until they are, the Tab column shows "unknown" and that isn't an error.
 
+### Test connection
+
+On *Settings*, after saving HomePort's address and the token, use **Test connection**. It reads HomePort once, the way
+the Apps page does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
+sentences above with what to do next. It never shows the token.
+## Hosts: HomePort's edge and each host's addresses
+
+Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
+
+- **HomePort's edge runs on this host**, and optionally the edge **container's name** (leave it empty and Rigging
+  finds HomePort's container by its image). Only then can a gate route that names a container (`http://sonarr:8989`)
+  be matched to an app, and certificates are checked from this host when its agent is connected.
+- **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
+  `192.168.0.10`), separated by commas.
+
+Both are audited. Without them, those routes show as "unknown" rather than guessed.
 ## Showing Rigging inside HomePort
 
 HomePort can show Rigging as a tab in a frame. For that:
