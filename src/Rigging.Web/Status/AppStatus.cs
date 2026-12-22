@@ -108,7 +108,8 @@ public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Confi
 /// What Docker says about the app's containers. <see cref="NotRunning"/>: none is running. <see cref="PartlyRunning"/>:
 /// some are and some aren't. Docker's health checks only count for running containers: a stopped container keeps its
 /// last health status, which is stale, so the other values all mean every container is running. <see cref="Unknown"/>:
-/// a running container couldn't be inspected, so whether it's healthy isn't known.
+/// a running container couldn't be inspected, so whether it's healthy isn't known. Finished one-shot steps
+/// (<see cref="HealthStatus.Finished"/>) aren't counted at all.
 /// </summary>
 public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning, Unknown }
 
@@ -116,11 +117,18 @@ public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotR
 /// The app's health from all the evidence: Docker's health checks of its running containers and, for an app behind the
 /// gate, the gate's check of its upstream. An app with a container that isn't running is <see cref="NotRunning"/> or
 /// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: nothing says how it is, because
-/// the gate has routes but hasn't checked yet, or a container's health is unknown.
+/// the gate has routes but hasn't checked yet, or a container's health is unknown. An app whose containers have all
+/// stopped is <see cref="NotRunning"/>, however they stopped.
 /// </summary>
 public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning }
 
 /// <param name="Overall">The verdict from containers and gate together.</param>
+/// <param name="Running">Containers running, out of <paramref name="Total"/>.</param>
+/// <param name="Total">Containers meant to keep running: <paramref name="Finished"/> ones aren't counted.</param>
+/// <param name="Finished">
+/// One-shot steps of a running compose app that ran to completion (exit 0, restart policy <c>no</c> or
+/// <c>on-failure</c>, no published port, no gate route to them), by name.
+/// </param>
 /// <param name="Gate">HomePort's health for the app's routes the gate serves, or null when it serves none.</param>
 /// <param name="GateStatusCode">
 /// The HTTP status the app answered the gate's check with (a 5xx makes <paramref name="Gate"/> unhealthy); null when
@@ -133,7 +141,8 @@ public sealed record HealthStatus(
     int? GateStatusCode,
     int Running,
     int Total,
-    string Text);
+    string Text,
+    IReadOnlyList<string>? Finished = null);
 
 /// <summary>Backups aren't known in v0; it says "unknown", never "not set up".</summary>
 public enum BackupState { Unknown }

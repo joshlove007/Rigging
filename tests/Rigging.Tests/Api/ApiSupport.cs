@@ -136,11 +136,12 @@ internal static class ApiSupport
         return admin;
     }
 
-    public static async Task<string> CreateTokenAsync(WebApplicationFactory<Program> app, Admin admin, int days = 7, string name = "Claude Code on test")
+    public static async Task<string> CreateTokenAsync(
+        WebApplicationFactory<Program> app, Admin admin, int days = 7, string name = "Claude Code on test", string? onlyFrom = null)
     {
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var (token, _) = await ApiTokens.CreateAsync(db, admin.Id, $"admin {admin.UserName}", null, name, days, TimeProvider.System, Ct);
+        var (token, _) = await ApiTokens.CreateAsync(db, admin.Id, $"admin {admin.UserName}", null, name, days, onlyFrom, TimeProvider.System, Ct);
         return token;
     }
 

@@ -1,5 +1,6 @@
 using System.Buffers.Text;
 using System.Globalization;
+using System.Net;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,7 +21,8 @@ public sealed record ApiTokenSummary(
     DateTimeOffset ExpiresAt,
     DateTimeOffset? LastUsedAt,
     string? LastUsedAddress,
-    DateTimeOffset? RevokedAt)
+    DateTimeOffset? RevokedAt,
+    IReadOnlyList<string> AllowedNetworks)
 {
     public bool IsActive(DateTimeOffset now) => RevokedAt is null && ExpiresAt > now;
 }
@@ -48,12 +50,16 @@ internal static class ApiTokens
 
     /// <summary>
     /// Makes a <c>read</c> token for <paramref name="adminId"/>, audits <c>apitoken.create</c> and returns the token,
-    /// which can't be seen again. Throws <see cref="ArgumentException"/> for a name or lifetime that isn't allowed.
+    /// which can't be seen again. <paramref name="allowedNetworks"/> is what someone typed for the address limit
+    /// (<see cref="TokenNetworks.Parse"/>); empty for none. Throws <see cref="ArgumentException"/> for a name, lifetime
+    /// or address limit that isn't allowed.
     /// </summary>
     public static async Task<(string Token, ApiTokenSummary Summary)> CreateAsync(
-        RiggingDb db, int adminId, string actor, string? address, string? name, int days, TimeProvider time, CancellationToken ct)
+        RiggingDb db, int adminId, string actor, string? address, string? name, int days, string? allowedNetworks, TimeProvider time,
+        CancellationToken ct)
     {
         var cleanName = CleanName(name) ?? throw new ArgumentException(NameRule, nameof(name));
+        var networks = TokenNetworks.Format(TokenNetworks.Parse(allowedNetworks));
         if (days is < 1 or > MaxDays)
         {
             throw new ArgumentOutOfRangeException(nameof(days), $"A token lasts from 1 to {MaxDays} days.");
@@ -70,10 +76,12 @@ internal static class ApiTokens
             CreatedByAdminId = adminId,
             CreatedAt = now,
             ExpiresAt = now.AddDays(days),
+            AllowedNetworks = networks,
         };
         db.ApiTokens.Add(row);
         AuditLog.Add(db, actor, "apitoken.create", string.Create(CultureInfo.InvariantCulture,
-            $"'{cleanName}' ({row.Prefix}), scopes {row.Scopes}, expires {row.ExpiresAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC"), address);
+            $"'{cleanName}' ({row.Prefix}), scopes {row.Scopes}, expires {row.ExpiresAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC, from {networks ?? "anywhere"}"),
+            address);
         await db.SaveChangesAsync(ct);
         return (token, ToSummary(row));
     }
@@ -85,7 +93,8 @@ internal static class ApiTokens
     /// written then.
     /// </summary>
     public static async Task<(string Token, ApiTokenSummary Summary)?> CreateForSessionAsync(
-        RiggingDb db, ClaimsPrincipal user, string? address, string? name, int days, TimeProvider time, CancellationToken ct)
+        RiggingDb db, ClaimsPrincipal user, string? address, string? name, int days, string? allowedNetworks, TimeProvider time,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(user);
         if (await LiveSession.ActorAsync(db, user, ct) is not { } actor || user.AdminId() is not { } adminId)
@@ -93,7 +102,7 @@ internal static class ApiTokens
             return null;
         }
 
-        return await CreateAsync(db, adminId, actor, address, name, days, time, ct);
+        return await CreateAsync(db, adminId, actor, address, name, days, allowedNetworks, time, ct);
     }
 
     /// <summary>
@@ -144,12 +153,13 @@ internal static class ApiTokens
     }
 
     /// <summary>
-    /// The token's row and admin when <paramref name="token"/> is a live token of an enabled admin; otherwise null and
+    /// The token's row and admin when <paramref name="token"/> is a live token of an enabled admin, used from an address
+    /// its limit allows (<paramref name="client"/>, the real client after trusted proxies); otherwise null and
     /// a reason code. Rows are found by prefix, and every candidate's hash is compared in constant time. The prefix is
     /// returned only when it belongs to a stored token, so a log line never holds part of a stranger's secret.
     /// </summary>
     public static async Task<(ValidToken? Valid, string Reason, string? Prefix)> ValidateAsync(
-        RiggingDb db, string? token, DateTimeOffset now, CancellationToken ct)
+        RiggingDb db, string? token, IPAddress? client, DateTimeOffset now, CancellationToken ct)
     {
         if (token is not { Length: TokenLength } || !token.StartsWith(TokenPrefix, StringComparison.Ordinal) ||
             !Base64Url.IsValid(token.AsSpan(TokenPrefix.Length)))
@@ -185,9 +195,14 @@ internal static class ApiTokens
         }
 
         var admin = await db.Admins.AsNoTracking().FirstOrDefaultAsync(a => a.Id == match.CreatedByAdminId, ct);
-        return admin is null || admin.Disabled
-            ? (null, "admin-disabled", prefix)
-            : (new ValidToken(match, admin), "ok", prefix);
+        if (admin is null || admin.Disabled)
+        {
+            return (null, "admin-disabled", prefix);
+        }
+
+        return TokenNetworks.Allows(TokenNetworks.Read(match.AllowedNetworks), client)
+            ? (new ValidToken(match, admin), "ok", prefix)
+            : (null, "address-not-allowed", prefix);
     }
 
     /// <summary>Notes when and from where a token was last used, at most once a minute per token.</summary>
@@ -205,5 +220,6 @@ internal static class ApiTokens
     public static IReadOnlyList<string> ScopeList(string scopes) => scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     private static ApiTokenSummary ToSummary(ApiToken t) =>
-        new(t.Id, t.Name, t.Prefix, ScopeList(t.Scopes), t.CreatedAt, t.ExpiresAt, t.LastUsedAt, t.LastUsedAddress, t.RevokedAt);
+        new(t.Id, t.Name, t.Prefix, ScopeList(t.Scopes), t.CreatedAt, t.ExpiresAt, t.LastUsedAt, t.LastUsedAddress, t.RevokedAt,
+            t.AllowedNetworks?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? []);
 }

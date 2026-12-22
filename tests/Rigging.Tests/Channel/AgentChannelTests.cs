@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Agent.Channel;
@@ -304,6 +305,68 @@ public sealed class AgentChannelTests
         Assert.False(connections.IsConnected(pairing.HostId));
     }
 
+    [Fact]
+    public async Task A_last_write_that_finishes_after_the_deadline_fails_the_handshake()
+    {
+        // The handshake deadline reads the clock's timestamp; this clock jumps past the whole budget the moment the
+        // handshake's last write (the AgentVersion update) has run, as if that write had finished late.
+        await using var factory = new RiggingFactory();
+        var clock = new SteppingTime();
+        var app = AgentTestHost.Create(factory, clock).WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.ConfigureDbContext<Rigging.Web.Data.RiggingDb>(o => o.AddInterceptors(
+                new AfterCommand("SET \"AgentVersion\"", () => clock.Advance(TimeSpan.FromSeconds(11)))))));
+        using var cts = new CancellationTokenSource(Patience);
+        var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+
+        var session = channel.RunOnceAsync(Connect(app), cts.Token);
+        await Task.WhenAny(session, WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token));
+
+        Assert.False(connections.IsConnected(pairing.HostId));
+        Assert.False(await session.WaitAsync(cts.Token));
+        Assert.Equal(0, connections.PendingHandshakes);
+        var host = await AgentTestHost.WithDbAsync(app, db => db.Hosts.AsNoTracking().SingleAsync(cts.Token));
+        Assert.NotNull(host.AgentVersion);
+    }
+
+    /// <summary>A clock whose timestamp can be moved forward; the wall-clock time stays real.</summary>
+    private sealed class SteppingTime : TimeProvider
+    {
+        private long _offset;
+
+        public override long GetTimestamp() => base.GetTimestamp() + Interlocked.Read(ref _offset);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _offset, (long)(by.TotalSeconds * TimestampFrequency));
+    }
+
+    /// <summary>Runs an action once, after the first non-query command whose SQL contains a marker.</summary>
+    private sealed class AfterCommand(string marker, Action action) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        private int _done;
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            int result, CancellationToken cancellationToken = default)
+        {
+            Run(command);
+            return base.NonQueryExecutedAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override int NonQueryExecuted(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData, int result)
+        {
+            Run(command);
+            return base.NonQueryExecuted(command, eventData, result);
+        }
+
+        private void Run(System.Data.Common.DbCommand command)
+        {
+            if (command.CommandText.Contains(marker, StringComparison.Ordinal) && Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                action();
+            }
+        }
+    }
     private static ChannelEnvelope Request(SigningKey controlPlane, string id) =>
         ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, id, AgentOps.HostFacts,
             new Dictionary<string, string>(), DateTimeOffset.UtcNow);

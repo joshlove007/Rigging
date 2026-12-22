@@ -259,7 +259,7 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         string? kept = null;
         await WithDbAsync(fixture.App, async db =>
         {
-            var created = await ApiTokens.CreateForSessionAsync(db, user, null, "while signed in", 7, TimeProvider.System, Ct);
+            var created = await ApiTokens.CreateForSessionAsync(db, user, null, "while signed in", 7, null, TimeProvider.System, Ct);
             Assert.NotNull(created);
             kept = created.Value.Token[..8];
 
@@ -268,7 +268,7 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
 
         await WithDbAsync(fixture.App, async db =>
         {
-            Assert.Null(await ApiTokens.CreateForSessionAsync(db, user, null, "after sign out", ApiTokens.MaxDays, TimeProvider.System, Ct));
+            Assert.Null(await ApiTokens.CreateForSessionAsync(db, user, null, "after sign out", ApiTokens.MaxDays, null, TimeProvider.System, Ct));
             var id = await db.ApiTokens.Where(t => t.Prefix == kept).Select(t => t.Id).SingleAsync(Ct);
             Assert.Null(await ApiTokens.RevokeForSessionAsync(db, user, null, id, TimeProvider.System, Ct));
 

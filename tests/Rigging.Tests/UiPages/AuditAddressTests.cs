@@ -53,7 +53,7 @@ public sealed class AuditAddressTests(ApiFixture fixture) : IClassFixture<ApiFix
             await HostWirings.SetAsync(db, "addr-host", wiring, actor, "203.0.113.2", Ct);
             Assert.True(await fixture.App.Services.GetRequiredService<Hosts>().RemoveAsync(db, admin.Id, "addr-host", "203.0.113.3", Ct));
             await HomePortSettings.SetUrlAsync(db, null, actor, "203.0.113.4", Ct);
-            var (_, summary) = await ApiTokens.CreateAsync(db, admin.Id, actor, "203.0.113.5", "audit address", 7, TimeProvider.System, Ct);
+            var (_, summary) = await ApiTokens.CreateAsync(db, admin.Id, actor, "203.0.113.5", "audit address", 7, null, TimeProvider.System, Ct);
             Assert.True(await ApiTokens.RevokeAsync(db, summary.Id, actor, "203.0.113.6", TimeProvider.System, Ct));
         });
 

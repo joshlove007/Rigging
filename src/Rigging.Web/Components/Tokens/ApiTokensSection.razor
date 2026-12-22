@@ -27,6 +27,10 @@
         </MudSelect>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync">Create token</MudButton>
     </div>
+    <MudTextField @bind-Value="_networks" Label="Only from (optional)" Placeholder="192.168.1.0/24, 2001:db8:1:2::/64"
+                  Variant="Variant.Outlined" Class="mt-2" autocomplete="off"
+                  HelperText="Addresses or ranges the token may be used from. Leave empty to allow any address."
+                  Error="@(_networksError is not null)" ErrorText="@_networksError" />
 
     @if (_created is not null)
     {
@@ -50,6 +54,7 @@
                     <th>Name</th>
                     <th>Token</th>
                     <th>Scopes</th>
+                    <th>Only from</th>
                     <th>Created (UTC)</th>
                     <th>Expires (UTC)</th>
                     <th>Last used</th>
@@ -63,6 +68,7 @@
                         <td>@token.Name</td>
                         <td><code>@token.Prefix…</code></td>
                         <td>@string.Join(", ", token.Scopes)</td>
+                        <td>@(token.AllowedNetworks.Count == 0 ? "Any address" : string.Join(", ", token.AllowedNetworks))</td>
                         <td class="rg-nowrap">@When(token.CreatedAt)</td>
                         <td class="rg-nowrap">@When(token.ExpiresAt)</td>
                         <td>@(token.LastUsedAt is { } used ? $"{When(used)} from {token.LastUsedAddress ?? "unknown"}" : "Never")</td>
@@ -95,6 +101,8 @@
 
     private string? _name;
     private string? _nameError;
+    private string? _networks;
+    private string? _networksError;
     private int _days = ApiTokens.DefaultDays;
     private string? _created;
     private ElementReference _createdField;
@@ -148,17 +156,27 @@
 
     private async Task CreateAsync()
     {
-        if (ApiTokens.CleanName(_name) is null)
+        _nameError = ApiTokens.CleanName(_name) is null ? ApiTokens.NameRule : null;
+        try
         {
-            _nameError = ApiTokens.NameRule;
+            _ = TokenNetworks.Parse(_networks);
+            _networksError = null;
+        }
+        catch (ArgumentException)
+        {
+            _networksError = TokenNetworks.Rule;
+        }
+
+        if (_nameError is not null || _networksError is not null)
+        {
             return;
         }
 
-        _nameError = null;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         // Checked against the database now, not the sign-in this page started with.
-        if (await ApiTokens.CreateForSessionAsync(db, (await AuthenticationState).User, Client.Address, _name, _days, Time, CancellationToken.None) is not { } created)
+        if (await ApiTokens.CreateForSessionAsync(
+                db, (await AuthenticationState).User, Client.Address, _name, _days, _networks, Time, CancellationToken.None) is not { } created)
         {
             SignInAgain();
             return;
@@ -166,6 +184,7 @@
 
         _created = created.Token;
         _name = null;
+        _networks = null;
         _days = ApiTokens.DefaultDays;
         await LoadAsync();
     }
