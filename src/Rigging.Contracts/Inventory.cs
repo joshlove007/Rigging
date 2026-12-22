@@ -32,7 +32,14 @@ public sealed record ContainerInfo(
     IReadOnlyList<MountInfo> Mounts,
     IReadOnlyList<string> LabelKeys,
     IReadOnlyDictionary<string, string> AllowedLabels,
-    RiskFlags Risk);
+    RiskFlags Risk)
+{
+    /// <summary>Values of allow-listed labels that passed their check (<see cref="LabelPolicy"/>); always filtered.</summary>
+    public IReadOnlyDictionary<string, string> AllowedLabels { get; } = LabelPolicy.Filter(AllowedLabels);
+
+    /// <summary>Compose metadata, or null when its project or service name fails the label checks.</summary>
+    public ComposeInfo? Compose { get; } = Compose is not null && Compose.IsValid ? Compose : null;
+}
 
 public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
 
@@ -47,7 +54,20 @@ public sealed record ComposeInfo(
     string Service,
     string? WorkingDir,
     IReadOnlyList<string> ConfigFiles,
-    string? ConfigHash);
+    string? ConfigHash)
+{
+    // The same checks as the labels these values come from (LabelPolicy); a value that fails is dropped.
+    public string? WorkingDir { get; } = LabelPolicy.Allows("com.docker.compose.project.working_dir", WorkingDir) ? WorkingDir : null;
+
+    public IReadOnlyList<string> ConfigFiles { get; } =
+        [.. (ConfigFiles ?? []).Where(f => LabelPolicy.Allows("com.docker.compose.project.config_files", f))];
+
+    public string? ConfigHash { get; } = LabelPolicy.Allows("com.docker.compose.config-hash", ConfigHash) ? ConfigHash : null;
+
+    /// <summary>False when the project or service name fails its check; <see cref="ContainerInfo"/> then drops it.</summary>
+    public bool IsValid =>
+        LabelPolicy.Allows("com.docker.compose.project", Project) && LabelPolicy.Allows("com.docker.compose.service", Service);
+}
 
 /// <summary>
 /// A published port. <see cref="HostIp"/> is the address it's bound to on the host ("0.0.0.0", "::", "127.0.0.1", or a
@@ -55,7 +75,10 @@ public sealed record ComposeInfo(
 /// </summary>
 public sealed record PortBinding(string HostIp, int HostPort, int ContainerPort, string Protocol)
 {
-    public bool IsLoopback => HostIp is "127.0.0.1" or "::1" || HostIp.StartsWith("127.", StringComparison.Ordinal);
+    /// <summary>True only for a parseable loopback address (any spelling, including IPv4-mapped IPv6).</summary>
+    public bool IsLoopback =>
+        System.Net.IPAddress.TryParse(HostIp, out var ip)
+        && System.Net.IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
 }
 
 public sealed record NetworkAttachment(string Name, string? IpAddress, IReadOnlyList<string> Aliases)
