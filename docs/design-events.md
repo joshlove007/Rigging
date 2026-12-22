@@ -289,10 +289,11 @@ Events shown locally still go to HomePort while they're retained.
 
 Every `data` has `link`: a path on Rigging that follows the link rule in section 6 and, like `subject`, is built
 only from Rigging's own ids (host, container, plan, wiring record), never from its internal app ids or any name.
-Limits: names 1-64 printable
-characters; ids lowercase hex (host 20, container 64 as in the inventory, plan 32); counts as in section 1. Subject
-formats, by their short names in the table: host `host/<hostId>`, container
-`host/<hostId>/container/<containerId>`, plan `plan/<planId>`, and `rigging` for Rigging itself.
+Limits: Rigging's own names (`hostName`, `by`, `knownUser`) are 1-64 printable characters; text from containers (the
+`{"untrusted": ...}` values below) is 1-128 characters under its own rule; ids lowercase hex (host 20, container 64
+as in the inventory, plan 32); counts as in section 1. Subject formats, by their short names in the table: host
+`host/<hostId>`, container `host/<hostId>/container/<containerId>`, plan `plan/<planId>`, and `rigging` for Rigging
+itself.
 
 | Type | Severity | Subject | `data` (all required unless marked) |
 | --- | --- | --- | --- |
