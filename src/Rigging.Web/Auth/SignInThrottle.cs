@@ -13,42 +13,43 @@ namespace Rigging.Web.Auth;
 /// in any 15 minutes, and the same factor of two applies to the other limits.
 /// </para>
 /// <para>
-/// Real accounts and made-up names hit the same limits at the same point with the same answer, so the limits don't
-/// reveal which accounts exist. They're kept apart, though: real accounts go in protected tables that refuse new keys
-/// when full, while made-up names go in a small bounded table and in a fixed set of hashed slots for the per-name limit.
-/// When that table is full, expired entries go first, then the oldest ones still under the limit; entries at the limit
-/// stay until they expire. If every entry is at the limit (about 50,000 failures from at least 1,000 addresses), a new
-/// made-up name is counted only against its address. A flood of made-up names therefore can't grow memory, reset a
-/// throttled count or crowd out the real admin.
+/// The throttle never knows whether a name is a real account, so it can't treat one differently from a made-up name, in
+/// its answers, its timing or what it keeps. Every name goes through the same tables:
 /// </para>
+/// <list type="bullet">
+/// <item>The per-name limit lives in a fixed set of hashed slots. Slots are never dropped, so nothing can reset a name's
+/// count early; two names sharing a slot only reach the limit sooner.</item>
+/// <item>The address and (address, name) tables are bounded. When one is full, expired entries go first, then the
+/// oldest one still under its limit; entries at the limit stay until they expire, so a flood can't reset a throttled
+/// count. Dropping an entry under the limit means pushing a whole table of newer failures through, and even then the
+/// per-name limit still caps the guesses on that name.</item>
+/// <item>If every (address, name) entry is at the limit (about 50,000 failures), a new pair is counted only against its
+/// address and its name. If every address entry is at the limit (about 2.5 million failures), a new address may only
+/// make the 30-second attempts below, whatever the name.</item>
+/// </list>
 /// <para>
-/// So nobody can lock an admin out: when a name has reached its limit, an address with no recent failures for that name
-/// may still try once every 30 seconds. An attempt holds its place while it's checked and gives it back on success, so
-/// parallel requests can't slip past a limit. A refused attempt records nothing, entries back at zero are dropped,
-/// expired ones are pruned at most once a minute, and every table is bounded.
+/// So nobody can lock an admin out: when a name has reached its limit, or every address has, an address with no recent
+/// failures for that name may still try once every 30 seconds, using a small reserve past the address table's capacity
+/// if it's full. An attempt holds its place while it's checked and gives it back on success, so parallel requests can't
+/// slip past a limit. A refused attempt records nothing, entries back at zero are dropped, expired ones are pruned at
+/// most once a minute, and every table is bounded.
 /// </para>
 /// </summary>
 internal sealed class SignInThrottle(
-    TimeProvider? time = null, int capacity = SignInThrottle.DefaultCapacity, int unknownPairCapacity = SignInThrottle.UnknownPairCapacity)
+    TimeProvider? time = null, int capacity = SignInThrottle.DefaultCapacity, int pairCapacity = SignInThrottle.PairCapacity)
 {
     public const int DefaultCapacity = 50_000;
-    public const int UnknownPairCapacity = 10_000;
-    public const int AddressAndUserLimit = 5;
+    public const int PairCapacity = 10_000;
     public const int AddressLimit = 50;
+    public const int AddressAndUserLimit = 5;
     public const int UserLimit = 200;
     public const int CodeLimit = 6;
 
-    /// <summary>Extra keys in the address and real-account tables that only grace attempts may use, so a clean address
-    /// can still try once every 30 seconds when a flood has filled them.</summary>
+    /// <summary>Extra keys in the address table that only grace attempts may use, so a clean address can still try once
+    /// every 30 seconds when every address entry is at its limit.</summary>
     public const int GraceReserve = 1_000;
 
-    /// <summary>
-    /// Extra keys in the same tables for an attempt on a real account from an address with no failures for that name, so
-    /// a flood of other names filling the address table doesn't shut the admin out of a fresh address. Bounded like the
-    /// grace reserve; made-up names never get it, since that would hand the reserve to the flood.
-    /// </summary>
-    public const int CleanAddressReserve = 1_000;
-    private const int UnknownNameSlots = 16_384;
+    private const int NameSlots = 16_384;
 
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan GraceInterval = TimeSpan.FromSeconds(30);
@@ -58,18 +59,15 @@ internal sealed class SignInThrottle(
     private readonly int _capacity = capacity;
     private readonly Lock _gate = new();
 
-    // Every failure, by address.
+    // Every failure, by address, and by (address, name). Both make room by dropping entries under the limit (TryMakeRoom).
     private readonly Counter _address = new(capacity);
+    private readonly Counter _pairs = new(pairCapacity);
 
-    // Real accounts only; full means new keys are refused, never that existing ones are dropped.
-    private readonly Counter _addressAndUser = new(capacity);
-    private readonly Counter _user = new(capacity);
+    // The per-name limit, in slots that are never dropped.
+    private readonly (DateTimeOffset Start, int Count, long Generation)[] _names = new (DateTimeOffset, int, long)[NameSlots];
+    private long _nameGeneration;
 
-    // Made-up names: (address, name) pairs in a small bounded table (see TryMakeRoom), and the per-name limit in slots.
-    private readonly Counter _unknownPairs = new(unknownPairCapacity);
-    private readonly (DateTimeOffset Start, int Count, long Generation)[] _unknownNames = new (DateTimeOffset, int, long)[UnknownNameSlots];
-    private long _unknownGeneration;
-
+    // Codes are only checked for real admins, after their password, so this table only ever holds real names.
     private readonly Counter _code = new(capacity);
     private readonly Dictionary<string, DateTimeOffset> _graceUsed = new(StringComparer.Ordinal);
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
@@ -81,74 +79,86 @@ internal sealed class SignInThrottle(
         {
             lock (_gate)
             {
-                return _address.Count + _addressAndUser.Count + _user.Count + _unknownPairs.Count + _code.Count + _graceUsed.Count;
+                return _address.Count + _pairs.Count + _code.Count + _graceUsed.Count;
             }
         }
     }
 
-    /// <summary>How many (address, made-up name) entries the throttle holds; for tests.</summary>
-    internal int UnknownPairCount
+    /// <summary>How many addresses the throttle holds; for tests.</summary>
+    internal int AddressCount
     {
         get
         {
             lock (_gate)
             {
-                return _unknownPairs.Count;
+                return _address.Count;
+            }
+        }
+    }
+
+    /// <summary>How many (address, name) entries the throttle holds; for tests.</summary>
+    internal int PairCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pairs.Count;
             }
         }
     }
 
     /// <summary>
-    /// Starts checking a password, or returns null when a limit is reached. Look the account up first, for every name,
-    /// so the time taken doesn't depend on whether it exists; <paramref name="accountExists"/> only decides where the
-    /// attempt is counted, never the answer.
+    /// Starts checking a password, or returns null when a limit is reached. It takes no hint about whether the account
+    /// exists, so it can't treat real and made-up names differently.
     /// </summary>
-    public Attempt? StartPassword(HttpContext http, string userName, bool accountExists) =>
-        StartPassword(ClientAddress.Key(http.Connection.RemoteIpAddress), userName, accountExists);
+    public Attempt? StartPassword(HttpContext http, string userName) =>
+        StartPassword(ClientAddress.Key(http.Connection.RemoteIpAddress), userName);
 
     /// <summary>As above, from <paramref name="address"/> (a <see cref="ClientAddress"/> key).</summary>
-    internal Attempt? StartPassword(string address, string userName, bool accountExists)
+    internal Attempt? StartPassword(string address, string userName)
     {
         var user = UserKey(userName);
         var pair = address + "\n" + user;
-        var pairs = accountExists ? _addressAndUser : _unknownPairs;
         var now = _time.GetUtcNow();
         lock (_gate)
         {
             PruneIfDue(now);
-            var forThisName = pairs.Failures(pair, now);
+            var forThisName = _pairs.Failures(pair, now);
             if (_address.Failures(address, now) >= AddressLimit || forThisName >= AddressAndUserLimit)
             {
                 return null;
             }
 
-            var grace = (accountExists ? _user.Failures(user, now) : UnknownFailures(user, now)) >= UserLimit;
-            if (grace)
-            {
-                // The name is under attack. An address without recent failures for it may still try now and then.
-                if (forThisName > 0 ||
-                    (_graceUsed.TryGetValue(pair, out var last) && now - last < GraceInterval) ||
-                    (!_graceUsed.ContainsKey(pair) && _graceUsed.Count >= _capacity))
-                {
-                    return null;
-                }
-            }
+            var grace = NameFailures(user, now) >= UserLimit;
 
-            var reserve = grace ? GraceReserve : accountExists && forThisName == 0 ? CleanAddressReserve : 0;
-            if (!_address.HasRoomFor(address, reserve) ||
-                (accountExists && (!_addressAndUser.HasRoomFor(pair, reserve) || !_user.HasRoomFor(user, reserve))))
+            // The name is under attack. An address without recent failures for it may still try now and then.
+            if (grace && !GraceAllowed(pair, forThisName, now))
             {
                 return null;
             }
 
-            // A made-up name's (address, name) count is kept if there's room. When there isn't, even after making some,
-            // every entry is at its limit (a large flood), and this attempt is only counted against the address.
-            var recordPair = accountExists || _unknownPairs.TryMakeRoom(pair, now, AddressAndUserLimit);
+            // A new address takes the place of the oldest one under the limit. When every one is at the limit (a huge
+            // flood), the table runs into a reserve past its capacity that only the 30-second attempts may use, whatever
+            // the name, and while it's in there every attempt is one of those.
+            if (_address.OverCapacity || !_address.TryMakeRoom(address, now, AddressLimit))
+            {
+                if ((!grace && !GraceAllowed(pair, forThisName, now)) || !_address.HasRoomFor(address, GraceReserve))
+                {
+                    return null;
+                }
+
+                grace = true;
+            }
+
+            // The (address, name) count is kept if there's room. When there isn't, even after making some, every entry is
+            // at its limit (a large flood), and this attempt is only counted against the address and the name.
+            var recordPair = _pairs.TryMakeRoom(pair, now, AddressAndUserLimit);
 
             // Each place remembers which window's bucket it took, so a late success can't give back to a newer one.
             var addressBucket = _address.Add(address, now);
-            var pairBucket = recordPair ? pairs.Add(pair, now) : Counter.NoBucket;
-            var nameBucket = accountExists ? _user.Add(user, now) : AddUnknown(user, now);
+            var pairBucket = recordPair ? _pairs.Add(pair, now) : Counter.NoBucket;
+            var nameBucket = AddName(user, now);
 
             if (grace)
             {
@@ -158,15 +168,8 @@ internal sealed class SignInThrottle(
             return new Attempt(this, () =>
             {
                 _address.Remove(address, addressBucket);
-                pairs.Remove(pair, pairBucket);
-                if (accountExists)
-                {
-                    _user.Remove(user, nameBucket);
-                }
-                else
-                {
-                    RemoveUnknown(user, nameBucket);
-                }
+                _pairs.Remove(pair, pairBucket);
+                RemoveName(user, nameBucket);
             });
         }
     }
@@ -189,6 +192,15 @@ internal sealed class SignInThrottle(
         }
     }
 
+    /// <summary>
+    /// Whether a 30-second attempt is allowed for <paramref name="pair"/>: only from an address with no recent failures
+    /// for the name, at most once every 30 seconds, and while the record of them has room.
+    /// </summary>
+    private bool GraceAllowed(string pair, int forThisName, DateTimeOffset now) =>
+        forThisName == 0 &&
+        !(_graceUsed.TryGetValue(pair, out var last) && now - last < GraceInterval) &&
+        (_graceUsed.ContainsKey(pair) || _graceUsed.Count < _capacity);
+
     private static string UserKey(string userName)
     {
         var user = userName.Trim().ToLowerInvariant();
@@ -196,31 +208,31 @@ internal sealed class SignInThrottle(
     }
 
     // String hashes are randomised per process, so nobody can aim many names at one slot on purpose.
-    private static int Slot(string user) => (int)((uint)StringComparer.Ordinal.GetHashCode(user) % UnknownNameSlots);
+    private static int Slot(string user) => (int)((uint)StringComparer.Ordinal.GetHashCode(user) % NameSlots);
 
-    private int UnknownFailures(string user, DateTimeOffset now)
+    private int NameFailures(string user, DateTimeOffset now)
     {
-        var (start, count, _) = _unknownNames[Slot(user)];
+        var (start, count, _) = _names[Slot(user)];
         return now - start < Window ? count : 0;
     }
 
-    private long AddUnknown(string user, DateTimeOffset now)
+    private long AddName(string user, DateTimeOffset now)
     {
         var slot = Slot(user);
-        var count = UnknownFailures(user, now);
-        _unknownNames[slot] = count == 0
-            ? (now, 1, ++_unknownGeneration)
-            : (_unknownNames[slot].Start, count + 1, _unknownNames[slot].Generation);
-        return _unknownNames[slot].Generation;
+        var count = NameFailures(user, now);
+        _names[slot] = count == 0
+            ? (now, 1, ++_nameGeneration)
+            : (_names[slot].Start, count + 1, _names[slot].Generation);
+        return _names[slot].Generation;
     }
 
-    private void RemoveUnknown(string user, long generation)
+    private void RemoveName(string user, long generation)
     {
         var slot = Slot(user);
-        var (start, count, current) = _unknownNames[slot];
+        var (start, count, current) = _names[slot];
         if (current == generation && count > 0)
         {
-            _unknownNames[slot] = (start, count - 1, current);
+            _names[slot] = (start, count - 1, current);
         }
     }
 
@@ -241,9 +253,7 @@ internal sealed class SignInThrottle(
 
         _lastPrune = now;
         _address.Prune(now);
-        _addressAndUser.Prune(now);
-        _user.Prune(now);
-        _unknownPairs.Prune(now);
+        _pairs.Prune(now);
         _code.Prune(now);
         foreach (var (key, last) in _graceUsed)
         {
@@ -290,6 +300,9 @@ internal sealed class SignInThrottle(
         public const long NoBucket = 0;
 
         public int Count => _buckets.Count;
+
+        /// <summary>Whether keys allowed past the capacity by a reserve are still there.</summary>
+        public bool OverCapacity => _buckets.Count > capacity;
 
         public int Failures(string key, DateTimeOffset now) =>
             _buckets.TryGetValue(key, out var bucket) && now - bucket.Start < Window ? bucket.Count : 0;

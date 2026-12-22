@@ -78,29 +78,30 @@ Only failed attempts count. An "address" is an IPv4 address or an IPv6 /64.
 - **Fixed windows.** Each count's window lasts 15 minutes from its first failure, then starts again. So in the worst
   case a limit allows about twice its number in any 15 minutes (a few at the start of one window, the rest just after
   the next one starts).
-- **Real and made-up names look the same.** Both hit the same limits at the same point with the same answer, so the
-  limits don't tell an attacker which accounts exist. They're counted apart, though. Real accounts are in tables that
-  hold up to 50,000 keys and refuse new keys when full, never dropping ones they have. Made-up names are in a small
-  table of 10,000 entries that makes room by dropping expired, then oldest entries still under the limit, plus a fixed
-  set of hashed slots for the per-name limit. So a flood of made-up names can't grow memory, reset a count that's
-  already throttled, or push out the real admin.
+- **Real and made-up names look the same.** The throttle isn't told whether a name is a real account, so it treats
+  every name the same way: the same limits, the same answers, the same tables. That keeps it from telling an attacker
+  which accounts exist, even one willing to fill its tables.
+- **Bounded tables.** The per-name limit lives in a fixed set of hashed slots that are never dropped (two names that
+  share a slot just reach the limit together). The address table holds 50,000 entries and the (address, name) table
+  10,000. When one is full it drops expired entries, then the oldest one still under its limit. Entries at the limit
+  stay until they expire, so a flood can't grow memory or reset a count that's already throttled.
 - **No lockout from one place.** One address, or a guesser going after one user name, can't lock an admin out. Once a
-  name hits its limit, an address with no recent failures for that name may still try once every 30 seconds.
-- **A reserve for the real admin.** The address and real-account tables keep 1,000 extra keys that only two kinds of
-  attempt may use: the 30-second attempts above, and a real account signing in from an address with no failures for
-  it. So even when a flood has filled the tables, the admin can still sign in from a new address.
+  name hits its limit, an address with no recent failures for that name may still try once every 30 seconds. The same
+  goes for every name if every address entry is at its limit, and those attempts may then use 1,000 extra address keys.
 
-What it can't stop: the reserve is bounded too. An attacker who knows the admin's user name and fails from more than
-about 51,000 different addresses or /64s within one window could use it up. Then a sign-in from a new address is
-refused while the flood lasts, and for up to about 15 minutes after it stops. Each of those failures costs the attacker
-a full password check on
-the server, so such a flood is a denial of service in its own right. Putting Rigging behind HomePort's gate or a VPN
-avoids it.
+What dropping entries costs: someone with many addresses can push an (address, name) entry that's still under 5 out
+of the table by failing about 10,000 times for other names first, and then try that name again from the same address.
+If every entry is at its limit (about 50,000 failures), new pairs are counted only against their address and name, so
+one address can spend all 50 of its tries on one name. The address limit can be reset the same way, but only by
+failing from about 50,000 other addresses. None of this lifts the per-name limit: a user name still gets at most 200
+wrong passwords per window, plus one try every 30 seconds per address with no recent failures for it.
 
-Known limit ([#15](https://github.com/joshlove007/Rigging/issues/15)): because made-up names can be dropped from their
-table and real accounts can't, an attacker who spends about 10,000 failed sign-ins (from about 200 addresses within
-15 minutes) can tell whether one guessed name is a real account. That reveals only the user name; the password and the
-code are still needed.
+What it can't stop: when every address entry is at its limit (about 2.5 million failures from 50,000 addresses or /64s
+within one window), a new address only gets the 30-second attempts, for any name, and the 1,000-key reserve for those
+can be used up too, from 1,000 more addresses. Then a sign-in from a new address is refused while the flood lasts, and
+for up to about 15 minutes after it stops. The attacker doesn't need to know the admin's user name for this, but each
+of those failures costs a full password check on the server, so such a flood is a denial of service in its own right.
+Putting Rigging behind HomePort's gate or a VPN avoids it.
 
 ## Limits on agent connections
 
