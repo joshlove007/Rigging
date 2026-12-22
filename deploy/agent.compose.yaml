@@ -1,0 +1,34 @@
+# The Rigging agent for one host (docs/design.md §4.1). It holds this host's Docker socket and makes only outbound
+# connections to the control plane. v0 is read-only: its Docker client can only send GET requests.
+#
+# Pair first (deploy/README.md), then start it with the Docker socket's group id:
+#   Linux:          DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f agent.compose.yaml up -d
+#   Docker Desktop: DOCKER_GID=0 (PowerShell: $env:DOCKER_GID = "0"), then the same command
+
+# Its own project name, so it never treats the control plane's containers as its own orphans.
+name: rigging-agent
+
+services:
+  rigging-agent:
+    image: joshlove007/rigging-agent:latest
+    container_name: rigging-agent
+    restart: unless-stopped
+    command: run
+    # The agent runs as the image's non-root user (uid 1654), so it gets the socket's group instead of root.
+    # On Docker Desktop the socket belongs to root's group, which is "0".
+    group_add:
+      - "${DOCKER_GID:?Set DOCKER_GID to the group id of the Docker socket (see the top of this file)}"
+    volumes:
+      # The Docker socket. ":ro" only stops the agent replacing the socket file. It can still talk to Docker through
+      # it, and anything that can talk to Docker is root on this host. That's why the agent is small and v0 only reads.
+      # On Docker Desktop for Windows, write the source as //var/run/docker.sock if the plain path isn't found.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+      # The host's root, read-only, so the agent can resolve host paths and compare folder identity (design §5.4).
+      # v0 doesn't use it yet (only "disk free" looks at it), so leave it commented out.
+      # - /:/host:ro
+
+      # The agent's state: its keys and pairing.json, written by the pair command. Use the same folder as the pair
+      # command, owned by uid 1654 and private to it (deploy/README.md shows how to create it).
+      # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
+      - /var/lib/rigging-agent:/state

@@ -1,0 +1,109 @@
+# Running Rigging
+
+Rigging v0 is a read-only discovery preview. It shows what each app on a host is wired to, and it can't change
+anything. Two parts run here:
+
+- **The control plane** (`joshlove007/rigging`, [`compose.yaml`](compose.yaml)): the web UI. It has no Docker socket
+  and no infrastructure credentials.
+- **The agent** (`joshlove007/rigging-agent`, [`agent.compose.yaml`](agent.compose.yaml)): one per host. It reads the
+  host's Docker socket and connects out to the control plane. It never opens a port.
+
+Every setting is listed in [docs/configuration.md](../docs/configuration.md). What each part can do, and what happens
+if one is compromised, is in [docs/security-model.md](../docs/security-model.md).
+
+## First run
+
+1. **Start the control plane.** In `compose.yaml`, set `Rigging__PublicUrl` to the address people and agents use to
+   reach Rigging. It can't be `localhost`, because the agent runs in its own container. Then:
+
+   ```sh
+   docker compose up -d
+   ```
+
+2. **Create the first admin.** The password is read from the terminal (twice, not shown) or from stdin, never from the
+   command line:
+
+   ```sh
+   docker exec -it rigging dotnet Rigging.Web.dll admin create josh
+   ```
+
+   From a script, pipe it in instead (`read -rs PASSWORD` keeps it out of your shell history):
+
+   ```sh
+   printf '%s\n' "$PASSWORD" | docker exec -i rigging dotnet Rigging.Web.dll admin create josh
+   ```
+
+   Other admin commands: `admin list`, `admin reset-totp <name>`, `admin disable <name>` and `admin enable <name>`.
+
+3. **Sign in and set up two-factor sign-in.** Open the public URL and sign in. The first time, Rigging shows a QR code:
+   scan it with an authenticator app and enter the 6-digit code.
+
+4. **Add a host.** Go to **Hosts > Add host** and give the host a name. Rigging shows a `docker run ... pair` command
+   with a one-time code. The code works once, for 10 minutes.
+
+5. **Pair the host.** On the host, create the agent's state folder first. The agent runs as uid 1654, not root, so the
+   folder must belong to that user:
+
+   ```sh
+   sudo install -d -m 700 -o 1654 -g 1654 /var/lib/rigging-agent
+   ```
+
+   Then run the pair command from step 4. It prints 6 words. **Check they're the same 6 words Rigging shows for the
+   host.** They cover both sides' keys, so if they differ, something swapped a key: remove the host in Rigging and
+   don't start the agent.
+
+6. **Start the agent.** Give it the Docker socket's group, so it can read the socket without being root:
+
+   ```sh
+   DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f agent.compose.yaml up -d
+   ```
+
+   The host shows as connected in Rigging, and its apps appear under **Apps** within a minute.
+
+7. **Optional: connect HomePort.** In **Settings**, enter HomePort's address and a read-only API token. Rigging then
+   shows each app's address, gate route and tab. Without it, those columns say "unknown".
+
+## Docker Desktop
+
+Docker Desktop runs Docker in a small Linux VM, which changes a few things:
+
+- **Public URL:** use `http://host.docker.internal:8080`. Both your browser and the agent container can reach it.
+- **Socket group:** the socket belongs to root's group, so use group `0`: `$env:DOCKER_GID = "0"` in PowerShell, or
+  `group_add: ["0"]` in the compose file. With `docker run`, that's `--group-add 0`.
+- **Socket path:** from PowerShell or Git Bash, write the socket as `//var/run/docker.sock`, for example
+  `-v //var/run/docker.sock:/var/run/docker.sock:ro`. Compose usually accepts the plain path too.
+- **State folder:** `/var/lib/rigging-agent` in the pair command is a folder inside the VM, not on Windows. There's no
+  `sudo` there, so create it with a throwaway container:
+
+  ```sh
+  docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654:1654 /state && chmod 700 /state"
+  ```
+
+## Finding the socket's group on Linux
+
+```sh
+stat -c %g /var/run/docker.sock
+```
+
+This prints a number such as `999` or `998`. That's what `DOCKER_GID` (or `--group-add`) needs. Don't run the agent
+as root instead: the group gives it the socket and nothing else.
+
+## Checking the agent by hand
+
+The agent image also has read-only commands, handy for seeing what Rigging will see:
+
+```sh
+docker run --rm --group-add "$(stat -c %g /var/run/docker.sock)" \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro joshlove007/rigging-agent inventory
+```
+
+`facts` shows the host's details, `cert <host> [port]` checks a TLS certificate, and `--version` prints the version.
+If it says it can't read from Docker, the group is wrong.
+
+## Behind a reverse proxy
+
+- Set `Rigging__PublicUrl` to the proxy's address, with its port.
+- Set `Rigging__TrustedProxies` to the proxy's address or range, so Rigging believes its `X-Forwarded-*` headers.
+  Without it, a proxy that ends TLS makes every request look like plain HTTP.
+- The proxy must pass WebSockets on `/agent/v1`; that's how agents connect.
+- To show Rigging as a HomePort tab, set `Rigging__FrameAncestors` to HomePort's origin.

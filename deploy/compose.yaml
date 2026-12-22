@@ -1,0 +1,36 @@
+# The Rigging control plane. It holds no Docker socket and no infrastructure credentials.
+# Start it with: docker compose up -d
+# First-run steps are in deploy/README.md; every setting is in docs/configuration.md.
+
+name: rigging
+
+services:
+  rigging:
+    image: joshlove007/rigging:latest
+    container_name: rigging
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # The database, the Data Protection keys and the channel signing key. A named volume starts out owned by the
+      # image's non-root user (uid 1654). To use a host folder instead, chown it to 1654 first.
+      - rigging-data:/data
+    environment:
+      # Required for pairing: the address people and agents use to reach Rigging, with its port and any path.
+      # Every absolute URL Rigging builds comes from here, never from the request's Host header.
+      # Not "localhost": the agent runs in its own container, where localhost is the agent itself. Use this host's
+      # name or LAN address. On Docker Desktop, http://host.docker.internal:8080 works for the browser and the agent.
+      Rigging__PublicUrl: "http://192.168.1.10:8080"
+
+      # The reverse proxy in front of Rigging, if there is one: addresses or CIDR ranges, separated by spaces or
+      # commas. X-Forwarded-For and X-Forwarded-Proto are only believed from these. Leave it unset when nothing is in
+      # front. When a proxy ends TLS, set it, or Rigging sees plain HTTP and can't use a Secure cookie.
+      # Rigging__TrustedProxies: "172.16.0.0/12"
+
+      # Origins allowed to show Rigging in a frame, separated by spaces (for example HomePort, to show it as a tab).
+      # Unset means no framing at all. The sign-in pages are never framed, whatever this says.
+      # Rigging__FrameAncestors: "https://homeport.example.com"
+    # No healthcheck here: the image has its own (it runs the app with --healthcheck), and Compose uses it.
+
+volumes:
+  rigging-data:

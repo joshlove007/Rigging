@@ -14,8 +14,21 @@ backup policy. One plan, approved by a person, and every step can be undone.
 Rigging doesn't run your apps and isn't a container manager. Keep using the tool you like for that (Arcane, Komodo,
 Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
 
-> **Status: early design.** There's nothing to install yet. The design proposal is in [docs/design.md](docs/design.md)
-> once it's merged; the first milestone is read-only discovery ("what's running, and what is it wired to?").
+> **Status: v0, a read-only discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
+> to and what's missing. It can't change anything yet: wiring an app comes in v1. The design is in
+> [docs/design.md](docs/design.md).
+
+## Quick start
+
+1. Start the control plane with [deploy/compose.yaml](deploy/compose.yaml) (`docker compose up -d`) and create an
+   admin with `docker exec -it rigging dotnet Rigging.Web.dll admin create <name>`.
+2. Sign in, set up two-factor sign-in, and go to **Hosts > Add host**.
+3. Run the pair command on the host, check the 6 words match, and start the agent with
+   [deploy/agent.compose.yaml](deploy/agent.compose.yaml).
+
+The full steps, including Docker Desktop, are in [deploy/README.md](deploy/README.md). Every setting is in
+[docs/configuration.md](docs/configuration.md), and what each part can and can't do is in
+[docs/security-model.md](docs/security-model.md).
 
 ## Part of a suite, useful alone
 

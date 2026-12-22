@@ -1,0 +1,81 @@
+# Security model (v0)
+
+This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built in v0. **v0 is read-only.** It
+finds and shows; it can't change a container, a DNS record or a route. Plans and approvals (design §5) come in v1.
+
+## The parts
+
+- **Control plane** (`joshlove007/rigging`): the web UI and the database. It runs as a non-root user, has **no Docker
+  socket and no infrastructure credentials**, and only knows what agents tell it.
+- **Agent** (`joshlove007/rigging-agent`): one per host. It holds that host's Docker socket and answers the control
+  plane's questions. It never opens a port: it connects **out** to the control plane and keeps that connection open.
+- **HomePort** (optional): Rigging reads its gate routes and tabs with a read-only token, to show where each app is
+  published.
+
+## The rules v0 follows
+
+1. **The agent only reads.** Its Docker client can only send `GET` requests. There's no code for anything else in the
+   v0 binary, so even if every other part is taken over, v0 can't change a host through Rigging.
+2. **Named operations only.** The agent answers four questions: `host.facts`, `inventory.list`, `inventory.get` and
+   `cert.status`. It never passes Docker's API through.
+3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
+   flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
+   a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
+   There's simply no field for the rest. A container Docker can't inspect is marked "not inspected", so its risk shows
+   as unknown, not as safe.
+4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
+   Rigging shows them as text and never acts on them.
+5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.
+   No secret appears in an API answer, a log line or an error message.
+
+## Pairing and the channel
+
+Pairing works like SSH's first connection, with a check you do by eye:
+
+1. **Hosts > Add host** makes a one-time code: random, valid 10 minutes, single use, stored only as a hash. Wrong
+   guesses count against every live code, a code is burned after 5, and pairing is rate-limited per address.
+2. On the host, `rigging-agent pair` makes the agent's keys and trades its public keys and the code for the control
+   plane's public key and a host id.
+3. Both sides show the same **6 words**. They're a fingerprint of the control plane's key, the agent's signing key, the
+   agent's sealing key and the host id. If the words match, nobody swapped a key in between. From then on both keys
+   are pinned.
+
+After pairing, every message on the channel is **signed** (ECDSA P-256 with SHA-256) and carries the host id, a
+timestamp and a random nonce. A message older than 2 minutes, seen before, for another host or with a bad signature is
+dropped. So a proxy in the middle, even one that ends TLS, can't forge or replay a request. It can **read** the traffic,
+which is acceptable because the channel never carries secret values.
+
+## Least privilege on the host
+
+- The agent runs as a non-root user (uid 1654). It gets the Docker socket's **group**, not root.
+- The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
+  on that host**, so the agent is kept small, has no third-party packages, and in v0 only reads.
+- The agent's keys live in its state folder (`/state`), in files only its own user can read.
+- The host policy file (`policy.yaml`, design §5.4) isn't used in v0: there's nothing to allow or refuse when nothing
+  is written. The read-only mount of the host's root (`/:/host:ro`) is also left out until a version needs it.
+
+## Signing in to Rigging
+
+Admins are created on the server with `admin create`, never over the web. Signing in needs the password and a TOTP
+code. Sessions are kept on the server. They end on sign-out and "sign out everywhere", and when an admin is disabled or
+their two-factor sign-in is reset. Rigging never
+trusts identity headers from a proxy, and only believes `X-Forwarded-*` headers from proxies listed in
+`Rigging:TrustedProxies`.
+
+## If a part is compromised
+
+| Part | What the attacker gets | What they still can't do |
+| --- | --- | --- |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort read token. They can ask agents for inventory and for a TLS certificate probe of any host and port the agent can reach. | Change anything on a host. The agent has no write operations, and the control plane holds no Docker socket or DNS key. |
+| **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
+| **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
+| **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |
+| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings. | Pair a host without running the command on it, or change a container. |
+| **A pairing code** | If used first, pairs a fake agent under that host name (or, for a re-pair code, replaces that host's keys). The real pair command then fails, so you'd notice. | Use it a second time, or after its 10 minutes. |
+
+## What's honest to say about v0
+
+- Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
+- TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
+- The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
+  what the TLS handshake shows.
