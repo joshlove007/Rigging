@@ -70,6 +70,12 @@
                 <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the pairing command" title="Copy"
                                OnClick="() => CopyAsync(_code.Command)" />
             </div>
+            <MudText Typo="Typo.body2" Class="rg-muted mt-2">
+                On Docker Desktop there's no <code>sudo</code>: run only the part after <code>&amp;&amp;</code>, after creating
+                the folder with a throwaway container:
+                <code>docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654 /state &amp;&amp; chmod 700 /state"</code>
+                (deploy/README.md, "Docker Desktop").
+            </MudText>
 
             <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">2. Compare the words</MudText>
             @if (_paired is null)
