@@ -220,13 +220,21 @@ bytes. The age limit uses `enqueuedAt`, never the event's `time`. One sender dra
 | `400 invalid-envelope` or `too-old`, `413 too-large` | drops it, counts the loss, logs the code (the event itself can never succeed) |
 | `401` (any) | keeps it, pauses all sending and shows a token problem in Settings: the events token is unknown, expired or revoked; sending resumes only with a new token, which means pairing again |
 | `400 bad-signature` or `source-mismatch`, `403`, `415` | keeps it, pauses sending, shows the problem in Settings, and reads the status every minute; it resumes once the status shows `approved` and its current `keyId` is a key Rigging holds, re-signs the queued events with that key (a new header only) and signs new ones with it (these mean Rigging and HomePort disagree about the source or key, not that the event is bad) |
-| `409 time-ahead` | keeps it, pauses sending for a minute, shows a clock-health warning |
+| `409 time-ahead` | keeps it but sets that entry aside (the others keep going), retries it with backoff capped at 5 minutes, and shows the clock-health warning |
 | `429` / `503` (with `Retry-After`) | keeps it and retries later |
 | no answer, `500`, `502`, `504` | keeps it and retries the same bytes with backoff |
 | anything else | keeps it, retries with backoff, logs the status |
 
-`time-ahead` is the only refusal about the clock and is never permanent. A lost answer after HomePort committed is a
-retry that comes back `duplicate`, even for a source at its record cap.
+A lost answer after HomePort committed is a retry that comes back `duplicate`, even for a source at its record cap.
+
+**Clock limits.** A queued event keeps the `time` it was signed with: fixing Rigging's clock doesn't change it, so it
+doesn't promise delivery. An event stamped ahead (Rigging's clock was fast) gets `time-ahead` until HomePort's clock
+reaches its `time` minus 5 minutes, and ages out of the outbox (7 days by `enqueuedAt`) if that's further away. An
+event stamped more than 7 days behind (Rigging's clock was slow), or one that waits until it falls out of the window,
+gets `too-old` and is dropped as a loss. A fixed clock lets new events through at once. While any of this happens,
+Rigging's clock-health warning shows how far its clock is from HomePort's (from the `Date` header of HomePort's
+answers, for display only), how many events are waiting on `time-ahead`, and how many were lost as `too-old`; lost
+alerts are also shown locally (fallback, below).
 
 **Heartbeat.** Every 15 minutes Rigging sends `io.rigging.source.heartbeat.v1`, signed like any event but sent
 directly, never through the outbox and never counted as a loss; while sending is paused, the status reads take its
@@ -249,7 +257,9 @@ later of its current value and the receipt time. HomePort warns when a paired so
 Events shown locally still go to HomePort while they're retained.
 ## 5. First event types
 
-Every `data` has `rigging`: a path on Rigging that follows the link rule in section 6. Limits: names 1-64 printable
+Every `data` has `rigging`: a path on Rigging that follows the link rule in section 6 and, like `subject`, is built
+only from Rigging's own ids (host, container, plan, wiring record), never from its internal app ids or any name.
+Limits: names 1-64 printable
 characters; ids lowercase hex (host 20, container 64 as in the inventory, plan 32); counts as in section 1. Subject
 formats, by their short names in the table: host `host/<hostId>`, container
 `host/<hostId>/container/<containerId>`, plan `plan/<planId>`, and `rigging` for Rigging itself.
@@ -262,7 +272,7 @@ formats, by their short names in the table: host `host/<hostId>`, container
 | `io.rigging.host.paired.v1` | `warning` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
 | `io.rigging.host.removed.v1` | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
 | `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
-| `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app` (name), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
+| `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app: {id, name?: untrusted}` (`id` is Rigging's own wiring record id, 32 lowercase hex), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
 | `io.rigging.events.dropped.v1` | `warning` | `rigging` | `dropped: {info, warning, alert}`, `since` (time) |
 | `io.rigging.source.heartbeat.v1` | `info` | `rigging` | `queued` (outbox entries waiting) |
 
@@ -279,13 +289,16 @@ A host's first inventory is the baseline and raises nothing; exposure that gets 
 sign-in burst never carries the user name that was typed (people type passwords there): `knownUser` appears only when
 it equals an existing admin's name.
 
-**Untrusted text.** Three fields come from containers: names, image references and mount destinations. Nothing in
-Rigging filters them today (`ContainerInfo.Name`, `ImageInfo.Reference` and `MountInfo.Destination` skip
-`LabelPolicy`). At the event boundary each goes through the same explicit check: 1-128 characters, printable (the
-label rule: no controls, separators, private use or lone surrogates), no `://` with user info, and not
+**Untrusted text.** Four fields come from containers: container names, image references, mount destinations and
+app names (an app is a compose project or a standalone container, named after it). Nothing in Rigging filters
+container names, images or mounts today (`ContainerInfo.Name`, `ImageInfo.Reference` and `MountInfo.Destination`
+skip `LabelPolicy`), and Rigging's own app ids (`compose:<project>`, `container:<name>`) embed that text, so events
+never carry them: an app is named by its wiring record id, with its name as optional untrusted text. At the event
+boundary each of the four goes through the same explicit check: 1-128 characters, printable (the label rule: no
+controls, separators, private use or lone surrogates), no `://` with user info, and not
 `LabelPolicy.LooksLikeCredential`. One that passes is sent as `{"untrusted": "..."}`; one that fails is left out (the
-`kind` and ids stay). HomePort shows these as text only, marked as coming from a container, in the UI **and** in
-email (plain text, or HTML-escaped in an HTML template).
+`kind` and ids stay, so a `plan.failed` alert still says which app by id). HomePort shows these as text only, marked
+as coming from a container, in the UI **and** in email (plain text, or HTML-escaped in an HTML template).
 
 ## 6. What HomePort shows and does (its decisions, from its review)
 
@@ -339,8 +352,11 @@ email (plain text, or HTML-escaped in an HTML template).
   - each answer in the table leads to its action; any `401` pauses and shows a token problem; `bad-signature`,
     `source-mismatch`, `403` and `415` pause and keep everything (nothing is dropped) until a status read shows
     `approved` with a current key Rigging holds; a forged status, then `bad-signature`, then an honest status names
-    the new key: Rigging resumes with it; no answer, a
-    timeout, `500`, `502`, `503` and `504` keep the event; `time-ahead` pauses and shows the clock warning;
+    the new key: Rigging resumes with it; no answer, a timeout, `500`, `502`, `503` and `504` keep the event;
+  - a `time-ahead` entry waits on its own without holding up the others, and its backoff (capped at 5 minutes)
+    keeps it from using up the per-source limit while Rigging's clock is still fast; after a clock fix, queued
+    events keep their signed `time` (they wait, age out or become `too-old` losses), and the clock warning shows
+    the offset and the waiting and lost counts;
   - a new pairing waits on `source-pending`, reads the status every minute and resumes once approved;
   - HomePort commits but the answer is lost: the retry comes back `duplicate` and HomePort holds one record;
   - heartbeats every 15 minutes and every minute after a failure; on a quiet, healthy system the banner never shows,
@@ -349,8 +365,10 @@ email (plain text, or HTML-escaped in an HTML template).
   - an alert stuck for 10 minutes, and an alert dropped, evicted, aged out or refused, is shown locally;
   - every `data.rigging` Rigging sends passes the link rule;
   - the untrusted check drops credential-shaped names and image references (`postgres://user:pass@db`, a GitHub
-    token, an AWS key id) and a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`), keeping the ids
-    and the exposure `kind`; env values never appear; the exposure diff per `kind`; typed user names never appear.
+    token, an AWS key id), a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`) and a standalone
+    container named `postgres://user:pass@db` reaching `plan.failed` as its `app` (the event and its email keep
+    `app.id` and carry no name, and `data.rigging` doesn't contain it either), keeping the ids and the exposure
+    `kind`; env values never appear; the exposure diff per `kind`; typed user names never appear.
 - **HomePort:**
   - every vector gives its expected status and `code`, in the order of section 1; verification runs on the raw bytes
     before parsing; the raw body and signature are stored;
