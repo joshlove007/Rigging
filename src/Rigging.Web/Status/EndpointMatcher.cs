@@ -40,7 +40,7 @@ internal static class EndpointMatcher
         var result = apps.ToDictionary(a => a, _ => new List<GateMatch>());
         var edges = apps.Select(a => a.Host).Distinct().Where(h => h.IsEdgeHost)
             .ToDictionary(h => h, h => FindEdgeContainer(h, index));
-        var context = new Context(edges, index, [.. apps.Select(a => a.Host).Distinct()]);
+        var context = new Context(edges, index);
 
         foreach (var gate in gateApps)
         {
@@ -155,11 +155,10 @@ internal static class EndpointMatcher
                 return null;
             }
         }
-        else if (!IsAddressOf(host)
-            && (IPAddress.TryParse(upstream.Host, out _) || context.Hosts.Any(h => h != host && IsAddressOf(h))))
+        else if (IPAddress.TryParse(upstream.Host, out _) && !IsAddressOf(host))
         {
-            // An IP literal is never a container name, so one that isn't this host's address can't reach it; nor can
-            // an address of another host.
+            // An IP literal is never a container name, so one that isn't this host's address can't reach it. A host
+            // name can't be ruled out the same way, even one listed for another host: it may also be an alias here.
             return null;
         }
 
@@ -356,5 +355,5 @@ internal static class EndpointMatcher
         public static readonly Verdict Exact = new((string?)null);
     }
 
-    private sealed record Context(Dictionary<HostInventory, ContainerInfo?> Edges, KnownAppIndex Index, IReadOnlyList<HostInventory> Hosts);
+    private sealed record Context(Dictionary<HostInventory, ContainerInfo?> Edges, KnownAppIndex Index);
 }

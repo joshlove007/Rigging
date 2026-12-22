@@ -32,7 +32,7 @@ public sealed class NotInspectedTests
     }
 
     [Fact]
-    public async Task The_cli_shows_its_risk_as_unknown()
+    public async Task The_cli_shows_its_ports_and_risk_as_unknown()
     {
         var (operations, _) = Samples.Operations();
         using (operations)
@@ -43,6 +43,8 @@ public sealed class NotInspectedTests
 
             var line = output.ToString().Split('\n').Single(l => l.StartsWith("half-broken", StringComparison.Ordinal));
             Assert.EndsWith("unknown (not inspected)", line.TrimEnd(), StringComparison.Ordinal);
+            // Both its PORTS and RISK cells say so, not "-".
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Count(line, @"unknown \(not inspected\)"));
         }
     }
 
@@ -96,6 +98,19 @@ public sealed class NotInspectedTests
         Assert.Equal(AddressState.Unknown, mystery.Address.State);
         Assert.Equal("Rigging couldn't inspect mystery, so it can't tell which routes point at this app", mystery.Address.Text);
         Assert.Equal(RouteState.Unknown, mystery.Route.State);
+    }
+
+    [Fact]
+    public void A_host_name_listed_for_another_host_is_still_doubted()
+    {
+        // "nas.lan" is h1's name, but on h2 it could also be a Docker alias of the container Rigging couldn't inspect.
+        var one = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), ["nas.lan"]);
+        var two = Host("h2", Snapshot(Uninspected("mystery")), ["10.0.0.6"]);
+
+        var sonarr = Compute(HomePort(Gate("sonarr.example.com", "http://nas.lan:8989")), one, two).App("container:sonarr", "h1");
+
+        Assert.Equal(AddressState.Unknown, sonarr.Address.State);
+        Assert.Contains("Rigging couldn't inspect mystery", sonarr.Address.Text, StringComparison.Ordinal);
     }
 
     [Fact]
