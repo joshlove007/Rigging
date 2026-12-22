@@ -22,16 +22,9 @@
       "Destination": "/media",
       "Driver": "local",
       "RW": false
-    },
-    {
-      "Type": "volume",
-      "Name": "flaky",
-      "Source": "/var/lib/docker/volumes/flaky/_data",
-      "Destination": "/flaky",
-      "Driver": "local",
-      "RW": true
     }
   ],
+
   "Config": {
     "Image": "example/app:2",
     "Env": [

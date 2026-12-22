@@ -4,17 +4,19 @@ using Microsoft.AspNetCore.HttpOverrides;
 namespace Rigging.Web.Hosting;
 
 /// <summary>
-/// <c>X-Forwarded-For</c> and <c>X-Forwarded-Proto</c> are honoured only from the proxies in <c>Rigging:TrustedProxies</c>
-/// (addresses or CIDR ranges, separated by spaces or commas). By default none are trusted, not even loopback. This is
-/// the one place that reads the setting; call <see cref="UseTrustedProxies"/> once, early in the pipeline.
+/// <c>X-Forwarded-For</c> and <c>X-Forwarded-Proto</c> are honoured only from the proxies in <c>Rigging:TrustedProxies</c>:
+/// addresses or CIDR ranges, as a comma-separated list or an array (env <c>Rigging__TrustedProxies</c> or
+/// <c>Rigging__TrustedProxies__0</c>). By default none are trusted, not even loopback, and the middleware isn't added at
+/// all. This is the one place that reads the setting; <see cref="UseTrustedProxies"/> may be called more than once
+/// (the web UI and the agent endpoints both do) and only the first call does anything.
 /// </summary>
 internal static partial class TrustedProxies
 {
     public const string Setting = "Rigging:TrustedProxies";
+    internal const string AppliedKey = "Rigging.TrustedProxiesApplied";
 
-    private const string AppliedKey = "Rigging.TrustedProxiesApplied";
-
-    /// <summary>Adds the middleware once (later calls do nothing), before anything that uses the client address.</summary>
+    /// <summary>Adds the middleware once; call it before anything that uses the client address or scheme.</summary>
+    /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range.</exception>
     public static WebApplication UseTrustedProxies(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
@@ -23,11 +25,8 @@ internal static partial class TrustedProxies
             return app;
         }
 
-        // The middleware trusts every sender when it has no known proxies, so with none it isn't added at all.
-        if (Entries(app.Configuration).Length > 0)
+        if (Options(app.Configuration) is { } options)
         {
-            var options = new ForwardedHeadersOptions();
-            Configure(options, app.Configuration);
             app.UseForwardedHeaders(options);
         }
         else if (app.Configuration[PublicUrl.Setting]?.Trim().StartsWith("https:", StringComparison.OrdinalIgnoreCase) == true)
@@ -38,21 +37,35 @@ internal static partial class TrustedProxies
         return app;
     }
 
-    /// <summary>The entries, from one string (spaces, commas or semicolons) or an array (Rigging__TrustedProxies__0, ...).</summary>
+    /// <summary>The configured entries, from a comma-separated value or an array.</summary>
     public static string[] Entries(IConfiguration config)
     {
         var section = config.GetSection(Setting);
-        return [.. section.GetChildren().Select(c => c.Value).Append(section.Value)
-            .SelectMany(v => (v ?? string.Empty).Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))];
+        return
+        [
+            .. section.GetChildren().Select(child => child.Value).Append(section.Value)
+                .SelectMany(value => (value ?? string.Empty).Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+        ];
     }
 
-    public static void Configure(ForwardedHeadersOptions options, IConfiguration config)
+    /// <summary>The middleware options, or null when no proxy is trusted (the middleware would then trust every sender).</summary>
+    /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range.</exception>
+    internal static ForwardedHeadersOptions? Options(IConfiguration config)
     {
-        options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-        options.ForwardLimit = null;
+        var entries = Entries(config);
+        if (entries.Length == 0)
+        {
+            return null;
+        }
+
+        var options = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+            ForwardLimit = null,
+        };
         options.KnownIPNetworks.Clear();
         options.KnownProxies.Clear();
-        foreach (var entry in Entries(config))
+        foreach (var entry in entries)
         {
             if (entry.Contains('/', StringComparison.Ordinal) && System.Net.IPNetwork.TryParse(entry, out var network))
             {
@@ -67,6 +80,8 @@ internal static partial class TrustedProxies
                 throw new InvalidOperationException($"'{entry}' in {Setting} isn't an IP address or CIDR range like 172.16.0.0/12.");
             }
         }
+
+        return options;
     }
 
     [LoggerMessage(Level = LogLevel.Warning, Message =

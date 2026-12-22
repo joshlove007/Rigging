@@ -104,8 +104,8 @@ public sealed class ContainerMappingTests
     [Fact]
     public void Published_ports_report_the_address_they_are_bound_to()
     {
-        // A stopped container: its configured bindings, since Docker has no live ones for it.
-        var stopped = ContainerMapper.Map(Samples.Container("container-risky.json"), SonarrVolumes, null);
+        // A stopped bridge-network container: its configured bindings, since Docker has no live ones for it.
+        var stopped = ContainerMapper.Map(Samples.Container("container-published.json"), SonarrVolumes, null);
 
         Assert.Equal(
         [
@@ -117,6 +117,31 @@ public sealed class ContainerMappingTests
             new PortBinding("0.0.0.0", 0, 9100, "tcp"),
         ], stopped.Ports);
         Assert.Equal([false, false, false, true, true, false], stopped.Ports.Select(p => p.IsLoopback));
+    }
+
+    [Fact]
+    public void Host_networking_publishes_no_ports_whatever_is_configured()
+    {
+        var host = ContainerMapper.Map(Samples.Container("container-risky.json"), SonarrVolumes, null);
+
+        Assert.Empty(host.Ports);
+        Assert.True(host.Risk.HostNetwork);
+    }
+
+    [Theory]
+    [InlineData("running")]
+    [InlineData("paused")]
+    public void A_running_containers_empty_live_map_is_the_truth(string status)
+    {
+        var container = Parse($$"""
+            {
+              "Id": "abc", "Name": "/web", "State": { "Status": "{{status}}" },
+              "HostConfig": { "NetworkMode": "bridge", "PortBindings": { "80/tcp": [ { "HostIp": "", "HostPort": "8080" } ] } },
+              "NetworkSettings": { "Ports": {} }
+            }
+            """);
+
+        Assert.Empty(ContainerMapper.MapPorts(container));
     }
 
     [Fact]
@@ -132,7 +157,7 @@ public sealed class ContainerMappingTests
     {
         var container = Parse("""
             {
-              "Id": "abc", "Name": "/web",
+              "Id": "abc", "Name": "/web", "State": { "Status": "running" },
               "HostConfig": { "PortBindings": { "80/tcp": [ { "HostIp": "", "HostPort": "" } ] } },
               "NetworkSettings": { "Ports": { "80/tcp": [ { "HostIp": "0.0.0.0", "HostPort": "32768" } ], "443/tcp": null } }
             }
@@ -162,6 +187,139 @@ public sealed class ContainerMappingTests
     }
 
     [Theory]
+    [InlineData("/var/run", true)]
+    [InlineData("/var/run/", true)]
+    [InlineData("/run", true)]
+    [InlineData("/var", true)]
+    [InlineData("/", true)]
+    [InlineData("/var/run/docker.sock", true)]
+    [InlineData("/var/run/.", true)]
+    [InlineData("/var//run", true)]
+    [InlineData("/var/run/../run", true)]
+    [InlineData("/var/./run/docker.sock", true)]
+    [InlineData("/srv/../var/run", true)]
+    [InlineData("/../../var/run", true)]
+    [InlineData("/var/running", false)]
+    [InlineData("/var/run/../running", false)]
+    [InlineData("/var/run/docker", false)]
+    [InlineData("/run/user/1000", false)]
+    [InlineData("/srv/data", false)]
+    [InlineData(@"C:\Labs", false)]
+    public void A_bind_of_a_folder_holding_the_socket_counts_as_mounting_it(string source, bool flagged)
+    {
+        var info = ContainerMapper.Map(BindOf(source, "/mnt/x"), SonarrVolumes, null);
+
+        Assert.Equal(flagged, info.Risk.DockerSocketMounted);
+    }
+
+    [Fact]
+    public void The_socket_named_by_DOCKER_HOST_counts_too()
+    {
+        var sockets = ContainerMapper.DaemonSockets("unix:///home/josh/.docker/run/docker.sock");
+        var container = BindOf("/home/josh/.docker", "/mnt/x");
+
+        Assert.True(ContainerMapper.Map(container, SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
+        Assert.False(ContainerMapper.Map(container, SonarrVolumes, null).Risk.DockerSocketMounted);
+        Assert.Equal(ContainerMapper.DefaultDaemonSockets, ContainerMapper.DaemonSockets("tcp://10.0.0.1:2375"));
+    }
+
+    [Fact]
+    public void The_DOCKER_HOST_socket_is_normalised_too()
+    {
+        var sockets = ContainerMapper.DaemonSockets("unix:///home/josh/./.docker//run/../run/docker.sock");
+
+        Assert.Contains("/home/josh/.docker/run/docker.sock", sockets);
+        Assert.True(ContainerMapper.Map(BindOf("/home/josh/.docker", "/mnt/x"), SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
+    }
+
+    [Theory]
+    [InlineData("/var/run/.", "/var/run")]
+    [InlineData("/var//run/", "/var/run")]
+    [InlineData("/var/run/../run", "/var/run")]
+    [InlineData("/var/./run/docker.sock", "/var/run/docker.sock")]
+    [InlineData("/..", "/")]
+    [InlineData("/../../a/..", "/")]
+    [InlineData("//", "/")]
+    [InlineData(@"C:\Labs\.\x", @"C:\Labs\.\x")]
+    [InlineData("relative/./x", "relative/./x")]
+    public void Paths_are_normalised_lexically(string path, string expected) =>
+        Assert.Equal(expected, ContainerMapper.NormalizePath(path));
+
+    [Theory]
+    [InlineData("bind", "/var/run", true)]
+    [InlineData("rbind,ro", "/run", true)]
+    [InlineData("ro, bind", "/", true)]
+    [InlineData("bind", "/var/run/docker.sock", true)]
+    [InlineData("bind", "/var/run/.", true)]
+    [InlineData("bind", "/var//run", true)]
+    [InlineData("bind", "/var/run/../run", true)]
+    [InlineData("bind", "/var/./run/docker.sock", true)]
+    [InlineData("bind", "/srv/api", false)]
+    [InlineData("bind", "/var/run/../../srv/api", false)]
+    [InlineData("addr=10.0.0.5,nfsvers=4", "/var/run", false)]
+    [InlineData(null, "/var/run", false)]
+    public void A_local_volume_bound_to_a_socket_folder_counts_as_mounting_the_socket(string? mountOptions, string device, bool flagged)
+    {
+        var container = Parse("""
+            { "Id": "abc", "Name": "/web", "Mounts": [
+              { "Type": "volume", "Name": "api", "Source": "/var/lib/docker/volumes/api/_data", "Destination": "/api", "Driver": "local", "RW": true } ] }
+            """);
+        var volume = JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(new { Driver = "local", Options = new Dictionary<string, string?> { ["type"] = "none", ["o"] = mountOptions, ["device"] = device } }),
+            DockerJson.Default.DockerVolume)!;
+
+        var info = ContainerMapper.Map(container, new Dictionary<string, DockerVolume> { ["api"] = volume }, null);
+
+        Assert.Equal(flagged, info.Risk.DockerSocketMounted);
+    }
+
+    [Fact]
+    public void Bind_volume_options_are_read_for_the_bind_flag_only()
+    {
+        var volume = JsonSerializer.Deserialize("""
+            { "Driver": "local", "Options": { "type": "cifs", "device": "//nas/run", "o": "bind,username=josh,password=CANARY-OPT-bind" } }
+            """, DockerJson.Default.DockerVolume)!;
+        var container = Parse("""
+            { "Id": "abc", "Name": "/web", "Mounts": [ { "Type": "volume", "Name": "share", "Destination": "/share", "Driver": "local", "RW": true } ] }
+            """);
+
+        var json = JsonSerializer.Serialize(ContainerMapper.Map(container, new Dictionary<string, DockerVolume> { ["share"] = volume }, null), RiggingJson.Options);
+
+        Assert.True(volume.Options!.IsBind);
+        Assert.DoesNotContain("CANARY", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("""[ { "Driver": "nvidia", "Count": -1, "DeviceIDs": null, "Capabilities": [ [ "gpu" ] ], "Options": { "token": "CANARY-DEVOPT-1" } } ]""", true)]
+    [InlineData("""[ {}, {} ]""", true)]
+    [InlineData("[]", false)]
+    [InlineData("null", false)]
+    public void Gpu_device_requests_count_as_devices(string deviceRequests, bool devices)
+    {
+        var container = Parse($$"""
+            { "Id": "abc", "Name": "/ml", "HostConfig": { "Devices": [], "DeviceRequests": {{deviceRequests}}, "Privileged": false } }
+            """);
+
+        var info = ContainerMapper.Map(container, new Dictionary<string, DockerVolume>(), null);
+
+        Assert.Equal(devices, info.Risk.Devices);
+        Assert.False(info.Risk.Privileged);
+        Assert.DoesNotContain("CANARY", JsonSerializer.Serialize(info, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Volumes_are_not_mistaken_for_socket_folders()
+    {
+        var container = Parse("""
+            { "Id": "abc", "Name": "/web", "Mounts": [
+              { "Type": "volume", "Name": "run", "Source": "/var/run", "Destination": "/data", "Driver": "local", "RW": true } ] }
+            """);
+
+        Assert.False(ContainerMapper.Map(container, SonarrVolumes, null).Risk.DockerSocketMounted);
+    }
+
+    [Theory]
     [InlineData("lscr.io/linuxserver/sonarr:latest", "sha256:" + Hex.A)]
     [InlineData("linuxserver/sonarr", "sha256:" + Hex.B)]
     [InlineData("docker.io/linuxserver/sonarr:4", "sha256:" + Hex.B)]
@@ -170,7 +328,23 @@ public sealed class ContainerMappingTests
         Assert.Equal(expected, ImageDigests.FromRepoDigests(reference,
             [$"lscr.io/linuxserver/sonarr@sha256:{Hex.A}", $"linuxserver/sonarr@sha256:{Hex.B}"]));
 
+    [Theory]
+    [InlineData("nginx")]
+    [InlineData("nginx:1.27")]
+    [InlineData("docker.io/nginx:1.27")]
+    [InlineData("docker.io/library/nginx")]
+    [InlineData("index.docker.io/nginx")]
+    public void Official_hub_images_match_however_they_are_written(string reference) =>
+        Assert.Equal("sha256:" + Hex.A, ImageDigests.FromRepoDigests(reference, [$"nginx@sha256:{Hex.A}", $"someone/nginx@sha256:{Hex.B}"]));
+
     private static DockerContainer Parse(string json) => JsonSerializer.Deserialize(json, DockerJson.Default.DockerContainer)!;
+
+    private static DockerContainer BindOf(string source, string destination) => Parse(JsonSerializer.Serialize(new
+    {
+        Id = "abc",
+        Name = "/web",
+        Mounts = new[] { new { Type = "bind", Source = source, Destination = destination, RW = true } },
+    }));
 
     private static class Hex
     {

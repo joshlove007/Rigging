@@ -195,6 +195,11 @@ public sealed class DockerClientTests
     [InlineData("ssh://josh@nas")]
     [InlineData("unix://")]
     [InlineData("npipe://docker_engine")]
+    [InlineData("npipe:////other-host/pipe/docker_engine")]
+    [InlineData(@"npipe://\\other-host\pipe\docker_engine")]
+    [InlineData("npipe:////./pipe/")]
+    [InlineData("npipe:////./pipe/a/b")]
+    [InlineData("npipe://x//./pipe/docker_engine")]
     public void Refuses_remote_or_malformed_DOCKER_HOST_values(string dockerHost) =>
         Assert.Throws<NotSupportedException>(() => DockerEndpoint.Parse(dockerHost));
 }

@@ -34,7 +34,10 @@ public static class AppStatusEngine
         return [.. apps.Select(app =>
         {
             var gateMatches = matches?[app] ?? [];
-            var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact).Select(m => m.Gate).ToList();
+            // The parser already strips credentials from upstreams; this keeps statuses clean for any other source too.
+            var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact)
+                .Select(m => m.Gate with { Upstream = HomePortJson.SafeUrl(m.Gate.Upstream, requirePort: true) ?? "" })
+                .ToList();
             var enabledRoutes = routes.Where(r => r.Enabled).ToList();
             var address = Address(homePort, gateMatches);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));

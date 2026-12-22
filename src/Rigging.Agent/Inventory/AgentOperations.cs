@@ -13,6 +13,9 @@ namespace Rigging.Agent.Inventory;
 /// </summary>
 internal sealed partial class AgentOperations(DockerClient docker, TimeProvider time) : IAgentOperations, IDisposable
 {
+    // Bind mounts of these paths, or of a folder above them, hand a container the Docker socket.
+    private readonly IReadOnlyList<string> daemonSockets = ContainerMapper.DaemonSockets(Environment.GetEnvironmentVariable("DOCKER_HOST"));
+
     /// <summary>Operations on the Docker daemon named by <c>DOCKER_HOST</c>, or the platform default.</summary>
     public static AgentOperations FromEnvironment() => new(DockerClient.FromEnvironment(), TimeProvider.System);
 
@@ -70,7 +73,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
 
     public void Dispose() => docker.Dispose();
 
-    private static async Task<ContainerInfo?> InspectAsync(string idOrName, Lookups lookups, CancellationToken ct)
+    private async Task<ContainerInfo?> InspectAsync(string idOrName, Lookups lookups, CancellationToken ct)
     {
         var container = await lookups.Docker.GetJsonAsync($"/containers/{Uri.EscapeDataString(idOrName)}/json", DockerJson.Default.DockerContainer, ct);
         if (container is null)
@@ -79,15 +82,20 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         var volumes = new Dictionary<string, DockerVolume>(StringComparer.Ordinal);
         foreach (var mount in container.Mounts ?? [])
         {
-            if (mount is { Type: "volume", Driver: "local", Name: { } volumeName } && await lookups.VolumeAsync(volumeName, ct) is { } volume)
-                volumes[volumeName] = volume;
+            if (mount is not { Type: "volume", Driver: "local", Name: { } volumeName })
+                continue;
+
+            // A local volume can be a bind mount of a host folder, so without its options the risk can't be told.
+            if (await lookups.VolumeAsync(volumeName, ct) is not { } volume)
+                return ContainerMapper.Uninspected(container);
+            volumes[volumeName] = volume;
         }
 
         var reference = container.Config?.Image ?? "";
         var digest = ImageDigests.FromReference(reference) is null && container.Image is { } imageId
             ? ImageDigests.FromRepoDigests(reference, await lookups.RepoDigestsAsync(imageId, ct))
             : null;
-        return ContainerMapper.Map(container, volumes, digest);
+        return ContainerMapper.Map(container, volumes, digest, daemonSockets);
     }
 
     // Docker answered, but not usefully for this one item (an error status, a hang, an oversized or malformed body).
@@ -127,7 +135,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             }
             catch (Exception e) when (IsItemFailure(e))
             {
-                volume = null; // reported without its type and device
+                volume = null; // the container is then reported as not inspected
             }
 
             return volumes[name] = volume;

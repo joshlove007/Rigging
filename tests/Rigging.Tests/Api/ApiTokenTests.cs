@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Tests.Channel;
@@ -176,6 +177,37 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         using var other = Client(fixture.App, token);
         using var fine = await other.GetAsync(new Uri("/api/v1/hosts", UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.OK, fine.StatusCode);
+    }
+
+    [Fact]
+    public async Task Behind_a_trusted_proxy_tokens_are_throttled_and_recorded_per_real_client()
+    {
+        await using var proxied = fixture.App.WithWebHostBuilder(b => b.UseSetting("Rigging:TrustedProxies", "198.51.0.0/16"));
+        var (_, token) = await AdminWithTokenAsync(proxied, "tokens-proxy");
+        using var proxy = Client(proxied);
+
+        for (var i = 0; i < ApiTokenThrottle.Limit; i++)
+        {
+            using var refused = await GetViaProxyAsync(proxy, "rg_" + new string('D', 43), "203.0.113.5");
+            Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        }
+
+        using var blocked = await GetViaProxyAsync(proxy, token, "203.0.113.5");
+        using var other = await GetViaProxyAsync(proxy, token, "203.0.113.6");
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, blocked.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, other.StatusCode);
+        var prefix = token[..8];
+        await WithDbAsync(proxied, async db =>
+            Assert.Equal("203.0.113.6", (await db.ApiTokens.AsNoTracking().SingleAsync(t => t.Prefix == prefix, Ct)).LastUsedAddress));
+    }
+
+    private static async Task<HttpResponseMessage> GetViaProxyAsync(HttpClient proxy, string token, string client)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/hosts");
+        request.Headers.Authorization = new("Bearer", token);
+        request.Headers.Add("X-Forwarded-For", client);
+        return await proxy.SendAsync(request, Ct);
     }
 
     [Fact]

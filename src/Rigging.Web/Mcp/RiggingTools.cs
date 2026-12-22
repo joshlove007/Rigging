@@ -42,6 +42,7 @@ internal sealed class RiggingTools(IServiceScopeFactory scopes)
             {
                 Total = apps.Count,
                 ByRoute = Count(apps, a => a.Route.State),
+                ByTab = Count(apps, a => a.Tab.State),
                 ByHealth = Count(apps, a => a.Health.Containers),
                 WithExposureWarnings = apps.Count(a => a.Exposure.Count > 0),
             },

@@ -7,6 +7,7 @@ namespace Rigging.Tests.AgentInventory;
 
 /// <summary>Reads the real local Docker (GET only). Skipped when there's no Docker to talk to.</summary>
 [Trait("Needs", "Docker")]
+[Collection(DockerHostGroup.Name)]
 public sealed class LocalDockerTests
 {
     [Fact]

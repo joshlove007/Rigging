@@ -1,0 +1,154 @@
+using System.Net;
+using System.Net.Http.Json;
+using Rigging.Agent.Channel;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
+
+namespace Rigging.Tests.Channel;
+
+public sealed class AgentPairingTests : IDisposable
+{
+    private readonly string _root = Directory.CreateDirectory(
+        Path.Combine(Path.GetTempPath(), "rigging-tests", Guid.NewGuid().ToString("N"))).FullName;
+
+    public void Dispose()
+    {
+        foreach (var path in Directory.EnumerateFileSystemEntries(_root, "*", SearchOption.AllDirectories))
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        Directory.Delete(_root, recursive: true);
+    }
+
+    [Theory]
+    [InlineData("state-is-a-file")]
+    [InlineData("journal-is-a-file")]
+    public async Task An_unusable_state_folder_stops_pairing_before_the_code_is_sent(string problem)
+    {
+        var folder = Path.Combine(_root, "state");
+        if (problem == "state-is-a-file")
+        {
+            await File.WriteAllTextAsync(folder, "", TestContext.Current.CancellationToken);
+        }
+        else
+        {
+            Directory.CreateDirectory(folder);
+            await File.WriteAllTextAsync(Path.Combine(folder, "journal"), "", TestContext.Current.CancellationToken);
+        }
+
+        var (exit, output, controlPlane) = await PairAsync(new AgentState(folder));
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains(Path.GetFullPath(folder), output, StringComparison.Ordinal);
+        Assert.Contains($"sudo install -d -o {AgentState.CurrentUid()} -m 700", output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_read_only_state_folder_stops_pairing_before_the_code_is_sent()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || AgentState.CurrentUid() == "0", "Needs Unix permissions and a user that isn't root.");
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "state")).FullName;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+
+        var (exit, output, controlPlane) = await PairAsync(new AgentState(folder));
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains(folder, output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_save_that_fails_after_the_code_is_used_leaves_the_previous_state()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(state.SealingKeyPath, "old sealing key", TestContext.Current.CancellationToken);
+        // pairing.json is the last file replaced; a folder in its place makes that step fail.
+        Directory.CreateDirectory(state.PairingPath);
+
+        var (exit, output, controlPlane) = await PairAsync(state);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(1, controlPlane.Calls);
+        Assert.Contains("Nothing in", output, StringComparison.Ordinal);
+        Assert.Equal("old key", await File.ReadAllTextAsync(state.SigningKeyPath, TestContext.Current.CancellationToken));
+        Assert.Equal("old sealing key", await File.ReadAllTextAsync(state.SealingKeyPath, TestContext.Current.CancellationToken));
+        Assert.Equal(
+            ["agent-sealing.key", "agent.key", "journal", "pairing.json"],
+            Directory.EnumerateFileSystemEntries(state.Directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(state.Directory, "journal")));
+    }
+
+    [Fact]
+    public async Task A_bad_answer_after_the_code_is_used_changes_nothing()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
+
+        var (exit, _, controlPlane) = await PairAsync(state, new FakeControlPlane { WrongFingerprint = true });
+
+        Assert.Equal(1, exit);
+        Assert.Equal(1, controlPlane.Calls);
+        Assert.Equal("old key", await File.ReadAllTextAsync(state.SigningKeyPath, TestContext.Current.CancellationToken));
+        Assert.False(File.Exists(state.PairingPath));
+        Assert.False(File.Exists(state.SealingKeyPath));
+    }
+
+    [Fact]
+    public async Task A_good_pairing_replaces_everything_and_leaves_no_temp_files()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
+
+        var (exit, _, _) = await PairAsync(state);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("h1", state.ReadPairing()!.HostId);
+        using var key = state.LoadSigningKey();
+        Assert.DoesNotContain(Directory.EnumerateFiles(state.Directory), f => Path.GetFileName(f).StartsWith('.'));
+    }
+
+    private static async Task<(int Exit, string Output, FakeControlPlane ControlPlane)> PairAsync(
+        AgentState state, FakeControlPlane? controlPlane = null)
+    {
+        controlPlane ??= new FakeControlPlane();
+        using var http = new HttpClient(controlPlane);
+        using var output = new StringWriter();
+        var exit = await AgentPairing.PairAsync(http, new Uri("https://rigging.example.com"), "K7QX-M2PD", state,
+            TimeProvider.System, output, TestContext.Current.CancellationToken);
+        return (exit, output.ToString(), controlPlane);
+    }
+
+    /// <summary>Answers a pairing request the way the control plane does, without a network.</summary>
+    private sealed class FakeControlPlane : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        public bool WrongFingerprint { get; init; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            var pair = await request.Content!.ReadFromJsonAsync<PairRequest>(RiggingJson.Options, cancellationToken);
+            using var key = SigningKey.Create();
+            var fingerprint = WrongFingerprint
+                ? "wrong words"
+                : Fingerprint.Compute(key.PublicKey, pair!.AgentSigningKey, pair.AgentSealingKey, "h1");
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new PairResponse("h1", key.PublicKey, fingerprint), options: RiggingJson.Options),
+            };
+        }
+    }
+}

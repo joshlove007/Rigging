@@ -51,9 +51,9 @@ internal static class ReadCommands
         return 0;
     }
 
-    public static async Task<int> CertAsync(IAgentOperations operations, string host, string? portText, TextWriter output, CancellationToken ct)
+    /// <summary>Probes a certificate directly; it needs no Docker, so a Docker problem can't get in its way.</summary>
+    public static async Task<int> CertAsync(string host, string? portText, TextWriter output, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(operations);
         ArgumentNullException.ThrowIfNull(output);
         var port = 443;
         if ((portText is not null && !int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out port))
@@ -63,7 +63,7 @@ internal static class ReadCommands
             return 2;
         }
 
-        var status = await operations.CertStatusAsync(host, port, ct);
+        var status = await CertificateProbe.ProbeAsync(host, port, ct);
         WriteTable(output, ["FIELD", "VALUE"],
         [
             ["address", $"{status.Host}:{status.Port}"],

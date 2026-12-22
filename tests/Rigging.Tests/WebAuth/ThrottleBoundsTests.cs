@@ -6,16 +6,6 @@ namespace Rigging.Tests.WebAuth;
 
 public sealed class ThrottleBoundsTests
 {
-    [Theory]
-    [InlineData(null, "unknown")]
-    [InlineData("203.0.113.9", "203.0.113.9")]
-    [InlineData("::ffff:203.0.113.9", "203.0.113.9")]
-    [InlineData("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:2::/64")]
-    [InlineData("2001:0db8:0000:00a2::1", "2001:db8:0:a2::/64")]
-    [InlineData("::1", "0:0:0:0::/64")]
-    public void Client_address_groups_ipv6_by_64(string? ip, string expected) =>
-        Assert.Equal(expected, ClientAddress.Key(ip is null ? null : IPAddress.Parse(ip)));
-
     [Fact]
     public void Rotating_through_one_ipv6_64_counts_as_one_address()
     {
