@@ -15,32 +15,33 @@ public sealed class HomePortClientTests
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
         {
-            "/portal/api/v2/gate/apps" => Json("""
+            "/portal/api/admin/v1/gate/apps" => Json("""
                 { "items": [
                   { "host": "Photos.Example.com", "upstream": "http://immich-server:2283", "mode": "signed-in",
                     "summary": "Everyone signed in", "health": { "status": "up" }, "owner": "homeport", "extra": [1, 2] },
-                  { "hostname": "no-upstream.example.com" },
-                  { "domain": "https://Sonarr.Example.com/", "target": { "host": "192.168.0.10", "port": 8989 }, "healthy": false },
-                  { "hosts": ["a.example.com", "b.example.com"], "upstream": "10.0.0.5:80" },
-                  "not an object"
+                  { "domain": "https://Sonarr.Example.com/", "target": { "host": "192.168.0.10", "port": 8989 }, "healthy": false,
+                    "enabled": false },
+                  { "hosts": ["a.example.com", "b.example.com"], "upstream": "10.0.0.5:80", "maintenance": { "enabled": true } }
                 ], "next": null }
                 """),
-            "/portal/api/admin/v1/tabs" => Json("""[ { "title": "Photos", "url": "https://photos.example.com", "category": { "name": "Media" } }, { "name": "No URL" } ]"""),
+            "/portal/api/admin/v1/tabs" => Json("""[ { "title": "Photos", "url": "https://photos.example.com", "category": { "name": "Media" } } ]"""),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
 
         var snapshot = await Client(handler).FetchAsync(new Uri("https://home.example.com/portal/"), Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.Problem);
+        Assert.Equal("/api/admin/v1/gate/apps", snapshot.GateAppsPath);
         Assert.Equal(
             [
                 new GateApp("photos.example.com", "http://immich-server:2283", "signed-in", "Everyone signed in", GateHealth.Healthy),
-                new GateApp("sonarr.example.com", "http://192.168.0.10:8989", null, null, GateHealth.Unhealthy),
-                new GateApp("a.example.com", "10.0.0.5:80", null, null, GateHealth.Unknown),
-                new GateApp("b.example.com", "10.0.0.5:80", null, null, GateHealth.Unknown),
+                new GateApp("sonarr.example.com", "http://192.168.0.10:8989", null, null, GateHealth.Unhealthy, Enabled: false),
+                new GateApp("a.example.com", "10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
+                new GateApp("b.example.com", "10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
             ],
             snapshot.GateApps);
         Assert.Equal([new Tab("Photos", "https://photos.example.com", "Media")], snapshot.Tabs);
+        Assert.Equal(2, handler.Requests.Count);
         Assert.All(handler.Requests, r =>
         {
             Assert.Equal(HttpMethod.Get, r.Method);
@@ -49,8 +50,27 @@ public sealed class HomePortClientTests
         });
     }
 
+    [Theory]
+    [InlineData("""{ "routes": [] }""", "no list")]
+    [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "a:80" }, { "hostname": "no-upstream.example.com" } ] }""", "couldn't read 1 of")]
+    [InlineData("""[ { "upstream": "a:80" } ]""", "couldn't read 1 of")]
+    [InlineData("""[ "not an object", { "host": "bad host name!", "upstream": "a:80" } ]""", "couldn't read 2 of")]
+    public async Task Gate_apps_that_cannot_all_be_read_are_not_shown_at_all(string json, string problem)
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json(json)
+            : Json("""[ { "name": "No URL" } ]"""));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.GateApps);
+        Assert.Null(snapshot.Tabs);
+        Assert.Contains(problem, snapshot.Problem, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Tabs: Rigging couldn't read 1 of HomePort's tabs", snapshot.Problem, StringComparison.Ordinal);
+    }
+
     [Fact]
-    public async Task Missing_tabs_are_not_available_rather_than_a_problem()
+    public async Task Gate_apps_fall_back_to_v2_and_missing_tabs_are_not_available_rather_than_a_problem()
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath == "/api/v2/gate/apps"
             ? Json("[]")
@@ -59,18 +79,47 @@ public sealed class HomePortClientTests
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Empty(snapshot.GateApps!);
+        Assert.Equal("/api/v2/gate/apps", snapshot.GateAppsPath);
         Assert.Null(snapshot.Tabs);
         Assert.Null(snapshot.Problem);
+        Assert.Equal(
+            ["/api/admin/v1/gate/apps", "/api/v2/gate/apps", "/api/admin/v1/tabs"],
+            handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
     }
 
     [Fact]
     public async Task Missing_gate_apps_are_a_problem()
     {
-        var snapshot = await Client(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)))
-            .FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.GateApps);
+        Assert.Null(snapshot.GateAppsPath);
         Assert.Contains("404", snapshot.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_error_on_the_admin_path_is_not_retried_on_v2()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Equal("/api/admin/v1/gate/apps", snapshot.GateAppsPath);
+        Assert.DoesNotContain(handler.Requests, r => r.RequestUri!.AbsolutePath == "/api/v2/gate/apps");
+    }
+
+    [Fact]
+    public async Task A_connection_that_breaks_while_reading_the_answer_is_a_fixed_problem()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new BreakingStream()) });
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.GateApps);
+        Assert.Equal("The connection to HomePort broke while reading its answer.", snapshot.Problem);
+        Assert.Single(handler.Requests);
     }
 
     [Fact]
@@ -169,6 +218,35 @@ public sealed class HomePortClientTests
 
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private sealed class BreakingStream : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new HttpIOException(HttpRequestError.ResponseEnded, $"ended early for {Token}");
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            throw new HttpIOException(HttpRequestError.ResponseEnded, $"ended early for {Token}");
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 
     private sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {

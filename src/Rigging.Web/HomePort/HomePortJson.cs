@@ -2,47 +2,67 @@ using System.Text.Json;
 
 namespace Rigging.Web.HomePort;
 
+/// <summary>A parsed list, or null and a fixed sentence when it couldn't be read fully.</summary>
+internal readonly record struct Parsed<T>(List<T>? Items, string? Problem);
+
 /// <summary>
 /// Reads HomePort's answers tolerantly: HomePort's admin API isn't final, so this accepts a bare array or an object
-/// holding one, a few spellings per field, and ignores everything it doesn't know. Items without the required fields
-/// are skipped. Everything read is untrusted text.
+/// holding one, a few spellings per field, and ignores fields it doesn't know. But it never returns a partial list:
+/// a route it couldn't read might be the one that points at an app, so "no route" would then be a guess. When no list
+/// is found or any item lacks a required field, the result is null with a problem. Everything read is untrusted text.
 /// </summary>
 internal static class HomePortJson
 {
     private static readonly string[] ListNames = ["items", "apps", "tabs", "data", "value", "results"];
 
-    public static List<GateApp> ParseGateApps(JsonElement root)
+    public static Parsed<GateApp> ParseGateApps(JsonElement root)
     {
-        var apps = new List<GateApp>();
-        foreach (var item in Items(root))
+        if (Items(root) is not { } items)
         {
-            var upstream = Upstream(item);
-            if (upstream is null)
+            return new(null, "HomePort's gate apps answer has no list Rigging recognises.");
+        }
+
+        var apps = new List<GateApp>();
+        var skipped = 0;
+        foreach (var item in items)
+        {
+            var upstream = item.ValueKind == JsonValueKind.Object ? Upstream(item) : null;
+            var hosts = upstream is null ? [] : Hosts(item).ToList();
+            if (hosts.Count == 0)
             {
+                skipped++;
                 continue;
             }
 
             var mode = Text(item, "mode", "access", "accessMode");
             var summary = Text(item, "summary", "ruleSummary", "accessSummary", "description");
             var health = Health(item);
-            foreach (var host in Hosts(item))
-            {
-                apps.Add(new GateApp(host, upstream, mode, summary, health));
-            }
+            var enabled = Flag(item, "enabled") ?? !(Flag(item, "disabled") ?? false);
+            var maintenance = Maintenance(item);
+            apps.AddRange(hosts.Select(host => new GateApp(host, upstream!, mode, summary, health, enabled, maintenance)));
         }
 
-        return apps;
+        return skipped == 0
+            ? new(apps, null)
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's gate apps")} (no host or upstream), so routes aren't shown.");
     }
 
-    public static List<Tab> ParseTabs(JsonElement root)
+    public static Parsed<Tab> ParseTabs(JsonElement root)
     {
+        if (Items(root) is not { } items)
+        {
+            return new(null, "HomePort's tabs answer has no list Rigging recognises.");
+        }
+
         var tabs = new List<Tab>();
-        foreach (var item in Items(root))
+        var skipped = 0;
+        foreach (var item in items)
         {
             var name = Text(item, "name", "title", "label");
             var url = Text(item, "url", "href", "link");
             if (name is null || url is null)
             {
+                skipped++;
                 continue;
             }
 
@@ -51,8 +71,12 @@ internal static class HomePortJson
             tabs.Add(new Tab(name, url, category));
         }
 
-        return tabs;
+        return skipped == 0
+            ? new(tabs, null)
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (no name or URL), so tabs aren't shown.");
     }
+
+    private static string Count(int n, string what) => n == 1 ? $"1 {what}" : $"{n} {what}";
 
     /// <summary>A host name from a bare name or a URL: lower case, no port, no trailing dot; null if it isn't one.</summary>
     public static string? NormalizeHost(string? value)
@@ -74,14 +98,30 @@ internal static class HomePortJson
         return uri.IdnHost.Trim('[', ']').TrimEnd('.').ToLowerInvariant();
     }
 
-    private static IEnumerable<JsonElement> Items(JsonElement root)
+    /// <summary>The array of items, or null when the answer holds no recognisable list. Non-objects are kept so they count as unreadable.</summary>
+    private static List<JsonElement>? Items(JsonElement root)
     {
         var list = root.ValueKind == JsonValueKind.Array
             ? root
             : ListNames.Select(n => Property(root, n)).FirstOrDefault(p => p?.ValueKind == JsonValueKind.Array);
-        return list is { } array
-            ? array.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.Object)
-            : [];
+        return list is { } array ? [.. array.EnumerateArray()] : null;
+    }
+
+    private static bool? Flag(JsonElement item, string name) => Property(item, name)?.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => null,
+    };
+
+    private static bool Maintenance(JsonElement item)
+    {
+        if (Property(item, "maintenance") is { ValueKind: JsonValueKind.Object } obj)
+        {
+            return Flag(obj, "enabled") ?? Flag(obj, "active") ?? false;
+        }
+
+        return Flag(item, "maintenance") ?? Flag(item, "maintenanceMode") ?? Flag(item, "inMaintenance") ?? false;
     }
 
     private static IEnumerable<string> Hosts(JsonElement item)

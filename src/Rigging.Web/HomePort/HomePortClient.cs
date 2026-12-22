@@ -14,8 +14,9 @@ public sealed class HomePortClient(HttpClient http, TimeProvider time)
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(5);
 
-    // HomePort's endpoints are provisional until its admin API is final (docs/design.md §11).
-    internal const string GateAppsPath = "api/v2/gate/apps";
+    // HomePort's endpoints are provisional until its admin API is final (docs/design.md §11). Gate apps ship first
+    // under v2 and later also under the admin API; the admin path is preferred, v2 is the fallback on a 404.
+    internal static readonly string[] GateAppsPaths = ["api/admin/v1/gate/apps", "api/v2/gate/apps"];
     internal const string TabsPath = "api/admin/v1/tabs";
 
     private const int MaxResponseBytes = 4 * 1024 * 1024;
@@ -31,12 +32,23 @@ public sealed class HomePortClient(HttpClient http, TimeProvider time)
             return new HomePortSnapshot(null, null, fetchedAt, settingsProblem);
         }
 
-        var gate = await GetAsync(baseUrl, GateAppsPath, token, ct);
+        Fetch gate = default;
+        string? gatePath = null;
+        foreach (var path in GateAppsPaths)
+        {
+            gate = await GetAsync(baseUrl, path, token, ct);
+            if (gate.Status != HttpStatusCode.NotFound)
+            {
+                gatePath = gate.Status is null ? null : $"/{path}";
+                break;
+            }
+        }
+
         List<GateApp>? gateApps = null;
-        string? gateProblem = gate.Problem;
+        var gateProblem = gate.Problem;
         if (gate.Root is { } gateRoot)
         {
-            gateApps = HomePortJson.ParseGateApps(gateRoot);
+            (gateApps, gateProblem) = HomePortJson.ParseGateApps(gateRoot);
         }
         else if (gate.Status == HttpStatusCode.NotFound)
         {
@@ -46,17 +58,19 @@ public sealed class HomePortClient(HttpClient http, TimeProvider time)
         // When HomePort couldn't be reached at all, asking again for tabs would only wait out another timeout.
         if (gate.Status is null)
         {
-            return new HomePortSnapshot(gateApps, null, fetchedAt, gateProblem);
+            return new HomePortSnapshot(gateApps, null, fetchedAt, gateProblem, gatePath);
         }
 
         var tabsFetch = await GetAsync(baseUrl, TabsPath, token, ct);
-        var tabs = tabsFetch.Root is { } tabsRoot ? HomePortJson.ParseTabs(tabsRoot) : null;
-        var tabsProblem = tabsFetch.Status == HttpStatusCode.NotFound || tabsFetch.Problem is null
-            ? null
-            : $"Tabs: {tabsFetch.Problem}";
+        List<Tab>? tabs = null;
+        var tabsProblem = tabsFetch.Status == HttpStatusCode.NotFound ? null : tabsFetch.Problem;
+        if (tabsFetch.Root is { } tabsRoot)
+        {
+            (tabs, tabsProblem) = HomePortJson.ParseTabs(tabsRoot);
+        }
 
-        var problem = string.Join(" ", new[] { gateProblem, tabsProblem }.OfType<string>());
-        return new HomePortSnapshot(gateApps, tabs, fetchedAt, problem.Length == 0 ? null : problem);
+        var problem = string.Join(" ", new[] { gateProblem, tabsProblem is null ? null : $"Tabs: {tabsProblem}" }.OfType<string>());
+        return new HomePortSnapshot(gateApps, tabs, fetchedAt, problem.Length == 0 ? null : problem, gatePath);
     }
 
     private static string? CheckSettings(Uri? baseUrl, string? token)
@@ -121,6 +135,11 @@ public sealed class HomePortClient(HttpClient http, TimeProvider time)
         catch (HttpRequestException e)
         {
             return new Fetch(null, null, TransportProblem(e.HttpRequestError));
+        }
+        catch (IOException)
+        {
+            // Includes HttpIOException: the connection broke while the answer was being read.
+            return new Fetch(null, null, "The connection to HomePort broke while reading its answer.");
         }
         catch (JsonException)
         {

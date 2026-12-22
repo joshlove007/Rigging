@@ -35,6 +35,7 @@ public static class AppStatusEngine
         {
             var gateMatches = matches?[app] ?? [];
             var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact).Select(m => m.Gate).ToList();
+            var enabledRoutes = routes.Where(r => r.Enabled).ToList();
             var address = Address(homePort, gateMatches);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
 
@@ -51,9 +52,9 @@ public static class AppStatusEngine
                 Route(address, routes),
                 StatusColumns.Tab(homePort, address.Hosts),
                 StatusColumns.SignIn(recognized),
-                StatusColumns.Health(app.App.Containers, routes),
+                StatusColumns.Health(app.App.Containers, enabledRoutes),
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
-                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, routes.Count > 0))]);
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, enabledRoutes.Count > 0))]);
         })];
     }
 
@@ -94,8 +95,16 @@ public static class AppStatusEngine
     {
         if (routes.Count > 0)
         {
-            var text = string.Join("; ", routes.Select(r => $"{r.Host}: {r.Summary ?? r.Mode ?? "no rule summary"}"));
-            return new RouteStatus(RouteState.Routed, routes, text);
+            var text = string.Join("; ", routes.Select(r => r switch
+            {
+                { Enabled: false } => $"{r.Host}: route turned off in HomePort",
+                { Maintenance: true } => $"{r.Host}: in maintenance",
+                _ => $"{r.Host}: {r.Summary ?? r.Mode ?? "no rule summary"}",
+            }));
+            var state = routes.Any(r => r is { Enabled: true, Maintenance: false }) ? RouteState.Routed
+                : routes.Any(r => r.Enabled) ? RouteState.Maintenance
+                : RouteState.Disabled;
+            return new RouteStatus(state, routes, text);
         }
 
         return address.State == AddressState.Unknown

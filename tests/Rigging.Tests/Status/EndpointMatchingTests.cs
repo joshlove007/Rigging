@@ -36,23 +36,46 @@ public sealed class EndpointMatchingTests
     }
 
     [Theory]
-    [InlineData("http://localhost:2283", true, AddressState.Known)]
-    [InlineData("http://127.0.0.1:2283", true, AddressState.Known)]
-    [InlineData("http://host.docker.internal:2283", true, AddressState.Known)]
-    [InlineData("http://localhost:2283", false, AddressState.None)]
-    public void Loopback_upstreams_mean_this_host_only_when_the_edge_runs_here(string upstream, bool edge, AddressState expected)
+    [InlineData("http://localhost:2283")]
+    [InlineData("http://127.0.0.1:2283")]
+    public void Loopback_upstreams_match_only_when_the_edge_uses_host_networking(string upstream)
     {
-        var host = Host("h1", Snapshot(Container("immich", ports: [Port("127.0.0.1", 2283, 2283)])), Lan, edge);
+        var app = Container("immich", ports: [Port("127.0.0.1", 2283, 2283)]);
+        var gate = HomePort(Gate("photos.example.com", upstream));
 
-        Assert.Equal(expected, Compute(HomePort(Gate("photos.example.com", upstream)), host).App("container:immich").Address.State);
+        var hostNetwork = Compute(gate, Host("h1", Snapshot(app, EdgeOnHostNetwork()), Lan, edge: true)).App("container:immich");
+        var bridged = Compute(gate, Host("h1", Snapshot(app, Edge("edge")), Lan, edge: true)).App("container:immich");
+        var noEdgeContainer = Compute(gate, Host("h1", Snapshot(app), Lan, edge: true)).App("container:immich");
+        var noEdgeHost = Compute(gate, Host("h1", Snapshot(app), Lan)).App("container:immich");
+
+        Assert.Equal(AddressState.Known, hostNetwork.Address.State);
+        Assert.Equal(AddressState.Unknown, bridged.Address.State);
+        Assert.Contains("isn't on the host network", bridged.Address.Text, StringComparison.Ordinal);
+        Assert.Equal(AddressState.Unknown, noEdgeContainer.Address.State);
+        Assert.Equal(AddressState.Unknown, noEdgeHost.Address.State);
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0", AddressState.Known)]
+    [InlineData("::", AddressState.Known)]
+    [InlineData("127.0.0.1", AddressState.Unknown)]
+    [InlineData("192.168.0.10", AddressState.Unknown)]
+    public void Host_docker_internal_is_exact_only_for_ports_bound_to_every_address(string hostIp, AddressState expected)
+    {
+        var host = Host("h1", Snapshot(Container("immich", ports: [Port(hostIp, 2283, 2283)]), Edge("edge")), Lan, edge: true);
+
+        var immich = Compute(HomePort(Gate("photos.example.com", "http://host.docker.internal:2283")), host).App("container:immich");
+
+        Assert.Equal(expected, immich.Address.State);
     }
 
     [Fact]
-    public void A_container_name_or_alias_with_a_container_port_is_an_exact_match()
+    public void A_container_name_or_alias_on_a_network_shared_with_the_edge_is_an_exact_match()
     {
         var host = Host("h1", Snapshot(
             Container("immich_server", "ghcr.io/immich-app/immich-server:v2", "immich", "immich-server", networks: [Net("edge", "photos-backend")]),
-            Container("immich_db", "postgres:16", "immich", "database", networks: [Net("immich_default")])));
+            Container("immich_db", "postgres:16", "immich", "database", networks: [Net("immich_default")]),
+            Edge("edge")), edge: true);
 
         foreach (var upstream in new[] { "http://immich_server:2283", "http://immich-server:2283", "photos-backend:2283" })
         {
@@ -63,11 +86,57 @@ public sealed class EndpointMatchingTests
     }
 
     [Fact]
+    public void The_edge_container_can_be_named_instead_of_recognised()
+    {
+        var host = Host("h1", Snapshot(
+            Container("wiki", ports: [Port("127.0.0.1", 3001, 3000)], networks: [Net("proxy")]),
+            Container("my-proxy", "example/proxy:1", networks: [Net("proxy")])), edgeContainer: "my-proxy");
+
+        Assert.Equal(AddressState.Known, Compute(HomePort(Gate("wiki.example.com", "http://wiki:3000")), host).App("container:wiki").Address.State);
+    }
+
+    [Theory]
+    [InlineData(false, "doesn't know which host HomePort's edge runs on")]
+    [InlineData(true, "not on a network HomePort's edge is on")]
+    public void A_name_match_that_the_edge_may_not_resolve_is_unknown(bool edgeHost, string reason)
+    {
+        var host = Host("h1", Snapshot(
+            Container("wiki", ports: [Port("127.0.0.1", 3001, 3000)], networks: [Net("wiki_default")]),
+            Edge("edge")), edge: edgeHost);
+
+        var wiki = Compute(HomePort(Gate("wiki.example.com", "http://wiki:3000")), host).App("container:wiki");
+
+        Assert.Equal(AddressState.Unknown, wiki.Address.State);
+        Assert.Contains(reason, wiki.Address.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_name_match_on_a_host_without_the_edge_is_unknown()
+    {
+        var edgeHost = Host("h1", Snapshot(Edge("edge")), edge: true);
+        var other = Host("h2", Snapshot(Container("wiki", ports: [Port("127.0.0.1", 3001, 3000)], networks: [Net("edge")])));
+
+        var wiki = Compute(HomePort(Gate("wiki.example.com", "http://wiki:3000")), edgeHost, other).App("container:wiki", "h2");
+
+        Assert.Equal(AddressState.Unknown, wiki.Address.State);
+        Assert.Contains("isn't on the host HomePort's edge runs on", wiki.Address.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Names_on_the_default_bridge_only_do_not_match()
+    {
+        var host = Host("h1", Snapshot(Container("app", ports: [Port("127.0.0.1", 9000, 80)], networks: [Net("bridge")]), Edge("edge")), edge: true);
+
+        Assert.Equal(AddressState.None, Compute(HomePort(Gate("a.example.com", "http://app:80")), host).App("container:app").Address.State);
+    }
+
+    [Fact]
     public void The_same_alias_on_two_networks_is_unknown_for_both_apps()
     {
         var host = Host("h1", Snapshot(
             Container("api-one", project: "one", service: "api", ports: [Port("127.0.0.1", 3001, 3000)], networks: [Net("front", "api")]),
-            Container("api-two", project: "two", service: "api", ports: [Port("127.0.0.1", 3002, 3000)], networks: [Net("back", "api")])));
+            Container("api-two", project: "two", service: "api", ports: [Port("127.0.0.1", 3002, 3000)], networks: [Net("back", "api")]),
+            Edge("front", "back")), edge: true);
 
         var statuses = Compute(HomePort(Gate("api.example.com", "http://api:3000")), host);
 
@@ -98,7 +167,7 @@ public sealed class EndpointMatchingTests
     [Fact]
     public void A_name_match_without_a_known_port_is_unknown_not_guessed()
     {
-        var host = Host("h1", Snapshot(Container("wiki", "example/wiki:1", networks: [Net("edge")])));
+        var host = Host("h1", Snapshot(Container("wiki", "example/wiki:1", networks: [Net("edge")]), Edge("edge")), edge: true);
 
         var wiki = Compute(HomePort(Gate("wiki.example.com", "http://wiki:3000")), host).App("container:wiki");
 
@@ -107,15 +176,29 @@ public sealed class EndpointMatchingTests
     }
 
     [Fact]
-    public void Names_on_the_default_bridge_or_on_hosts_without_the_edge_do_not_match()
+    public void A_disabled_route_is_not_routed()
     {
-        var bridged = Host("h1", Snapshot(Container("app", ports: [Port("127.0.0.1", 9000, 80)], networks: [Net("bridge")])), edge: true);
-        var other = Host("h2", Snapshot(Container("other", ports: [Port("127.0.0.1", 9001, 80)], networks: [Net("edge")])));
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var gate = Gate("sonarr.example.com", "192.168.0.10:8989", health: GateHealth.Unhealthy) with { Enabled = false };
 
-        var statuses = Compute(HomePort(Gate("a.example.com", "http://app:80"), Gate("o.example.com", "http://other:80")), bridged, other);
+        var sonarr = Compute(HomePort(gate), host).App("container:sonarr");
 
-        Assert.Equal(AddressState.None, statuses.App("container:app").Address.State);
-        Assert.Equal(AddressState.None, statuses.App("container:other", "h2").Address.State);
+        Assert.Equal(AddressState.Known, sonarr.Address.State);
+        Assert.Equal(RouteState.Disabled, sonarr.Route.State);
+        Assert.Equal("sonarr.example.com: route turned off in HomePort", sonarr.Route.Text);
+        Assert.Null(sonarr.Health.Gate);
+        Assert.Equal("sonarr is published on 0.0.0.0:8989", Assert.Single(sonarr.Exposure).Text);
+    }
+
+    [Fact]
+    public void A_route_in_maintenance_says_so()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+
+        var sonarr = Compute(HomePort(Gate("sonarr.example.com", "192.168.0.10:8989") with { Maintenance = true }), host).App("container:sonarr");
+
+        Assert.Equal(RouteState.Maintenance, sonarr.Route.State);
+        Assert.Equal("sonarr.example.com: in maintenance", sonarr.Route.Text);
     }
 
     [Fact]
@@ -153,7 +236,7 @@ public sealed class EndpointMatchingTests
             },
             options).Single();
 
-        Assert.Equal(Rigging.Web.Status.DnsState.Resolves, Assert.Single(app.Dns).State);
+        Assert.Equal(DnsState.Resolves, Assert.Single(app.Dns).State);
         Assert.Equal("Valid, expires in 61 days", Assert.Single(app.Certificates).Text);
         Assert.Equal(TabState.Found, app.Tab.State);
         Assert.Equal("Photos (Media)", app.Tab.Text);

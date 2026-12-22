@@ -12,14 +12,22 @@ namespace Rigging.Web.Status;
 /// <summary>One host's inventory as input to <see cref="AppStatusEngine.Compute"/>.</summary>
 /// <param name="Addresses">The host's own addresses (LAN IPs, host names) a gate upstream may use to reach it.</param>
 /// <param name="EdgeOnThisHost">
-/// HomePort's edge runs on this host, so upstreams to <c>localhost</c>, loopback IPs and <c>host.docker.internal</c>
-/// mean this host, and container names and aliases resolve here.
+/// HomePort's edge runs on this host. Only then can container names and aliases, <c>localhost</c> and
+/// <c>host.docker.internal</c> upstreams match exactly, and only with the edge container known (below).
+/// </param>
+/// <param name="EdgeContainer">
+/// The edge container's id or name on this host (implies <paramref name="EdgeOnThisHost"/>). When null on an edge
+/// host, the single container the index recognises as HomePort is used; with none or several it's unknown.
 /// </param>
 public sealed record HostInventory(
     string HostId,
     InventorySnapshot Snapshot,
     IReadOnlyList<string> Addresses,
-    bool EdgeOnThisHost = false);
+    bool EdgeOnThisHost = false,
+    string? EdgeContainer = null)
+{
+    public bool IsEdgeHost => EdgeOnThisHost || EdgeContainer is not null;
+}
 
 public sealed record StatusOptions(DateTimeOffset Now)
 {
@@ -68,7 +76,11 @@ public enum CertificateState { NotChecked, Valid, Expiring, Invalid, NameMismatc
 
 public sealed record CertificateCheck(string Host, CertificateState State, int? DaysLeft, string? Issuer, string Text);
 
-public enum RouteState { None, Routed, Unknown }
+/// <summary>
+/// <see cref="Routed"/>: at least one enabled route serves the app. <see cref="Maintenance"/>: its enabled routes all
+/// show HomePort's maintenance page. <see cref="Disabled"/>: HomePort has routes for it, but all are turned off.
+/// </summary>
+public enum RouteState { None, Routed, Maintenance, Disabled, Unknown }
 
 /// <summary>The gate routes that point at exactly this app, with HomePort's mode and rule summary.</summary>
 public sealed record RouteStatus(RouteState State, IReadOnlyList<GateApp> Routes, string Text);

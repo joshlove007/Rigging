@@ -46,8 +46,17 @@ internal static class Inv
 
     public static InventorySnapshot Snapshot(params ContainerInfo[] containers) => new(Now, containers);
 
-    public static HostInventory Host(string id, InventorySnapshot snapshot, string[]? addresses = null, bool edge = false) =>
-        new(id, snapshot, addresses ?? [], edge);
+    public static HostInventory Host(
+        string id, InventorySnapshot snapshot, string[]? addresses = null, bool edge = false, string? edgeContainer = null) =>
+        new(id, snapshot, addresses ?? [], edge, edgeContainer);
+
+    /// <summary>HomePort's edge container, recognised by its image, on these networks.</summary>
+    public static ContainerInfo Edge(params string[] networks) =>
+        Container("homeport", "joshlove007/homeport:1", networks: [.. networks.Select(n => Net(n))]);
+
+    /// <summary>HomePort's edge container on the host network.</summary>
+    public static ContainerInfo EdgeOnHostNetwork() =>
+        Container("homeport", "joshlove007/homeport:1", networks: [Net("host")], risk: NoRisk with { HostNetwork = true });
 
     public static GateApp Gate(string host, string upstream, string? summary = null, GateHealth health = GateHealth.Unknown) =>
         new(host, upstream, "signed-in", summary, health);
