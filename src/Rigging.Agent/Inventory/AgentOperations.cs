@@ -1,0 +1,132 @@
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using Rigging.Agent.Certificates;
+using Rigging.Agent.Docker;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Inventory;
+
+/// <summary>
+/// The agent's read operations (docs/design.md §4.3): host facts, the container inventory and certificate probes.
+/// Everything goes through the GET-only <see cref="DockerClient"/>.
+/// </summary>
+internal sealed partial class AgentOperations(DockerClient docker, TimeProvider time) : IAgentOperations, IDisposable
+{
+    /// <summary>Operations on the Docker daemon named by <c>DOCKER_HOST</c>, or the platform default.</summary>
+    public static AgentOperations FromEnvironment() => new(DockerClient.FromEnvironment(), TimeProvider.System);
+
+    public static string AgentVersion { get; } = typeof(AgentOperations).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
+    /// <summary>Where Docker is, for messages.</summary>
+    public string DockerEndpoint => docker.Endpoint;
+
+    public async Task<HostFacts> HostFactsAsync(CancellationToken ct)
+    {
+        var version = await docker.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, ct);
+        return new HostFacts(
+            AgentVersion,
+            RuntimeInformation.OSDescription,
+            RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
+            version?.Version ?? "unknown",
+            ComposeVersion: null,
+            DiskFreeBytes(),
+            time.GetUtcNow());
+    }
+
+    public async Task<InventorySnapshot> InventoryListAsync(CancellationToken ct)
+    {
+        var at = time.GetUtcNow();
+        var summaries = await docker.GetJsonAsync("/containers/json?all=1", DockerJson.Default.IReadOnlyListDockerContainerSummary, ct) ?? [];
+        var lookups = new Lookups(docker);
+        var containers = new List<ContainerInfo>();
+        foreach (var summary in summaries)
+        {
+            // A container removed between the list and the inspect is just left out.
+            if (ContainerId().IsMatch(summary.Id) && await InspectAsync(summary.Id, lookups, ct) is { } container)
+                containers.Add(container);
+        }
+
+        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)]);
+    }
+
+    public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(idOrName);
+        var name = idOrName.TrimStart('/');
+        return ContainerIdOrName().IsMatch(name) ? InspectAsync(name, new Lookups(docker), ct) : Task.FromResult<ContainerInfo?>(null);
+    }
+
+    public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>
+        CertificateProbe.ProbeAsync(host, port, ct);
+
+    public void Dispose() => docker.Dispose();
+
+    private static async Task<ContainerInfo?> InspectAsync(string idOrName, Lookups lookups, CancellationToken ct)
+    {
+        var container = await lookups.Docker.GetJsonAsync($"/containers/{Uri.EscapeDataString(idOrName)}/json", DockerJson.Default.DockerContainer, ct);
+        if (container is null)
+            return null;
+
+        var volumes = new Dictionary<string, DockerVolume>(StringComparer.Ordinal);
+        foreach (var mount in container.Mounts ?? [])
+        {
+            if (mount is { Type: "volume", Driver: "local", Name: { } volumeName } && await lookups.VolumeAsync(volumeName, ct) is { } volume)
+                volumes[volumeName] = volume;
+        }
+
+        var reference = container.Config?.Image ?? "";
+        var digest = ImageDigests.FromReference(reference) is null && container.Image is { } imageId
+            ? ImageDigests.FromRepoDigests(reference, await lookups.RepoDigestsAsync(imageId, ct))
+            : null;
+        return ContainerMapper.Map(container, volumes, digest);
+    }
+
+    // The root of the host when it's mounted at /host (as the agent's compose file does), else the agent's own root.
+    private static long? DiskFreeBytes()
+    {
+        try
+        {
+            var root = Directory.Exists("/host") ? "/host" : Path.GetPathRoot(Environment.CurrentDirectory) ?? "/";
+            return new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    // Volumes and images are shared between containers, so each is fetched once per inventory.
+    private sealed class Lookups(DockerClient docker)
+    {
+        private readonly Dictionary<string, DockerVolume?> volumes = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, IReadOnlyList<string>?> images = new(StringComparer.Ordinal);
+
+        public DockerClient Docker => docker;
+
+        public async Task<DockerVolume?> VolumeAsync(string name, CancellationToken ct)
+        {
+            if (!volumes.TryGetValue(name, out var volume))
+                volumes[name] = volume = await docker.GetJsonAsync($"/volumes/{Uri.EscapeDataString(name)}", DockerJson.Default.DockerVolume, ct);
+            return volume;
+        }
+
+        public async Task<IReadOnlyList<string>?> RepoDigestsAsync(string imageId, CancellationToken ct)
+        {
+            if (!ImageId().IsMatch(imageId))
+                return null;
+            if (!images.TryGetValue(imageId, out var digests))
+                images[imageId] = digests = (await docker.GetJsonAsync($"/images/{imageId}/json", DockerJson.Default.DockerImage, ct))?.RepoDigests;
+            return digests;
+        }
+    }
+
+    [GeneratedRegex(@"^[0-9a-f]{12,64}\z")]
+    private static partial Regex ContainerId();
+
+    // Docker's own rule for container names, which also covers ids.
+    [GeneratedRegex(@"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}\z")]
+    private static partial Regex ContainerIdOrName();
+
+    [GeneratedRegex(@"^sha256:[0-9a-f]{64}\z")]
+    private static partial Regex ImageId();
+}
