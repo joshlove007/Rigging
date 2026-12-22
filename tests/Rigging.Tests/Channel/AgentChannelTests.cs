@@ -233,6 +233,49 @@ public sealed class AgentChannelTests
         await session.WaitAsync(cts.Token);
     }
 
+    [Fact]
+    public async Task A_late_hello_leaves_the_database_only_what_is_left_of_the_handshake()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Rigging:Agents:HandshakeTimeout", "00:00:06");
+            b.UseSetting("Rigging:Agents:HelloTimeout", "00:00:05");
+        });
+        using var cts = new CancellationTokenSource(Patience);
+        var (_, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        using var agentKey = new AgentState(Path.Combine(factory.DataPath, "agent-state-nas")).LoadSigningKey();
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+
+        await using var writer = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(factory.DataPath, "rigging.db")}");
+        await writer.OpenAsync(cts.Token);
+        await using (var begin = writer.CreateCommand())
+        {
+            begin.CommandText = "BEGIN IMMEDIATE";
+            await begin.ExecuteNonQueryAsync(cts.Token);
+        }
+
+        // The hello comes 4 s into a 6 s handshake, and the database is busy: only the 2 s left may go to waiting on it.
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        using var socket = await app.Server.CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/agent/v1"), cts.Token);
+        await Task.Delay(TimeSpan.FromSeconds(4), cts.Token);
+        var hello = ChannelMessages.Create(agentKey, pairing.HostId, ChannelKinds.Hello, "h", null,
+            new AgentHello("0.1.0"), DateTimeOffset.UtcNow);
+        await socket.SendAsync(ChannelMessages.Serialize(hello), System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
+        try
+        {
+            Assert.Null(await ChannelSocket.ReceiveAsync(socket, 64 * 1024, cts.Token));
+        }
+        catch (IOException)
+        {
+            // Aborted rather than closed: just as refused.
+        }
+
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(8), $"The handshake held its slot for {started.Elapsed}.");
+        Assert.Equal(0, connections.PendingHandshakes);
+        Assert.False(connections.IsConnected(pairing.HostId));
+    }
+
     private static ChannelEnvelope Request(SigningKey controlPlane, string id) =>
         ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, id, AgentOps.HostFacts,
             new Dictionary<string, string>(), DateTimeOffset.UtcNow);
