@@ -121,9 +121,9 @@ public sealed class ContractsTests
 
     [Theory]
     [InlineData("org.opencontainers.image.title", "glpat-0123456789abcdefghij")]
-    [InlineData("org.opencontainers.image.version", "ghp_abc123")]
-    [InlineData("org.opencontainers.image.title", "token xoxb-1-2-abc")]
-    [InlineData("org.opencontainers.image.title", "eyJhbGciOiJIUzI1NiJ9.x.y")]
+    [InlineData("org.opencontainers.image.version", "ghp_abcdefghij0123456789ABCD")]
+    [InlineData("org.opencontainers.image.title", "token xoxb-1234-5678-abcdef")]
+    [InlineData("org.opencontainers.image.title", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIi.x")]
     [InlineData("com.docker.compose.project.working_dir", "/srv/sk-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv")]
     [InlineData("com.docker.compose.project.working_dir", "/srv/AKIAABCDEFGHIJKLMNOP/app")]
     [InlineData("com.docker.compose.project.config_files", "/ok/compose.yaml,/srv/glpat-0123456789abcdefghij/c.yaml")]
@@ -135,6 +135,12 @@ public sealed class ContractsTests
     [InlineData("com.docker.compose.project.working_dir", "/volume1/docker/sk8board")]
     [InlineData("org.opencontainers.image.title", "Home Assistant")]
     [InlineData("org.opencontainers.image.version", "2026.12.1")]
+    [InlineData("com.docker.compose.project.working_dir", "/mnt/disk-1/appdata")]
+    [InlineData("com.docker.compose.project.working_dir", "/opt/stacks/flask-app")]
+    [InlineData("org.opencontainers.image.title", "task-runner")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/asiapacific01")]
+    [InlineData("com.docker.compose.project.working_dir", "/mnt/user/appdata/npm_registry")]
+    [InlineData("com.docker.compose.project.working_dir", "/opt/laughs_and_jokes")]
     public void Ordinary_values_still_pass(string key, string value) =>
         Assert.True(LabelPolicy.Allows(key, value));
 }

@@ -110,7 +110,9 @@ public static partial class LabelPolicy
     [GeneratedRegex(@"^[A-Za-z]:\\")]
     private static partial Regex WindowsPath();
 
-    [GeneratedRegex(@"(?i)(gh[pousr]_|github_pat_|glpat-|gl(dt|rt|cbt|ptt)-|xox[abposr]-|sk-|sk_live_|rk_live_|AKIA[0-9A-Z]{8}|ASIA[0-9A-Z]{8}|AIza[0-9A-Za-z_-]{8}|eyJ[A-Za-z0-9_-]{8,}\.|npm_[A-Za-z0-9]{8}|hf_[A-Za-z0-9]{8}|-----BEGIN)")]
+    // Each prefix must start a token (not follow a letter or digit) and be followed by a body of realistic length, so
+    // words like "disk-1" or "task-runner" pass. AWS, Google and JWT prefixes are case-sensitive, as the real ones are.
+    [GeneratedRegex(@"(?<![A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|gl(dt|rt|cbt|ptt)-[A-Za-z0-9_-]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|[sr]k_live_[A-Za-z0-9]{16,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}|npm_[A-Za-z0-9]{30,}|hf_[A-Za-z0-9]{30,}|-----BEGIN)")]
     private static partial Regex CredentialShape();
 
     [GeneratedRegex(@"[^\s]{32,}")]
