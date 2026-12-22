@@ -74,11 +74,44 @@ public sealed class AgentChannelTests
                 Assert.Equal(ChannelErrors.OpNotAllowed, response.Error);
             }
 
-            var badArgs = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r2", AgentOps.CertStatus,
-                JsonSerializer.SerializeToElement(new { host = "example.com", port = 70000 }), DateTimeOffset.UtcNow);
-            var badArgsResponse = ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(badArgs, CancellationToken.None)).Body);
-            Assert.Equal(ChannelErrors.BadArgs, badArgsResponse!.Error);
+            foreach (var (host, port) in new[] { ("example.com", 70000), ("bad/host", 443), ("", 443), ("a b", 443) })
+            {
+                var badArgs = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r2", AgentOps.CertStatus,
+                    JsonSerializer.SerializeToElement(new { host, port }), DateTimeOffset.UtcNow);
+                var badArgsResponse = ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(badArgs, CancellationToken.None)).Body);
+                Assert.Equal(ChannelErrors.BadArgs, badArgsResponse!.Error);
+            }
+
             Assert.Equal(0, fake.Calls);
+        }
+    }
+
+    [Fact]
+    public async Task A_dropped_connection_does_not_wait_for_slow_operations()
+    {
+        using var cts = new CancellationTokenSource(Patience);
+        using var controlPlane = SigningKey.Create();
+        using var agentKey = SigningKey.Create();
+        Assert.True(PeerKey.TryImport(controlPlane.PublicKey, out var peer));
+        using (peer)
+        {
+            var pairing = new PairingInfo("host1", controlPlane.PublicKey, "http://localhost", "", DateTimeOffset.UtcNow);
+            var slow = new FakeOperations { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+            var agent = new AgentChannel(pairing, agentKey, peer!, slow, TimeProvider.System, TextWriter.Null);
+            var hello = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Hello, "h", null,
+                new Dictionary<string, string>(), DateTimeOffset.UtcNow);
+            var request = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.HostFacts,
+                new Dictionary<string, string>(), DateTimeOffset.UtcNow);
+            var socket = new ScriptedWebSocket(
+                System.Text.Encoding.UTF8.GetString(ChannelMessages.Serialize(hello)),
+                System.Text.Encoding.UTF8.GetString(ChannelMessages.Serialize(request)));
+
+            var session = agent.RunOnceAsync((_, _) => Task.FromResult<System.Net.WebSockets.WebSocket>(socket), cts.Token);
+            await slow.Entered.Task.WaitAsync(cts.Token);
+            socket.Hangup();
+
+            // The op never finishes on its own; the session must cancel it rather than wait.
+            Assert.True(await session.WaitAsync(TimeSpan.FromSeconds(5), cts.Token));
         }
     }
 

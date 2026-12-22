@@ -136,6 +136,19 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         return (found, null);
     }
 
+    /// <summary>The existing host a code re-pairs, or null for a new host or an unknown code. Doesn't use the code.</summary>
+    internal static async Task<string?> TargetHostIdAsync(RiggingDb db, string code, CancellationToken ct)
+    {
+        var normalized = Normalize(code);
+        if (normalized is null)
+        {
+            return null;
+        }
+
+        var hash = Hash(normalized);
+        return await db.PairingCodes.Where(c => c.CodeHash == hash).Select(c => c.HostId).FirstOrDefaultAsync(ct);
+    }
+
     /// <summary>Audits a refused pairing attempt. Never records the code itself.</summary>
     internal async Task RefuseAsync(RiggingDb db, string reason, string? hostName, string? address, CancellationToken ct)
     {

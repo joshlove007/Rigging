@@ -115,6 +115,15 @@ public sealed partial class AgentConnections(
         }
     }
 
+    /// <summary>The key the host may connect with now: null when removed or never seen. For tests and diagnostics.</summary>
+    internal string? PinnedKey(string hostId)
+    {
+        lock (_lock)
+        {
+            return _pinned.GetValueOrDefault(hostId);
+        }
+    }
+
     /// <summary>After a host is removed: drops its connection and refuses any connection for it from now on.</summary>
     public void Revoke(string hostId)
     {

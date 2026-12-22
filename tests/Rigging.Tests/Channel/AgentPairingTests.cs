@@ -119,14 +119,57 @@ public sealed class AgentPairingTests : IDisposable
         Assert.DoesNotContain(Directory.EnumerateFiles(state.Directory), f => Path.GetFileName(f).StartsWith('.'));
     }
 
+    [Fact]
+    public async Task A_timeout_is_a_normal_failure_that_says_the_code_may_be_used()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
+
+        var (exit, output, controlPlane) = await PairAsync(
+            state, new FakeControlPlane { Hang = true }, timeout: TimeSpan.FromMilliseconds(200));
+
+        Assert.Equal(1, exit);
+        Assert.Equal(1, controlPlane.Calls);
+        Assert.Contains("didn't answer in time", output, StringComparison.Ordinal);
+        Assert.Contains("may or may not have been used", output, StringComparison.Ordinal);
+        Assert.Equal("old key", await File.ReadAllTextAsync(state.SigningKeyPath, TestContext.Current.CancellationToken));
+        Assert.False(File.Exists(state.PairingPath));
+    }
+
+    [Fact]
+    public async Task Cancelling_while_waiting_for_Rigging_leaves_the_state_untouched()
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
+        var controlPlane = new FakeControlPlane { Hang = true };
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+
+        var pairing = PairAsync(state, controlPlane, ct: stop.Token);
+        await controlPlane.Entered.Task.WaitAsync(TestContext.Current.CancellationToken);
+        await stop.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pairing);
+        Assert.Equal("old key", await File.ReadAllTextAsync(state.SigningKeyPath, TestContext.Current.CancellationToken));
+        Assert.False(File.Exists(state.PairingPath));
+        Assert.False(File.Exists(state.SealingKeyPath));
+        Assert.DoesNotContain(Directory.EnumerateFiles(state.Directory), f => Path.GetFileName(f).StartsWith('.'));
+    }
+
     private static async Task<(int Exit, string Output, FakeControlPlane ControlPlane)> PairAsync(
-        AgentState state, FakeControlPlane? controlPlane = null)
+        AgentState state, FakeControlPlane? controlPlane = null, TimeSpan? timeout = null, CancellationToken? ct = null)
     {
         controlPlane ??= new FakeControlPlane();
         using var http = new HttpClient(controlPlane);
+        if (timeout is { } limit)
+        {
+            http.Timeout = limit;
+        }
+
         using var output = new StringWriter();
         var exit = await AgentPairing.PairAsync(http, new Uri("https://rigging.example.com"), "K7QX-M2PD", state,
-            TimeProvider.System, output, TestContext.Current.CancellationToken);
+            TimeProvider.System, output, ct ?? TestContext.Current.CancellationToken);
         return (exit, output.ToString(), controlPlane);
     }
 
@@ -137,9 +180,20 @@ public sealed class AgentPairingTests : IDisposable
 
         public bool WrongFingerprint { get; init; }
 
+        /// <summary>Never answers, like a control plane that's stuck or unreachable behind a proxy.</summary>
+        public bool Hang { get; init; }
+
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
+            Entered.TrySetResult();
+            if (Hang)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             var pair = await request.Content!.ReadFromJsonAsync<PairRequest>(RiggingJson.Options, cancellationToken);
             using var key = SigningKey.Create();
             var fingerprint = WrongFingerprint

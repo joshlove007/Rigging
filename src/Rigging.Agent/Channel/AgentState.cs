@@ -75,8 +75,9 @@ internal sealed class AgentState(string directory)
     /// <summary>
     /// Replaces the files together: each is written to a temp file first, and if any step fails the files already
     /// replaced are put back, so a failed save leaves the folder as it was. A null content removes that file.
+    /// Cancelling works until the files start being swapped in; after that the swap finishes.
     /// </summary>
-    public static void ReplaceAll(IReadOnlyList<(string Path, string? Content)> files)
+    public static void ReplaceAll(IReadOnlyList<(string Path, string? Content)> files, CancellationToken ct)
     {
         var staged = new List<(string Path, string? Temp)>();
         var backups = new List<(string Path, string Backup)>();
@@ -85,9 +86,11 @@ internal sealed class AgentState(string directory)
         {
             foreach (var (path, content) in files)
             {
+                ct.ThrowIfCancellationRequested();
                 staged.Add((path, content is null ? null : KeyFiles.WriteTemp(path, content)));
             }
 
+            ct.ThrowIfCancellationRequested();
             foreach (var (path, temp) in staged)
             {
                 if (File.Exists(path))

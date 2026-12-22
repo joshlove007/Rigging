@@ -9,19 +9,19 @@ namespace Rigging.Agent.Channel;
 internal static class ChannelCommands
 {
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
-    public static async Task<int> PairAsync(string[] args)
+    public static async Task<int> PairAsync(string[] args, CancellationToken ct)
     {
         var url = Option(args, "--url");
         var code = Option(args, "--code");
         if (url is null || code is null || !Uri.TryCreate(url, UriKind.Absolute, out var controlPlane))
         {
-            await Console.Error.WriteLineAsync("Usage: rigging-agent pair --url <Rigging address> --code <code> [--state <folder>]");
+            Console.Error.WriteLine("Usage: rigging-agent pair --url <Rigging address> --code <code> [--state <folder>]");
             return 2;
         }
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         return await AgentPairing.PairAsync(
-            http, controlPlane, code, AgentState.Resolve(Option(args, "--state")), TimeProvider.System, Console.Out, CancellationToken.None);
+            http, controlPlane, code, AgentState.Resolve(Option(args, "--state")), TimeProvider.System, Console.Out, ct);
     }
 
     /// <summary><c>run [--state &lt;folder&gt;]</c></summary>

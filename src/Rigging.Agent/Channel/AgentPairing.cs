@@ -27,6 +27,7 @@ internal static partial class AgentPairing
         }
 
         // Redeeming the code uses it up, so make sure the keys can be saved before sending it.
+        ct.ThrowIfCancellationRequested();
         if (state.CheckWritable() is { } problem)
         {
             output.WriteLine(problem);
@@ -46,6 +47,13 @@ internal static partial class AgentPairing
         catch (HttpRequestException ex)
         {
             output.WriteLine($"Couldn't reach {controlPlane}: {ex.Message}");
+            return 1;
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // HttpClient.Timeout, not Ctrl+C (that propagates). The request may have reached Rigging.
+            output.WriteLine($"Rigging at {controlPlane} didn't answer in time. Nothing was saved here.");
+            output.WriteLine("The code may or may not have been used: try pair again with it, and if Rigging says it's used up, make a new one.");
             return 1;
         }
 
@@ -91,7 +99,12 @@ internal static partial class AgentPairing
                     (state.SigningKeyPath, signing.ExportPkcs8Pem()),
                     (state.SealingKeyPath, sealing?.ExportPkcs8PrivateKeyPem()),
                     (state.PairingPath, AgentState.PairingJson(new PairingInfo(hostId, paired.ControlPlaneKey, url, fingerprint, now))),
-                ]);
+                ], ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                output.WriteLine($"Cancelled after Rigging accepted the code. Nothing in {state.Directory} was changed; make a new code to pair.");
+                throw;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
