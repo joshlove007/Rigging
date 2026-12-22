@@ -241,6 +241,43 @@ else
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _ = KeepFreshAsync(_cts.Token);
+        }
+    }
+
+    // While the page is open, keep connection state, agent version and last contact current: agents connect and
+    // drop, and inventory refreshes land, long after the pairing watch has stopped. Ends when the page closes.
+    private async Task KeepFreshAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        await LoadAsync();
+                        StateHasChanged();
+                    });
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // A failed round leaves the list as it was; the next one tries again.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
     private async Task LoadAsync()
     {
         await using var scope = Scopes.CreateAsyncScope();

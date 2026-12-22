@@ -40,6 +40,11 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         Assert.False(route.GetProperty("served").GetBoolean());
         Assert.False(string.IsNullOrEmpty(radarr.GetProperty("health").GetProperty("overall").GetString()));
 
+        using var immichResponse = await client.GetAsync(new Uri("/api/v1/apps/contract-host/compose:immich", UriKind.Relative), Ct);
+        var immichHealth = (await JsonAsync(immichResponse)).GetProperty("health");
+        Assert.Equal("partlyRunning", immichHealth.GetProperty("overall").GetString());
+        Assert.Equal("partlyRunning", immichHealth.GetProperty("containers").GetString());
+
         using var openApiResponse = await client.GetAsync(new Uri("/openapi/v1.json", UriKind.Relative), Ct);
         var schemas = (await JsonAsync(openApiResponse)).GetProperty("components").GetProperty("schemas");
         Assert.Contains("disabled", Enum(schemas.GetProperty("TabState")));
@@ -47,6 +52,8 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         Assert.Contains("homeport", Enum(schemas.GetProperty("GateOwner")));
         Assert.Contains("rigging", Enum(schemas.GetProperty("GateOwner")));
         Assert.Contains("notRunning", Enum(schemas.GetProperty("HealthVerdict")));
+        Assert.Contains("partlyRunning", Enum(schemas.GetProperty("HealthVerdict")));
+        Assert.Contains("partlyRunning", Enum(schemas.GetProperty("ContainerHealth")));
         Assert.True(schemas.GetProperty("HealthStatus").GetProperty("properties").TryGetProperty("overall", out _));
 
         await using var mcp = await McpClient.CreateAsync(new HttpClientTransport(
@@ -63,7 +70,10 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         Assert.Equal(1, apps.GetProperty("byRoute").GetProperty("notServed").GetInt32());
         var problems = apps.GetProperty("problems");
         Assert.Equal(1, problems.GetProperty("notServed").GetInt32());
-        Assert.True(problems.GetProperty("total").GetInt32() >= 1);
+        Assert.Equal(1, problems.GetProperty("partlyRunning").GetInt32());
+        Assert.True(problems.GetProperty("unhealthy").GetInt32() >= 1);
+        Assert.True(problems.GetProperty("total").GetInt32() >= 2);
+        Assert.Equal(1, apps.GetProperty("byHealth").GetProperty("partlyRunning").GetInt32());
 
         var schema = Body(await mcp.CallToolAsync("rigging_schema", new Dictionary<string, object?> { ["name"] = "app" }, cancellationToken: Ct))
             .GetProperty("data").GetProperty("schema").GetProperty("properties");
@@ -72,13 +82,16 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         Assert.Contains("homeport", Enum(schema.GetProperty("route").GetProperty("properties").GetProperty("routes").GetProperty("items")
             .GetProperty("properties").GetProperty("owner")));
         Assert.Contains("unhealthy", Enum(schema.GetProperty("health").GetProperty("properties").GetProperty("overall")));
+        Assert.Contains("partlyRunning", Enum(schema.GetProperty("health").GetProperty("properties").GetProperty("overall")));
     }
 
     private WebApplicationFactory<Program> WithFixedStatus()
     {
         var host = Inv.Host("contract-host", Inv.Snapshot(
             Inv.Container("sonarr", ports: [Inv.Port("0.0.0.0", 8989, 8989)]),
-            Inv.Container("radarr", ports: [Inv.Port("0.0.0.0", 7878, 7878)])), ["192.168.0.10"]);
+            Inv.Container("radarr", ports: [Inv.Port("0.0.0.0", 7878, 7878)]),
+            Inv.Container("immich-server", project: "immich", service: "server"),
+            Inv.Container("immich-db", project: "immich", service: "db", state: Rigging.Contracts.ContainerState.Exited)), ["192.168.0.10"]);
         var homePort = Inv.HomePort(
             Inv.Gate("sonarr.example.com", "192.168.0.10:8989"),
             Inv.Gate("radarr.example.com", "192.168.0.10:7878") with
@@ -93,6 +106,7 @@ public sealed class StatusContractTests(ApiFixture fixture) : IClassFixture<ApiF
         var apps = Inv.Compute(homePort, host);
         Assert.Equal(TabState.Disabled, apps.App("container:sonarr", "contract-host").Tab.State);
         Assert.Equal(RouteState.NotServed, apps.App("container:radarr", "contract-host").Route.State);
+        Assert.Equal(HealthVerdict.PartlyRunning, apps.App("compose:immich", "contract-host").Health.Overall);
         var fixedSource = new FixedStatuses(new StatusReport(
             Inv.Now, [.. apps.Select(a => new AppRow(a, "contract", []))], 1, new HomePortState(true, null), []));
         return fixture.App.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IAppStatusSource>(fixedSource)));

@@ -71,30 +71,21 @@ public sealed partial class StatusService(
     /// <summary>The last report, or null before the first one.</summary>
     public StatusReport? Latest => Volatile.Read(ref _latest);
 
-    /// <summary>The cached report when it's fresh, otherwise a new one.</summary>
+    /// <summary>The cached report when it's fresh, otherwise a new one. Counts as someone looking.</summary>
     public async Task<StatusReport> GetAsync(CancellationToken ct)
     {
         MarkAsked();
-        return !Volatile.Read(ref _stale) && Latest is { } latest && time.GetUtcNow() - latest.ComputedAt < Interval
-            ? latest
-            : await RefreshAsync(ct);
+        return IsFresh(Interval) is { } latest ? latest : await StartOrJoin().WaitAsync(ct);
     }
 
     /// <summary>Something the status depends on changed (a host, its wiring, HomePort's settings): the next ask recomputes.</summary>
     public void MarkStale() => Volatile.Write(ref _stale, true);
 
-    /// <summary>A new report, sharing one that's already being worked out.</summary>
+    /// <summary>A new report, sharing one that's already being worked out. Counts as someone looking.</summary>
     public Task<StatusReport> RefreshAsync(CancellationToken ct)
     {
         MarkAsked();
-        Task<StatusReport> task;
-        lock (_lock)
-        {
-            // Started on the pool, so its finally (which takes the lock) can't run before this assignment.
-            task = _running ??= Task.Run(RunAsync, CancellationToken.None);
-        }
-
-        return task.WaitAsync(ct);
+        return StartOrJoin().WaitAsync(ct);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -102,19 +93,26 @@ public sealed partial class StatusService(
         using var timer = new PeriodicTimer(Interval, time);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) <= IdleAfter.Ticks)
-            {
-                await TickAsync(stoppingToken);
-            }
+            await TickAsync(stoppingToken);
         }
     }
 
-    /// <summary>One timer round. Whatever goes wrong is logged and the next round tries again; only shutdown stops it.</summary>
+    /// <summary>
+    /// One timer round. It isn't someone looking: it does nothing once nobody has asked for <see cref="IdleAfter"/>,
+    /// keeps a report someone asked for less than half an interval ago (the timer's own last report is about an
+    /// interval old by now), and shares work already running. Whatever goes wrong is logged and the next round tries
+    /// again; only shutdown stops it.
+    /// </summary>
     internal async Task TickAsync(CancellationToken stoppingToken)
     {
+        if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks || IsFresh(Interval / 2) is not null)
+        {
+            return;
+        }
+
         try
         {
-            await RefreshAsync(stoppingToken);
+            await StartOrJoin().WaitAsync(stoppingToken);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
         {
@@ -143,6 +141,20 @@ public sealed partial class StatusService(
     }
 
     private void MarkAsked() => Interlocked.Exchange(ref _lastAskedTicks, time.GetUtcNow().UtcTicks);
+
+    /// <summary>The latest report when it's younger than <paramref name="maxAge"/> and nothing it depends on changed.</summary>
+    private StatusReport? IsFresh(TimeSpan maxAge) =>
+        !Volatile.Read(ref _stale) && Latest is { } latest && time.GetUtcNow() - latest.ComputedAt < maxAge ? latest : null;
+
+    /// <summary>The report being worked out, or a new one started.</summary>
+    private Task<StatusReport> StartOrJoin()
+    {
+        lock (_lock)
+        {
+            // Started on the pool, so its finally (which takes the lock) can't run before this assignment.
+            return _running ??= Task.Run(RunAsync, CancellationToken.None);
+        }
+    }
 
     private async Task<StatusReport> RunAsync()
     {
@@ -213,14 +225,25 @@ public sealed partial class StatusService(
 
         var now = time.GetUtcNow();
         var statuses = AppStatusEngine.Compute(inventories, homePort, dns, certificates, new StatusOptions(now));
-        var containers = inventories.ToDictionary(
-            i => i.HostId,
-            i => AppGrouping.Group(i.Snapshot).ToDictionary(a => a.Id, a => a.Containers, StringComparer.Ordinal),
-            StringComparer.Ordinal);
-        var hostNames = hosts.ToDictionary(h => h.Id, h => h.Name, StringComparer.Ordinal);
+        // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
+        // never stop the status of every host.
+        var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();
+        foreach (var inventory in inventories)
+        {
+            foreach (var app in AppGrouping.Group(inventory.Snapshot))
+            {
+                containers.TryAdd((inventory.HostId, app.Id), app.Containers);
+            }
+        }
+
+        var hostNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var host in hosts)
+        {
+            hostNames.TryAdd(host.Id, host.Name);
+        }
 
         var rows = statuses
-            .Select(s => new AppRow(s, hostNames[s.HostId], containers[s.HostId].GetValueOrDefault(s.AppId) ?? []))
+            .Select(s => new AppRow(s, hostNames.GetValueOrDefault(s.HostId, s.HostId), containers.GetValueOrDefault((s.HostId, s.AppId)) ?? []))
             .OrderBy(r => r.Status.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
             .ToList();

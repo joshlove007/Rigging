@@ -103,6 +103,41 @@ public sealed class PasswordAndTotpTests
     }
 
     [Fact]
+    public void A_code_shared_by_a_used_step_and_a_newer_one_is_refused()
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        var step = Totp.StepAt(now);
+        // Steps step-1 and step have the same code; step-1 was already used.
+        string CodeAt(long s) => s == step - 1 || s == step ? "424242" : "000000";
+
+        Assert.Null(Totp.Match(CodeAt, "424242", now, lastUsedStep: step - 1));
+        Assert.Equal(step - 1, Totp.Match(CodeAt, "424242", now, lastUsedStep: null));
+        Assert.Equal(step - 1, Totp.Match(CodeAt, "424242", now, lastUsedStep: step - 2));
+    }
+
+    [Fact]
+    public void A_real_secret_whose_adjacent_steps_collide_is_refused_on_replay()
+    {
+        // Search for a real secret whose codes collide on two neighbouring steps (about one in a million per secret).
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        var step = Totp.StepAt(now);
+        var key = new byte[20];
+        for (var seed = 0; ; seed++)
+        {
+            BitConverter.TryWriteBytes(key, seed);
+            if (Totp.Code(key, step - 1) == Totp.Code(key, step))
+            {
+                break;
+            }
+        }
+
+        var code = Totp.Code(key, step);
+
+        Assert.Equal(step - 1, Totp.Match(key, code, now, lastUsedStep: null));
+        Assert.Null(Totp.Match(key, code, now, lastUsedStep: step - 1));
+    }
+
+    [Fact]
     public void Base32_round_trips_the_secret()
     {
         var key = Totp.NewSecret();

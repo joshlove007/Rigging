@@ -72,7 +72,7 @@ internal sealed class StatusHarness : IAsyncDisposable
         return harness;
     }
 
-    public StatusService CreateService(TimeSpan? dnsTimeout = null, TimeSpan? certificateTimeout = null) =>
+    public StatusService CreateService(TimeSpan? dnsTimeout = null, TimeSpan? certificateTimeout = null, TimeProvider? time = null) =>
         new(
             _services.GetRequiredService<IServiceScopeFactory>(),
             new StatusProbes
@@ -97,7 +97,7 @@ internal sealed class StatusHarness : IAsyncDisposable
                 },
                 IsConnected = id => ConnectedCheck?.Invoke(id) ?? Connected.Contains(id),
             },
-            TimeProvider.System,
+            time ?? TimeProvider.System,
             NullLogger<StatusService>.Instance)
         {
             DnsTimeout = dnsTimeout ?? TimeSpan.FromSeconds(3),
