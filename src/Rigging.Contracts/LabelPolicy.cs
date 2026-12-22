@@ -54,13 +54,17 @@ public static partial class LabelPolicy
     // Absolute paths only (one, or a comma-separated list), printable, no URLs or user info.
     private static bool IsSafePathList(string value) =>
         value.Length <= 8192 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
-        && !value.Contains('@', StringComparison.Ordinal)
-        && value.Split(',').All(p => p.Length <= 512 && (p.StartsWith('/') || WindowsPath().IsMatch(p)));
+        && !value.Contains('@', StringComparison.Ordinal) && !LooksLikeCredential(value)
+        && value.Split(',').All(p => p.Length <= 512 && (p.StartsWith('/') || WindowsPath().IsMatch(p))
+            && p.Split('/', '\\').All(segment => segment.Length < 32));
 
     // Short human text: no URLs, no user info, and nothing that looks like a token (a long run without spaces).
     private static bool IsSafeText(string value) =>
         value.Length <= 128 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
-        && !value.Contains('@', StringComparison.Ordinal) && !LongRun().IsMatch(value);
+        && !value.Contains('@', StringComparison.Ordinal) && !LongRun().IsMatch(value) && !LooksLikeCredential(value);
+
+    /// <summary>Well-known credential shapes (GitHub, GitLab, Slack, OpenAI-style, AWS, Google, JWTs), at any length.</summary>
+    public static bool LooksLikeCredential(string value) => CredentialShape().IsMatch(value);
 
     // No control, format (bidi, zero-width), line or paragraph separator, private-use or lone surrogate characters, so a
     // value can't fake a line break or hide text in a log or terminal.
@@ -105,6 +109,9 @@ public static partial class LabelPolicy
 
     [GeneratedRegex(@"^[A-Za-z]:\\")]
     private static partial Regex WindowsPath();
+
+    [GeneratedRegex(@"(?i)(gh[pousr]_|github_pat_|glpat-|gl(dt|rt|cbt|ptt)-|xox[abposr]-|sk-|sk_live_|rk_live_|AKIA[0-9A-Z]{8}|ASIA[0-9A-Z]{8}|AIza[0-9A-Za-z_-]{8}|eyJ[A-Za-z0-9_-]{8,}\.|npm_[A-Za-z0-9]{8}|hf_[A-Za-z0-9]{8}|-----BEGIN)")]
+    private static partial Regex CredentialShape();
 
     [GeneratedRegex(@"[^\s]{32,}")]
     private static partial Regex LongRun();

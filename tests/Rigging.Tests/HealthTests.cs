@@ -30,6 +30,8 @@ public sealed class HealthTests(RiggingFactory factory) : IClassFixture<RiggingF
         {
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
                 File.GetUnixFileMode(Path.Combine(factory.DataPath, "keys")));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(factory.DataPath));
         }
     }
 }

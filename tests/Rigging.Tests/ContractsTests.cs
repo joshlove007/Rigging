@@ -118,4 +118,23 @@ public sealed class ContractsTests
     [InlineData("a-b-c-d-e", false)]
     public void Rigging_app_ids_are_short_words_not_tokens(string value, bool allowed) =>
         Assert.Equal(allowed, LabelPolicy.Allows("io.rigging.app", value));
+
+    [Theory]
+    [InlineData("org.opencontainers.image.title", "glpat-0123456789abcdefghij")]
+    [InlineData("org.opencontainers.image.version", "ghp_abc123")]
+    [InlineData("org.opencontainers.image.title", "token xoxb-1-2-abc")]
+    [InlineData("org.opencontainers.image.title", "eyJhbGciOiJIUzI1NiJ9.x.y")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/sk-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/AKIAABCDEFGHIJKLMNOP/app")]
+    [InlineData("com.docker.compose.project.config_files", "/ok/compose.yaml,/srv/glpat-0123456789abcdefghij/c.yaml")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/0123456789abcdef0123456789abcdef01/app")]
+    public void Credential_shaped_values_are_dropped(string key, string value) =>
+        Assert.False(LabelPolicy.Allows(key, value));
+
+    [Theory]
+    [InlineData("com.docker.compose.project.working_dir", "/volume1/docker/sk8board")]
+    [InlineData("org.opencontainers.image.title", "Home Assistant")]
+    [InlineData("org.opencontainers.image.version", "2026.12.1")]
+    public void Ordinary_values_still_pass(string key, string value) =>
+        Assert.True(LabelPolicy.Allows(key, value));
 }

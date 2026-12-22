@@ -16,7 +16,8 @@ internal static class DataSetup
     public static void AddRiggingData(this WebApplicationBuilder builder)
     {
         var dataPath = DataPath(builder.Configuration, builder.Environment);
-        Directory.CreateDirectory(dataPath);
+        // The database holds password hashes, so the whole data folder is private to the app's user, like the keys.
+        OwnerOnlyDirectory(dataPath);
         var keys = OwnerOnlyDirectory(Path.Combine(dataPath, "keys"));
 
         var connection = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(dataPath, "rigging.db") };
