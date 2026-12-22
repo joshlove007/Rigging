@@ -224,6 +224,21 @@ public sealed class AgentPairingTests : IDisposable
         Assert.Equal("one\ntwo\n", File.ReadAllText(state.PairingJournalPath));
     }
 
+    [Theory]
+    [InlineData(System.Runtime.InteropServices.Architecture.Arm64, 0x8000)]
+    [InlineData(System.Runtime.InteropServices.Architecture.Arm, 0x8000)]
+    [InlineData(System.Runtime.InteropServices.Architecture.X64, 0x20000)]
+    [InlineData(System.Runtime.InteropServices.Architecture.X86, 0x20000)]
+    public void No_follow_uses_the_value_for_each_architecture(System.Runtime.InteropServices.Architecture architecture, int flag) =>
+        Assert.Equal(flag, UnixFiles.NoFollowFlag(architecture));
+
+    [Theory]
+    [InlineData(System.Runtime.InteropServices.Architecture.RiscV64)]
+    [InlineData(System.Runtime.InteropServices.Architecture.LoongArch64)]
+    [InlineData(System.Runtime.InteropServices.Architecture.S390x)]
+    public void No_follow_refuses_an_unknown_architecture(System.Runtime.InteropServices.Architecture architecture) =>
+        Assert.Throws<PlatformNotSupportedException>(() => UnixFiles.NoFollowFlag(architecture));
+
     [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
     [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.SafeDirectories)]
     private static extern int chown(

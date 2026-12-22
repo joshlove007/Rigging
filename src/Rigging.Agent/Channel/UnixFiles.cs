@@ -21,11 +21,10 @@ internal static class UnixFiles
     private const int ENOTDIR = 20;
     private const int ELOOP = 40;
 
-    // asm-generic values, used by x86-64 and arm64.
+    // These open() flags are the same on x86, x86-64, arm and arm64. O_NOFOLLOW isn't: see NoFollowFlag.
     private const int OWriteOnly = 0x1;
     private const int OCreate = 0x40;
     private const int OAppend = 0x400;
-    private const int ONoFollow = 0x20000;
     private const int OCloseOnExec = 0x80000;
 
     public static uint EffectiveUid() => geteuid();
@@ -54,7 +53,8 @@ internal static class UnixFiles
     /// <summary>Opens a file for appending, creating it owner-only, and fails rather than follow a symbolic link.</summary>
     public static FileStream AppendNoFollow(string path)
     {
-        var fd = open(path, OWriteOnly | OCreate | OAppend | ONoFollow | OCloseOnExec, 0b110_000_000);
+        var flags = OWriteOnly | OCreate | OAppend | NoFollowFlag(RuntimeInformation.ProcessArchitecture) | OCloseOnExec;
+        var fd = open(path, flags, 0b110_000_000);
         if (fd < 0)
         {
             var errno = Marshal.GetLastPInvokeError();
@@ -65,6 +65,19 @@ internal static class UnixFiles
 
         return new FileStream(new SafeFileHandle(fd, ownsHandle: true), FileAccess.Write);
     }
+
+    /// <summary>
+    /// Linux's O_NOFOLLOW for an architecture: 0x8000 (octal 0100000) on arm and arm64, 0x20000 (octal 0400000) on x86
+    /// and x86-64. On arm64, 0x20000 is O_LARGEFILE, so guessing would silently follow links.
+    /// </summary>
+    /// <exception cref="PlatformNotSupportedException">Any other architecture: refuse rather than guess.</exception>
+    internal static int NoFollowFlag(Architecture architecture) => architecture switch
+    {
+        Architecture.Arm64 or Architecture.Arm => 0x8000,
+        Architecture.X64 or Architecture.X86 => 0x20000,
+        _ => throw new PlatformNotSupportedException(
+            $"The agent doesn't know O_NOFOLLOW on {architecture}, so it won't open its journal there."),
+    };
 
     [StructLayout(LayoutKind.Sequential, Size = 256)]
     private struct Statx
