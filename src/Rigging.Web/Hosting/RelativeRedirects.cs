@@ -4,6 +4,7 @@ namespace Rigging.Web.Hosting;
 /// Blazor's server-side redirects (NavigationManager.NavigateTo) are absolute URLs built from the request's own host and
 /// port, which behind a proxy aren't the address the browser used (design §8, the Cosmos port bug). This turns a
 /// redirect to the request's own origin into a relative one, which the browser resolves against the address it's on.
+/// A relative redirect never starts with <c>//</c> or <c>/\</c>, which a browser would read as another site.
 /// </summary>
 internal static class RelativeRedirects
 {
@@ -11,18 +12,32 @@ internal static class RelativeRedirects
     {
         context.Response.OnStarting(() =>
         {
-            var response = context.Response;
-            if (response.Headers.Location.ToString() is { Length: > 0 } location &&
-                Uri.TryCreate(location, UriKind.Absolute, out var target) &&
-                Uri.TryCreate($"{context.Request.Scheme}://{context.Request.Host}", UriKind.Absolute, out var self) &&
-                string.Equals(target.Scheme, self.Scheme, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(target.Authority, self.Authority, StringComparison.OrdinalIgnoreCase))
+            if (Rewrite(context.Request, context.Response.Headers.Location.ToString()) is { } location)
             {
-                response.Headers.Location = target.PathAndQuery + target.Fragment;
+                context.Response.Headers.Location = location;
             }
 
             return Task.CompletedTask;
         });
         return next(context);
     });
+
+    /// <summary>The Location to send instead of <paramref name="location"/>, or null to leave it as it is.</summary>
+    internal static string? Rewrite(HttpRequest request, string location)
+    {
+        if (location.StartsWith("//", StringComparison.Ordinal) || location.StartsWith("/\\", StringComparison.Ordinal))
+        {
+            return SingleLeadingSlash(location);
+        }
+
+        return location.StartsWith('/') ||
+               !Uri.TryCreate(location, UriKind.Absolute, out var target) ||
+               !Uri.TryCreate($"{request.Scheme}://{request.Host}", UriKind.Absolute, out var self) ||
+               !string.Equals(target.Scheme, self.Scheme, StringComparison.OrdinalIgnoreCase) ||
+               !string.Equals(target.Authority, self.Authority, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : SingleLeadingSlash(target.PathAndQuery + target.Fragment);
+    }
+
+    private static string SingleLeadingSlash(string path) => "/" + path.TrimStart('/', '\\');
 }

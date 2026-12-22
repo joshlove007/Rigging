@@ -122,11 +122,11 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
 public sealed class SignInThrottleTests(RiggingFactory factory) : IClassFixture<RiggingFactory>
 {
     [Fact]
-    public async Task Too_many_attempts_for_a_user_name_are_refused_even_with_the_right_password()
+    public async Task Too_many_failures_from_one_address_for_a_user_name_refuse_even_the_right_password()
     {
         await CreateAdminAsync(factory, "target");
         using var client = Client(factory);
-        for (var i = 0; i < 10; i++)
+        for (var i = 0; i < 5; i++)
         {
             using var attempt = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "target", ["Password"] = "guess number " + i });
         }

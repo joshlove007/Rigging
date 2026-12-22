@@ -17,15 +17,26 @@ internal static class SignInPaths
         return local == "/" ? SignIn : $"{SignIn}?{ReturnUrlParameter}={Uri.EscapeDataString(local)}";
     }
 
+    private static readonly Uri DummyBase = new("http://x/");
+
     /// <summary>
-    /// <paramref name="url"/> if it's a path on this site (not <c>//host</c> or <c>/\host</c>, which browsers treat as
-    /// another site, and not a sign-in page), otherwise <c>/</c>.
+    /// <paramref name="url"/>, normalised, if it's a path on this site, otherwise <c>/</c>. It's resolved the way a
+    /// browser would, so dot segments can't turn it into <c>//host</c> (another site) afterwards; backslashes, which
+    /// browsers read as slashes, and the sign-in pages themselves are refused.
     /// </summary>
-    public static string LocalOrHome(string? url) =>
-        url is { Length: > 0 and <= 2048 } && url[0] == '/' &&
-        (url.Length == 1 || (url[1] != '/' && url[1] != '\\')) &&
-        !url.Any(char.IsControl) &&
-        !url.StartsWith(SignIn, StringComparison.OrdinalIgnoreCase)
-            ? url
-            : "/";
+    public static string LocalOrHome(string? url)
+    {
+        if (url is not { Length: > 0 and <= 2048 } || url[0] != '/' || url.Contains('\\', StringComparison.Ordinal) ||
+            url.Any(char.IsControl) || !Uri.TryCreate(DummyBase, url, out var resolved) ||
+            resolved.Scheme != Uri.UriSchemeHttp || resolved.Authority != DummyBase.Authority)
+        {
+            return "/";
+        }
+
+        var path = resolved.AbsolutePath;
+        return path.StartsWith("//", StringComparison.Ordinal) || path.StartsWith("/\\", StringComparison.Ordinal) ||
+               path.StartsWith(SignIn, StringComparison.OrdinalIgnoreCase)
+            ? "/"
+            : resolved.PathAndQuery;
+    }
 }

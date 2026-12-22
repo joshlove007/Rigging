@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
-using Microsoft.AspNetCore.HttpOverrides;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
 using Rigging.Web.Components;
@@ -43,7 +42,6 @@ internal static class WebSetup
         services.AddSingleton<SignInThrottle>();
         services.AddScoped<SignInFlow>();
         services.AddSingleton<PublicUrl>();
-        services.Configure<ForwardedHeadersOptions>(options => TrustedProxies.Configure(options, builder.Configuration));
     }
 
     public static void UseRiggingWeb(this WebApplication app)
@@ -51,10 +49,7 @@ internal static class WebSetup
         // Read the settings now, so a mistake in them stops the start instead of the first request.
         _ = app.Services.GetRequiredService<PublicUrl>();
         var frameAncestors = SecurityHeaders.FrameAncestors(app.Configuration);
-        if (TrustedProxies.Entries(app.Configuration).Length > 0)
-        {
-            app.UseForwardedHeaders();
-        }
+        app.UseTrustedProxies();
 
         app.UseSecurityHeaders(frameAncestors);
         app.UseRelativeRedirects();

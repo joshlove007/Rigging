@@ -53,7 +53,8 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
     public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl)
     {
         var name = AdminNames.Normalize(userName);
-        if (!throttle.TryAttempt(http, name ?? userName ?? string.Empty))
+        var throttleKey = name ?? userName ?? string.Empty;
+        if (throttle.StartPassword(http, throttleKey) is not { } attempt)
         {
             return SignInResult.Limited;
         }
@@ -69,6 +70,7 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
             return SignInResult.Failed;
         }
 
+        attempt.Succeeded();
         var payload = string.Join('\n', admin.Id.ToString(CultureInfo.InvariantCulture), Stamp(admin), SignInPaths.LocalOrHome(returnUrl));
         AuthCookies.Write(http, AuthCookies.Pending, PendingProtector.Protect(payload, PendingLifetime), DateTimeOffset.UtcNow + PendingLifetime);
         return admin.TotpSecretProtected is null ? SignInResult.NeedsSetup : SignInResult.NeedsCode;
@@ -106,7 +108,7 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
     public async Task<SignInResult> VerifyCodeAsync(HttpContext http, Pending pending, string? code)
     {
         var admin = pending.Admin;
-        if (!throttle.TryAttempt(http, admin.UserName))
+        if (throttle.StartCode(admin.UserName) is not { } attempt)
         {
             return SignInResult.Limited;
         }
@@ -133,6 +135,7 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
             return SignInResult.Failed;
         }
 
+        attempt.Succeeded();
         await CompleteAsync(http, pending);
         return SignInResult.SignedIn;
     }
@@ -165,7 +168,7 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
     public async Task<SignInResult> FinishSetupAsync(HttpContext http, Pending pending, string? setupKey, string? code)
     {
         var admin = pending.Admin;
-        if (!throttle.TryAttempt(http, admin.UserName))
+        if (throttle.StartCode(admin.UserName) is not { } attempt)
         {
             return SignInResult.Limited;
         }
@@ -185,6 +188,7 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
         }
 
         AuditLog.Add(db, http, $"admin {admin.UserName}", "admin.totp.setup");
+        attempt.Succeeded();
         await CompleteAsync(http, pending);
         return SignInResult.SignedIn;
     }
