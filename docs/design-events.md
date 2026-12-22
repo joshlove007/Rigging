@@ -10,7 +10,7 @@ One event is a CloudEvents 1.0 JSON object (structured mode, `application/cloude
 ```json
 { "specversion": "1.0", "id": "8f3c2a1e5b7d4c09a6e1f2b3c4d5e6f7",
   "source": "rigging://3f9e2c7a41b84d0c9e5f1a2b3c4d5e6f",
-  "type": "io.rigging.exposure.changed.v1", "subject": "host/9a1c3e5f7b2d4a6c8e0f/container/4f2a9c1b7e3d",
+  "type": "io.rigging.exposure.changed.v1", "subject": "host/9a1c3e5f7b2d4a6c8e0f/container/<64 lowercase hex>",
   "time": "2026-12-22T14:30:05.123Z", "datacontenttype": "application/json", "severity": "alert",
   "riggingkey": "k7Vq2xN4pL8sR1tY6wZ0aA", "riggingsig": "<86 base64url characters>",
   "data": { "hostId": "9a1c3e5f7b2d4a6c8e0f", "...": "see section 5" } }
@@ -85,12 +85,17 @@ RotationRequest { homeportId, source, oldKeyId, newPublicKey (SPKI base64), gene
   length-prefixed as in section 1. It needs both the token and the current key.
 - HomePort accepts only when `oldKeyId` is the current key (a draining key can't rotate), `generation` is the current
   generation plus 1, and `expires` is no more than 10 minutes ahead and hasn't passed.
+- One rotation at a time: while a key is still draining, a new rotation gets `409 rotation-in-progress` with
+  `Retry-After` set to `oldKeyRetiresAt`, and Rigging tries again then. (Revocation needs no rotation; see below.)
 - The new key becomes current and the old key drains until `oldKeyRetiresAt`, fixed at first acceptance as acceptance
-  time plus 24 hours. While draining it verifies only events whose `time` is before the acceptance time.
+  time plus 24 hours. While draining it verifies only events whose `time` is at most the acceptance time plus the
+  5 minutes of future skew intake allows, so an event signed just before the rotation by a sender whose clock runs
+  fast still verifies.
 - A retry with the same `generation` and key gets the same answer and never moves `oldKeyRetiresAt`; the same
   `generation` with another key gets `409 rotation-conflict`.
-- Rigging re-signs its queued events with the new key once the rotation is accepted (same `id` and `time`), so the
-  drain only covers requests already in flight. HomePort logs each rotation as a `warning` of its own.
+- Rigging also stops starting sends while its rotation request is out, and re-signs its queued events with the new
+  key once the rotation is accepted (same `id` and `time`), so the drain only covers requests already in flight.
+  HomePort logs each rotation as a `warning` of its own.
 - **Revocation** in HomePort: revoking the source disables all its keys (current and draining) and its token at once,
   with no drain. Revoking only the token stops intake too. Re-enabling needs a new registration and ceremony.
   In Rigging, "Disconnect" deletes the key, the token and the outbox.
@@ -131,32 +136,36 @@ entry keeps its signed event and a local `enqueuedAt`; the queue's age limit use
 | `401` / `403` | `token-revoked`, `source-revoked`, `source-pending` | keeps it, pauses all sending, shows the problem in Settings |
 | `413` | `too-large` | drops it, counts the loss |
 | `429` / `503` | `rate-limited`, `store-full` (with `Retry-After`) | keeps it and retries later |
+| no answer, `500`, `502`, `504` | (connection failed, timed out, or a server error) | keeps it and retries with the same `id` and backoff |
+| anything else | | keeps it, retries with backoff, logs the status |
 
 `time-ahead` is the only refusal about the clock and is never permanent: once Rigging's clock is right, the event goes.
+Only the three "drops it" rows remove an event without delivery; a lost answer after HomePort committed is a retry
+that comes back `duplicate`.
 
 ## 5. First event types
 
 Every `data` has `rigging` (a path on Rigging, `/...`, at most 256 characters). Limits: names 1-64 printable
-characters; ids lowercase hex (host 20, container 12, plan 32); counts non-negative integers. Subject formats, by
-their short names in the table: host `host/<hostId>`, container `host/<hostId>/container/<containerId>`, plan
-`plan/<planId>`, and `rigging` for Rigging itself.
+characters; ids lowercase hex (host 20, container 64 as in the inventory, plan 32); counts non-negative integers.
+Subject formats, by their short names in the table: host `host/<hostId>`, container
+`host/<hostId>/container/<containerId>`, plan `plan/<planId>`, and `rigging` for Rigging itself.
 
-| Type (v1) | Severity | Subject | `data` (all required unless marked) |
+| Type | Severity | Subject | `data` (all required unless marked) |
 | --- | --- | --- | --- |
-| `exposure.changed` | `alert` if any change is, else `warning` | container | `hostId`, `hostName`, `container: {id, name?: untrusted, image?: untrusted}`, `changes`: 1-16 of `{kind, detail}` |
-| `agent.connected` | `info` | host | `hostId`, `hostName`, `agentVersion` (1-64 `[0-9A-Za-z.+_-]`) |
-| `agent.offline` | `warning` | host | `hostId`, `hostName`, `lastSeen` (time, same format) |
-| `host.paired` | `warning` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
-| `host.removed` | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
-| `signin.failures` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
-| `plan.proposed`, `.approved`, `.applied`, `.failed` (v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app` (name), `riskClass` (`normal`, `high`), `by`, `steps` (1-100) |
-| `events.dropped` | `warning` | `rigging` | `dropped: {info, warning, alert}`, `since` (time) |
+| `io.rigging.exposure.changed.v1` | `alert` if any change is, else `warning` | container | `hostId`, `hostName`, `container: {id, name?: untrusted, image?: untrusted}`, `changes`: 1-16 of `{kind, detail}` |
+| `io.rigging.agent.connected.v1` | `info` | host | `hostId`, `hostName`, `agentVersion` (1-64 `[0-9A-Za-z.+_-]`) |
+| `io.rigging.agent.offline.v1` | `warning` | host | `hostId`, `hostName`, `lastSeen` (time, same format) |
+| `io.rigging.host.paired.v1` | `warning` | host | `hostId`, `hostName`, `rePaired` (bool), `fingerprint` (six lowercase words) |
+| `io.rigging.host.removed.v1` | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
+| `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
+| `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app` (name), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
+| `io.rigging.events.dropped.v1` | `warning` | `rigging` | `dropped: {info, warning, alert}`, `since` (time) |
 
-Types are `io.rigging.` plus the name. Exposure `kind`s and their `detail`:
+Exposure `kind`s and their `detail`:
 
 | `kind` | Severity | `detail` |
 | --- | --- | --- |
-| `docker-socket-mounted`, `root-mounted-rw` | `alert` | `{destination}` (container path, 1-256 printable) |
+| `docker-socket-mounted`, `root-mounted-rw` | `alert` | `{destination?: untrusted}` (the mount's path in the container) |
 | `privileged`, `host-network`, `host-pid` | `alert` | `{}` |
 | `port-published-all-interfaces` | `warning` | `{hostIp: "0.0.0.0" or "::", hostPort, containerPort (1-65535), protocol: tcp, udp or sctp}` |
 | `new-capabilities` | `warning` | `{added}`: 1-40 names, each `[A-Z_]{1,32}` |
@@ -165,12 +174,13 @@ A host's first inventory is the baseline and raises nothing; exposure that gets 
 sign-in burst never carries the user name that was typed (people type passwords there): `knownUser` appears only when
 it equals an existing admin's name.
 
-**Untrusted text.** Only container names and image references come from containers, and nothing in Rigging filters
-them today (`ContainerInfo.Name` and `ImageInfo.Reference` skip `LabelPolicy`). At the event boundary each goes
-through an explicit check: 1-128 characters, printable (the label rule: no controls, separators, private use or lone
-surrogates), no `://` with user info, and not `LabelPolicy.LooksLikeCredential`. One that passes is sent as
-`{"untrusted": "..."}`; one that fails is left out and the ids stay. HomePort shows these as text only, marked as
-coming from a container, in the UI **and** in email (plain text, or HTML-escaped in an HTML template).
+**Untrusted text.** Three fields come from containers: names, image references and mount destinations. Nothing in
+Rigging filters them today (`ContainerInfo.Name`, `ImageInfo.Reference` and `MountInfo.Destination` skip
+`LabelPolicy`). At the event boundary each goes through the same explicit check: 1-128 characters, printable (the
+label rule: no controls, separators, private use or lone surrogates), no `://` with user info, and not
+`LabelPolicy.LooksLikeCredential`. One that passes is sent as `{"untrusted": "..."}`; one that fails is left out (the
+`kind` and ids stay). HomePort shows these as text only, marked as coming from a container, in the UI **and** in
+email (plain text, or HTML-escaped in an HTML template).
 
 ## 6. What HomePort might show and do (its call)
 
@@ -201,19 +211,26 @@ coming from a container, in the UI **and** in email (plain text, or HTML-escaped
 - **Rigging:**
   - the outbox survives restarts and a HomePort outage; admission and eviction follow section 4 exactly, including a
     full queue of alerts; loss counters survive a restart; one coalesced loss report; the age limit uses `enqueuedAt`;
-  - each answer in the table leads to its action; `time-ahead` pauses and shows the clock warning;
+  - each answer in the table leads to its action; `time-ahead` pauses and shows the clock warning; no answer, a
+    timeout, `500`, `502`, `503` and `504` keep the event and retry it with the same `id`;
+  - HomePort commits but the answer is lost (the test drops the connection after the commit): the retry comes back
+    `duplicate` and HomePort holds one record;
   - queued events are re-signed after a rotation with the same `id` and `time`;
-  - the untrusted check drops credential-shaped names (`postgres://user:pass@db`, a GitHub token, an AWS key id),
-    while the event keeps the container id;
+  - the untrusted check drops credential-shaped names and image references (`postgres://user:pass@db`, a GitHub
+    token, an AWS key id) and a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`), while the event
+    keeps the container id and the exposure `kind`;
   - the redaction canary: env values never appear, and labels only the allow-listed ones;
   - the exposure diff per `kind`, with the baseline raising nothing; typed user names never appear.
 - **HomePort:**
-  - the same `id` twice is one record; it's still refused as a duplicate just before `time + 7 days`, and as
-    `too-old` after;
+  - the same `id` twice is one record; a resend just before `time + 7 days` is answered `duplicate`, and one after
+    is refused `too-old`;
   - acceptance and notification work commit together;
   - a full store answers `store-full` and evicts nothing;
   - another source's token, a pending source or a draining key with a new event are each refused;
-  - rotation: wrong generation, expired request, draining key rotating, retry idempotent, `409` on conflict;
+  - rotation: wrong generation, expired request, draining key rotating, retry idempotent, `409 rotation-conflict`,
+    and a second rotation while a key drains gets `409 rotation-in-progress` with `Retry-After`;
+  - a sender whose clock runs 4 minutes fast signs an event just before a rotation that arrives after it: the
+    draining key still verifies it; one stamped more than 5 minutes after the rotation doesn't;
   - revoking the source disables every key; the rate limit; the email throttle and escaping.
 - **End to end:** pair Rigging with a HomePort in Docker, compare the words, mount the Docker socket into a test
   container, and see one `alert` arrive and one email (to a test mailbox).
