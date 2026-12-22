@@ -45,7 +45,16 @@ public sealed class AgentPairingTests : IDisposable
         Assert.Equal(1, exit);
         Assert.Equal(0, controlPlane.Calls);
         Assert.Contains(Path.GetFullPath(folder), output, StringComparison.Ordinal);
-        Assert.Contains($"sudo install -d -o {AgentState.CurrentUid()} -m 700", output, StringComparison.Ordinal);
+        Assert.Contains("The code wasn't sent", output, StringComparison.Ordinal);
+        if (problem == "journal-is-a-file" && !OperatingSystem.IsWindows())
+        {
+            // On Unix the entry check names the problem before any write is tried.
+            Assert.Contains("it's a file where a folder belongs", output, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains($"sudo install -d -o {AgentState.CurrentUid()} -m 700", output, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -112,8 +121,7 @@ public sealed class AgentPairingTests : IDisposable
 
         Assert.Equal(1, exit);
         Assert.Equal(0, controlPlane.Calls);
-        Assert.Contains("/tmp is open to other users", output, StringComparison.Ordinal);
-        Assert.Contains("doesn't own it", output, StringComparison.Ordinal);
+        Assert.Contains("/tmp can't be trusted: it's owned by uid 0, not this agent", output, StringComparison.Ordinal);
         Assert.Contains("The code wasn't sent", output, StringComparison.Ordinal);
         Assert.NotNull(state.Tighten());
         Assert.Equal(1, await ChannelCommands.RunAsync(["--state", "/tmp"]));
@@ -201,6 +209,49 @@ public sealed class AgentPairingTests : IDisposable
 
         Assert.Contains("owned by uid 4321, not this agent (uid 0)", state.CheckEntries(), StringComparison.Ordinal);
         Assert.Equal(1, await ChannelCommands.RunAsync(["--state", state.Directory]));
+    }
+
+    [Fact]
+    public async Task A_state_folder_owned_by_another_user_is_refused_and_left_alone()
+    {
+        // Running as root, a folder that belongs to someone else is theirs to fill; it's refused, not chmodded.
+        Assert.SkipUnless(OperatingSystem.IsLinux() && AgentState.CurrentUid() == "0", "Needs Linux as root.");
+        var folder = Directory.CreateDirectory(Path.Combine(_root, "state")).FullName;
+        var open = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | GroupAndOther;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(folder, open);
+        }
+
+        Assert.Equal(0, chown(folder, 4321, 4321));
+
+        var (exit, output, controlPlane) = await PairAsync(new AgentState(folder));
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains($"{folder} can't be trusted: it's owned by uid 4321, not this agent (uid 0)", output, StringComparison.Ordinal);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(open, File.GetUnixFileMode(folder));
+        }
+
+        Assert.Equal(1, await ChannelCommands.RunAsync(["--state", folder]));
+    }
+
+    [Fact]
+    public async Task A_linked_state_folder_is_refused()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix links.");
+        var real = Directory.CreateDirectory(Path.Combine(_root, "real")).FullName;
+        var link = Path.Combine(_root, "state");
+        Directory.CreateSymbolicLink(link, real);
+
+        var (exit, output, controlPlane) = await PairAsync(new AgentState(link));
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains($"{link} can't be trusted: it's a symbolic link", output, StringComparison.Ordinal);
+        Assert.Equal(1, await ChannelCommands.RunAsync(["--state", link]));
     }
 
     [Fact]
