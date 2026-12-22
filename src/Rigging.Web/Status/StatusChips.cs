@@ -1,0 +1,209 @@
+using System.Text.RegularExpressions;
+using Rigging.Web.HomePort;
+using Rigging.Web.Status.Catalog;
+
+namespace Rigging.Web.Status;
+
+public enum ChipTone { Neutral, Good, Warning, Bad }
+
+/// <summary>A status as the Apps page shows it: a short label, a tone for its colour, and the honest sentence behind it.</summary>
+public sealed record StatusChip(string Label, ChipTone Tone, string Explanation);
+
+/// <summary>How the Apps page shows each §6.2 column, which rows count as problems, and the filter.</summary>
+public static partial class StatusChips
+{
+    public const string IconBaseUrl = "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/";
+
+    public static StatusChip Address(AddressStatus address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        return address.State switch
+        {
+            AddressState.Known => new StatusChip(string.Join(", ", address.Hosts), ChipTone.Good, address.Text),
+            AddressState.None => new StatusChip("none", ChipTone.Neutral, address.Text),
+            _ => new StatusChip("unknown", ChipTone.Neutral, address.Text),
+        };
+    }
+
+    public static IReadOnlyList<StatusChip> Dns(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.Dns.Count == 0
+            ? [new StatusChip("n/a", ChipTone.Neutral, "No known address to resolve")]
+            : [.. app.Dns.Select(d => d.State switch
+            {
+                DnsState.Resolves => new StatusChip("resolves", ChipTone.Good, d.Text),
+                DnsState.WrongIp => new StatusChip("wrong IP", ChipTone.Warning, d.Text),
+                DnsState.DoesNotResolve => new StatusChip("doesn't resolve", ChipTone.Bad, d.Text),
+                _ => new StatusChip("not checked", ChipTone.Neutral, d.Text),
+            })];
+    }
+
+    public static IReadOnlyList<StatusChip> Certificates(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.Certificates.Count == 0
+            ? [new StatusChip("n/a", ChipTone.Neutral, "No known address to check a certificate for")]
+            : [.. app.Certificates.Select(c => c.State switch
+            {
+                CertificateState.Valid => new StatusChip(Days(c.DaysLeft), ChipTone.Good, Issued(c)),
+                CertificateState.Expiring => new StatusChip(Days(c.DaysLeft), ChipTone.Warning, Issued(c)),
+                CertificateState.Invalid => new StatusChip("invalid", ChipTone.Bad, c.Text),
+                CertificateState.NameMismatch => new StatusChip("wrong name", ChipTone.Bad, c.Text),
+                CertificateState.Unreachable => new StatusChip("unreachable", ChipTone.Bad, c.Text),
+                _ => new StatusChip("not checked", ChipTone.Neutral, c.Text),
+            })];
+    }
+
+    public static StatusChip Route(RouteStatus route)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        return route.State switch
+        {
+            RouteState.Routed => new StatusChip(
+                route.Routes.Count == 1 ? route.Routes[0].Summary ?? route.Routes[0].Mode ?? "routed" : $"{route.Routes.Count} routes",
+                ChipTone.Good, route.Text),
+            RouteState.Maintenance => new StatusChip("maintenance", ChipTone.Warning, route.Text),
+            RouteState.Disabled => new StatusChip("turned off", ChipTone.Warning, route.Text),
+            RouteState.None => new StatusChip("no route", ChipTone.Neutral, route.Text),
+            _ => new StatusChip("unknown", ChipTone.Neutral, route.Text),
+        };
+    }
+
+    public static StatusChip Tab(TabStatus tab)
+    {
+        ArgumentNullException.ThrowIfNull(tab);
+        return tab.State switch
+        {
+            TabState.Found => new StatusChip(tab.Text, ChipTone.Good, $"HomePort tab: {tab.Text}"),
+            TabState.None => new StatusChip("no tab", ChipTone.Neutral, "HomePort has no tab for this app's address"),
+            _ => new StatusChip("unknown", ChipTone.Neutral, tab.Text),
+        };
+    }
+
+    public static StatusChip SignIn(SignInStatus signIn)
+    {
+        ArgumentNullException.ThrowIfNull(signIn);
+        var label = signIn.Supports switch
+        {
+            SignInSupport.Oidc => "supports OIDC · configured: unknown",
+            SignInSupport.GateOnly => "gate only · configured: unknown",
+            SignInSupport.Own => "own sign-in · configured: unknown",
+            _ => "unknown",
+        };
+        var explanation = signIn.Text + ". Rigging v0 can't see inside an app, so what's configured is unknown." +
+            (signIn.Notes is { Length: > 0 } notes ? $" {notes}" : "");
+        return new StatusChip(label, ChipTone.Neutral, explanation);
+    }
+
+    public static StatusChip Health(HealthStatus health)
+    {
+        ArgumentNullException.ThrowIfNull(health);
+        var (label, tone) = health.Containers switch
+        {
+            ContainerHealth.AllHealthy => ("healthy", ChipTone.Good),
+            ContainerHealth.Starting => ("starting", ChipTone.Warning),
+            ContainerHealth.SomeUnhealthy => ("unhealthy", ChipTone.Bad),
+            ContainerHealth.NotRunning => ("not running", ChipTone.Bad),
+            _ => ("no check", ChipTone.Neutral),
+        };
+        if (health.Gate == GateHealth.Unhealthy)
+        {
+            (label, tone) = ($"{label} · gate unhealthy", ChipTone.Bad);
+        }
+
+        return new StatusChip(label, tone, health.Text);
+    }
+
+    public static StatusChip Backups(BackupStatus backups)
+    {
+        ArgumentNullException.ThrowIfNull(backups);
+        return new StatusChip("unknown", ChipTone.Neutral, "Rigging v0 doesn't know about backups yet");
+    }
+
+    public static IReadOnlyList<StatusChip> Exposure(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return [.. app.Exposure.Select(w => w.Kind switch
+        {
+            ExposureKind.PublishedPort => new StatusChip(
+                $"port {EndpointMatcher.FormatEndpoint(w.HostIp ?? "0.0.0.0", w.HostPort ?? 0)}",
+                w.BypassesGate ? ChipTone.Bad : ChipTone.Warning, w.Text),
+            ExposureKind.DefaultBridge => new StatusChip("default bridge", ChipTone.Warning, w.Text),
+            ExposureKind.Privileged => new StatusChip("privileged", ChipTone.Bad, w.Text),
+            ExposureKind.HostNetwork => new StatusChip("host network", ChipTone.Bad, w.Text),
+            ExposureKind.HostPid => new StatusChip("host PID", ChipTone.Bad, w.Text),
+            ExposureKind.DockerSocket => new StatusChip("Docker socket", ChipTone.Bad, w.Text),
+            ExposureKind.Devices => new StatusChip("devices", ChipTone.Warning, w.Text),
+            _ => new StatusChip("added capabilities", ChipTone.Warning, w.Text),
+        })];
+    }
+
+    /// <summary>Something is wrong (a warning or worse), not merely unknown.</summary>
+    public static bool HasProblem(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return Dns(app).Concat(Certificates(app)).Concat(Exposure(app)).Append(Route(app.Route)).Append(Health(app.Health))
+            .Any(c => c.Tone is ChipTone.Warning or ChipTone.Bad);
+    }
+
+    /// <summary>Why each column that isn't known is unknown or not checked, for the row's details.</summary>
+    public static IReadOnlyList<string> UnknownReasons(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        var reasons = new List<string>();
+        if (app.Address.State == AddressState.Unknown)
+        {
+            reasons.Add($"Address: {app.Address.Text}");
+        }
+
+        reasons.AddRange(app.Dns.Where(d => d.State == DnsState.NotChecked).Select(d => $"DNS: {d.Text}"));
+        reasons.AddRange(app.Certificates.Where(c => c.State == CertificateState.NotChecked).Select(c => $"Certificate: {c.Text}"));
+        if (app.Route.State == RouteState.Unknown && app.Address.State != AddressState.Unknown)
+        {
+            reasons.Add($"Route: {app.Route.Text}");
+        }
+
+        if (app.Tab.State == TabState.Unknown)
+        {
+            reasons.Add($"Tab: {app.Tab.Text}");
+        }
+
+        reasons.Add(app.SignIn.Supports == SignInSupport.Unknown
+            ? "Sign-in: the image isn't in Rigging's index, and v0 can't see inside the app"
+            : "Sign-in: what's configured is unknown, because v0 can't see inside the app");
+        reasons.Add("Backups: Rigging v0 doesn't know about backups yet");
+        return reasons;
+    }
+
+    /// <summary>Rows whose app name (or recognised name) contains the text, and optionally only those with problems.</summary>
+    public static IEnumerable<AppRow> Filter(IEnumerable<AppRow> rows, string? text, bool problemsOnly)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        var query = text?.Trim() ?? "";
+        return rows.Where(r =>
+            (query.Length == 0
+                || r.Status.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || r.Status.Recognized.Any(k => k.Name.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            && (!problemsOnly || HasProblem(r.Status)));
+    }
+
+    /// <summary>The dashboard-icons URL for a recognised app, or null (the page shows a letter instead).</summary>
+    public static Uri? IconUrl(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.Known?.Icon is { } slug && IconSlug().IsMatch(slug) ? new Uri($"{IconBaseUrl}{slug}.svg") : null;
+    }
+
+    /// <summary>The first letter or digit of the name, upper case, for apps without an icon.</summary>
+    public static string Initial(string name) =>
+        name?.FirstOrDefault(char.IsLetterOrDigit) is { } c and not '\0' ? char.ToUpperInvariant(c).ToString() : "?";
+
+    private static string Days(int? days) => days == 1 ? "1 day" : $"{days} days";
+
+    private static string Issued(CertificateCheck check) =>
+        check.Issuer is { Length: > 0 } issuer ? $"{check.Text}; issued by {issuer}" : check.Text;
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9-]{0,63}$")]
+    private static partial Regex IconSlug();
+}
