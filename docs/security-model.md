@@ -91,8 +91,9 @@ Only failed attempts count. An "address" is an IPv4 address or an IPv6 /64.
   it. So even when a flood has filled the tables, the admin can still sign in from a new address.
 
 What it can't stop: the reserve is bounded too. An attacker who knows the admin's user name and fails from more than
-about 51,000 different addresses or /64s within one window could use it up, and a sign-in from a new address would
-then wait until the window ends, up to 15 minutes. Each of those failures costs the attacker a full password check on
+about 51,000 different addresses or /64s within one window could use it up. Then a sign-in from a new address is
+refused while the flood lasts, and for up to about 15 minutes after it stops. Each of those failures costs the attacker
+a full password check on
 the server, so such a flood is a denial of service in its own right. Putting Rigging behind HomePort's gate or a VPN
 avoids it.
 

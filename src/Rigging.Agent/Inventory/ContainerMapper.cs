@@ -43,13 +43,14 @@ internal static class ContainerMapper
             [.. mounts.OrderBy(m => m.Destination, StringComparer.Ordinal).Select(m => MapMount(m, volumes))],
             labels.Keys,
             labels.Allowed,
-            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets));
+            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets),
+            container.State?.ExitCode);
     }
 
     /// <summary>
     /// What the container list alone says about a container that couldn't be inspected: id, name, state, image and
     /// labels (keys, and the allowed values that pass their checks, so its compose project still groups it). Everything
-    /// that needs the inspect (ports, networks, mounts, risk) is left empty, the restart policy is "unknown", and
+    /// that needs the inspect (ports, networks, mounts, risk) is left empty, the restart policy and health are unknown, and
     /// <see cref="ContainerInfo.Inspected"/> is false so nobody reads the empty risk as "safe".
     /// </summary>
     public static ContainerInfo FromSummary(DockerContainerSummary summary)
@@ -57,25 +58,27 @@ internal static class ContainerMapper
         ArgumentNullException.ThrowIfNull(summary);
         var created = summary.Created is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(summary.Created) : DateTimeOffset.UnixEpoch;
         var name = summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)];
-        return Uninspected(summary.Id, name, summary.State, created, summary.Image, summary.Labels);
+        return Uninspected(summary.Id, name, summary.State, HealthState.Unknown, created, summary.Image, summary.Labels);
     }
 
     /// <summary>
     /// A container whose risk can't be told because a local volume it uses couldn't be inspected (a bind-backed volume
-    /// can hand over the Docker socket). Reported like one that couldn't be inspected at all (<see cref="FromSummary"/>).
+    /// can hand over the Docker socket). Reported like one that couldn't be inspected at all (<see cref="FromSummary"/>),
+    /// except that its health, which the container inspect did say, is kept.
     /// </summary>
     public static ContainerInfo Uninspected(DockerContainer container)
     {
         ArgumentNullException.ThrowIfNull(container);
-        return Uninspected(container.Id, container.Name.TrimStart('/'), container.State?.Status, ParseCreated(container.Created),
-            container.Config?.Image ?? container.Image, container.Config?.Labels);
+        return Uninspected(container.Id, container.Name.TrimStart('/'), container.State?.Status,
+            MapHealth(container.State?.Health?.Status), ParseCreated(container.Created), container.Config?.Image ?? container.Image,
+            container.Config?.Labels);
     }
 
     private static ContainerInfo Uninspected(
-        string id, string name, string? state, DateTimeOffset created, string? image, ContainerLabels? labels)
+        string id, string name, string? state, HealthState health, DateTimeOffset created, string? image, ContainerLabels? labels)
     {
         labels ??= new ContainerLabels([], new Dictionary<string, string>());
-        return new(id, name, MapState(state), HealthState.None, "unknown", created,
+        return new(id, name, MapState(state), health, "unknown", created,
             new ImageInfo(image ?? "", ImageDigests.FromReference(image ?? "")),
             MapCompose(labels.Allowed), [], [], [], labels.Keys, labels.Allowed,
             new RiskFlags(false, false, false, false, false, []),
@@ -219,11 +222,19 @@ internal static class ContainerMapper
     /// <summary>The usual places of the Docker socket on a Linux host.</summary>
     public static readonly IReadOnlyList<string> DefaultDaemonSockets = ["/var/run/docker.sock", "/run/docker.sock"];
 
-    /// <summary>The default socket paths, plus the socket <c>DOCKER_HOST</c> names when it's a <c>unix://</c> one.</summary>
-    public static IReadOnlyList<string> DaemonSockets(string? dockerHost) =>
-        dockerHost is not null && dockerHost.StartsWith("unix:///", StringComparison.Ordinal)
-            ? [.. DefaultDaemonSockets.Append(NormalizePath(dockerHost["unix://".Length..])).Distinct(StringComparer.Ordinal)]
-            : DefaultDaemonSockets;
+    /// <summary>
+    /// The default socket paths, plus the socket <c>DOCKER_HOST</c> names: a <c>unix://</c> path, or a Windows named pipe
+    /// (as <c>\\.\pipe\name</c>) for <c>npipe://</c>.
+    /// </summary>
+    public static IReadOnlyList<string> DaemonSockets(string? dockerHost)
+    {
+        string? configured = null;
+        if (dockerHost is not null && dockerHost.StartsWith("unix:///", StringComparison.Ordinal))
+            configured = NormalizePath(dockerHost["unix://".Length..]);
+        else if (dockerHost is not null && dockerHost.StartsWith("npipe://", StringComparison.Ordinal))
+            configured = NormalizePipe(dockerHost["npipe://".Length..]);
+        return configured is null ? DefaultDaemonSockets : [.. DefaultDaemonSockets.Append(configured).Distinct(StringComparer.Ordinal)];
+    }
 
     private static RiskFlags MapRisk(
         DockerHostConfig? host, IReadOnlyList<DockerMount> mounts, IReadOnlyDictionary<string, DockerVolume> volumes,
@@ -233,7 +244,8 @@ internal static class ContainerMapper
         host?.PidMode == "host",
         mounts.Any(m => IsDockerSocket(NormalizePath(m.Source)) || IsDockerSocket(NormalizePath(m.Destination))
             || (NormalizePath(HostPath(m, volumes)) is { } path
-                && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))),
+                && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))
+            || IsConfiguredPipe(m.Source, daemonSockets)),
         host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
         host?.CapAdd ?? []);
 
@@ -279,6 +291,23 @@ internal static class ContainerMapper
         }
 
         return "/" + string.Join('/', parts);
+    }
+
+    // A mount source that is the daemon's pipe from DOCKER_HOST (\\.\pipe\name or //./pipe/name). Only the source counts:
+    // the destination is a name inside the container and says nothing about what it reaches. Pipe names aren't
+    // case-sensitive.
+    private static bool IsConfiguredPipe(string? path, IReadOnlyList<string> daemonSockets) =>
+        NormalizePipe(path) is { } pipe && daemonSockets.Contains(pipe, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A local named-pipe path in the form <c>\\.\pipe\name</c>, or null when it isn't one.</summary>
+    internal static string? NormalizePipe(string? path)
+    {
+        const string localPipes = @"\\.\pipe\";
+        var pipe = path?.Replace('/', '\\');
+        return pipe is not null && pipe.StartsWith(localPipes, StringComparison.OrdinalIgnoreCase)
+            && pipe.Length > localPipes.Length && !pipe[localPipes.Length..].Contains('\\', StringComparison.Ordinal)
+            ? localPipes + pipe[localPipes.Length..]
+            : null;
     }
 
     private static bool IsDockerSocket(string? path) =>

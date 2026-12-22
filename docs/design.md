@@ -269,7 +269,7 @@ apply and again at every container start:
 | Mounts: type, destination, named volume (with its driver and, for `local` volumes with options, the `type` and device path), bind source path, read-only | Secrets, Docker secret contents |
 | Label **keys**, and values only for named keys, each with its own check: `com.docker.compose.project`, `.service`, `.config-hash`, `.project.working_dir` and `.project.config_files` (paths), `org.opencontainers.image.title` and `.version`, and Rigging's own `io.rigging.managed`, `.app` and `.plan` (fixed formats). A value that fails its check is dropped | Anything from inside a container; URLs with credentials (for example in `org.opencontainers.image.source`) |
 | Risk flags: privileged, host network, socket mounted, devices, `cap_add` | |
-| A container Docker lists but can't inspect, or one with a local volume Docker can't inspect: only its id, name, state, created time, image and labels (as above), marked **not inspected**, so its unknown ports, mounts and risk never read as safe | |
+| A container Docker lists but can't inspect, or one with a local volume Docker can't inspect: only its id, name, state, created time, image and labels (as above), plus its health in the volume case, marked **not inspected**, so its unknown ports, mounts, risk and (otherwise) health never read as safe | |
 
 Names and labels are written by whoever made the container, so they're **untrusted text**: shown as text only, and
 fenced in MCP results (§10).

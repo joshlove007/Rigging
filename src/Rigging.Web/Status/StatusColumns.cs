@@ -142,6 +142,7 @@ internal static class StatusColumns
             : running < total ? ContainerHealth.PartlyRunning
             : live.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
             : live.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
+            : live.Any(c => c.Health == HealthState.Unknown) ? ContainerHealth.Unknown
             : live.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
             : ContainerHealth.NoCheck;
 
@@ -167,7 +168,7 @@ internal static class StatusColumns
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
             : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
-            : gate == GateHealth.Unknown ? HealthVerdict.Unknown
+            : gate == GateHealth.Unknown || state == ContainerHealth.Unknown ? HealthVerdict.Unknown
             : HealthVerdict.NoCheck;
 
         var text = state switch
@@ -177,6 +178,8 @@ internal static class StatusColumns
             ContainerHealth.PartlyRunning => "Partly running",
             ContainerHealth.Starting => "Starting",
             ContainerHealth.AllHealthy => "Healthy",
+            ContainerHealth.Unknown => "Health unknown: " + string.Join(", ", live.Where(c => c.Health == HealthState.Unknown)
+                .Select(AppGrouping.ContainerName)) + " couldn't be inspected",
             _ => "No health check",
         };
         text += $" ({running} of {total} running)";

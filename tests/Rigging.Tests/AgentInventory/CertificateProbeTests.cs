@@ -52,6 +52,27 @@ public sealed class CertificateProbeTests
     }
 
     [Fact]
+    public async Task IP_address_names_are_reported_too()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddIpAddress(IPAddress.Loopback);
+        san.AddIpAddress(IPAddress.IPv6Loopback);
+        using var certificate = SelfSigned(san.Build(), "loopback");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = ServeOnceAsync(listener, certificate, ct);
+
+        var status = await CertificateProbe.ProbeAsync("127.0.0.1", port, ct);
+        await server;
+
+        Assert.Equal(["127.0.0.1", "::1"], status.Names);
+        Assert.DoesNotContain("not valid for", status.Problem, StringComparison.Ordinal);
+        Assert.Contains("untrusted chain", status.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_closed_port_is_reported_unreachable()
     {
         int port;
