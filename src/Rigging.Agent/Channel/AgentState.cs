@@ -23,6 +23,8 @@ internal sealed class AgentState(string directory)
 
     public string PairingJournalPath => Path.Combine(Directory, "journal", "pairing.log");
 
+    public string LockPath => Path.Combine(Directory, "pair.lock");
+
     public static AgentState Resolve(string? argument) =>
         new(argument ?? (Environment.GetEnvironmentVariable("RIGGING_STATE") is { Length: > 0 } env ? env : "/state"));
 
@@ -144,7 +146,11 @@ internal sealed class AgentState(string directory)
     /// replaced are put back, so a failed save leaves the folder as it was. A null content removes that file.
     /// Cancelling works until the files start being swapped in; after that the swap finishes.
     /// </summary>
-    public static void ReplaceAll(IReadOnlyList<(string Path, string? Content)> files, CancellationToken ct)
+    /// <returns>
+    /// Old copies that couldn't be removed once the new files were in place. The replacement still counts as done.
+    /// </returns>
+    public static IReadOnlyList<string> ReplaceAll(
+        IReadOnlyList<(string Path, string? Content)> files, CancellationToken ct, Action<string>? deleteBackup = null)
     {
         var staged = new List<(string Path, string? Temp)>();
         var backups = new List<(string Path, string Backup)>();
@@ -182,7 +188,45 @@ internal sealed class AgentState(string directory)
             throw;
         }
 
-        backups.ForEach(b => File.Delete(b.Backup));
+        var leftovers = new List<string>();
+        foreach (var (_, backup) in backups)
+        {
+            try
+            {
+                (deleteBackup ?? File.Delete)(backup);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                leftovers.Add(backup);
+            }
+        }
+
+        return leftovers;
+    }
+
+    /// <summary>
+    /// Takes the state folder's pairing lock (<c>pair.lock</c>, held open with no sharing; a <c>flock</c> on Linux).
+    /// Dispose the stream to release it. Null with a message when another process holds it.
+    /// </summary>
+    public (FileStream? Lock, string? Problem) TryLock()
+    {
+        var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        try
+        {
+            return (new FileStream(LockPath, options), null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (null, $"""
+                Couldn't lock {LockPath}: {ex.Message}
+                Another rigging-agent pair is probably running for {Directory}. Wait for it to finish, then try again. The code wasn't sent, so it's still valid.
+                """);
+        }
     }
 
     public static string PairingJson(PairingInfo pairing) => JsonSerializer.Serialize(pairing, RiggingJson.Options);
@@ -238,7 +282,7 @@ internal sealed class AgentState(string directory)
         (string Path, bool Folder)[] entries =
         [
             (Directory, true), (PairingPath, false), (SigningKeyPath, false), (SealingKeyPath, false), (journal, true),
-            (PairingJournalPath, false),
+            (PairingJournalPath, false), (LockPath, false),
         ];
         foreach (var (path, folder) in entries)
         {

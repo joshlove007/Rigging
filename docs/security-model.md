@@ -105,8 +105,15 @@ code are still needed.
 ## Limits on agent connections
 
 From one address: 10 pairing attempts and 30 agent connections a minute, and at most 4 connections that haven't said
-hello yet (256 from everyone together). A new connection has 3 seconds to send its signed hello, or it's closed. The
-defaults can be changed (see [configuration.md](configuration.md)).
+hello yet (256 from everyone together). A new connection has 3 seconds to send its signed hello, or it's closed, and
+10 seconds for the whole handshake, including the checks and database writes after the hello (`HandshakeTimeout`).
+The defaults can be changed (see [configuration.md](configuration.md)).
+
+Once connected, an agent runs at most 8 requests at a time and answers any more with "busy", so a misbehaving control
+plane can't pile work onto a host. When Rigging gives up on a request (after `CallTimeout`, 30 seconds by default), it
+sends the agent a signed cancel event and the agent stops that request instead of finishing work nobody will read.
+On the host, `pair` holds a lock file (`pair.lock`) in the state folder, so two pair commands can't overwrite each
+other's keys.
 
 ## If a part is compromised
 

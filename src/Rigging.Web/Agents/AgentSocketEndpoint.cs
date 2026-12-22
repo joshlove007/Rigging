@@ -38,10 +38,15 @@ internal static partial class AgentSocketEndpoint
             return;
         }
 
-        WebSocket socket;
+        // The slot is held through the host lookup and the SQLite writes after the hello, so the whole handshake has
+        // a deadline and the database a bounded busy wait; past either, the socket is dropped and the slot freed.
+        WebSocket? socket = null;
         string? hostId, agentKey;
         PeerKey? peer;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, lifetime.ApplicationStopping);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        handshake.CancelAfter(options.Value.HandshakeTimeout);
+        var deadline = new HandshakeDeadline(time, options.Value.HandshakeTimeout);
         try
         {
             socket = await http.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
@@ -49,7 +54,17 @@ internal static partial class AgentSocketEndpoint
                 KeepAliveInterval = TimeSpan.FromSeconds(30),
                 KeepAliveTimeout = TimeSpan.FromSeconds(30),
             });
-            (hostId, agentKey, peer) = await HelloAsync(socket, db, connections, time, options.Value.HelloTimeout, log, stop.Token);
+            (hostId, agentKey, peer) = await HelloAsync(
+                socket, db, connections, time, options.Value.HelloTimeout, deadline, log, handshake.Token);
+        }
+        catch (Exception ex) when (
+            (ex is OperationCanceledException && handshake.IsCancellationRequested && !stop.IsCancellationRequested)
+            || ex is TimeoutException or System.Data.Common.DbException)
+        {
+            LogRefused(log, ex is System.Data.Common.DbException ? "database busy during the handshake" : "handshake took too long");
+            socket?.Abort();
+            socket?.Dispose();
+            return;
         }
         finally
         {
@@ -73,7 +88,7 @@ internal static partial class AgentSocketEndpoint
 
     private static async Task<(string? HostId, string? AgentKey, PeerKey? Peer)> HelloAsync(
         WebSocket socket, RiggingDb db, AgentConnections connections, TimeProvider time, TimeSpan timeout,
-        ILogger log, CancellationToken ct)
+        HandshakeDeadline deadline, ILogger log, CancellationToken ct)
     {
         byte[]? bytes;
         using (var wait = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -96,6 +111,7 @@ internal static partial class AgentSocketEndpoint
             return (null, null, null);
         }
 
+        deadline.Apply(db);
         var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hello.HostId && !h.Removed, ct);
         if (host is null || !PeerKey.TryImport(host.AgentSigningKey, out var peer))
         {
@@ -115,16 +131,42 @@ internal static partial class AgentSocketEndpoint
         // and version must win. The version is only taken from a hello signed with the key that's still pinned.
         var now = time.GetUtcNow();
         var key = host.AgentSigningKey;
+        deadline.Apply(db);
         await db.Hosts.Where(h => h.Id == host.Id && !h.Removed)
             .ExecuteUpdateAsync(s => s.SetProperty(h => h.LastSeenAt, now), ct);
         var version = ChannelMessages.ReadBody<AgentHello>(hello.Body)?.AgentVersion;
         if (version is not null && VersionPattern().IsMatch(version))
         {
+            deadline.Apply(db);
             await db.Hosts.Where(h => h.Id == host.Id && !h.Removed && h.AgentSigningKey == key)
                 .ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, version), ct);
         }
 
         return (host.Id, key, peer);
+    }
+
+    /// <summary>
+    /// One deadline for the whole handshake. Microsoft.Data.Sqlite runs commands synchronously and its busy wait
+    /// ignores cancellation, so each SQL command gets only the time left (whole seconds, at least 1) as its timeout,
+    /// and none starts once it's used up. A hello that comes late leaves less for the database, not more.
+    /// </summary>
+    internal sealed class HandshakeDeadline(TimeProvider time, TimeSpan budget)
+    {
+        private readonly long _start = time.GetTimestamp();
+
+        public TimeSpan Left => budget - time.GetElapsedTime(_start);
+
+        /// <exception cref="TimeoutException">The handshake is out of time.</exception>
+        public void Apply(RiggingDb db)
+        {
+            var left = Left;
+            if (left <= TimeSpan.Zero)
+            {
+                throw new TimeoutException("The agent handshake took too long.");
+            }
+
+            db.Database.SetCommandTimeout(Math.Max(1, (int)Math.Ceiling(left.TotalSeconds)));
+        }
     }
 
     [GeneratedRegex(@"^[0-9A-Za-z.+_-]{1,64}$")]

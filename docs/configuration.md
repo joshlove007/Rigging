@@ -26,6 +26,29 @@ like plain HTTP from the proxy: sign-in limits see one address, and the session 
 Don't set ASP.NET's own `ASPNETCORE_FORWARDEDHEADERS_ENABLED`: it believes forwarded headers from anyone, so Rigging
 refuses to start with it and asks for `Rigging:TrustedProxies` instead.
 
+## Agents
+
+Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
+| `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
+| `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
+| `Rigging:Agents:PairPermitsPerMinute` | `10` | Pairing attempts per minute from one client |
+| `Rigging:Agents:ConnectPermitsPerMinute` | `30` | Agent connections per minute from one client |
+| `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
+| `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
+| `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
+| `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command and the agent compose snippet on *Hosts* |
+
+A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
+
+Two limits are on the agent's side and fixed: it runs at most 8 requests at once on its connection and answers any more
+with "busy", and when a call passes `CallTimeout`, Rigging sends the agent a signed cancel event for it and the agent
+stops that request.
+
 ## Admin accounts
 
 Admins are created on the server, never in the browser. In the container:
@@ -156,23 +179,6 @@ HomePort can show Rigging as a tab in a frame. For that:
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
 
-## Agent connections
-
-Under `Rigging:Agents` (environment `Rigging__Agents__...`). Durations are written as `hh:mm:ss`. "One address" is an
-IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
-
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
-| `CallTimeout` | `00:00:30` | How long the control plane waits for an agent's answer |
-| `HelloTimeout` | `00:00:03` | How long a new agent connection has to send its signed hello before it's closed |
-| `PairPermitsPerMinute` | `10` | Pairing attempts per minute from one address |
-| `ConnectPermitsPerMinute` | `30` | Agent connections per minute from one address |
-| `MaxPendingHandshakesPerAddress` | `4` | Connections from one address that haven't said hello yet; more are refused until one finishes |
-| `MaxPendingHandshakes` | `256` | The same from everyone together: a backstop, set high |
-| `PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
-| `AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command and the agent compose snippet |
-
 ## Web server and health check
 
 | Setting | Default | What it does |
@@ -190,7 +196,7 @@ The agent (`joshlove007/rigging-agent`) takes two environment variables; everyth
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json` and `journal/`. The `--state <folder>` argument of `pair` and `run` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, and `pair.lock`, which stops two `pair` commands writing at once. The `--state <folder>` argument of `pair` and `run` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
