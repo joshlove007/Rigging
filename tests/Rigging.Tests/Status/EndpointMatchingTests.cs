@@ -26,6 +26,27 @@ public sealed class EndpointMatchingTests
         Assert.Equal(RouteState.None, statuses.App("container:radarr").Route.State);
     }
 
+    [Theory]
+    [InlineData(GateOwner.Rigging, null, "sonarr.example.com: Admins only (managed by Rigging)")]
+    [InlineData(GateOwner.HomePort, null, "sonarr.example.com: Admins only (managed in HomePort)")]
+    [InlineData(GateOwner.External, "/sonarr", "sonarr.example.com/sonarr: Admins only (managed by another tool)")]
+    [InlineData(GateOwner.Unknown, null, "sonarr.example.com: Admins only")]
+    public void The_route_says_who_manages_it(GateOwner owner, string? pathPrefix, string text)
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var gate = Gate("sonarr.example.com", "http://192.168.0.10:8989", "Admins only") with
+        {
+            Owner = owner,
+            OwnerRef = owner == GateOwner.Rigging ? "container:sonarr" : null,
+            PathPrefix = pathPrefix,
+        };
+
+        var route = Compute(HomePort(gate), host).App("container:sonarr").Route;
+
+        Assert.Equal(text, route.Text);
+        Assert.Equal(owner, Assert.Single(route.Routes).Owner);
+    }
+
     [Fact]
     public void A_port_bound_to_another_address_of_the_host_does_not_match()
     {

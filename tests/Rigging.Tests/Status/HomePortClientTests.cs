@@ -10,21 +10,38 @@ public sealed class HomePortClientTests
     private const string Token = "hp_secret_token_0123456789";
     private static readonly Uri BaseUrl = new("https://home.example.com/");
 
+    private const string NoGateApps = """{ "items": [] }""";
+
+    // GET /api/admin/v1/gate/apps as HomePort answers it (GateApiEndpoints.GateAppView), most settings included.
+    private const string RealGateApps = """
+        { "items": [
+          { "id": 7, "host": "photos.example.com", "pathPrefix": null, "tabId": 3, "owner": "rigging", "ownerRef": "compose:immich",
+            "upstream": "http://192.168.0.10:2283", "mode": "signed-in", "group": 4, "allowUsers": [], "allowGroups": [],
+            "lanNetworks": [], "signInPaths": [], "paths": [], "acceptAnyCertificate": false, "allowLocalBackend": true,
+            "preserveHost": false, "passPortalCookies": false, "hostOnlyCookie": true, "framing": "same-origin",
+            "extraFrameAncestors": [], "fixHttpRedirects": true, "injectBar": false, "barStyle": "pill", "forwardCookies": "all",
+            "cookieAllowList": [], "activityTimeoutSeconds": 1800, "connectTimeoutSeconds": null, "maxRequestBodyMegabytes": null,
+            "sameOriginConfirmed": false, "enabled": true, "maintenance": false, "maintenanceMessage": null,
+            "whoGetsIn": "Everyone signed in", "health": { "status": "up", "statusCode": 200, "problem": null,
+            "checked": "2026-12-22T09:00:00Z", "served": true } },
+          { "id": 8, "host": "Sonarr.Example.com", "pathPrefix": null, "owner": "homeport", "ownerRef": null,
+            "upstream": "http://192.168.0.10:8989", "mode": "admins", "enabled": false, "maintenance": false,
+            "whoGetsIn": "Admins only", "health": { "status": "down", "statusCode": 502, "problem": "Bad Gateway from upstream",
+            "checked": "2026-12-22T09:00:00Z", "served": false } },
+          { "id": 9, "host": "home.example.com", "pathPrefix": "/wiki", "owner": "external", "ownerRef": "x-1",
+            "upstream": "http://wiki:3000", "mode": "open", "enabled": true, "maintenance": true, "whoGetsIn": "Anyone",
+            "health": { "status": "unknown", "statusCode": null, "problem": null, "checked": null, "served": true } },
+          { "id": 10, "host": "c.example.com", "owner": "homeport", "upstream": "http://admin:pw-upstream@backend:8080/app?api_key=q-secret#frag",
+            "mode": "signed-in", "enabled": true, "maintenance": false, "whoGetsIn": "Everyone signed in", "health": null }
+        ] }
+        """;
+
     [Fact]
-    public async Task Gate_apps_and_tabs_are_read_tolerantly_with_a_bearer_token()
+    public async Task Gate_apps_are_read_in_HomePorts_shape_with_a_bearer_token()
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
         {
-            "/portal/api/admin/v1/gate/apps" => Json("""
-                { "items": [
-                  { "host": "Photos.Example.com", "upstream": "http://immich-server:2283", "mode": "signed-in",
-                    "summary": "Everyone signed in", "health": { "status": "up" }, "owner": "homeport", "extra": [1, 2] },
-                  { "domain": "https://Sonarr.Example.com/", "target": { "host": "192.168.0.10", "port": 8989 }, "healthy": false,
-                    "enabled": false },
-                  { "hosts": ["a.example.com", "b.example.com"], "upstream": "10.0.0.5:80", "maintenance": { "enabled": true } },
-                  { "host": "c.example.com", "upstream": "http://admin:pw-upstream@backend:8080/app?api_key=q-secret#frag" }
-                ], "next": null }
-                """),
+            "/portal/api/admin/v1/gate/apps" => Json(RealGateApps),
             "/portal/api/admin/v1/tabs" => Json("""
                 [ { "title": "Photos", "url": "https://user:pw-tab@photos.example.com/?access_token=t-secret#x", "category": { "name": "Media" } },
                   { "name": "Local", "url": "/apps/local?token=r-secret" },
@@ -36,14 +53,17 @@ public sealed class HomePortClientTests
         var snapshot = await Client(handler).FetchAsync(new Uri("https://home.example.com/portal/"), Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.Problem);
-        Assert.Equal("/api/admin/v1/gate/apps", snapshot.GateAppsPath);
+        Assert.Null(snapshot.ProblemCode);
         Assert.Equal(
             [
-                new GateApp("photos.example.com", "http://immich-server:2283", "signed-in", "Everyone signed in", GateHealth.Healthy),
-                new GateApp("sonarr.example.com", "http://192.168.0.10:8989", null, null, GateHealth.Unhealthy, Enabled: false),
-                new GateApp("a.example.com", "http://10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
-                new GateApp("b.example.com", "http://10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
-                new GateApp("c.example.com", "http://backend:8080/app", null, null, GateHealth.Unknown),
+                new GateApp("photos.example.com", "http://192.168.0.10:2283", "signed-in", "Everyone signed in", GateHealth.Healthy,
+                    Owner: GateOwner.Rigging, OwnerRef: "compose:immich", Id: 7, HealthStatusCode: 200),
+                new GateApp("sonarr.example.com", "http://192.168.0.10:8989", "admins", "Admins only", GateHealth.Unhealthy, Enabled: false,
+                    Owner: GateOwner.HomePort, Id: 8, HealthStatusCode: 502),
+                new GateApp("home.example.com", "http://wiki:3000", "open", "Anyone", GateHealth.Unknown, Maintenance: true,
+                    Owner: GateOwner.External, OwnerRef: "x-1", Id: 9, PathPrefix: "/wiki"),
+                new GateApp("c.example.com", "http://backend:8080/app", "signed-in", "Everyone signed in", GateHealth.Unknown,
+                    Owner: GateOwner.HomePort, Id: 10),
             ],
             snapshot.GateApps);
         Assert.Equal(
@@ -56,7 +76,9 @@ public sealed class HomePortClientTests
         var json = System.Text.Json.JsonSerializer.Serialize(snapshot, Rigging.Contracts.RiggingJson.Options);
         Assert.DoesNotContain("secret", json, StringComparison.Ordinal);
         Assert.DoesNotContain("pw-", json, StringComparison.Ordinal);
-        Assert.Equal(2, handler.Requests.Count);
+        Assert.DoesNotContain("Bad Gateway", json, StringComparison.Ordinal);
+        Assert.Contains("\"owner\":\"homeport\"", json, StringComparison.Ordinal);
+        Assert.Equal(["/portal/api/admin/v1/gate/apps", "/portal/api/admin/v1/tabs"], handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
         Assert.All(handler.Requests, r =>
         {
             Assert.Equal(HttpMethod.Get, r.Method);
@@ -66,13 +88,15 @@ public sealed class HomePortClientTests
     }
 
     [Theory]
-    [InlineData("""{ "routes": [] }""", "no list")]
-    [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "a:80" }, { "hostname": "no-upstream.example.com" } ] }""", "couldn't read 1 of")]
-    [InlineData("""[ { "upstream": "a:80" } ]""", "couldn't read 1 of")]
-    [InlineData("""[ "not an object", { "host": "bad host name!", "upstream": "a:80" } ]""", "couldn't read 2 of")]
-    [InlineData("""[ { "host": "a.example.com", "upstream": "a:80" }, { "host": "b.example.com", "upstream": "http://backend:70000" } ]""", "couldn't read 1 of")]
-    [InlineData("""[ { "host": "a.example.com", "upstream": "not a url at all" } ]""", "couldn't read 1 of")]
-    [InlineData("""[ { "host": "a.example.com", "upstream": { "host": "backend", "port": 0 } } ]""", "couldn't read 1 of")]
+    [InlineData("""[]""", "no \"items\" list")]
+    [InlineData("""{ "apps": [] }""", "no \"items\" list")]
+    [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "http://a:80", "enabled": true }, { "host": "b.example.com", "enabled": true } ] }""", "couldn't read 1 of")]
+    [InlineData("""{ "items": [ { "upstream": "http://a:80", "enabled": true } ] }""", "couldn't read 1 of")]
+    [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "http://a:80" } ] }""", "couldn't read 1 of")]
+    [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "http://a:80", "enabled": 1 } ] }""", "couldn't read 1 of")]
+    [InlineData("""{ "items": [ "not an object", { "host": "bad host name!", "upstream": "http://a:80", "enabled": true } ] }""", "couldn't read 2 of")]
+    [InlineData("""{ "items": [ { "host": "b.example.com", "upstream": "http://backend:70000", "enabled": true } ] }""", "couldn't read 1 of")]
+    [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "not a url at all", "enabled": true } ] }""", "couldn't read 1 of")]
     public async Task Gate_apps_that_cannot_all_be_read_are_not_shown_at_all(string json, string problem)
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
@@ -87,11 +111,59 @@ public sealed class HomePortClientTests
         Assert.Contains("Tabs: Rigging couldn't read 1 of HomePort's tabs", snapshot.Problem, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(401, "auth.token-refused", "HomePort refused the token")]
+    [InlineData(401, "auth.required", "didn't receive the token")]
+    [InlineData(403, "auth.scope", "The token lacks the gate:read scope (HTTP 403)")]
+    [InlineData(403, "auth.level", "needs an Admin")]
+    [InlineData(403, "owner.not-yours", "isn't Rigging's in HomePort")]
+    [InlineData(429, "rate-limited", "rate limit")]
+    [InlineData(409, "idempotency.in-progress", "HomePort answered HTTP 409 (idempotency.in-progress).")]
+    public async Task Refusals_are_explained_by_HomePorts_problem_code(int status, string code, string expected)
+    {
+        var handler = new StubHandler(_ => Problem(status, code));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.GateApps);
+        Assert.Equal(code, snapshot.ProblemCode);
+        Assert.Contains(expected, snapshot.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain("from-homeport", snapshot.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain(Token, snapshot.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_malformed_problem_code_is_ignored()
+    {
+        var handler = new StubHandler(_ => Problem(403, $"Not a code {Token}"));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.ProblemCode);
+        Assert.StartsWith("The token isn't allowed to read this; it needs the gate:read scope (HTTP 403).", snapshot.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain(Token, snapshot.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_tabs_refusal_names_the_read_scope()
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json(NoGateApps)
+            : Problem(403, "auth.scope"));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Empty(snapshot.GateApps!);
+        Assert.Null(snapshot.Tabs);
+        Assert.Null(snapshot.ProblemCode);
+        Assert.Equal("Tabs: The token lacks the read scope (HTTP 403). Give Rigging's token read and gate:read.", snapshot.Problem);
+    }
+
     [Fact]
     public async Task Tabs_without_a_usable_web_url_are_left_out_without_hiding_the_others()
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
-            ? Json("[]")
+            ? Json(NoGateApps)
             : Json("""
                 { "result": "success", "data": {
                   "tabs": [
@@ -122,7 +194,7 @@ public sealed class HomePortClientTests
     public async Task Structurally_broken_tabs_hide_the_list(string json)
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
-            ? Json("[]")
+            ? Json(NoGateApps)
             : Json(json));
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
@@ -132,44 +204,30 @@ public sealed class HomePortClientTests
     }
 
     [Fact]
-    public async Task Gate_apps_fall_back_to_v2_and_missing_tabs_are_not_available_rather_than_a_problem()
+    public async Task Missing_tabs_are_not_available_rather_than_a_problem()
     {
-        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath == "/api/v2/gate/apps"
-            ? Json("[]")
-            : new HttpResponseMessage(HttpStatusCode.NotFound));
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath == "/api/admin/v1/gate/apps"
+            ? Json(NoGateApps)
+            : Problem(404, "not-found"));
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Empty(snapshot.GateApps!);
-        Assert.Equal("/api/v2/gate/apps", snapshot.GateAppsPath);
         Assert.Null(snapshot.Tabs);
         Assert.Null(snapshot.Problem);
-        Assert.Equal(
-            ["/api/admin/v1/gate/apps", "/api/v2/gate/apps", "/api/admin/v1/tabs"],
-            handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
+        Assert.Equal(["/api/admin/v1/gate/apps", "/api/admin/v1/tabs"], handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
     }
 
     [Fact]
-    public async Task Missing_gate_apps_are_a_problem()
+    public async Task Missing_gate_apps_are_a_problem_and_there_is_no_fallback_path()
     {
-        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        var handler = new StubHandler(_ => Problem(404, "not-found"));
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.GateApps);
-        Assert.Null(snapshot.GateAppsPath);
-        Assert.Contains("404", snapshot.Problem, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task An_error_on_the_admin_path_is_not_retried_on_v2()
-    {
-        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.Forbidden));
-
-        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
-
-        Assert.Equal("/api/admin/v1/gate/apps", snapshot.GateAppsPath);
-        Assert.DoesNotContain(handler.Requests, r => r.RequestUri!.AbsolutePath == "/api/v2/gate/apps");
+        Assert.Contains("HTTP 404", snapshot.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain(handler.Requests, r => r.RequestUri!.AbsolutePath.Contains("/v2/", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -280,6 +338,22 @@ public sealed class HomePortClientTests
 
     private static HttpResponseMessage Json(string json) =>
         new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    /// <summary>An RFC 9457 answer as HomePort sends it; the title carries a marker that must never be repeated.</summary>
+    private static HttpResponseMessage Problem(int status, string code) => new((HttpStatusCode)status)
+    {
+        Content = new StringContent(
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                type = "https://github.com/joshlove007/HomePort/blob/main/docs/admin-api.md#errors",
+                title = "Refused, said from-homeport",
+                status,
+                code,
+                traceId = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            }),
+            Encoding.UTF8,
+            "application/problem+json"),
+    };
 
     private sealed class BreakingStream : Stream
     {

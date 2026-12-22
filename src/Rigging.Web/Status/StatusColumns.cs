@@ -141,6 +141,18 @@ internal static class StatusColumns
             : routes.Any(r => r.Health == GateHealth.Unhealthy) ? GateHealth.Unhealthy
             : routes.All(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
             : GateHealth.Unknown;
+        var gateStatusCode = gate == GateHealth.Unhealthy
+            ? routes.Where(r => r.Health == GateHealth.Unhealthy).Select(r => r.HealthStatusCode).FirstOrDefault(c => c is not null)
+            : null;
+
+        // The gate's check of the upstream is evidence too, but "unknown" from the gate adds nothing: never invent up.
+        var overall =
+            state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
+            : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
+            : state == ContainerHealth.Starting ? HealthVerdict.Starting
+            : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
+            : gate == GateHealth.Unknown ? HealthVerdict.Unknown
+            : HealthVerdict.NoCheck;
 
         var text = state switch
         {
@@ -155,13 +167,14 @@ internal static class StatusColumns
         {
             text += g switch
             {
-                GateHealth.Healthy => "; gate: healthy",
-                GateHealth.Unhealthy => "; gate: unhealthy",
+                GateHealth.Healthy => "; gate: up",
+                GateHealth.Unhealthy when gateStatusCode is { } code => $"; gate: down (HTTP {code})",
+                GateHealth.Unhealthy => "; gate: down",
                 _ => "; gate: unknown",
             };
         }
 
-        return new HealthStatus(state, gate, running, total, text);
+        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text);
     }
 
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)

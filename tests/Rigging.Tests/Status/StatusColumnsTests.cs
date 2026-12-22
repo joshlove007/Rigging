@@ -111,9 +111,32 @@ public sealed class StatusColumnsTests
         var noCheck = StatusColumns.Health([Container("a"), Container("b", state: ContainerState.Exited)], down);
         Assert.Equal(ContainerHealth.NoCheck, noCheck.Containers);
         Assert.Equal(GateHealth.Unhealthy, noCheck.Gate);
-        Assert.Equal("No health check (1 of 2 running); gate: unhealthy", noCheck.Text);
+        Assert.Equal(HealthVerdict.Unhealthy, noCheck.Overall);
+        Assert.Equal("No health check (1 of 2 running); gate: down", noCheck.Text);
         Assert.Null(StatusColumns.Health([Container("a")], []).Gate);
     }
+
+    [Theory]
+    [InlineData(HealthState.None, GateHealth.Healthy, HealthVerdict.Healthy, "No health check (1 of 1 running); gate: up")]
+    [InlineData(HealthState.None, GateHealth.Unknown, HealthVerdict.Unknown, "No health check (1 of 1 running); gate: unknown")]
+    [InlineData(HealthState.Healthy, GateHealth.Unknown, HealthVerdict.Healthy, "Healthy (1 of 1 running); gate: unknown")]
+    [InlineData(HealthState.Healthy, GateHealth.Unhealthy, HealthVerdict.Unhealthy, "Healthy (1 of 1 running); gate: down (HTTP 502)")]
+    [InlineData(HealthState.Starting, GateHealth.Healthy, HealthVerdict.Starting, "Starting (1 of 1 running); gate: up")]
+    public void The_gates_check_is_extra_evidence_but_never_invents_up(
+        HealthState docker, GateHealth gate, HealthVerdict overall, string text)
+    {
+        GateApp[] routes = [Gate("a.example.com", "a:1", health: gate) with { HealthStatusCode = gate == GateHealth.Unhealthy ? 502 : 200 }];
+
+        var health = StatusColumns.Health([Container("a", health: docker)], routes);
+
+        Assert.Equal(overall, health.Overall);
+        Assert.Equal(text, health.Text);
+        Assert.Equal(gate == GateHealth.Unhealthy ? 502 : null, health.GateStatusCode);
+    }
+
+    [Fact]
+    public void Without_a_gate_route_no_check_stays_no_check() =>
+        Assert.Equal(HealthVerdict.NoCheck, StatusColumns.Health([Container("a")], []).Overall);
 
     [Fact]
     public void A_tab_turned_off_in_HomePort_is_not_found()

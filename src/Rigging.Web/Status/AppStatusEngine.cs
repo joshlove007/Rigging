@@ -98,12 +98,12 @@ public static class AppStatusEngine
     {
         if (routes.Count > 0)
         {
-            var text = string.Join("; ", routes.Select(r => r switch
+            var text = string.Join("; ", routes.Select(r => $"{r.Host}{r.PathPrefix}: " + (r switch
             {
-                { Enabled: false } => $"{r.Host}: route turned off in HomePort",
-                { Maintenance: true } => $"{r.Host}: in maintenance",
-                _ => $"{r.Host}: {r.Summary ?? r.Mode ?? "no rule summary"}",
-            }));
+                { Enabled: false } => "route turned off in HomePort",
+                { Maintenance: true } => "in maintenance",
+                _ => r.Summary ?? r.Mode ?? "no rule summary",
+            }) + OwnerText(r.Owner)));
             var state = routes.Any(r => r is { Enabled: true, Maintenance: false }) ? RouteState.Routed
                 : routes.Any(r => r.Enabled) ? RouteState.Maintenance
                 : RouteState.Disabled;
@@ -114,6 +114,14 @@ public static class AppStatusEngine
             ? new RouteStatus(RouteState.Unknown, [], address.Text)
             : new RouteStatus(RouteState.None, [], "No gate route");
     }
+
+    private static string OwnerText(GateOwner owner) => owner switch
+    {
+        GateOwner.Rigging => " (managed by Rigging)",
+        GateOwner.HomePort => " (managed in HomePort)",
+        GateOwner.External => " (managed by another tool)",
+        _ => "",
+    };
 
     private static Dictionary<string, T> ByHostName<T>(IReadOnlyDictionary<string, T> byName)
     {

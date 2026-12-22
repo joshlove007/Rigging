@@ -6,10 +6,10 @@ namespace Rigging.Web.HomePort;
 internal readonly record struct Parsed<T>(List<T>? Items, string? Problem);
 
 /// <summary>
-/// Reads HomePort's answers tolerantly: HomePort's admin API isn't final, so this accepts a bare array or an object
-/// holding one, a few spellings per field, and ignores fields it doesn't know. But it never returns a partial list:
-/// a route it couldn't read might be the one that points at an app, so "no route" would then be a guess. When no list
-/// is found or any item lacks a required field, the result is null with a problem. Everything read is untrusted text.
+/// Reads HomePort's answers. Gate apps follow HomePort's admin API exactly (<c>GET /api/admin/v1/gate/apps</c>,
+/// docs/gate.md "Automating the gate" in HomePort); fields Rigging doesn't use are ignored. Tabs aren't in the admin
+/// API yet, so their parsing stays tolerant. Neither ever returns a partial list: a route it couldn't read might be the
+/// one that points at an app, so "no route" would then be a guess. Everything read is untrusted text.
 /// </summary>
 internal static class HomePortJson
 {
@@ -18,37 +18,80 @@ internal static class HomePortJson
     // In order of preference: the main URL first, HomePort's url_local as the fallback.
     private static readonly string[] TabUrlNames = ["url", "href", "link", "url_local", "urlLocal"];
 
+    /// <summary>
+    /// <c>{ "items": [ { "id", "host", "pathPrefix", "upstream", "mode", "enabled", "maintenance", "whoGetsIn",
+    /// "health": { "status": "up|down|unknown", "statusCode" }, "owner", "ownerRef", ... } ] }</c>. An item without a
+    /// usable <c>host</c>, <c>upstream</c> or a boolean <c>enabled</c> makes the whole list unreadable.
+    /// </summary>
     public static Parsed<GateApp> ParseGateApps(JsonElement root)
     {
-        if (Items(root) is not { } items)
+        if (Property(root, "items") is not { ValueKind: JsonValueKind.Array } items)
         {
-            return new(null, "HomePort's gate apps answer has no list Rigging recognises.");
+            return new(null, "HomePort's gate apps answer has no \"items\" list.");
         }
 
         var apps = new List<GateApp>();
         var skipped = 0;
-        foreach (var item in items)
+        foreach (var item in items.EnumerateArray())
         {
-            var upstream = item.ValueKind == JsonValueKind.Object ? SafeUrl(Upstream(item), requirePort: true) : null;
-            var hosts = upstream is null ? [] : Hosts(item).ToList();
-            if (hosts.Count == 0)
+            var host = NormalizeHost(Text(item, "host"));
+            var upstream = SafeUrl(Text(item, "upstream"), requirePort: true);
+            var enabled = Property(item, "enabled")?.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                _ => (bool?)null,
+            };
+            if (item.ValueKind != JsonValueKind.Object || host is null || upstream is null || enabled is null)
             {
                 skipped++;
                 continue;
             }
 
-            var mode = Text(item, "mode", "access", "accessMode");
-            var summary = Text(item, "summary", "ruleSummary", "accessSummary", "description");
-            var health = Health(item);
-            var enabled = Flag(item, "enabled") ?? !(Flag(item, "disabled") ?? false);
-            var maintenance = Maintenance(item);
-            apps.AddRange(hosts.Select(host => new GateApp(host, upstream!, mode, summary, health, enabled, maintenance)));
+            var health = Property(item, "health") is { ValueKind: JsonValueKind.Object } h ? h : (JsonElement?)null;
+            apps.Add(new GateApp(
+                host,
+                upstream,
+                Text(item, "mode"),
+                Text(item, "whoGetsIn"),
+                Health(health),
+                enabled.Value,
+                Flag(item, "maintenance") ?? false,
+                Owner(Text(item, "owner")),
+                Text(item, "ownerRef"),
+                Property(item, "id") is { ValueKind: JsonValueKind.Number } id && id.TryGetInt32(out var n) ? n : null,
+                PathPrefix(Text(item, "pathPrefix")),
+                health is { } hv && Property(hv, "statusCode") is { ValueKind: JsonValueKind.Number } code
+                    && code.TryGetInt32(out var c) && c is >= 100 and <= 599 ? c : null));
         }
 
         return skipped == 0
             ? new(apps, null)
-            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's gate apps")} (missing or unreadable host or upstream), so routes aren't shown.");
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's gate apps")} (missing or unreadable host, upstream or enabled), so routes aren't shown.");
     }
+
+    /// <summary>HomePort's backend check: <c>up</c>, <c>down</c>, or <c>unknown</c> before the first check. Anything else is unknown.</summary>
+    private static GateHealth Health(JsonElement? health) => health is { } h ? Text(h, "status") switch
+    {
+        "up" => GateHealth.Healthy,
+        "down" => GateHealth.Unhealthy,
+        _ => GateHealth.Unknown,
+    }
+    : GateHealth.Unknown;
+
+    private static GateOwner Owner(string? owner) => owner switch
+    {
+        "homeport" => GateOwner.HomePort,
+        "rigging" => GateOwner.Rigging,
+        "external" => GateOwner.External,
+        _ => GateOwner.Unknown,
+    };
+
+    /// <summary>A path-mode app's prefix, kept only when it's a plain path.</summary>
+    private static string? PathPrefix(string? prefix) =>
+        prefix is { Length: > 1 } p && p.StartsWith('/') && !p.Any(ch => ch is '?' or '#' || char.IsWhiteSpace(ch) || char.IsControl(ch))
+            ? p
+            : null;
 
     /// <summary>
     /// Tabs are all-or-nothing only for structural problems: an item that isn't an object, or one without a name or
@@ -220,73 +263,6 @@ internal static class HomePortJson
         { ValueKind: JsonValueKind.Number } n when n.TryGetInt32(out var i) && i is 0 or 1 => i == 1,
         _ => null,
     };
-
-    private static bool Maintenance(JsonElement item)
-    {
-        if (Property(item, "maintenance") is { ValueKind: JsonValueKind.Object } obj)
-        {
-            return Flag(obj, "enabled") ?? Flag(obj, "active") ?? false;
-        }
-
-        return Flag(item, "maintenance") ?? Flag(item, "maintenanceMode") ?? Flag(item, "inMaintenance") ?? false;
-    }
-
-    private static IEnumerable<string> Hosts(JsonElement item)
-    {
-        var single = Text(item, "host", "hostname", "hostName", "domain");
-        var many = Property(item, "hosts") is { ValueKind: JsonValueKind.Array } array
-            ? array.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString())
-            : [];
-        return new[] { single }.Concat(many).Select(NormalizeHost).OfType<string>().Distinct(StringComparer.Ordinal);
-    }
-
-    private static string? Upstream(JsonElement item)
-    {
-        if (Text(item, "upstream", "target", "upstreamUrl", "backend") is { } text)
-        {
-            return text;
-        }
-
-        if ((Property(item, "upstream") ?? Property(item, "target")) is { ValueKind: JsonValueKind.Object } obj)
-        {
-            if (Text(obj, "url") is { } url)
-            {
-                return url;
-            }
-
-            var host = Text(obj, "host", "hostname");
-            var port = Property(obj, "port") is { ValueKind: JsonValueKind.Number } p && p.TryGetInt32(out var n) ? n : (int?)null;
-            if (host is not null && port is not null)
-            {
-                var scheme = Text(obj, "scheme") ?? "http";
-                return $"{scheme}://{(host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host)}:{port}";
-            }
-        }
-
-        return null;
-    }
-
-    private static GateHealth Health(JsonElement item)
-    {
-        var value = Property(item, "health") ?? Property(item, "healthy") ?? Property(item, "status");
-        if (value is { ValueKind: JsonValueKind.Object } obj)
-        {
-            value = Property(obj, "status") ?? Property(obj, "state") ?? Property(obj, "healthy");
-        }
-
-        return value switch
-        {
-            { ValueKind: JsonValueKind.True } => GateHealth.Healthy,
-            { ValueKind: JsonValueKind.False } => GateHealth.Unhealthy,
-            { ValueKind: JsonValueKind.String } s => s.GetString()?.Trim().ToLowerInvariant() switch
-            {
-                "healthy" or "up" or "ok" or "online" or "pass" or "passing" => GateHealth.Healthy,
-                "unhealthy" or "down" or "error" or "offline" or "fail" or "failing" => GateHealth.Unhealthy,
-                _ => GateHealth.Unknown,
-            },
-            _ => GateHealth.Unknown,
-        };
-    }
 
     private static string? Text(JsonElement item, params ReadOnlySpan<string> names)
     {

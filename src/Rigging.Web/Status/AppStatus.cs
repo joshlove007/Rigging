@@ -100,8 +100,23 @@ public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Confi
 
 public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning }
 
-/// <param name="Gate">HomePort's health for the app's routes, or null when it has none.</param>
-public sealed record HealthStatus(ContainerHealth Containers, GateHealth? Gate, int Running, int Total, string Text);
+/// <summary>
+/// The app's health from all the evidence: Docker's health checks and, for an app behind the gate, the gate's check of
+/// its upstream. <see cref="Unknown"/>: the gate has routes but hasn't checked yet, and Docker has no check either.
+/// </summary>
+public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown }
+
+/// <param name="Overall">The verdict from containers and gate together.</param>
+/// <param name="Gate">HomePort's health for the app's enabled routes, or null when it has none.</param>
+/// <param name="GateStatusCode">The HTTP status the upstream answered the gate's check with, when it's down.</param>
+public sealed record HealthStatus(
+    HealthVerdict Overall,
+    ContainerHealth Containers,
+    GateHealth? Gate,
+    int? GateStatusCode,
+    int Running,
+    int Total,
+    string Text);
 
 /// <summary>Backups aren't known in v0; it says "unknown", never "not set up".</summary>
 public enum BackupState { Unknown }
