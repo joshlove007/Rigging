@@ -49,10 +49,11 @@ after it; member names of 1-64 ASCII letters and digits, with no escapes and non
 missing member; no `null` anywhere (an optional member is left out); every value in its exact form; every number an
 integer written with no sign, fraction, exponent or leading zero, at most 2,147,483,647; no lone surrogate; `data` at
 most 8 levels deep; `critical` only with `"severity": "alert"` (for any type); and for a known type, `severity`,
-`subject` and `critical` (its value, or absent) as the type defines. A type's `severity`, `subject` and `critical` rules
-are part of its version, so moving a type into the A/B lists means a new `v<n>`. A type the receiver doesn't know, or a
-newer version of a known one, skips only the per-type member check. Rigging runs the same strict parser over every body
-it builds before signing it.
+`subject`, `critical` (its value, or absent) and `delivered` (a channel-change type never allows it) as the type
+defines. A type's `severity`, `subject`, `critical` and `delivered` rules are part of its version, so moving a type into
+the A/B lists, or marking or unmarking it as a channel-change type, means a new `v<n>`. A type the receiver doesn't
+know, or a newer version of a known one, skips only the per-type member check. Rigging runs the same strict parser over
+every body it builds before signing it.
 
 **Signature** (C5 §2.3). ECDSA P-256 with SHA-256, IEEE P1363 (64 bytes), over `logbook/event/v1\n` followed by the
 body bytes exactly as sent; nothing is re-serialised. The header is exactly
@@ -318,24 +319,27 @@ delivery, "directly" means its alert banner plus its audit log.
   direct copy for them.
 - **`delivered: "source"`** (C5 §2.2, §9) tells HomePort to store and show an event without sending its own
   notification. It's set only when Rigging's own delivery counts, meaning it really notified people by email, webhook or
-  push (an in-app banner alone doesn't count), and succeeded. A channel added or changed in the last 24 hours doesn't
-  count, and a change to Rigging's own delivery channels is itself an A event (`channel.changed`) that is always
-  released without `delivered`, so a Rigging admin can't point the channel at themselves and then make a quiet Tier-0
-  change. While Rigging's only channel is its banner, no event carries it, HomePort notifies as usual, and an event may
-  be noticed twice. Once Rigging has such a channel, A/B events get it when they're released after the hold-back
-  (above), and for a per-event fallback Rigging rebuilds the still-queued body once with it added (same `id`, `time` and
-  `data`), checks it with its strict parser, signs it and retries those bytes from then on. It always fits: C5 keeps any
-  body that might be marked at most 16,363 bytes, and Rigging builds every body at most 16,352, counting any `critical`
-  and `delivered` it carries when built. An A/B body, with its `critical` (at most 25 bytes,
-  `,"critical":"integration"`) and any `delivered`, is fixed once at release and never grows; the only later growth is
-  `delivered` on a per-event fallback, which is never an A/B event, so 16,352 + 21 stays under 16,384 (section 4's
-  limits, with each exposure `kind` at most once per event, keep them far smaller; a body that would still be larger
-  leaves out its untrusted text, keeping ids and kinds), leaving room for the 21 bytes of `,"delivered":"source"`.
-  Dedupe is on `(source, id)` only and the first accepted copy wins: if HomePort commits the original bytes anyway (an
-  earlier send whose answer was lost or that Rigging timed out on), the rebuilt ones come back `duplicate`, HomePort
-  keeps the first copy, and it may have been notified by both sides. The same double notice happens when an A/B event's
-  own delivery succeeds only after the hold-back, or Rigging restarts before recording that it did; C5 accepts a double
-  notice rather than none.
+  push (an in-app banner alone doesn't count), and succeeded. For 24 hours after any of Rigging's delivery channels is
+  added, changed or removed, none of Rigging's own deliveries count, through any channel, old or new: A/B events and
+  fallback copies go without `delivered`, and HomePort emails them. The channel change is itself an A event
+  (`channel.changed`, C5's channel-change rule) that is always sent without `delivered`, whether or not Rigging's own
+  delivery of it succeeded: HomePort refuses `delivered` on a channel-change type it knows (`invalid-envelope`), and for
+  one it doesn't know, never sending it is Rigging's duty (C5 §11.3). So a Rigging admin can't point a channel at
+  themselves, or remove one, and then make a quiet Tier-0 change. While Rigging's only channel is its banner, no event
+  carries it, HomePort notifies as usual, and an event may be noticed twice. Once Rigging has such a channel, A/B events
+  get it when they're released after the hold-back (above), and for a per-event fallback Rigging rebuilds the
+  still-queued body once with it added (same `id`, `time` and `data`), checks it with its strict parser, signs it and
+  retries those bytes from then on. It always fits: C5 keeps any body that might be marked at most 16,363 bytes, and
+  Rigging builds every body at most 16,352, counting any `critical` and `delivered` it carries when built. An A/B body,
+  with its `critical` (at most 25 bytes, `,"critical":"integration"`) and any `delivered`, is fixed once at release and
+  never grows; the only later growth is `delivered` on a per-event fallback, which is never an A/B event, so 16,352 + 21
+  stays under 16,384 (section 4's limits, with each exposure `kind` at most once per event, keep them far smaller; a
+  body that would still be larger leaves out its untrusted text, keeping ids and kinds), leaving room for the 21 bytes
+  of `,"delivered":"source"`. Dedupe is on `(source, id)` only and the first accepted copy wins: if HomePort commits the
+  original bytes anyway (an earlier send whose answer was lost or that Rigging timed out on), the rebuilt ones come back
+  `duplicate`, HomePort keeps the first copy, and it may have been notified by both sides. The same double notice
+  happens when an A/B event's own delivery succeeds only after the hold-back, or Rigging restarts before recording that
+  it did; C5 accepts a double notice rather than none.
 - **"HomePort unreachable"** is a separate status, not a delivery: shown once HomePort has given **no answer**
   (connection failure, timeout, `500`, `502`, `504`) to every request for 10 minutes, counted from the first such
   failure after the last answer; cleared by the next answer of any kind. `429`, `503` and refusals are answers, so they
@@ -357,9 +361,10 @@ integration's own trust, and (B) Tier-0 changes. All of them are severity `alert
 for A rows and `"tier0"` for B rows, as marked; no other type ever carries it. C5's lists are the minimum, and Rigging's
 covers them: Dock pairing (`dock.changed`), Logbook source pairing and key rotation (`logbook.changed`), framing or
 embedding (`framing.changed`), HomePort's sign-in client at Rigging (`homeport.changed`, `what: "sign-in-client"`),
-protected groups and Rigging's own admin group (`group.changed`, `admin.changed`), and break-glass or local admin use
-(`breakglass.used`). The rest are Rigging's own additions. Rows for features Rigging doesn't have yet are proposals;
-each shape is settled when its feature lands, and a later change gets a new `v`.
+protected groups and Rigging's own admin group (`group.changed`, `admin.changed`), break-glass or local admin use
+(`breakglass.used`), and adding, changing or removing any of Rigging's delivery channels (`channel.changed`, C5's
+channel-change type, which never carries `delivered`). The rest are Rigging's own additions. Rows for features Rigging
+doesn't have yet are proposals; each shape is settled when its feature lands, and a later change gets a new `v`.
 
 | Type | Severity | Subject | `data` (all required unless marked) |
 | --- | --- | --- | --- |
@@ -379,7 +384,7 @@ each shape is settled when its feature lands, and a later change gets a new `v`.
 | `io.rigging.breakglass.widened.v1` (B, **direct + Logbook**, `critical: "tier0"`) | `alert` | `rigging` | `added`: 1-16 networks (IPv4 or IPv6 CIDR), `by` |
 | `io.rigging.provider.changed.v1` (B, **direct + Logbook**, `critical: "tier0"`) | `alert` | `rigging` | `provider`, `change` (`added`, `removed`, `changed`, `denied-means-deprovision`, `trust-provider`, `sso-off`, `sso-on`), `by`; every sign-in provider except HomePort's own client, which is `homeport.changed` (A) |
 | `io.rigging.framing.changed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | `rigging` | `what` (`frame-ancestors`), `change` (`added`, `changed`, `removed`), `by?` (absent for a configuration change). `Rigging:FrameAncestors` is set in configuration and read at startup, so Rigging stores the last value it saw and sends this at startup when the value differs |
-| `io.rigging.channel.changed.v1` (A, **direct + Logbook**, `critical: "integration"`, later) | `alert` | `rigging` | `channel` (`email`, `webhook`, `push`), `change` (`added`, `changed`, `removed`), `by`; never the address or secret; always released without `delivered` |
+| `io.rigging.channel.changed.v1` (A, **direct + Logbook**, `critical: "integration"`, channel-change type, later) | `alert` | `rigging` | `channel` (`email`, `webhook`, `push`), `change` (`added`, `changed`, `removed`), `by`; never the address or secret; never carries `delivered` |
 | `io.rigging.group.changed.v1` (B, **direct + Logbook**, `critical: "tier0"`, later) | `alert` | `rigging` | `group` (Rigging's own name), `change` (`member-added`, `member-removed`, `protected`, `unprotected`, `mapped`, `unmapped`), `by?` (absent when Rigging did it) |
 | `io.rigging.firewall.unverified.v1` (B, **direct + Logbook**, `critical: "tier0"`) | `alert` | host | `hostId`, `hostName`, `state` (`missing`, `stale`, `not-covering`). State-driven, so damped (section 3, outbox): raised only after the bad state holds for 3 checks in a row, and not again for the same host until its evidence has been good for an hour; at most 24 a host a day |
 | `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
@@ -418,9 +423,10 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
   Logbook within its limits, rotate the key, mark its events `delivered: "source"` so they aren't emailed, mark events
   `critical` (at most 30 emails an hour, then a summary), or go quiet. A Rigging admin who isn't in control of the
   process can't bury a Tier-0 change either: critical events skip the switch, the deduplication and the ordinary limit,
-  turning the switch off is itself emailed, and a delivery channel changed in the last 24 hours never counts for
-  `delivered` (section 3). It can't act through this path; events only produce records and notifications. HomePort's
-  limits bound the noise, its hour-of-silence warning catches quiet, and revoking the source cuts it off at once.
+  turning the switch off is itself emailed, and for 24 hours after any delivery channel is added, changed or removed, no
+  delivery by Rigging counts for `delivered` (section 3). It can't act through this path; events only produce records
+  and notifications. HomePort's limits bound the noise, its hour-of-silence warning catches quiet, and revoking the
+  source cuts it off at once.
 - **Token alone or key alone**: no accepted events and no rotation; both are needed. **Another source's
   credentials** can't speak for Rigging: keys are looked up through the token's registration, the body's `source`
   must match it, and the kind must be the token owner's.
@@ -487,18 +493,23 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
     is delivered directly at once, is held back for at most about a minute while the rest of the outbox keeps going, and
     then reaches HomePort, with no second direct copy;
   - `delivered: "source"`: no event carries it while Rigging's only channel is its banner; once it has email, webhook or
-    push, an A/B event is released with it only if that delivery succeeded through a channel unchanged for 24 hours (and
-    `channel.changed` never carries it), and without it after a failure, no result within the minute, or a restart
-    before it resolved; a per-event fallback rebuilds the queued body with it, keeps the `id`, `time` and `data`, passes
-    the strict parser and is re-signed, and a body of exactly 16,352 bytes still fits once rebuilt; an A/B body at
-    16,352 bytes with `critical: "integration"` and `delivered` is accepted; `critical` appears on every A/B type with
-    its row's value and never elsewhere, and the vectors' wrong `critical` values, a `critical` on a `warning`, a known
-    A/B type without it and a non-A/B type with it are all refused by Rigging's parser; "Disconnect" releases held A/B
-    events, queues `logbook.changed` (`disconnected`), sends every critical event first and deletes once each is
-    accepted or refused, and with HomePort down it asks the admin, keeps everything until confirmed, and counts the
-    confirmed ones as losses; if the original bytes were committed, the new ones get `duplicate`; when a per-event
-    fallback's email, webhook or push fails, the queued body isn't rebuilt and keeps its original bytes and signature;
-    events not delivered directly never carry it;
+    push, an A/B event is released with it only if that delivery succeeded, and without it after a failure, no result
+    within the minute, or a restart before it resolved; a per-event fallback rebuilds the queued body with it, keeps the
+    `id`, `time` and `data`, passes the strict parser and is re-signed, and a body of exactly 16,352 bytes still fits
+    once rebuilt; if the original bytes were committed, the new ones get `duplicate`; when a per-event fallback's email,
+    webhook or push fails, the queued body isn't rebuilt and keeps its original bytes and signature; events not
+    delivered directly never carry it;
+  - channel changes (C5 §11.3): adding, changing or removing any delivery channel sends `channel.changed` as
+    `"critical": "integration"`, `alert`, and never with `delivered`, whether or not Rigging's own delivery of it
+    succeeded; for 24 hours after, A/B events and fallback copies go without `delivered` even when delivered through a
+    channel that didn't change, and after 24 hours they carry it again when delivery succeeds;
+  - `critical` appears on every A/B type with its row's value and never elsewhere; an A/B body at 16,352 bytes with
+    `critical: "integration"` and `delivered` is accepted; the vectors' wrong `critical` values, a `critical` on a
+    `warning`, a known A/B type without it, a non-A/B type with it and a known channel-change type with `delivered` are
+    all refused by Rigging's parser;
+  - "Disconnect" releases held A/B events, queues `logbook.changed` (`disconnected`), sends every critical event first
+    and deletes once each is accepted or refused; with HomePort down it asks the admin, keeps everything until
+    confirmed, and counts the confirmed ones as losses;
   - the shared types go out without `subject` or `link`, with their fixed severities; the six words match the vector
     registration's (with the `logbook/pairing/v1\n` tag), and HomePort's `pairing-words.txt` matches Rigging's
     agent-pairing list;
