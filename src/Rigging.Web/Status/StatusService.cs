@@ -254,7 +254,7 @@ public sealed partial class StatusService(
 
         // An empty token makes the client answer "No HomePort token is set." without sending anything.
         var snapshot = await services.GetRequiredService<HomePortClient>().FetchAsync(connection.Url, connection.Token ?? "", ct);
-        return (snapshot, new HomePortState(true, snapshot.Problem));
+        return (snapshot, new HomePortState(true, HomePortCheck.Problem(snapshot)));
     }
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> ResolveAllAsync(IReadOnlyList<string> names, CancellationToken ct)

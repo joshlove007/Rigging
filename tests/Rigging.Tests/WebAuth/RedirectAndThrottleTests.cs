@@ -83,13 +83,13 @@ public sealed class RedirectAndThrottleTests(RiggingFactory factory) : IClassFix
 
         for (var i = 0; i < 5; i++)
         {
-            Assert.NotNull(throttle.StartPassword(attacker, "josh"));
+            Assert.NotNull(throttle.StartPassword(attacker, "josh", true));
         }
 
-        Assert.Null(throttle.StartPassword(attacker, "josh"));
-        Assert.Null(throttle.StartPassword(attacker, "JOSH "));
-        Assert.NotNull(throttle.StartPassword(attacker, "someone-else"));
-        Assert.NotNull(throttle.StartPassword(owner, "josh"));
+        Assert.Null(throttle.StartPassword(attacker, "josh", true));
+        Assert.Null(throttle.StartPassword(attacker, "JOSH ", true));
+        Assert.NotNull(throttle.StartPassword(attacker, "someone-else", true));
+        Assert.NotNull(throttle.StartPassword(owner, "josh", true));
     }
 
     [Fact]
@@ -100,7 +100,7 @@ public sealed class RedirectAndThrottleTests(RiggingFactory factory) : IClassFix
 
         for (var i = 0; i < 20; i++)
         {
-            var attempt = throttle.StartPassword(owner, "josh");
+            var attempt = throttle.StartPassword(owner, "josh", true);
             Assert.NotNull(attempt);
             attempt.Succeeded();
         }
@@ -117,7 +117,7 @@ public sealed class RedirectAndThrottleTests(RiggingFactory factory) : IClassFix
 
         Assert.Null(throttle.StartCode("josh"));
         Assert.NotNull(throttle.StartCode("someone-else"));
-        Assert.NotNull(throttle.StartPassword(Request("198.51.100.4"), "josh"));
+        Assert.NotNull(throttle.StartPassword(Request("198.51.100.4"), "josh", true));
     }
 
     [Fact]
@@ -126,7 +126,7 @@ public sealed class RedirectAndThrottleTests(RiggingFactory factory) : IClassFix
         var throttle = new SignInThrottle();
         var attacker = Request("203.0.113.9");
 
-        var started = Enumerable.Range(0, 50).AsParallel().Select(_ => throttle.StartPassword(attacker, "josh")).Count(a => a is not null);
+        var started = Enumerable.Range(0, 50).AsParallel().Select(_ => throttle.StartPassword(attacker, "josh", true)).Count(a => a is not null);
 
         Assert.Equal(5, started);
     }

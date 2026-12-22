@@ -27,7 +27,7 @@ public sealed class ClientAddressTests
     {
         await using var factory = new RiggingFactory();
         var app = AgentTestHost.Create(factory, pairPermits: 2);
-        var body = JsonSerializer.SerializeToUtf8Bytes(AgentTestHost.NewRequest("ZZZZ-ZZZZ"), RiggingJson.Options);
+        var body = JsonSerializer.SerializeToUtf8Bytes(AgentTestHost.NewRequest("ZZZZ-ZZZZ-ZZZZ"), RiggingJson.Options);
 
         async Task<int> PairFromAsync(string remote)
         {

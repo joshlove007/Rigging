@@ -81,7 +81,7 @@ requests whose `Origin` isn't Rigging's own public URL. For example, in VS Code'
 
 | Tool | Does |
 | --- | --- |
-| `rigging_overview` | Start here: version, hosts connected and total, apps by route, tab and health status, what's left to set up, and what comes in v1 |
+| `rigging_overview` | Start here: version, hosts connected and total, apps by route, tab and health status, problem counts (the Apps page's "Problems only" test, with routes HomePort has but its gate doesn't serve counted under `notServed`), what's left to set up, and what comes in v1 |
 | `rigging_diagnose` | The setup checklist with details: public URL, admins with two-factor, HomePort set up and read without a problem, each host's last contact, trusted proxies, and the status report's notes. No secrets |
 | `rigging_get` | Read by path, the same as the API: `hosts`, `hosts/<id>`, `hosts/<id>/inventory`, `apps`, `apps/<hostId>/<appId>`, `audit?since=1h` |
 | `rigging_schema` | The JSON Schema of what `rigging_get` returns: `host`, `inventory`, `app`, `audit`, or `result` |

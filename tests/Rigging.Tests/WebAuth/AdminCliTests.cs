@@ -70,7 +70,75 @@ public sealed class AdminCliTests : IDisposable
         Assert.Null(carol.TotpSecretProtected);
         Assert.True(carol.Disabled);
         Assert.NotNull((await after.AdminSessions.SingleAsync(TestContext.Current.CancellationToken)).RevokedAt);
+        Assert.Equal(2, await after.Audit.CountAsync(a => a.Action == "admin.totp.reset" || a.Action == "admin.disabled", TestContext.Current.CancellationToken));
         Assert.Contains("carol", output.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Reset_password_reads_stdin_and_ends_the_sessions_in_one_go()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var setting = $"--Rigging:DataPath={_dataPath}";
+        await AdminCli.RunAsync(["admin", "create", "dave", setting], new StringReader("the first password\n"), output, error);
+        await using (var db = OpenDb())
+        {
+            var admin = await db.Admins.SingleAsync(TestContext.Current.CancellationToken);
+            db.AdminSessions.Add(new AdminSession { Id = "s1", AdminId = admin.Id, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) });
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(1, await AdminCli.RunAsync(["admin", "reset-password", "dave", setting], new StringReader("short\n"), output, error));
+        Assert.Equal(0, await AdminCli.RunAsync(["admin", "reset-password", "dave", setting], new StringReader("the second password\n"), output, error));
+
+        await using var after = OpenDb();
+        var dave = await after.Admins.SingleAsync(TestContext.Current.CancellationToken);
+        Assert.True(AdminPasswords.Verify("the second password", dave.PasswordHash));
+        Assert.NotNull((await after.AdminSessions.SingleAsync(TestContext.Current.CancellationToken)).RevokedAt);
+        Assert.True(await after.Audit.AnyAsync(a => a.Action == "admin.password.reset", TestContext.Current.CancellationToken));
+        Assert.Contains("The password for dave is changed", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("the second password", output.ToString() + error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Unknown_admin_changes_nothing_and_says_so()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        Assert.Equal(1, await AdminCli.RunAsync(["admin", "disable", "nobody", $"--Rigging:DataPath={_dataPath}"], TextReader.Null, output, error));
+
+        Assert.Equal(string.Empty, output.ToString());
+        Assert.Contains("no admin called nobody", error.ToString(), StringComparison.Ordinal);
+        await using var db = OpenDb();
+        Assert.False(await db.Audit.AnyAsync(a => a.Action == "admin.disabled", TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Every_credential_change_replaces_the_stamp()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var setting = $"--Rigging:DataPath={_dataPath}";
+        await AdminCli.RunAsync(["admin", "create", "erin", setting], new StringReader("the first password\n"), output, error);
+        var seen = new List<string> { await StampAsync() };
+
+        // reset-totp counts even before any authenticator was set up.
+        foreach (var command in new[] { "reset-totp", "disable", "enable", "reset-password" })
+        {
+            var input = command == "reset-password" ? new StringReader("the second password\n") : TextReader.Null;
+            Assert.Equal(0, await AdminCli.RunAsync(["admin", command, "erin", setting], input, output, error));
+            seen.Add(await StampAsync());
+        }
+
+        Assert.All(seen, stamp => Assert.False(string.IsNullOrEmpty(stamp)));
+        Assert.Equal(seen.Count, seen.Distinct().Count());
+
+        async Task<string> StampAsync()
+        {
+            await using var db = OpenDb();
+            return (await db.Admins.SingleAsync(TestContext.Current.CancellationToken)).CredentialStamp;
+        }
     }
 
     private RiggingDb OpenDb() =>

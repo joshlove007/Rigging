@@ -27,7 +27,7 @@ internal sealed class RiggingTools(IServiceScopeFactory scopes)
     ];
 
     [McpServerTool(Name = "rigging_overview", Title = "Rigging overview", ReadOnly = true, Idempotent = true, Destructive = false, OpenWorld = false)]
-    [Description("Start here. Rigging's version, hosts connected and total, apps by wired status, what's left to set up, and the tools coming in v1." + ReadOnlyNote)]
+    [Description("Start here. Rigging's version, hosts connected and total, apps by route, tab and health status, how many have problems (routes not served by the gate, unhealthy, exposed), what's left to set up, and the tools coming in v1." + ReadOnlyNote)]
     public async Task<CallToolResult> OverviewAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -43,8 +43,16 @@ internal sealed class RiggingTools(IServiceScopeFactory scopes)
                 Total = apps.Count,
                 ByRoute = Count(apps, a => a.Route.State),
                 ByTab = Count(apps, a => a.Tab.State),
-                ByHealth = Count(apps, a => a.Health.Containers),
-                WithExposureWarnings = apps.Count(a => a.Exposure.Count > 0),
+                ByHealth = Count(apps, a => a.Health.Overall),
+                // The same test as the Apps page's "Problems only": a warning or worse, not merely unknown.
+                Problems = new
+                {
+                    Total = apps.Count(StatusChips.HasProblem),
+                    NotServed = apps.Count(a => a.Route.State == RouteState.NotServed),
+                    RouteTurnedOff = apps.Count(a => a.Route.State == RouteState.Disabled),
+                    Unhealthy = apps.Count(a => a.Health.Overall is HealthVerdict.Unhealthy or HealthVerdict.NotRunning),
+                    ExposureWarnings = apps.Count(a => a.Exposure.Count > 0),
+                },
             },
             SetupLeft = diagnosis.Checks.Where(c => !c.Ok).ToList(),
             Tools = new[] { "rigging_overview", "rigging_diagnose", "rigging_get", "rigging_schema" },

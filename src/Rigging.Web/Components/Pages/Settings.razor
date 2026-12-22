@@ -8,6 +8,7 @@
 @inject ISnackbar Snackbar
 @inject HomePortClient HomePort
 @inject StatusService Status
+@inject NavigationManager Navigation
 
 <PageTitle>Settings · Rigging</PageTitle>
 
@@ -16,7 +17,9 @@
 <MudPaper Outlined="true" Class="pa-6 rg-settings">
     <MudText Typo="Typo.h6" HtmlTag="h2">HomePort</MudText>
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Rigging reads HomePort's gate apps and tabs to show what each app is wired to. Give it a read-only API token.
+        Rigging reads HomePort's gate apps and tabs from its admin API to show what each app is wired to, and changes
+        nothing there. Give it a HomePort service token owned by Rigging with only the <code>read</code> and
+        <code>gate:read</code> scopes (see docs/configuration.md).
     </MudText>
 
     <div class="rg-field-row">
@@ -77,7 +80,17 @@
         _hasToken = await HomePortSettings.HasTokenAsync(db);
     }
 
-    private async Task<string> ActorAsync() => (await AuthenticationState).User.AuditActor();
+    // Every write checks the session in the database first, not just the sign-in this page started with.
+    private async Task<string?> ActorAsync(RiggingDb db)
+    {
+        if (await LiveSession.ActorAsync(db, (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+        return null;
+    }
 
     private async Task SaveUrlAsync()
     {
@@ -90,7 +103,12 @@
         _urlError = null;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        await HomePortSettings.SetUrlAsync(db, _url, await ActorAsync());
+        if (await ActorAsync(db) is not { } actor)
+        {
+            return;
+        }
+
+        await HomePortSettings.SetUrlAsync(db, _url, actor);
         _url = await HomePortSettings.GetUrlTextAsync(db);
         _testResult = null;
         Status.MarkStale();
@@ -105,7 +123,12 @@
     {
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        await HomePortSettings.SetTokenAsync(db, Protection, token, await ActorAsync());
+        if (await ActorAsync(db) is not { } actor)
+        {
+            return;
+        }
+
+        await HomePortSettings.SetTokenAsync(db, Protection, token, actor);
         _newToken = null;
         _hasToken = await HomePortSettings.HasTokenAsync(db);
         _testResult = null;
@@ -121,6 +144,12 @@
         {
             await using var scope = Scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            // It decrypts the token and sends it to HomePort, so it needs a live session like a change does.
+            if (await ActorAsync(db) is null)
+            {
+                return;
+            }
+
             var connection = await HomePortSettings.GetAsync(db, Protection);
             if (connection.Url is null)
             {

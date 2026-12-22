@@ -10,8 +10,8 @@ using Rigging.Web.Data;
 namespace Rigging.Web.Data.Migrations;
 
 [DbContext(typeof(RiggingDb))]
-[Migration("20261222090258_ApiTokens")]
-partial class _20261222090258_ApiTokens
+[Migration("20261222114744_ApiTokens")]
+partial class _20261222114744_ApiTokens
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -27,6 +27,10 @@ partial class _20261222090258_ApiTokens
 
                 b.Property<long>("CreatedAt")
                     .HasColumnType("INTEGER");
+
+                b.Property<string>("CredentialStamp")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
 
                 b.Property<bool>("Disabled")
                     .HasColumnType("INTEGER");

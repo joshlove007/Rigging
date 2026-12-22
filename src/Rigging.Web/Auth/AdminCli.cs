@@ -9,7 +9,9 @@ namespace Rigging.Web.Auth;
 /// <summary>
 /// <c>dotnet Rigging.Web.dll admin &lt;command&gt;</c>, run on the server (in the container: <c>docker exec</c>):
 /// <c>create &lt;name&gt;</c> (the password comes from stdin, never the command line), <c>list</c>,
-/// <c>reset-totp &lt;name&gt;</c>, <c>disable &lt;name&gt;</c> and <c>enable &lt;name&gt;</c>.
+/// <c>reset-password &lt;name&gt;</c> (stdin too), <c>reset-totp &lt;name&gt;</c>, <c>disable &lt;name&gt;</c> and <c>enable &lt;name&gt;</c>.
+/// Each change, its audit entry and the end of the admin's sessions are committed together, and success is printed only
+/// after the commit.
 /// </summary>
 internal static class AdminCli
 {
@@ -24,9 +26,9 @@ internal static class AdminCli
     internal static async Task<int> RunAsync(
         string[] args, TextReader input, TextWriter output, TextWriter error, Func<string, string?>? readHidden = null)
     {
-        if (args is not ["admin", var command, ..] || command is not ("create" or "list" or "reset-totp" or "disable" or "enable"))
+        if (args is not ["admin", var command, ..] || command is not ("create" or "list" or "reset-password" or "reset-totp" or "disable" or "enable"))
         {
-            await error.WriteLineAsync("Usage: admin create <name> | admin list | admin reset-totp <name> | admin disable <name> | admin enable <name>");
+            await error.WriteLineAsync("Usage: admin create <name> | admin list | admin reset-password <name> | admin reset-totp <name> | admin disable <name> | admin enable <name>");
             return 2;
         }
 
@@ -55,38 +57,59 @@ internal static class AdminCli
             return await CreateAsync(db, name, input, output, error, readHidden);
         }
 
-        if (await db.Admins.FirstOrDefaultAsync(a => a.UserName == name) is not { } admin)
+        // A new password is read before anything changes, so a typo leaves the account as it was.
+        string? newPassword = null;
+        if (command == "reset-password" && (newPassword = await ReadNewPasswordAsync(name, input, error, readHidden)) is null)
         {
-            await error.WriteLineAsync($"There's no admin called {name}.");
             return 1;
         }
 
-        switch (command)
+        string message;
+        await using (var transaction = await db.Database.BeginTransactionAsync())
         {
-            case "reset-totp":
-                admin.TotpSecretProtected = null;
-                admin.LastTotpStep = null;
-                AuditLog.Add(db, Actor, "admin.totp.reset", $"admin {name}");
-                await output.WriteLineAsync($"Two-factor sign-in for {name} is reset; they set it up again at their next sign-in.");
-                break;
-            case "disable":
-                admin.Disabled = true;
-                AuditLog.Add(db, Actor, "admin.disabled", $"admin {name}");
-                await output.WriteLineAsync($"{name} is disabled and signed out everywhere.");
-                break;
-            default:
-                admin.Disabled = false;
-                AuditLog.Add(db, Actor, "admin.enabled", $"admin {name}");
-                await output.WriteLineAsync($"{name} can sign in again.");
-                break;
+            if (await db.Admins.FirstOrDefaultAsync(a => a.UserName == name) is not { } admin)
+            {
+                await error.WriteLineAsync($"There's no admin called {name}.");
+                return 1;
+            }
+
+            // Every change here is a credential change: it voids any sign-in or authenticator setup in progress.
+            admin.CredentialStamp = CredentialStamps.New();
+            switch (command)
+            {
+                case "reset-password":
+                    admin.PasswordHash = AdminPasswords.Hash(newPassword!);
+                    AuditLog.Add(db, Actor, "admin.password.reset", $"admin {name}");
+                    message = $"The password for {name} is changed and they're signed out everywhere.";
+                    break;
+                case "reset-totp":
+                    admin.TotpSecretProtected = null;
+                    admin.LastTotpStep = null;
+                    AuditLog.Add(db, Actor, "admin.totp.reset", $"admin {name}");
+                    message = $"Two-factor sign-in for {name} is reset; they set it up again at their next sign-in.";
+                    break;
+                case "disable":
+                    admin.Disabled = true;
+                    AuditLog.Add(db, Actor, "admin.disabled", $"admin {name}");
+                    message = $"{name} is disabled and signed out everywhere.";
+                    break;
+                default:
+                    admin.Disabled = false;
+                    AuditLog.Add(db, Actor, "admin.enabled", $"admin {name}");
+                    message = $"{name} can sign in again.";
+                    break;
+            }
+
+            await db.SaveChangesAsync();
+            if (command != "enable")
+            {
+                await AdminSessions.RevokeAllAsync(db, admin.Id, CancellationToken.None);
+            }
+
+            await transaction.CommitAsync();
         }
 
-        await db.SaveChangesAsync();
-        if (command != "enable")
-        {
-            await AdminSessions.RevokeAllAsync(db, admin.Id, CancellationToken.None);
-        }
-
+        await output.WriteLineAsync(message);
         return 0;
     }
 
@@ -99,6 +122,27 @@ internal static class AdminCli
             return 1;
         }
 
+        if (await ReadNewPasswordAsync(name, input, error, readHidden) is not { } password)
+        {
+            return 1;
+        }
+
+        db.Admins.Add(new Admin
+        {
+            UserName = name,
+            PasswordHash = AdminPasswords.Hash(password),
+            CreatedAt = DateTimeOffset.UtcNow,
+            CredentialStamp = CredentialStamps.New(),
+        });
+        AuditLog.Add(db, Actor, "admin.created", $"admin {name}");
+        await db.SaveChangesAsync();
+        await output.WriteLineAsync($"Created admin {name}. They set up two-factor sign-in the first time they sign in.");
+        return 0;
+    }
+
+    /// <summary>A new password from the terminal (twice, hidden) or the first line of stdin; null, with a message, if unusable.</summary>
+    private static async Task<string?> ReadNewPasswordAsync(string name, TextReader input, TextWriter error, Func<string, string?>? readHidden)
+    {
         string? password;
         if (readHidden is not null)
         {
@@ -106,7 +150,7 @@ internal static class AdminCli
             if (password != readHidden("Again: "))
             {
                 await error.WriteLineAsync("The two passwords don't match.");
-                return 1;
+                return null;
             }
         }
         else
@@ -117,14 +161,10 @@ internal static class AdminCli
         if (AdminPasswords.Problem(password) is { } problem)
         {
             await error.WriteLineAsync(problem);
-            return 1;
+            return null;
         }
 
-        db.Admins.Add(new Admin { UserName = name, PasswordHash = AdminPasswords.Hash(password!), CreatedAt = DateTimeOffset.UtcNow });
-        AuditLog.Add(db, Actor, "admin.created", $"admin {name}");
-        await db.SaveChangesAsync();
-        await output.WriteLineAsync($"Created admin {name}. They set up two-factor sign-in the first time they sign in.");
-        return 0;
+        return password;
     }
 
     private static async Task<int> ListAsync(RiggingDb db, TextWriter output)

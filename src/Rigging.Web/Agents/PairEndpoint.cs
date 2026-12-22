@@ -21,6 +21,7 @@ internal static class PairEndpoint
         PairingCodes codes,
         ControlPlaneKey key,
         AgentConnections connections,
+        HostLocks locks,
         TimeProvider time,
         CancellationToken ct)
     {
@@ -32,16 +33,28 @@ internal static class PairEndpoint
             return Error("invalid-request");
         }
 
+        // The host this pairing changes, taken from the code before redeeming it (a code's host never changes), so
+        // the database change and the new pin are published under the host's lock: two re-pairs, or a re-pair and a
+        // removal, can't interleave and leave the database and the pinned key disagreeing.
+        var newHostId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(10));
+        var lockId = await PairingCodes.TargetHostIdAsync(db, request.Code, ct) ?? newHostId;
+
+        // A new host, or the replacement made when the code's host was removed meanwhile, gets newHostId; its lock is
+        // held too, so a removal of that host can't revoke it between the commit and the pin. Nobody else knows the
+        // id yet, so taking its lock first can't wait on anyone.
+        using var newHostLock = await locks.AcquireAsync(newHostId, ct);
+        using var hostLock = lockId == newHostId ? null : await locks.AcquireAsync(lockId, ct);
+
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var (code, refusal) = await codes.RedeemAsync(db, request.Code, address, ct);
         if (code is null)
         {
             await transaction.CommitAsync(ct);
-            return Error(refusal == "unknown" ? "invalid-code" : "code-not-usable");
+            return Error(refusal is "unknown" or "wrong-secret" ? "invalid-code" : "code-not-usable");
         }
 
         var now = time.GetUtcNow();
-        var host = code.HostId is null ? null : await db.Hosts.FindAsync([code.HostId], ct);
+        var host = code.HostId is null || code.HostId != lockId ? null : await db.Hosts.FindAsync([code.HostId], ct);
         if (host is { Removed: true })
         {
             host = null;
@@ -60,7 +73,7 @@ internal static class PairEndpoint
 
             host = new AgentHost
             {
-                Id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(10)),
+                Id = newHostId,
                 Name = code.HostName,
                 AgentSigningKey = "",
                 Fingerprint = "",

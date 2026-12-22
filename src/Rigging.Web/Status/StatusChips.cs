@@ -64,9 +64,28 @@ public static partial class StatusChips
                 route.Routes.Count == 1 ? route.Routes[0].Summary ?? route.Routes[0].Mode ?? "routed" : $"{route.Routes.Count} routes",
                 ChipTone.Good, route.Text),
             RouteState.Maintenance => new StatusChip("maintenance", ChipTone.Warning, route.Text),
+            RouteState.NotServed => new StatusChip("not served", ChipTone.Warning, route.Text),
             RouteState.Disabled => new StatusChip("turned off", ChipTone.Warning, route.Text),
             RouteState.None => new StatusChip("no route", ChipTone.Neutral, route.Text),
             _ => new StatusChip("unknown", ChipTone.Neutral, route.Text),
+        };
+    }
+
+    /// <summary>
+    /// Who manages the app's routes, as a short line under the Route chip ("managed in HomePort"), or null when
+    /// HomePort doesn't say. Routes with different owners read "managed by several".
+    /// </summary>
+    public static string? RouteOwner(RouteStatus route)
+    {
+        ArgumentNullException.ThrowIfNull(route);
+        var owners = route.Routes.Select(r => r.Owner).Where(o => o != GateOwner.Unknown).Distinct().ToList();
+        return owners switch
+        {
+            [] => null,
+            [GateOwner.Rigging] => "managed by Rigging",
+            [GateOwner.HomePort] => "managed in HomePort",
+            [GateOwner.External] => "managed by another tool",
+            _ => "managed by several",
         };
     }
 
@@ -106,22 +125,26 @@ public static partial class StatusChips
         return new StatusChip(label, ChipTone.Neutral, explanation);
     }
 
+    /// <summary>
+    /// From <see cref="HealthStatus.Overall"/>, the verdict from containers and gate together. When only the gate's
+    /// check fails, the label says so ("HTTP 503 at the gate", "gate can't reach it"); the sentence has the rest.
+    /// </summary>
     public static StatusChip Health(HealthStatus health)
     {
         ArgumentNullException.ThrowIfNull(health);
-        var (label, tone) = health.Containers switch
+        var gateOnly = health is { Overall: HealthVerdict.Unhealthy, Gate: GateHealth.Unhealthy }
+            && health.Containers != ContainerHealth.SomeUnhealthy;
+        var (label, tone) = health.Overall switch
         {
-            ContainerHealth.AllHealthy => ("healthy", ChipTone.Good),
-            ContainerHealth.Starting => ("starting", ChipTone.Warning),
-            ContainerHealth.SomeUnhealthy => ("unhealthy", ChipTone.Bad),
-            ContainerHealth.NotRunning => ("not running", ChipTone.Bad),
+            HealthVerdict.Healthy => ("healthy", ChipTone.Good),
+            HealthVerdict.Starting => ("starting", ChipTone.Warning),
+            HealthVerdict.Unhealthy when gateOnly && health.GateStatusCode is { } code => ($"HTTP {code} at the gate", ChipTone.Bad),
+            HealthVerdict.Unhealthy when gateOnly => ("gate can't reach it", ChipTone.Bad),
+            HealthVerdict.Unhealthy => ("unhealthy", ChipTone.Bad),
+            HealthVerdict.NotRunning => ("not running", ChipTone.Bad),
+            HealthVerdict.Unknown => ("not checked yet", ChipTone.Neutral),
             _ => ("no check", ChipTone.Neutral),
         };
-        if (health.Gate == GateHealth.Unhealthy)
-        {
-            (label, tone) = ($"{label} · gate unhealthy", ChipTone.Bad);
-        }
-
         return new StatusChip(label, tone, health.Text);
     }
 

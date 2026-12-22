@@ -52,6 +52,7 @@ internal static class WebSetup
         app.UseTrustedProxies();
 
         app.UseSecurityHeaders(frameAncestors);
+        app.UseFramedSignInNotice(frameAncestors);
         app.UseRelativeRedirects();
         app.UseAuthentication();
         app.UseAuthorization();
