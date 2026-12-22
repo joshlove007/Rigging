@@ -189,6 +189,34 @@ public sealed class StatusColumnsTests
     }
 
     [Fact]
+    public void Path_mode_apps_on_one_host_are_told_apart_by_their_prefix()
+    {
+        GateApp jellyfin = Gate("homeport.example.com", "http://jellyfin:8096") with { Id = 1, PathPrefix = "/jellyfin" };
+        GateApp sonarr = Gate("homeport.example.com", "http://sonarr:8989") with { Id = 2, PathPrefix = "/sonarr" };
+        Tab sonarrTab = new("Sonarr", "https://homeport.example.com/sonarr/", null);
+        Tab jellyfinTab = new("Jellyfin", "https://homeport.example.com/Jellyfin/web", null);
+        Tab lookalike = new("Jellyfin 2", "https://homeport.example.com/jellyfin2", null);
+        var homePort = new HomePortSnapshot([jellyfin, sonarr], [sonarrTab, jellyfinTab, lookalike], Now, null);
+
+        var forJellyfin = StatusColumns.Tab(homePort, ["homeport.example.com"], [jellyfin]);
+        var forSonarr = StatusColumns.Tab(homePort, ["homeport.example.com"], [sonarr]);
+
+        Assert.Equal([jellyfinTab], forJellyfin.Tabs);
+        Assert.Equal([sonarrTab], forSonarr.Tabs);
+    }
+
+    [Theory]
+    [InlineData("https://h.example.com/sonarr", "/sonarr", true)]
+    [InlineData("https://h.example.com/sonarr/", "/sonarr/", true)]
+    [InlineData("https://h.example.com/SONARR/calendar", "/sonarr", true)]
+    [InlineData("https://h.example.com/sonarr2", "/sonarr", false)]
+    [InlineData("https://h.example.com/", "/sonarr", false)]
+    [InlineData("https://other.example.com/sonarr", "/sonarr", false)]
+    [InlineData("https://h.example.com/anything", null, true)]
+    public void A_tab_url_matches_a_route_by_host_and_whole_prefix_segments(string url, string? prefix, bool matches) =>
+        Assert.Equal(matches, StatusColumns.UrlMatches(url, "h.example.com", prefix));
+
+    [Fact]
     public void Without_a_link_the_url_host_is_the_fallback()
     {
         var homePort = new HomePortSnapshot([], [new Tab("Photos", "https://photos.example.com", null, GatedAppId: 3)], Now, null);

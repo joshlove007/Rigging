@@ -111,8 +111,9 @@ repeats HomePort's own text):
 ### How tabs are matched to apps
 
 A tab that HomePort links to a gate app (`gatedAppId`, a tab made with "This window, with a HomePort bar") belongs to
-the app behind that gate route, whatever its address says. Any other tab matches an app when its address's host is
-one of the app's addresses. The Tab column also says who manages the tab (Rigging, HomePort or another tool), whether
+the app behind that gate route, whatever its address says. Any other tab matches an app when its address leads to one
+of the app's gate routes: the same host and, for a path-mode route on HomePort's own host, a path under its prefix
+(`/jellyfin` covers `/jellyfin/web`, not `/jellyfin2` or `/sonarr`). The Tab column also says who manages the tab (Rigging, HomePort or another tool), whether
 it's turned off or docked, and who sees it, from its group levels ("seen by Admins and Co-Admins").
 
 A HomePort too old to serve tabs in its admin API answers 404; the Tab column then says "HomePort doesn't offer tabs

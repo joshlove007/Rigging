@@ -91,7 +91,8 @@ internal static class StatusColumns
     /// <summary>
     /// The tabs that lead to the app. A tab linked to one of the app's gate routes (<see cref="Tab.GatedAppId"/>) is the
     /// strongest evidence and matches whatever its URL says; a tab linked to another gate app never matches here. A
-    /// tab without such a link matches when its URL's host is one of the app's addresses.
+    /// tab without such a link matches when its URL leads to one of the app's routes: the same host and, for a
+    /// path-mode route on HomePort's own host, a path under its prefix.
     /// </summary>
     public static TabStatus Tab(HomePortSnapshot? homePort, IReadOnlyList<string> hosts, IReadOnlyList<GateApp> routes)
     {
@@ -111,9 +112,17 @@ internal static class StatusColumns
             return new TabStatus(TabState.Unknown, [], "No known address to match tabs against");
         }
 
+        // A path-mode route lives on HomePort's own host, where only its prefix tells apps apart; a host with no route
+        // here (only in tests) falls back to matching by host.
+        var keys = routes
+            .Select(r => (Host: HomePortJson.NormalizeHost(r.Host) ?? r.Host, r.PathPrefix))
+            .Concat(hosts.Where(h => !routes.Any(r => HomePortJson.NormalizeHost(r.Host) == h)).Select(h => (Host: h, PathPrefix: (string?)null)))
+            .Distinct()
+            .ToList();
+
         var found = tabs.Where(t => t.GatedAppId is { } gatedAppId
                 ? routeIds.Contains(gatedAppId)
-                : HomePortJson.NormalizeHost(t.Url) is { } h && hosts.Contains(h))
+                : keys.Any(k => UrlMatches(t.Url, k.Host, k.PathPrefix)))
             .ToList();
         if (found.Count == 0)
         {
@@ -122,6 +131,35 @@ internal static class StatusColumns
 
         var text = string.Join("; ", found.Select(TabText));
         return new TabStatus(found.Any(t => t.Enabled) ? TabState.Found : TabState.Disabled, found, text);
+    }
+
+    /// <summary>
+    /// Whether a tab's URL leads to this address: the same host and, for a path-mode route, a path that is the prefix
+    /// or under it, by whole segments and ignoring case (<c>/jellyfin</c> covers <c>/Jellyfin/web</c>, not
+    /// <c>/jellyfin2</c>).
+    /// </summary>
+    internal static bool UrlMatches(string url, string host, string? pathPrefix)
+    {
+        if (HomePortJson.NormalizeHost(url) != host)
+        {
+            return false;
+        }
+
+        if (pathPrefix is null)
+        {
+            return true;
+        }
+
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        var prefix = Uri.UnescapeDataString(pathPrefix).TrimEnd('/');
+        var path = Uri.UnescapeDataString(uri.AbsolutePath);
+        return prefix.Length == 0
+            || string.Equals(path.TrimEnd('/'), prefix, StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>"Photos (Media): turned off in HomePort, docked, seen by Admins only (managed by Rigging)", in fixed words but the names.</summary>
