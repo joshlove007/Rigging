@@ -58,6 +58,7 @@ public sealed partial class StatusService(
     private readonly CancellationTokenSource _stop = new();
     private Task<StatusReport>? _running;
     private StatusReport? _latest;
+    private StatusReport? _timerReport;
     private bool _stale;
     private long _lastAskedTicks;
 
@@ -99,20 +100,22 @@ public sealed partial class StatusService(
 
     /// <summary>
     /// One timer round. It isn't someone looking: it does nothing once nobody has asked for <see cref="IdleAfter"/>,
-    /// keeps a report someone asked for less than half an interval ago (the timer's own last report is about an
-    /// interval old by now), and shares work already running. Whatever goes wrong is logged and the next round tries
-    /// again; only shutdown stops it.
+    /// and keeps a report younger than a whole interval unless it's the one the previous round made (which is about
+    /// an interval old by now). So a report someone asked for holds the timer off for a full interval, and two rounds
+    /// never compute less than an interval apart. It shares work already running. Whatever goes wrong is logged and
+    /// the next round tries again; only shutdown stops it.
     /// </summary>
     internal async Task TickAsync(CancellationToken stoppingToken)
     {
-        if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks || IsFresh(Interval / 2) is not null)
+        if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks
+            || (IsFresh(Interval) is { } fresh && !ReferenceEquals(fresh, Volatile.Read(ref _timerReport))))
         {
             return;
         }
 
         try
         {
-            await StartOrJoin().WaitAsync(stoppingToken);
+            Volatile.Write(ref _timerReport, await StartOrJoin().WaitAsync(stoppingToken));
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
         {

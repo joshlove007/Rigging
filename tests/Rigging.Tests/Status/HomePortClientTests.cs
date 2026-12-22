@@ -259,6 +259,8 @@ public sealed class HomePortClientTests
     [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "name": "No id", "url": "https://x.example.com", "enabled": true } ] }""")]
     [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 3, "name": "No enabled", "url": "https://x.example.com" } ] }""")]
     [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 4, "name": "Organizr's 0/1", "url": "https://x.example.com", "enabled": 1 } ] }""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 5, "name": "Link as text", "url": "https://x.example.com", "enabled": true, "gatedAppId": "8" } ] }""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 6, "name": "Link not whole", "url": "https://x.example.com", "enabled": true, "gatedAppId": 8.5 } ] }""")]
     public async Task Structurally_broken_tabs_hide_the_list(string json)
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
@@ -271,7 +273,29 @@ public sealed class HomePortClientTests
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.Tabs);
-        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (not an object, or no id, name or enabled), so tabs aren't shown.", snapshot.Problem);
+        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (not an object, no id, name or enabled, or a gatedAppId that isn't a number), so tabs aren't shown.", snapshot.Problem);
+    }
+
+    [Fact]
+    public async Task A_null_or_missing_gate_link_is_simply_unlinked()
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/admin/v1/gate/apps" => Json(NoGateApps),
+            "/api/admin/v1/categories" => Json(RealCategories),
+            _ => Json("""
+                { "items": [
+                  { "id": 1, "name": "Null link", "url": "https://a.example.com", "enabled": true, "gatedAppId": null },
+                  { "id": 2, "name": "No link", "url": "https://b.example.com", "enabled": true }
+                ] }
+                """),
+        });
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.Problem);
+        Assert.All(snapshot.Tabs!, t => Assert.Null(t.GatedAppId));
+        Assert.Equal(2, snapshot.Tabs!.Count);
     }
 
     [Theory]

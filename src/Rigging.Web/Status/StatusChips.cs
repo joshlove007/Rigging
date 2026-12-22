@@ -61,6 +61,9 @@ public static partial class StatusChips
         ArgumentNullException.ThrowIfNull(route);
         return route.State switch
         {
+            // Routed means at least one route is served; another that's enabled but not served is still a problem.
+            RouteState.Routed when route.Routes.Any(r => r is { Enabled: true, Served: false }) =>
+                new StatusChip("partly served", ChipTone.Warning, route.Text),
             RouteState.Routed => new StatusChip(
                 route.Routes.Count == 1 ? route.Routes[0].Summary ?? route.Routes[0].Mode ?? "routed" : $"{route.Routes.Count} routes",
                 ChipTone.Good, route.Text),
