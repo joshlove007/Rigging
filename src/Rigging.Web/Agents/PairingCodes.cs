@@ -239,10 +239,13 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     /// would hide failures or use by other requests): the unused one if there is one, else the newest.
     /// </summary>
     private static Task<PairingCode?> FindAsync(RiggingDb db, string id, CancellationToken ct) =>
+        ById(db, id).FirstOrDefaultAsync(ct);
+
+    /// <summary>Codes with this id, the unused one first, then newest first. Served by IX_PairingCodes_PublicId_Lookup.</summary>
+    internal static IQueryable<PairingCode> ById(RiggingDb db, string id) =>
         db.PairingCodes.AsNoTracking()
             .Where(c => c.PublicId == id)
-            .OrderByDescending(c => c.UsedAt == null).ThenByDescending(c => c.Id)
-            .FirstOrDefaultAsync(ct);
+            .OrderByDescending(c => c.UsedAt == null).ThenByDescending(c => c.Id);
 
     private static bool SecretMatches(string stored, string secret) =>
         CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(stored), Encoding.ASCII.GetBytes(SecretHash(secret)));
