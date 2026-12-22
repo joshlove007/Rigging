@@ -18,7 +18,7 @@ Josh's goal: "sign-ins figured out. It needs to do both LDAP and SSO with at lea
 | Roles | One role, Admin. The mapping already names the role, so a Viewer role can be added later without changing the config format |
 | MFA | OIDC must prove MFA (`amr`/`acr`); otherwise Rigging's TOTP, or a refusal where the provider is set to require it (SHIP). LDAP and break-glass always use Rigging's TOTP |
 | Sessions | Today's server-side sessions and `CredentialStamp`. An external admin's authorization has a stored deadline, enforced for pages, live pages and API tokens; losing the group ends everything |
-| Shared code | None for now (agreed with HomePort and SHIP). Rigging mirrors HomePort's setting names and CLI shape, and follows SHIP's Suite sign-in profile (`docs/suite/sign-in-profile.md`), running its vectors (`docs/suite/sign-in-vectors.json`) |
+| Shared code | None for now (agreed with HomePort and SHIP). Rigging mirrors HomePort's setting names and CLI shape, and follows SHIP's Suite sign-in profile 1.1 (`docs/suite/sign-in-profile.md`), running its vectors (`docs/suite/sign-in-vectors.json`) |
 
 ## 2. Sign-in methods
 
@@ -115,7 +115,7 @@ A removed admin must lose access in bounded time on every path, not only when th
 - **Deadline:** every external admin (one with a link) has `AuthorizedUntil`; a null one means not authorized,
   never "no deadline". Each sign-in or successful recheck that finds the role (or, for a provider with no mapping, the link) sets it to now + the provider's window:
   `RecheckHours` for OIDC (default 8 hours), 15 minutes for LDAP.
-- **No stale renewals or sign-ins:** a refusal, a back-channel logout and `admin sso off` record `DeauthorizedAt`. A
+- **No stale renewals or sign-ins:** an end-access, a back-channel logout and `admin sso off` record `DeauthorizedAt`. A
   renewal, and also a fresh sign-in, is applied only in the transaction that renews or creates the session, and only
   if `DeauthorizedAt` isn't later than the moment the attempt started (when its `state` was created). A renewal also
   needs the session still live and the `CredentialStamp` unchanged. Otherwise it's discarded, so a code SHIP issued
@@ -125,53 +125,62 @@ A removed admin must lose access in bounded time on every path, not only when th
   every write) checks it on Blazor operations, and the API token handler checks it on every call.
 - **What a renewal must prove, all three:** the same identity (the link key), the role (group or app role), and an
   **enabled, unexpired account** at the provider. A disabled account can keep its groups and app-role assignments, so
-  membership alone never renews. A status that can't be read (an attribute hidden from the search account, a missing
-  field in an answer) is not an outage and never counts as success: the deadline isn't extended, and the audit says why.
+  membership alone never renews. When Rigging reads the status itself (LDAP, the Graph check), a status that can't
+  be read (an attribute hidden from the search account, a missing field, a group list cut short or a referral, an
+  app-role read that fails) is **sign-in-again**: not an outage, not
+  an end-access, audited with the reason. For these background checks, which have no browser, sign-in-again means
+  the deadline isn't extended, so it lapses and the admin's sessions and tokens stop until an interactive sign-in. When the provider reads it (SHIP), it answers
+  `temporarily_unavailable` instead (§2.7 rule 4), which is an outage.
 - **Renewal per provider:**
   - LDAP: a background check with the search account, a few minutes before each deadline, for admins with live
     sessions or tokens. It reads `objectGUID`, the groups and the account state: `userAccountControl` without
     ACCOUNTDISABLE (0x2), and `accountExpires` 0, never (0x7FFFFFFFFFFFFFFF) or in the future. A lockout doesn't end
     access: anyone can lock an account with wrong passwords, so that would hand attackers a way to sign the admin out.
   - OIDC: first, Rigging itself fetches the provider's discovery document and JWKS, server to server. If that fails or
-    times out, the result is **unreachable** (below) and no redirect happens. Otherwise a top-level page load after the
+    times out, the result is **outage** (below) and no redirect happens. Otherwise a top-level page load after the
     deadline goes to the provider with `prompt=none` and back (HomePort's
     `OidcRecheck`; SHIP has no refresh tokens). A token that comes back is the account check: SHIP's authorize
     endpoint re-checks the account on every request, `prompt=none` included (enabled, `accountExpires`, Family pause,
     `AllowedGroups`), and Entra refuses disabled accounts. Renewals send `id_token_hint` (the stored ID token), so the
-    provider answers for this admin. The answer maps to one of five results, which R1's renewal interface has:
-    - **renewed:** a token with the same identity, the role, and the provider's `TwoFactor` rule met. Under `provider`
-      the new token must carry the proof itself; under `provider-or-totp` a session with `SecondFactor=totp` meets it
-      (a silent renewal can't run TOTP, and Entra's v2 tokens often lack `amr`). `AuthorizedUntil`
-      moves forward, and the session's `ProviderSid`, `ProviderIssuer` and `IdTokenProtected` are updated from the
-      new token, so a later back-channel logout finds it;
-    - Identity comes first: a token for another person is always **reauthenticate** (below), whatever else it carries,
-      so someone else's provider session never deauthorizes this admin. Only a token whose identity matches the link
-      key can be refused or renewed;
-    - **refused**, a definite "no" (below): a token for this admin without the role, or `access_denied` from a provider whose
-      `access_denied` means the account is gone. That's SHIP (disabled, expired, paused or not in `AllowedGroups`),
-      set per provider as `DeniedMeansGone` (off by default for every provider; on for SHIP only once R5 confirms the
-      hint rule below). An `access_denied` names nobody, so it's only safe if the
-      provider answers for the hinted user: SHIP's provider must return `login_required` before any account or group
-      check when `id_token_hint` doesn't match its signed-in user (asked of SHIP; R5 checks it before turning
-      `DeniedMeansGone` on, and until then SHIP's `access_denied` is **reauthenticate**, with back-channel logout and
-      the deadline doing the removal). For Entra, `access_denied` can be a Conditional Access block such as a location
-      rule, so it's handled as **reauthenticate**;
-    - **reauthenticate:** `login_required` (no provider session), `interaction_required` (for SHIP, `acr=mfa` can't be
-      met silently), `consent_required`, `account_selection_required`, a token for another person (this browser is
-      signed in to the provider as someone else), a token that misses the `TwoFactor` rule, and any other error that
-      comes back through the browser, including `server_error` and `temporarily_unavailable`: those arrive unsigned
-      in the callback, so a removed admin could forge them, and they never extend access.
-      **Not** a "no", and never an outage: this Rigging session ends, as the profile's §2.6 asks, and the browser goes
-      through an interactive sign-in. The account, its links and its other sessions are kept, its deadline isn't
-      extended, and its API tokens stay paused until the deadline is renewed. A disabled account can't finish that
-      sign-in, so this never lets one back in;
-    - **unreachable:** only a failure of the discovery or JWKS fetch Rigging makes before the redirect (no connection,
-      a timeout, an HTTP 5xx or 429), where nothing the browser sends is involved. Any failure of the token-endpoint
-      exchange, whatever its HTTP status or OAuth error (`server_error`, `invalid_grant`, a timeout, a 429), is
-      **reauthenticate**: the browser supplies the `code` for that call, so a removed admin could steer it into an
-      error. A callback that never comes back extends nothing; the deadline simply passes. Only this result gets the
-      outage extension (below);
-    - **unreadable:** an answer that can't be read as any of the above (no outage extension, as for LDAP).
+    provider answers for this admin. SHIP's provider answers in the order of the Suite sign-in profile 1.1 §2.7: a
+    missing or bad hint is `invalid_request`; no session, or another person's session (never evaluated), is
+    `login_required`; a status or group list it can't read is `temporarily_unavailable`, never `access_denied`; only
+    a status it did read (disabled, expired, paused, not allowed, deleted) is `access_denied`. Rigging maps every
+    answer as §2.7 says, to one of the profile's results, which R1's renewal interface has (Rigging has one role, so
+    the profile's lower-role and same-role cases don't arise: a lower role is no role):
+    - **renewed:** a code whose exchange succeeds, with an ID token that passes §2.2, whose `sub` equals the hint's,
+      whose groups (or, with no mapping, the link) still give Admin, and that **proves a second factor** (`acr` equal
+      to `TwoFactorAcr`, or `amr` containing `mfa`). Renewing an admin is an admin sign-in (§2.3), so this holds under
+      `provider-or-totp` too: an Entra token without `amr` MFA is **sign-in-again**, and that interactive sign-in asks
+      for Rigging's TOTP again. Only `trust-provider` (section 7) counts the provider's own policy as the proof.
+      `AuthorizedUntil` moves forward, and the session's `ProviderSid`, `ProviderIssuer` and `IdTokenProtected` are
+      updated from the new token, so a later back-channel logout finds it;
+    - **end-access**, the definite "no" (below): only `access_denied` from a provider with `DeniedMeansDeprovision`
+      on, which declares that it follows §2.7's rules 3 and 4 (it never answers about someone else in the browser,
+      and never refuses on a status it couldn't read). The `ship` preset sets it to true once SHIP's provider passes the
+      profile's `renewal.provider` vectors (R5). The Entra preset and generic
+      providers leave it false: Entra's `access_denied` can be about another account in the browser, or a
+      Conditional Access block such as a location rule;
+    - **sign-in-again:** `access_denied` from any other provider; `login_required`, `interaction_required` (for SHIP,
+      `acr=mfa` can't be met silently), `consent_required`, `account_selection_required`; `invalid_request` and any
+      other or unknown error (both logged, since retrying won't help); a code whose exchange gets an OAuth error body
+      (`invalid_grant`, `invalid_client` and the like); an ID token failing §2.2; a `sub` other than the hint's
+      (checked first, so another person's token never ends this admin's access); groups that no longer map to
+      Admin, or a list that's missing, empty or cut short; and a token without second-factor proof. **Never** a "no"
+      and never an outage: this Rigging session ends and the browser goes through an interactive sign-in, which
+      decides. The account, its links and its other sessions are kept, its deadline isn't extended, and its API
+      tokens stay paused until the deadline is renewed. A disabled account, or one without the role, can't finish
+      that sign-in (it's refused and audited there), so this never lets one back in;
+    - **outage:** `server_error` or `temporarily_unavailable` in the callback; a token exchange that fails in
+      transport, times out, or gets a 5xx, a 408, a 429, a 4xx without an OAuth `error` body, or an error body of
+      `server_error` or `temporarily_unavailable`; no answer (the renewal's `state` expires after 5 minutes with no
+      callback); and Rigging's own discovery or JWKS fetch failing before the redirect (then no redirect happens).
+      Only this result gets the bounded extension (below). Once that's used or has run out, an outage is
+      **sign-in-again**, which fails until the provider is back.
+    - **Forged outages are bounded, not prevented.** The callback's error and the `code` come through the browser, so
+      a removed admin could fake an outage. Rigging accepts that, as the profile does: it buys at most one extension,
+      to the old deadline plus 60 minutes, and never after an end-access, a back-channel logout, `sso off` or a
+      disable (they clear `AuthorizedUntil`). SHIP's back-channel logout on a disable or pause cuts it short.
   - Renewals send `acr_values=mfa` to SHIP but no `max_age`, so the session's second factor counts. Live pages,
     fetches and API calls can't follow a redirect, so they get "sign in again" or 401 until a page load or a fresh
     sign-in renews the deadline.
@@ -180,11 +189,11 @@ A removed admin must lose access in bounded time on every path, not only when th
     deadline until that admin signs in; long-running automation should use a token of the local break-glass admin.
   - SHIP: `prompt=none` as above. SHIP also sends back-channel logout when it disables or pauses an account (SHIP's
     S8, Rigging's R5).
-- **Outages, bounded:** if the renewal's result is **unreachable** (for LDAP, the directory can't be reached; for the
+- **Outages, bounded:** if the renewal's result is **outage** (for LDAP, the directory can't be reached; for the
   optional Graph check, Graph can't be reached) when a deadline passes, Rigging extends it once, audited, and records
   `GraceUsedAt`. The new deadline is the old `AuthorizedUntil` plus `OutageGraceMinutes` (default 60), never now
   plus the grace, and it's granted only while now is still before that; a deadline that lapsed longer ago stays
-  lapsed. Only an admin still authorized gets it: `AuthorizedUntil` not null. A refusal, a back-channel logout,
+  lapsed. Only an admin still authorized gets it: `AuthorizedUntil` not null. An end-access, a back-channel logout,
   `admin sso off` and a disable all clear it, so none of them is ever extended, even if the provider then goes down.
   The extension counts as a renewal and is written the same way, as a compare-and-set in one transaction that checks:
   `AuthorizedUntil` still equals the value read when the attempt started (and so isn't null), `GraceUsedAt` is null,
@@ -193,7 +202,9 @@ A removed admin must lose access in bounded time on every path, not only when th
   renewal that lands while the fetch is timing out wins, and two concurrent outage results give one extension. A
   second extension needs a successful renewal first (which clears `GraceUsedAt`). After that, access stops until a
   check succeeds; the break-glass admin covers longer outages.
-- **A definite "no"** (**refused**: not in the group, disabled, expired, not found, or `access_denied` from a provider with `DeniedMeansGone` on) ends all
+- **A definite "no"** (**end-access**: for LDAP and the Graph check, a status Rigging read itself in full, such as not
+  in the group (from a complete group read), disabled, expired or not found; for OIDC, only `access_denied` from a provider with `DeniedMeansDeprovision`
+  on, since §2.7 makes a lost group there sign-in-again) ends all
   of that admin's sessions, clears `AuthorizedUntil` (so tokens stop at once: null isn't "no deadline" for an external
   admin), records `DeauthorizedAt` and is audited.
 
@@ -297,6 +308,9 @@ The ID token checks are the Suite sign-in profile's §2.2, with its reason token
     provider that enforces MFA itself for this app (an Entra Conditional Access policy), and Settings shows it as a
     deviation. Rigging has no non-admin role, so it never offers the
   profile's "sign in again with your second factor" fallback.
+  - `provider-or-totp` doesn't weaken renewal: a `prompt=none` renewal still needs the provider's proof (§2.7), and
+    without it the admin signs in again interactively, with TOTP. `trust-provider` does: its renewals count the
+    provider's policy as proof, a declared deviation from §2.7 that comes with the same Settings warning.
 
 ### The callback, SameSite and the gate
 
@@ -401,7 +415,7 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
           "TwoFactor": "provider-or-totp", "RecheckHours": 8, "SignOutAtProvider": true
         },
         "ship": {
-          "Enabled": false, "Name": "SHIP", "Issuer": "https://ship.josh-nas.com",
+          "Enabled": false, "Preset": "ship", "Name": "SHIP", "Issuer": "https://ship.josh-nas.com",
           "ClientId": "rigging", "ClientAuth": "secret", "ClientSecretFile": "/run/secrets/rigging-ship-secret",
           "Scopes": [ "openid", "profile", "email", "groups" ],
           "GroupClaim": "groups", "GroupMappings": { "Rigging-Admins": "admin" },
@@ -424,6 +438,8 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   and `.../signin/oidc/ship/callback` (SHIP, Settings > Apps, with `AllowedGroups` and `GroupClaimFilter`), each with
   `https://rigging.josh-nas.com/signin` as the exact `post_logout_redirect_uri`. For SHIP also the back-channel
   logout URI `.../signin/oidc/ship/backchannel`.
+- The `ship` preset sets `TwoFactor: provider`, `TwoFactorAcr: mfa`, `acr_values=mfa` and
+  `DeniedMeansDeprovision: true` (from R5, once SHIP's provider passes the `renewal.provider` vectors); the Entra preset sets `DeniedMeansDeprovision: false`.
 - SHIP's `ClientAuth` starts as `secret` (SHIP shows it once and keeps a hash) and moves to `private_key_jwt` when
   SHIP supports it, by configuration only.
 - Entra: an app registration in the `josh-nas.com` tenant (configured by its GUID), with an app role `Rigging.Admin`
@@ -443,13 +459,15 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   - JIT with and without a mapping, a taken user name, Entra overage, `_ship_groups_truncated`;
   - first sign-in with and without MFA proof (active or pending), approval, a wrong or expired enrollment code;
   - a wrong `tid`, and `common` or `organizations` as the tenant;
-  - each renewal result: renewed (with `ProviderSid` updated from the new token), SHIP's `access_denied` with `DeniedMeansGone` on (refused:
-    sessions end, `AuthorizedUntil` cleared), SHIP's `access_denied` with it off and Entra's `access_denied`, `login_required`, `interaction_required`,
-    a token for another person and a SHIP token without `acr=mfa` (reauthenticate: only that session ends; links,
-    account and paused tokens stay), `server_error`, `invalid_grant`, a timeout or a 503 from the token endpoint
-    (reauthenticate), a discovery or JWKS fetch that times out or returns 503 (unreachable: one extension, then none
-    until a renewal succeeds), an outage right after a back-channel logout or a refusal (no extension) and an
-    unreadable answer (none);
+  - each renewal result, besides the `renewal.client` vectors: renewed (with `ProviderSid` updated from the new
+    token); `access_denied` with `DeniedMeansDeprovision` on (end-access: sessions end, `AuthorizedUntil` cleared)
+    and off, as for Entra (sign-in-again); `login_required`, `interaction_required`, `invalid_request`, an unknown
+    error, `invalid_grant` from the token endpoint, a changed `sub`, and lost or truncated groups (sign-in-again:
+    only that session ends; links, account and paused tokens stay); an Entra renewal without `amr` MFA under
+    `provider-or-totp` (sign-in-again, then TOTP); `server_error` or `temporarily_unavailable` in the callback, a
+    token-endpoint timeout, 408, 429 or 503, a callback that never comes, and a discovery or JWKS fetch that times out
+    (outage: one extension, then sign-in-again until a renewal succeeds); an outage right after a back-channel logout
+    or an end-access (no extension);
   - a pre-linked admin of a provider with no mapping: the deadline applies, renewal checks the account, `unlink`
     removes access; `admin link` and `admin link-ldap` refuse the last local admin and print an enrollment code for
     an account without TOTP;
@@ -458,12 +476,12 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
     whose code was issued before a back-channel logout (refused); `sso off` stopping external admins' API tokens;
   - `aud` with an extra value, more than one `aud` without `azp`, `iat` 61 s in the future, a future
     `auth_time` with and without `max_age`; an extra `aud` listed in `TrustedAudiences` (accepted);
-  - a forged callback carrying `error=temporarily_unavailable` (no extension), a discovery fetch that times out (one
-    extension), a discovery fetch that fails more than `OutageGraceMinutes` after the deadline lapsed (no access),
+  - a forged callback carrying `error=temporarily_unavailable` (at most the one extension from the old deadline, and
+    none after a back-channel logout), a discovery fetch that times out (one extension), a discovery fetch that fails more than `OutageGraceMinutes` after the deadline lapsed (no access),
     a renewal that finishes after a back-channel logout (discarded), a back-channel logout or `sso off` landing while
-    a discovery fetch times out (no extension), two concurrent unreachable results (one extension, old deadline plus
-    60 minutes), a refused admin's API token (still refused after
-    `AuthorizedUntil` is cleared), and another person's token without the role (reauthenticate, nothing
+    a discovery fetch times out (no extension), two concurrent outage results (one extension, old deadline plus
+    60 minutes), an end-access admin's API token (still refused after
+    `AuthorizedUntil` is cleared), and another person's token without the role (sign-in-again, nothing
     deauthorized);
   - a JWKS announcing an unpinned next key (a warning, tokens still accepted from the pinned key), a token signed by
     it (refused), and a different key reusing a pinned `kid` (refused);
@@ -475,7 +493,8 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
 - **Fake LDAP:** `ILdapDirectory` (search, bind, read groups) with an in-memory fake; the real one wraps
   `System.DirectoryServices.Protocols`. Cases:
   - filter escaping, unknown user with the decoy bind, wrong password;
-  - nested groups, truncation, a referral;
+  - nested groups, truncation, a referral; a recheck whose group read is cut short (the deadline lapses, no end-access,
+    no `DeauthorizedAt`);
   - CA pin refusals;
   - throttle answers identical for known and unknown names;
   - the background recheck renewing, ending and meeting an outage;
@@ -491,13 +510,18 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   front of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with Lax and Strict gate
   cookies, the continue page, the framed sign-in notice, RP logout, and a `prompt=none` recheck after the deadline
   through the gate.
-- **SHIP's Suite sign-in profile vectors:** the profile is `docs/suite/sign-in-profile.md` on SHIP's main (PR #339,
-  merge `ef83f1c`), the vectors `docs/suite/sign-in-vectors.json`. Rigging vendors a pinned copy at
+- **SHIP's Suite sign-in profile vectors:** the profile is `docs/suite/sign-in-profile.md` on SHIP's main, version
+  1.1 (PR #339 for 1.0, merge `ef83f1c`; PR #347 adds §2.7 and the `renewal` vectors), the vectors
+  `docs/suite/sign-in-vectors.json`. Rigging vendors a pinned copy at
   `tests/vectors/suite-sign-in-vectors.json`, with the SHIP commit it came from noted next to it, and never fetches it
   at test time; a newer version comes in by a deliberate change. Each section runs as one data-driven theory that
   merges a case with its section's `base` as the profile's §7 says (one level deep, `null` removes a key):
   `groupMapping` and `objectGuid` in R1, `idToken` and `pkce` in R2, `ldapFilterEscape`, `ldapDnEscape` and
-  `ldapBind` in R4, and `logoutToken` in R5. Signatures aren't in the vectors, so the JWKS and pin tests use
+  `ldapBind` in R4, the `renewal` section's `client` cases in R3 (its `provider` cases are SHIP's own), and
+  `logoutToken` in R5. The `renewal` cases run with `TwoFactor: provider` and again with `provider-or-totp`,
+  both of which must match. Rigging has one role, so the runner treats any role but admin as unmapped: the
+  lower-role and same-role cases (`renewed-lower-role`, `renewed-same-role`) expect sign-in-again instead, an
+  exception listed next to the vendored copy. Signatures aren't in the vectors, so the JWKS and pin tests use
   Rigging's own keys. The copy is vendored when R1 is built, not in this design change.
 - **CLI:** link (including a second provider, refused, and `--replace`), link-ldap, approve, unlink (last way in, with and without `--force`), disable, `sso off/on`, each
   with its audit and stamp change. `unlink --force` of the last link leaves no session, no `AuthorizedUntil` and no
@@ -514,11 +538,11 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
 
 | WP | Content | Depends on |
 | --- | --- | --- |
-| R1 | Shared core: the vendored vector copy with the `groupMapping` and `objectGuid` sections, schema (links, `Origin`, `Status`, `AuthorizedUntil`, `DeauthorizedAt`, `GraceUsedAt`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, the **renewal interfaces** (an account-status check per provider returning renewed, refused, reauthenticate, unreachable or unreadable, and the `prompt=none` contract) with fakes, `admin link/approve/unlink/disable/sso`, the single-pass client address that replaces the forwarded-headers middleware, the break-glass topology | |
+| R1 | Shared core: the vendored vector copy with the `groupMapping` and `objectGuid` sections, schema (links, `Origin`, `Status`, `AuthorizedUntil`, `DeauthorizedAt`, `GraceUsedAt`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, the **renewal interfaces** (an account-status check per provider returning the profile's results: renewed, sign-in-again, outage or end-access, and the `prompt=none` contract of profile 1.1 §2.7) with fakes, `admin link/approve/unlink/disable/sso`, the single-pass client address that replaces the forwarded-headers middleware, the break-glass topology | |
 | R2 | OIDC: handler per provider, Entra preset with the tenant checks, callback and continue page, consumed states, key pins (a list), switchable `ClientAuth`, RP logout, the `idToken` and `pkce` vectors, the real-browser gate test | R1 |
-| R3 | Renewal, implementing R1's interfaces: `prompt=none` for OIDC, the LDAP background recheck with the account state, the bounded outage grace, the optional Entra Graph check, the gate recheck test | R1 |
+| R3 | Renewal, implementing R1's interfaces: `prompt=none` for OIDC with the profile 1.1 `renewal.client` vectors, the LDAP background recheck with the account state, the bounded outage grace, the optional Entra Graph check, the gate recheck test | R1 |
 | R4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group and account-state reads, throttle and the decoy DN check, the `ldapFilterEscape`, `ldapDnEscape` and `ldapBind` vectors, Linux LDAPS tests | R1 |
-| R5 | Back-channel logout (SHIP's S8) with the `logoutToken` vectors, the SHIP configuration, `DeniedMeansGone` for SHIP once its provider confirms the hint rule (section 4) | R2, SHIP's provider |
+| R5 | Back-channel logout (SHIP's S8) with the `logoutToken` vectors, the SHIP configuration and the `ship` preset (`DeniedMeansDeprovision` on) | R2, a SHIP provider that passes the profile 1.1 `renewal.provider` vectors (until then the `ship` preset leaves `DeniedMeansDeprovision` off) |
 | R6 | Docs: configuration, Entra and SHIP setup, LDAP as a transitional option | R2, R4 |
 
 **Release rule:** R2 and R4 ship only together with R3. These are release criteria for any external sign-in, not later
