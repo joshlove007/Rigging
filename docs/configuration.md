@@ -12,22 +12,23 @@ becomes a double underscore: `Rigging:PublicUrl` is `Rigging__PublicUrl`. Settin
 | --- | --- | --- |
 | `Rigging:DataPath` | `/data` in the image; `App_Data` next to the app when run from source | Where Rigging keeps its state: `rigging.db` (SQLite), and `keys/` with the Data Protection keys and the control plane's channel signing key (`control-plane.key`). Rigging makes the folder private (mode 0700) and refuses to start if the user it runs as (uid 1654 in the image) doesn't own it. |
 | `Rigging:PublicUrl` | Not set | The one address people and agents use to reach Rigging, with its port and any path, for example `https://rigging.example.com:8443`. Every absolute URL comes from here, never from the request's `Host` header. Must be `http` or `https`, with no query or user name. Pairing needs it: without it, **Add host** can't make a command. |
-| `Rigging:TrustedProxies` | None, not even loopback | The reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers Rigging believes. Addresses or CIDR ranges, separated by spaces, commas or semicolons, or as a list (`Rigging__TrustedProxies__0`, `__1`, ...). An entry that isn't an address or range stops Rigging at start. If `PublicUrl` is `https` and this is empty, Rigging logs a warning, because a proxy that ends TLS makes requests look like plain HTTP (no Secure cookie, and every client looks like the proxy). |
+| `Rigging:TrustedProxies` | None, not even loopback | The reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` headers Rigging believes. Addresses or CIDR ranges, as a comma-separated list (`Rigging__TrustedProxies=172.18.0.0/16,10.0.0.2`) or an array (`Rigging__TrustedProxies__0`, `__1`, ...). With none, the forwarded-headers middleware isn't added at all, so those headers are ignored. An entry that isn't an address or range stops Rigging at start. If `PublicUrl` is `https` and this is empty, Rigging logs a warning, because a proxy that ends TLS makes requests look like plain HTTP (no Secure cookie, and every client looks like the proxy). |
 | `Rigging:FrameAncestors` | None (no framing) | Origins allowed to show Rigging in a frame, separated by spaces, for example `https://homeport.example.com`. Only bare `http(s)` origins are accepted. The sign-in pages are never framed, whatever this says. |
 
 ### Agents
 
-Under `Rigging:Agents` (environment `Rigging__Agents__...`). Durations are written as `hh:mm:ss`.
+Under `Rigging:Agents` (environment `Rigging__Agents__...`). Durations are written as `hh:mm:ss`. "One address" means an
+IPv4 address or an IPv6 /64, after `TrustedProxies` is applied.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory. |
 | `CallTimeout` | `00:00:30` | How long the control plane waits for an agent's answer. |
-| `HelloTimeout` | `00:00:03` | How long a new agent connection has to say hello before it's closed. |
+| `HelloTimeout` | `00:00:03` (3 seconds) | How long a new agent connection has to send its signed hello before it's closed. The agent sends it straight away. |
 | `PairPermitsPerMinute` | `10` | Pairing attempts per minute from one address. |
 | `ConnectPermitsPerMinute` | `30` | Agent connections per minute from one address. |
-| `MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet, per client (an IPv4 address or an IPv6 /64). |
-| `MaxPendingHandshakes` | `256` | Connections that haven't said hello yet, from everyone together. A backstop. |
+| `MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet, from one address. More are refused until one finishes or times out. |
+| `MaxPendingHandshakes` | `256` | Connections that haven't said hello yet, from everyone together. A backstop, set high. |
 | `PublicUrl` | `Rigging:PublicUrl` | The address put in the pairing command, if agents reach Rigging at a different address than people do. |
 | `AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command. |
 
@@ -67,7 +68,7 @@ The agent (`joshlove007/rigging-agent`) takes two environment variables. Everyth
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing key), `agent-sealing.key` (sealing key), `pairing.json` and `journal/`. The `--state <folder>` argument of `pair` and `run` wins over it. The folder must be writable by the agent's user (uid 1654 in the image). |
-| `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`. Anything else (such as `tcp://`) is refused. |
+| `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`. Anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it. |
 
 Commands:
 

@@ -41,16 +41,18 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 4. **Add a host.** Go to **Hosts > Add host** and give the host a name. Rigging shows a `docker run ... pair` command
    with a one-time code. The code works once, for 10 minutes.
 
-5. **Pair the host.** On the host, create the agent's state folder first. The agent runs as uid 1654, not root, so the
-   folder must belong to that user:
+5. **Pair the host.** Run the command from step 4 on the host. It has two parts:
 
    ```sh
-   sudo install -d -m 700 -o 1654 -g 1654 /var/lib/rigging-agent
+   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url ... --code ...
    ```
 
-   Then run the pair command from step 4. It prints 6 words. **Check they're the same 6 words Rigging shows for the
-   host.** They cover both sides' keys, so if they differ, something swapped a key: remove the host in Rigging and
-   don't start the agent.
+   The first part creates the agent's state folder, owned by uid 1654 and private to it. The agent runs as that user,
+   not root, and Docker would otherwise create a missing folder owned by root. (`pair` checks the folder is writable
+   before it sends the code, so a wrong owner never uses the code up.)
+
+   The command prints 6 words. **Check they're the same 6 words Rigging shows for the host.** They cover both sides'
+   keys, so if they differ, something swapped a key: remove the host in Rigging and don't start the agent.
 
 6. **Start the agent.** Give it the Docker socket's group, so it can read the socket without being root:
 
@@ -72,11 +74,12 @@ Docker Desktop runs Docker in a small Linux VM, which changes a few things:
   `group_add: ["0"]` in the compose file. With `docker run`, that's `--group-add 0`.
 - **Socket path:** from PowerShell or Git Bash, write the socket as `//var/run/docker.sock`, for example
   `-v //var/run/docker.sock:/var/run/docker.sock:ro`. Compose usually accepts the plain path too.
-- **State folder:** `/var/lib/rigging-agent` in the pair command is a folder inside the VM, not on Windows. There's no
-  `sudo` there, so create it with a throwaway container:
+- **State folder:** `/var/lib/rigging-agent` in the pair command is a folder inside the VM, not on Windows, and there's
+  no `sudo` there. So skip the `sudo install ...` part of the command, create the folder with a throwaway container,
+  then run the `docker run ... pair` part as shown:
 
   ```sh
-  docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654:1654 /state && chmod 700 /state"
+  docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654 /state && chmod 700 /state"
   ```
 
 ## Finding the socket's group on Linux

@@ -57,10 +57,28 @@ which is acceptable because the channel never carries secret values.
 ## Signing in to Rigging
 
 Admins are created on the server with `admin create`, never over the web. Signing in needs the password and a TOTP
-code. Sessions are kept on the server. They end on sign-out and "sign out everywhere", and when an admin is disabled or
-their two-factor sign-in is reset. Rigging never
+code, and a code can't be used twice. Sessions are kept on the server. They end after 12 hours idle or 7 days at most,
+on sign-out and "sign out everywhere", and when an admin is disabled or their two-factor sign-in is reset. Rigging never
 trusts identity headers from a proxy, and only believes `X-Forwarded-*` headers from proxies listed in
 `Rigging:TrustedProxies`.
+
+Guessing is throttled. Only failed attempts count, in any 15 minutes, and an "address" is an IPv4 address or an IPv6 /64:
+
+| What | Limit |
+| --- | --- |
+| Wrong passwords from one address for one user name | 5 |
+| Wrong passwords from one address, all names | 50 |
+| Wrong passwords for one user name, from everywhere | 200 |
+| Wrong codes for one user name (only someone with the password gets this far) | 6 |
+
+So an attacker can't lock an admin out: once a name hits its limit, an address with no recent failures for it may
+still try once every 30 seconds. The throttle's memory is capped, so a flood of addresses can't exhaust it.
+
+## Limits on agent connections
+
+From one address: 10 pairing attempts and 30 agent connections a minute, and at
+most 4 connections that haven't said hello yet (256 from everyone together). A new connection has 3 seconds to send
+its signed hello, or it's closed. The defaults can be changed (see [configuration.md](configuration.md)).
 
 ## If a part is compromised
 

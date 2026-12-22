@@ -1,7 +1,8 @@
 # The Rigging agent for one host (docs/design.md §4.1). It holds this host's Docker socket and makes only outbound
 # connections to the control plane. v0 is read-only: its Docker client can only send GET requests.
 #
-# Pair first (deploy/README.md), then start it with the Docker socket's group id:
+# Pair first (deploy/README.md; the pair command creates /var/lib/rigging-agent for the agent's user, uid 1654),
+# then start it with the Docker socket's group id:
 #   Linux:          DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f agent.compose.yaml up -d
 #   Docker Desktop: DOCKER_GID=0 (PowerShell: $env:DOCKER_GID = "0"), then the same command
 
@@ -28,7 +29,7 @@ services:
       # v0 doesn't use it yet (only "disk free" looks at it), so leave it commented out.
       # - /:/host:ro
 
-      # The agent's state: its keys and pairing.json, written by the pair command. Use the same folder as the pair
-      # command, owned by uid 1654 and private to it (deploy/README.md shows how to create it).
+      # The agent's state: its keys and pairing.json, written by the pair command. It's the folder the pair command
+      # creates first (sudo install -d -o 1654 -m 700 /var/lib/rigging-agent), owned by the agent's user and private.
       # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
       - /var/lib/rigging-agent:/state
