@@ -52,9 +52,19 @@ internal sealed class AgentState(string directory)
         try
         {
             Create();
+            if (Tighten() is { } problem)
+            {
+                return problem + "\nThe code wasn't sent, so it's still valid.";
+            }
+
             Probe(Directory);
             var journal = Path.GetDirectoryName(PairingJournalPath)!;
             System.IO.Directory.CreateDirectory(journal);
+            if (Tighten() is { } journalProblem)
+            {
+                return journalProblem + "\nThe code wasn't sent, so it's still valid.";
+            }
+
             Probe(journal);
             return null;
         }
@@ -70,6 +80,52 @@ internal sealed class AgentState(string directory)
                 For example: sudo install -d -o {uid} -m 700 /var/lib/rigging-agent
                 """;
         }
+    }
+
+    /// <summary>
+    /// On Unix, takes group and other permissions off the state folder and <c>journal/</c> (when they exist), keeping
+    /// the owner's bits as they are, so no other local user can unlink or replace the key files. Null when that's done
+    /// (or nothing needed doing), otherwise what's wrong and how to fix it.
+    /// </summary>
+    public string? Tighten()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        foreach (var folder in new[] { Directory, Path.GetDirectoryName(PairingJournalPath)! })
+        {
+            if (!System.IO.Directory.Exists(folder))
+            {
+                continue;
+            }
+
+            var mode = File.GetUnixFileMode(folder);
+            var ownerOnly = mode & (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            if (mode == ownerOnly)
+            {
+                continue;
+            }
+
+            try
+            {
+                File.SetUnixFileMode(folder, ownerOnly);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                var uid = CurrentUid();
+                var octal = Convert.ToString((int)mode, 8);
+                return $"""
+                    The folder {folder} is open to other users (mode {octal}), and this agent (uid {uid}) can't restrict it because it doesn't own it.
+                    Another user could replace the agent's keys. On the host, give the folder you mount at {Directory} to this user and close it:
+
+                        sudo chown -R {uid} <host folder> && sudo chmod 700 <host folder>
+                    """;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

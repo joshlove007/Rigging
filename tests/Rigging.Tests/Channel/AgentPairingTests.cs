@@ -55,7 +55,8 @@ public sealed class AgentPairingTests : IDisposable
         var folder = Directory.CreateDirectory(Path.Combine(_root, "state")).FullName;
         if (!OperatingSystem.IsWindows())
         {
-            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            // Read-only for the owner but open to everyone else: tightening keeps the owner's bits, so it's still refused.
+            File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserExecute | GroupAndOther);
         }
 
         var (exit, output, controlPlane) = await PairAsync(new AgentState(folder));
@@ -63,7 +64,64 @@ public sealed class AgentPairingTests : IDisposable
         Assert.Equal(1, exit);
         Assert.Equal(0, controlPlane.Calls);
         Assert.Contains(folder, output, StringComparison.Ordinal);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserExecute, File.GetUnixFileMode(folder));
+        }
     }
+
+    [Fact]
+    public async Task An_open_state_folder_is_closed_to_other_users_before_the_code_is_sent()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix permissions.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        var journal = Path.GetDirectoryName(state.PairingJournalPath)!;
+        Directory.CreateDirectory(journal);
+        var open = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | GroupAndOther;
+        var ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        UnixFileMode? atRequest = null;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(state.Directory, open);
+            File.SetUnixFileMode(journal, open);
+        }
+
+        var (exit, _, _) = await PairAsync(state, new FakeControlPlane
+        {
+            OnRequest = () => atRequest = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(state.Directory),
+        });
+
+        Assert.Equal(0, exit);
+        Assert.Equal(ownerOnly, atRequest);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(ownerOnly, File.GetUnixFileMode(state.Directory));
+            Assert.Equal(ownerOnly, File.GetUnixFileMode(journal));
+        }
+    }
+
+    [Fact]
+    public async Task An_open_state_folder_the_agent_cannot_restrict_stops_pair_and_run()
+    {
+        // /tmp is open to everyone and owned by root, so a user that isn't root can't take those permissions away.
+        Assert.SkipUnless(OperatingSystem.IsLinux() && AgentState.CurrentUid() != "0" && Directory.Exists("/tmp"),
+            "Needs Linux and a user that isn't root.");
+        var state = new AgentState("/tmp");
+
+        var (exit, output, controlPlane) = await PairAsync(state);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains("/tmp is open to other users", output, StringComparison.Ordinal);
+        Assert.Contains("doesn't own it", output, StringComparison.Ordinal);
+        Assert.Contains("The code wasn't sent", output, StringComparison.Ordinal);
+        Assert.NotNull(state.Tighten());
+        Assert.Equal(1, await ChannelCommands.RunAsync(["--state", "/tmp"]));
+    }
+
+    private const UnixFileMode GroupAndOther =
+        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
     [Fact]
     public async Task A_save_that_fails_after_the_code_is_used_leaves_the_previous_state()
@@ -209,12 +267,16 @@ public sealed class AgentPairingTests : IDisposable
 
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Called when the request arrives, before answering.</summary>
+        public Action? OnRequest { get; init; }
+
         /// <summary>Answers with this redirect instead.</summary>
         public (HttpStatusCode Status, string Location)? Redirect { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
+            OnRequest?.Invoke();
             Entered.TrySetResult();
             if (Hang)
             {
