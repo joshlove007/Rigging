@@ -141,6 +141,23 @@ public sealed class StatusColumnsTests
         Assert.Equal(HealthVerdict.NoCheck, StatusColumns.Health([Container("a")], []).Overall);
 
     [Fact]
+    public void A_healthy_route_counts_even_when_another_is_not_checked_yet_but_any_unhealthy_one_wins()
+    {
+        var up = Gate("a.example.com", "a:1", health: GateHealth.Healthy) with { HealthStatusCode = 200 };
+        var notChecked = Gate("b.example.com", "a:1", health: GateHealth.Unknown);
+        var down = Gate("c.example.com", "a:1", health: GateHealth.Unhealthy);
+
+        var mixed = StatusColumns.Health([Container("a")], [notChecked, up]);
+        var withDown = StatusColumns.Health([Container("a")], [up, notChecked, down]);
+
+        Assert.Equal(HealthVerdict.Healthy, mixed.Overall);
+        Assert.Equal(GateHealth.Healthy, mixed.Gate);
+        Assert.Equal("No health check (1 of 1 running); gate: up (HTTP 200)", mixed.Text);
+        Assert.Equal(HealthVerdict.Unhealthy, withDown.Overall);
+        Assert.Equal("No health check (1 of 1 running); gate: can't reach the app", withDown.Text);
+    }
+
+    [Fact]
     public void A_tab_turned_off_in_HomePort_is_not_found()
     {
         Tab[] tabs = [new("Photos", "https://photos.example.com", "Media", Enabled: false)];

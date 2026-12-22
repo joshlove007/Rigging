@@ -12,6 +12,7 @@
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
+@inject NavigationManager Navigation
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
@@ -267,18 +268,32 @@ else
         _paired = null;
     }
 
-    private async Task CreateCodeAsync()
+    // Every change checks the session in the database first (LiveSession), not just the sign-in this page started
+    // with, so a sign-out, a disable or an expiry stops it at once.
+    private async Task<(int AdminId, string Actor)?> WriterAsync(RiggingDb db)
     {
-        if ((await AuthenticationState).User.AdminId() is not { } adminId)
+        var user = (await AuthenticationState).User;
+        if (user.AdminId() is { } adminId && await LiveSession.ActorAsync(db, user, _cts.Token) is { } actor)
         {
-            return;
+            return (adminId, actor);
         }
 
+        Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
+        return null;
+    }
+
+    private async Task CreateCodeAsync()
+    {
         _busy = true;
         try
         {
             await using var scope = Scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            if (await WriterAsync(db) is not { AdminId: var adminId })
+            {
+                return;
+            }
+
             var known = (await HostList.ListAsync(db, _cts.Token)).ToDictionary(h => h.Id, h => h.Fingerprint, StringComparer.Ordinal);
             var name = _newName!.Trim();
             _code = await Pairing.CreateAsync(db, adminId, name, _cts.Token);
@@ -385,7 +400,12 @@ else
         {
             await using var scope = Scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            await HostWirings.SetAsync(db, host.Id, wiring, (await AuthenticationState).User.AuditActor(), _cts.Token);
+            if (await WriterAsync(db) is not { Actor: var actor })
+            {
+                return;
+            }
+
+            await HostWirings.SetAsync(db, host.Id, wiring, actor, _cts.Token);
             Status.MarkStale();
             _editing = null;
             await LoadAsync();
@@ -407,13 +427,18 @@ else
             $"Remove {host.Name}?",
             "Its agent's key stops working straight away and its inventory is deleted. To add the host again, pair it with a new code.",
             yesText: "Remove", cancelText: "Cancel");
-        if (confirmed != true || (await AuthenticationState).User.AdminId() is not { } adminId)
+        if (confirmed != true)
         {
             return;
         }
 
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        if (await WriterAsync(db) is not { AdminId: var adminId })
+        {
+            return;
+        }
+
         var removed = await HostList.RemoveAsync(db, adminId, host.Id, _cts.Token);
         await HostWirings.ClearAsync(db, host.Id, _cts.Token);
         Status.MarkStale();

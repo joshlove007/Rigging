@@ -128,7 +128,9 @@ public sealed class HostWiringAndChipsTests
         Assert.Equal((true, "Connected: 1 gate app and 2 tabs."),
             HomePortCheck.Describe(new HomePortSnapshot([Gate("a.example.com", "a:80")], [new Tab("A", "https://a", null), new Tab("B", "https://b", null)], now, null)));
         Assert.Equal((true, "Connected: 0 gate apps. HomePort doesn't offer tabs yet, so the Tab column shows unknown."),
-            HomePortCheck.Describe(new HomePortSnapshot([], null, now, null)));
+            HomePortCheck.Describe(new HomePortSnapshot([], null, now, null, TabsNotOffered: true)));
+        Assert.Equal((false, "Connected: 1 gate app, but not its tabs. Tabs: HomePort answered HTTP 500."),
+            HomePortCheck.Describe(new HomePortSnapshot([Gate("a.example.com", "a:80")], null, now, "Tabs: HomePort answered HTTP 500.")));
         Assert.Equal((false, refused + " Make a new service token for Rigging in HomePort (Admin > API tokens) and replace Rigging's token in Settings."),
             HomePortCheck.Describe(new HomePortSnapshot(null, null, now, refused, "auth.token-refused")));
         Assert.Equal((false, "HomePort didn't accept the token (HTTP 401)."),

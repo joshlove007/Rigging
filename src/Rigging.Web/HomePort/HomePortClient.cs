@@ -62,7 +62,8 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
         }
 
         var problem = string.Join(" ", new[] { gateProblem, tabsProblem is null ? null : $"Tabs: {tabsProblem}" }.OfType<string>());
-        return new HomePortSnapshot(gateApps, tabs, fetchedAt, problem.Length == 0 ? null : problem, gate.Code);
+        return new HomePortSnapshot(gateApps, tabs, fetchedAt, problem.Length == 0 ? null : problem, gate.Code,
+            TabsNotOffered: tabsFetch.Status == HttpStatusCode.NotFound);
     }
 
     private static string? CheckSettings(Uri? baseUrl, string? token)
@@ -102,7 +103,7 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
             var status = response.StatusCode;
             if (!response.IsSuccessStatusCode)
             {
-                var code = await ProblemCodeAsync(response, timeout.Token);
+                var code = await ProblemCodeAsync(response, timeout.Token, ct);
                 return new Fetch(null, status, StatusProblem(status, code, scope), code);
             }
 
@@ -160,9 +161,11 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
 
     /// <summary>
     /// The <c>code</c> of an RFC 9457 problem answer, when it's a well-formed code (lower case, dots and dashes). Nothing
-    /// else from the body is read: titles and details are HomePort's words and stay out of Rigging's sentences.
+    /// else from the body is read: titles and details are HomePort's words and stay out of Rigging's sentences. The body
+    /// is optional: when it can't be read (cut off, or the request's time ran out) the answer is null and the caller
+    /// goes by the status it already has. Only <paramref name="callerToken"/> being cancelled propagates.
     /// </summary>
-    private static async Task<string?> ProblemCodeAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<string?> ProblemCodeAsync(HttpResponseMessage response, CancellationToken ct, CancellationToken callerToken)
     {
         if (response.Content.Headers.ContentType?.MediaType is not ("application/problem+json" or "application/json")
             || response.Content.Headers.ContentLength > MaxProblemBytes)
@@ -191,6 +194,20 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
         }
         catch (JsonException)
         {
+            return null;
+        }
+        catch (IOException)
+        {
+            // HttpIOException included: the body was cut off.
+            return null;
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+        catch (OperationCanceledException) when (!callerToken.IsCancellationRequested)
+        {
+            // The request's own time ran out while reading the body; the status still stands.
             return null;
         }
     }

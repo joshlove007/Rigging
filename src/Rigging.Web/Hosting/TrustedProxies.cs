@@ -15,11 +15,15 @@ internal static partial class TrustedProxies
     public const string Setting = "Rigging:TrustedProxies";
     internal const string AppliedKey = "Rigging.TrustedProxiesApplied";
 
+    /// <summary>ASP.NET's own switch for forwarded headers (env <c>ASPNETCORE_FORWARDEDHEADERS_ENABLED</c>).</summary>
+    public const string BuiltInSwitch = "FORWARDEDHEADERS_ENABLED";
+
     /// <summary>Adds the middleware once; call it before anything that uses the client address or scheme.</summary>
-    /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range.</exception>
+    /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range, or ASP.NET's own switch is on.</exception>
     public static WebApplication UseTrustedProxies(this WebApplication app)
     {
         ArgumentNullException.ThrowIfNull(app);
+        RefuseBuiltInSwitch(app.Configuration);
         if (!((IApplicationBuilder)app).Properties.TryAdd(AppliedKey, true))
         {
             return app;
@@ -35,6 +39,21 @@ internal static partial class TrustedProxies
         }
 
         return app;
+    }
+
+    /// <summary>
+    /// ASP.NET's switch adds its own forwarded-headers middleware ahead of Rigging's, and that one believes the headers
+    /// from any sender. Rigging won't start with it on.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The switch is on.</exception>
+    internal static void RefuseBuiltInSwitch(IConfiguration config)
+    {
+        if (string.Equals(config[BuiltInSwitch], "true", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "ASPNETCORE_FORWARDEDHEADERS_ENABLED is true, which makes ASP.NET believe X-Forwarded-* headers from anyone. " +
+                $"Remove it and use {Setting} instead, with your proxy's address or range.");
+        }
     }
 
     /// <summary>The configured entries, from a comma-separated value or an array.</summary>

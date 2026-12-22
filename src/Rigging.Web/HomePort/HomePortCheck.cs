@@ -15,9 +15,14 @@ public static class HomePortCheck
             return (false, Problem(snapshot) ?? "Rigging couldn't read HomePort's gate apps.");
         }
 
-        var sentence = snapshot.Tabs is { } tabs
-            ? $"Connected: {Count(gateApps.Count, "gate app")} and {Count(tabs.Count, "tab")}."
-            : $"Connected: {Count(gateApps.Count, "gate app")}. HomePort doesn't offer tabs yet, so the Tab column shows unknown.";
+        // "Doesn't offer tabs yet" only when HomePort answered 404; tabs it offers but couldn't be read are a problem.
+        var tabs = snapshot switch
+        {
+            { Tabs: { } list } => $" and {Count(list.Count, "tab")}.",
+            { TabsNotOffered: true } => ". HomePort doesn't offer tabs yet, so the Tab column shows unknown.",
+            _ => ", but not its tabs.",
+        };
+        var sentence = $"Connected: {Count(gateApps.Count, "gate app")}{tabs}";
         return Problem(snapshot) is { } problem ? (false, $"{sentence} {problem}") : (true, sentence);
     }
 

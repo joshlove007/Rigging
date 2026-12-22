@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Rigging.Agent.Certificates;
 using Rigging.Agent.Inventory;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -97,6 +98,10 @@ internal sealed class AgentChannel(
         }
 
         await WriteAsync($"connected to {pairing.Url} as host {pairing.HostId}");
+
+        // Requests run on the session's token, which is cancelled as soon as the connection ends, so a slow op can't
+        // hold up reconnecting: nobody is left to read its answer anyway.
+        using var session = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var running = new List<Task>();
         try
         {
@@ -120,7 +125,7 @@ internal sealed class AgentChannel(
                 if (message!.Kind == ChannelKinds.Request)
                 {
                     running.RemoveAll(t => t.IsCompleted);
-                    running.Add(AnswerAsync(socket, sendLock, message, ct));
+                    running.Add(AnswerAsync(socket, sendLock, message, session.Token));
                 }
             }
         }
@@ -130,6 +135,7 @@ internal sealed class AgentChannel(
         }
         finally
         {
+            await session.CancelAsync();
             await Task.WhenAll(running);
         }
 
@@ -174,7 +180,7 @@ internal sealed class AgentChannel(
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.CertStatus:
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
-                return cert is { Host.Length: > 0 and <= 253, Port: > 0 and <= 65535 }
+                return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:

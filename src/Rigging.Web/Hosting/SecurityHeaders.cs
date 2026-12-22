@@ -4,6 +4,9 @@ namespace Rigging.Web.Hosting;
 /// Security headers on every response. Scripts, styles, fonts and connections stay on Rigging's own origin (MudBlazor
 /// needs inline styles). Framing follows <c>Rigging:FrameAncestors</c> (space-separated origins, default none), so
 /// HomePort can show Rigging as a tab; the sign-in pages are never framed, so a password is only typed at the top level.
+/// Framing only works when both are on the same site (rigging.example.com inside homeport.example.com), because the
+/// session cookie is SameSite=Strict; a framed sign-in shows a link to sign in in a new tab (<see cref="Auth.FramedSignIn"/>).
+/// See docs/configuration.md.
 /// </summary>
 internal static class SecurityHeaders
 {

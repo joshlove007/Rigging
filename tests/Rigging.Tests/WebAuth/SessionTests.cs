@@ -119,6 +119,25 @@ public sealed class SessionTests(RiggingFactory factory) : IClassFixture<Rigging
     }
 
     [Fact]
+    public async Task Live_pages_recheck_the_session_before_a_write()
+    {
+        var (admin, _) = await CreateAdminAsync(factory, "writer");
+        var token = await AddSessionAsync(factory, admin.Id);
+        var user = AdminClaims.Principal(admin.Id, admin.UserName, AdminSessions.HashToken(token), AdminSessionHandler.SchemeName);
+
+        Assert.Equal("admin writer", await WithDbAsync(factory, db => LiveSession.ActorAsync(db, user, Ct)));
+
+        await WithDbAsync(factory, db => AdminSessions.RevokeAsync(db, AdminSessions.HashToken(token), Ct));
+        Assert.Null(await WithDbAsync(factory, db => LiveSession.ActorAsync(db, user, Ct)));
+        Assert.Null(await WithDbAsync(factory, db => LiveSession.ActorAsync(db, new System.Security.Claims.ClaimsPrincipal(), Ct)));
+
+        var other = await AddSessionAsync(factory, admin.Id);
+        var otherUser = AdminClaims.Principal(admin.Id, admin.UserName, AdminSessions.HashToken(other), AdminSessionHandler.SchemeName);
+        await WithDbAsync(factory, db => db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(a => a.SetProperty(x => x.Disabled, true), Ct));
+        Assert.Null(await WithDbAsync(factory, db => LiveSession.ActorAsync(db, otherUser, Ct)));
+    }
+
+    [Fact]
     public async Task Sign_out_revokes_the_session()
     {
         var (admin, _) = await CreateAdminAsync(factory, "leaving");

@@ -26,6 +26,43 @@ public sealed class PasswordAndTotpTests
     [InlineData("pbkdf2-sha256$-1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAA==")]
     public void Malformed_hashes_never_verify(string stored) => Assert.False(AdminPasswords.Verify("anything at all", stored));
 
+    [Fact]
+    public void Only_the_exact_salt_digest_and_iteration_sizes_verify()
+    {
+        const string password = "correct horse battery staple";
+        var parts = AdminPasswords.Hash(password).Split('$');
+        var salt = Convert.FromBase64String(parts[2]);
+        var digest = Convert.FromBase64String(parts[3]);
+        string Record(string iterations, byte[] s, byte[] d) => $"pbkdf2-sha256${iterations}${Convert.ToBase64String(s)}${Convert.ToBase64String(d)}";
+
+        Assert.True(AdminPasswords.Verify(password, Record("600000", salt, digest)));
+        // A digest cut short would match a shorter derivation of the same password; it must not.
+        Assert.False(AdminPasswords.Verify(password, Record("600000", salt, digest[..16])));
+        Assert.False(AdminPasswords.Verify(password, Record("600000", salt, digest[..1])));
+        Assert.False(AdminPasswords.Verify(password, Record("600000", salt[..8], digest)));
+        Assert.False(AdminPasswords.Verify(password, Record("1000", salt, digest)));
+        Assert.False(AdminPasswords.Verify(password, Record("0600000", salt, digest)));
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("", true)]
+    [InlineData("wrong password", true)]
+    [InlineData("anything at all", false)]
+    [InlineData(null, false)]
+    public void Every_check_costs_exactly_one_derivation(string? password, bool wellFormedRecord)
+    {
+        var stored = wellFormedRecord ? AdminPasswords.Hash("correct horse battery staple") : "pbkdf2-sha256$600000$AAAA$AA==";
+
+        AdminPasswords.DerivationsOnThisThread = 0;
+        AdminPasswords.Verify(password, stored);
+        Assert.Equal(1, AdminPasswords.DerivationsOnThisThread);
+
+        AdminPasswords.DerivationsOnThisThread = 0;
+        AdminPasswords.VerifyDecoy(password);
+        Assert.Equal(1, AdminPasswords.DerivationsOnThisThread);
+    }
+
     [Theory]
     [InlineData(null, false)]
     [InlineData("eleven char", false)]

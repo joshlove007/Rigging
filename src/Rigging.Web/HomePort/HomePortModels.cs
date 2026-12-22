@@ -62,10 +62,13 @@ public sealed record Tab(string Name, string Url, string? Category, bool Enabled
 /// couldn't be read fully. <see cref="Problem"/> is a short sentence for people when something went wrong; it never
 /// contains the token or anything HomePort sent. <see cref="ProblemCode"/> is HomePort's stable problem code for a
 /// refused gate apps request (<c>auth.scope</c>, <c>auth.token-refused</c>, ...), for the UI to match on.
+/// <see cref="TabsNotOffered"/> is true only when HomePort answered the tabs request with 404, so the UI can say
+/// "doesn't offer tabs yet" rather than "couldn't read tabs" (then <see cref="Tabs"/> is null and it's not a problem).
 /// </summary>
 public sealed record HomePortSnapshot(
     IReadOnlyList<GateApp>? GateApps,
     IReadOnlyList<Tab>? Tabs,
     DateTimeOffset FetchedAt,
     string? Problem,
-    string? ProblemCode = null);
+    string? ProblemCode = null,
+    bool TabsNotOffered = false);

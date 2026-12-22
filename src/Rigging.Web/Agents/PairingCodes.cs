@@ -9,16 +9,18 @@ using Rigging.Web.Data;
 namespace Rigging.Web.Agents;
 
 /// <summary>A pairing code the admin just made. The code is shown once and never stored.</summary>
-/// <param name="Code">For example <c>K7QX-M2PD</c>.</param>
+/// <param name="Code">For example <c>7KQ2-K7QX-M2PD</c>: a public id, then the secret.</param>
 /// <param name="Command">The exact <c>docker run ... pair</c> command to run on the host.</param>
 /// <param name="RePairsHostId">Set when the code re-pairs the existing host with that name, replacing its key.</param>
 public sealed record NewPairingCode(string Code, string Command, DateTimeOffset ExpiresAt, string? RePairsHostId);
 
 /// <summary>
-/// One-time pairing codes (docs/design.md §4.1): 8 characters of Crockford base32 (40 bits) from the system RNG, valid
-/// 10 minutes, single use, stored only as a SHA-256. A code can't be guessed for a particular host, so every wrong
-/// guess counts against all live codes and each is burned after <see cref="MaxFailedAttempts"/>; the pair endpoint is
-/// also rate-limited per address.
+/// One-time pairing codes (docs/design.md §4.1), valid 10 minutes and single use. A code is a public id (4 characters
+/// of Crockford base32, 20 bits) and a secret (8 characters, 40 bits), both from the system RNG, shown as
+/// <c>ID-SECR-ETXX</c>. Only the id and a SHA-256 of the secret are stored. A submission is matched by its id and the
+/// secret compared in constant time; a wrong secret counts against that code only, which is burned after
+/// <see cref="MaxFailedAttempts"/>. A submission with an unknown id burns nothing, so junk can't use up live codes;
+/// the pair endpoint's per-address rate limit covers those.
 /// </summary>
 public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOptions> options)
 {
@@ -33,6 +35,8 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
 
     // Crockford base32: no I, L, O or U. Codes are read back case-insensitively, with O as 0 and I or L as 1.
     private const string Alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private const int IdLength = 4;
+    private const int SecretLength = 8;
 
     /// <summary>Makes a code for <paramref name="hostName"/>, using <c>Rigging:PublicUrl</c> in the command.</summary>
     /// <exception cref="ArgumentException">The host name isn't valid.</exception>
@@ -63,11 +67,21 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
             : throw new InvalidOperationException("Set Rigging:PublicUrl to the address agents use to reach Rigging.")));
 
         var existing = await db.Hosts.Where(h => h.Name == hostName && !h.Removed).Select(h => h.Id).FirstOrDefaultAsync(ct);
-        var code = RandomNumberGenerator.GetString(Alphabet, 8);
         var now = time.GetUtcNow();
+
+        // A fresh id that no live code has, so a submission's id names at most one code that can still be used.
+        string id;
+        do
+        {
+            id = RandomNumberGenerator.GetString(Alphabet, IdLength);
+        }
+        while (await db.PairingCodes.AnyAsync(
+            c => c.CodeHash.StartsWith(id + ":") && c.UsedAt == null && c.ExpiresAt > now, ct));
+
+        var secret = RandomNumberGenerator.GetString(Alphabet, SecretLength);
         db.PairingCodes.Add(new PairingCode
         {
-            CodeHash = Hash(code),
+            CodeHash = Stored(id, secret),
             HostName = hostName,
             HostId = existing,
             CreatedByAdminId = adminId,
@@ -79,7 +93,7 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
             "pairing.created", existing is null ? $"host {hostName}" : $"host {hostName}, re-pairs {existing}", null);
         await db.SaveChangesAsync(ct);
 
-        var display = $"{code[..4]}-{code[4..]}";
+        var display = $"{id}-{secret[..4]}-{secret[4..]}";
         // Docker would create a missing state folder owned by root, which the agent (not root) can't write to, so
         // the command creates it first with the agent's owner.
         var command = $"sudo install -d -o {AgentUid} -m 700 {StateFolder} && "
@@ -89,22 +103,27 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
 
     /// <summary>
     /// Claims a code for pairing, or returns the reason it can't be used (audited as <c>pairing.refused</c>). Call in
-    /// a transaction with the host change, so a code is only used up when pairing succeeds.
+    /// a transaction with the host change, so a code is only used up when pairing succeeds. "unknown" and
+    /// "wrong-secret" mean the submission didn't match a code; only the latter counts against a code (the one its id
+    /// names, while it can still be used).
     /// </summary>
     internal async Task<(PairingCode? Code, string? Refusal)> RedeemAsync(
         RiggingDb db, string code, string? address, CancellationToken ct)
     {
         var now = time.GetUtcNow();
-        var normalized = Normalize(code);
-        var hash = normalized is null ? null : Hash(normalized);
-        var found = hash is null ? null : await db.PairingCodes.FirstOrDefaultAsync(c => c.CodeHash == hash, ct);
+        var parts = Split(code);
+        var found = parts is null ? null : await FindAsync(db, parts.Value.Id, ct);
 
         string? refusal = null;
         if (found is null)
         {
             refusal = "unknown";
+        }
+        else if (!SecretMatches(found.CodeHash, parts!.Value.Secret))
+        {
+            refusal = "wrong-secret";
             await db.PairingCodes
-                .Where(c => c.UsedAt == null && c.ExpiresAt > now)
+                .Where(c => c.Id == found.Id && c.UsedAt == null && c.ExpiresAt > now)
                 .ExecuteUpdateAsync(s => s.SetProperty(c => c.FailedAttempts, c => c.FailedAttempts + 1), ct);
         }
         else if (found.UsedAt is not null)
@@ -119,11 +138,12 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         {
             refusal = "burned";
         }
+        // Claim it only if it's still usable as stored right now, whatever happened since it was read.
         else if (await db.PairingCodes
-            .Where(c => c.Id == found.Id && c.UsedAt == null)
+            .Where(c => c.Id == found.Id && c.UsedAt == null && c.ExpiresAt > now && c.FailedAttempts < MaxFailedAttempts)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.UsedAt, now), ct) != 1)
         {
-            refusal = "used";
+            refusal = "no-longer-usable";
         }
 
         if (refusal is not null)
@@ -136,6 +156,13 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         return (found, null);
     }
 
+    /// <summary>
+    /// The existing host a code would re-pair, by its id alone, or null. Doesn't use the code or check its secret;
+    /// it's only for choosing which host's lock to take.
+    /// </summary>
+    internal static async Task<string?> TargetHostIdAsync(RiggingDb db, string code, CancellationToken ct) =>
+        Split(code) is { } parts ? (await FindAsync(db, parts.Id, ct))?.HostId : null;
+
     /// <summary>Audits a refused pairing attempt. Never records the code itself.</summary>
     internal async Task RefuseAsync(RiggingDb db, string reason, string? hostName, string? address, CancellationToken ct)
     {
@@ -144,15 +171,18 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         await db.SaveChangesAsync(ct);
     }
 
-    /// <summary>Upper case, no dashes or spaces, O read as 0 and I or L as 1. Null when it can't be a code.</summary>
-    internal static string? Normalize(string? code)
+    /// <summary>
+    /// Reads a typed code as its id and secret: upper case, dashes and spaces dropped, O read as 0 and I or L as 1.
+    /// Null when it can't be a code.
+    /// </summary>
+    internal static (string Id, string Secret)? Split(string? code)
     {
         if (code is null || code.Length > 32)
         {
             return null;
         }
 
-        var builder = new StringBuilder(8);
+        var builder = new StringBuilder(IdLength + SecretLength);
         foreach (var c in code.ToUpperInvariant())
         {
             var mapped = c switch { 'O' => '0', 'I' or 'L' => '1', _ => c };
@@ -169,13 +199,36 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
             builder.Append(mapped);
         }
 
-        return builder.Length == 8 ? builder.ToString() : null;
+        if (builder.Length != IdLength + SecretLength)
+        {
+            return null;
+        }
+
+        var text = builder.ToString();
+        return (text[..IdLength], text[IdLength..]);
     }
 
-    /// <summary>Base64url SHA-256 of the normalized code.</summary>
-    internal static string Hash(string normalized) =>
-        Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)));
+    /// <summary>
+    /// What's stored for a code: <c>id:hash</c>, the public id and the base64url SHA-256 of the secret. (It's kept in
+    /// <see cref="PairingCode.CodeHash"/> for now; a separate indexed id column would be cleaner but needs a migration.)
+    /// </summary>
+    internal static string Stored(string id, string secret) =>
+        $"{id}:{Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)))}";
 
+    /// <summary>
+    /// The newest code with this id, read fresh from the database and not tracked: ids are only reused once the older
+    /// code can't be used, and a tracked copy from an earlier lookup would hide failures or use by other requests.
+    /// </summary>
+    private static Task<PairingCode?> FindAsync(RiggingDb db, string id, CancellationToken ct) =>
+        db.PairingCodes.AsNoTracking()
+            .Where(c => c.CodeHash.StartsWith(id + ":")).OrderByDescending(c => c.Id).FirstOrDefaultAsync(ct);
+
+    private static bool SecretMatches(string stored, string secret)
+    {
+        var expected = Encoding.ASCII.GetBytes(stored);
+        var actual = Encoding.ASCII.GetBytes(Stored(stored[..IdLength], secret));
+        return CryptographicOperations.FixedTimeEquals(expected, actual);
+    }
     /// <summary>The URL as it goes in a shell command: http(s), no user info, query or fragment, no shell characters.</summary>
     private static string CommandUrl(Uri url)
     {

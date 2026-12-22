@@ -1,20 +1,78 @@
 # Configuration
 
-Rigging v0 is configured in two places: the control plane's data folder (below) and, optionally, a connection to
-HomePort.
+Rigging's control plane reads its settings from `appsettings.json`, environment variables (`Rigging__PublicUrl`, two
+underscores for each `:`) or the command line (`--Rigging:PublicUrl=...`). Everything else, such as the HomePort
+connection, is set in the web UI.
 
-## Data folder
-
-| Setting | Default | |
+| Setting | Default | What it does |
 | --- | --- | --- |
-| `Rigging__DataPath` | `/data` in the image, `App_Data` next to the app when run from source | The database and keys. Keep it private to Rigging. |
+| `Rigging:DataPath` | `/data` in the image, `App_Data` next to the app when run from source | The database and the Data Protection keys. Keep it private to Rigging |
+| `Rigging:PublicUrl` | not set | The address people and agents use, for example `https://rigging.example.com:8443`. Every absolute URL Rigging builds comes from it, port included |
+| `Rigging:TrustedProxies` | none | Proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: addresses or CIDR ranges, comma-separated or as an array (`Rigging__TrustedProxies__0`). With none, the headers are ignored |
+| `Rigging:FrameAncestors` | `'none'` | Origins that may show Rigging in a frame, space-separated, for example `https://homeport.example.com` |
+
+## Public address
+
+`Rigging:PublicUrl` must be the root of a host name. In v0 the web UI is served at `/`, so the setting can't have a
+path: `https://rigging.example.com:8443` works, but `https://example.com/rigging` stops Rigging at startup with a
+message saying so. Give Rigging its own host name, or its own port, on your proxy.
+
+## Behind a reverse proxy
+
+If a proxy ends TLS in front of Rigging, put its address in `Rigging:TrustedProxies`. Otherwise every request looks
+like plain HTTP from the proxy: sign-in limits see one address, and the session cookie can't be a `Secure`,
+`__Host-` cookie. Rigging logs a warning at startup when `Rigging:PublicUrl` is https and no proxy is trusted.
+
+Don't set ASP.NET's own `ASPNETCORE_FORWARDEDHEADERS_ENABLED`: it believes forwarded headers from anyone, so Rigging
+refuses to start with it and asks for `Rigging:TrustedProxies` instead.
+
+## Admin accounts
+
+Admins are created on the server, never in the browser. In the container:
+
+```sh
+docker exec -it rigging dotnet Rigging.Web.dll admin create josh       # asks for the password twice, without echoing it
+docker exec rigging dotnet Rigging.Web.dll admin list
+docker exec -it rigging dotnet Rigging.Web.dll admin reset-password josh
+docker exec rigging dotnet Rigging.Web.dll admin reset-totp josh       # set up the authenticator again at next sign-in
+docker exec rigging dotnet Rigging.Web.dll admin disable josh
+docker exec rigging dotnet Rigging.Web.dll admin enable josh
+```
+
+Passwords are never accepted on the command line. Without a terminal (`-i` only), the first line of stdin is the
+password, for scripts. Every admin signs in with a password and a code from an authenticator app; the first sign-in
+sets the authenticator up with a QR code. Resetting the password or two-factor, or disabling an admin, signs them out
+everywhere at once.
+
+## Sign-in limits
+
+Failed sign-ins are limited; successful ones don't count. A password may fail 5 times per address and user name, 50
+times per address, and 200 times per user name from all addresses; a two-factor code may fail 6 times per user name.
+An address is an IPv4 address or an IPv6 /64.
+
+The windows are fixed, not sliding. Each one lasts 15 minutes from its first failure, and the count starts again when
+it ends. So "5 per address and user name" means up to 5 failures per window that starts at the first failure: in the
+worst case, about 10 in any 15 minutes (one at the start of a window, 4 more just before it ends and 5 just after). The
+other limits behave the same way. When a user name has reached its limit, an address with no recent failures for it
+may still try once every 30 seconds, so the real admin can't be locked out.
 
 ## HomePort connection
 
-With HomePort connected, Rigging shows each app's address, gate route, who gets in, the gate's health check and its
-tab. Rigging reads this from HomePort's admin API (`/api/admin/v1`) and never changes anything in HomePort in v0.
+With HomePort connected, the Apps page shows for each app:
 
-You need HomePort's public address (for example `https://home.example.com`) and an API token for Rigging.
+- its **address**: the public host names of the gate routes that point at exactly this app (anything ambiguous shows
+  as "unknown", never a guess), and for each, a **DNS** lookup and a **certificate** check;
+- its **route**: who gets in, who manages it (in HomePort, by Rigging or by another tool), and whether the gate really
+  serves it, or it's turned off, in maintenance, or set up in HomePort but not served;
+- the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own;
+- its **tab**, once HomePort's admin API offers tabs (until then the Tab column says "unknown").
+
+Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`) and
+never changes anything in HomePort in v0.
+
+You need HomePort's public address (for example `https://home.example.com`) and an API token for Rigging. Enter both
+on Rigging's **Settings** page. The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
+shows whether one is set, and lets you replace or remove it.
 
 ### The token: `read` and `gate:read`, nothing else
 
@@ -61,9 +119,11 @@ repeats HomePort's own text):
 
 Tabs aren't in HomePort's admin API yet; until they are, the Tab column shows "unknown" and that isn't an error.
 
-On *Settings*, save HomePort's address and the token, then use **Test connection**: it reads HomePort once and shows
-how many gate apps (and tabs) it found, or one of the sentences above with what to do next. It never shows the token.
+### Test connection
 
+On *Settings*, after saving HomePort's address and the token, use **Test connection**. It reads HomePort once, the way
+the Apps page does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
+sentences above with what to do next. It never shows the token.
 ## Hosts: HomePort's edge and each host's addresses
 
 Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
@@ -75,3 +135,14 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
   `192.168.0.10`), separated by commas.
 
 Both are audited. Without them, those routes show as "unknown" rather than guessed.
+## Showing Rigging inside HomePort
+
+HomePort can show Rigging as a tab in a frame. For that:
+
+- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
+- Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
+  cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
+  registrable domain (`example.com`). On different sites the frame always looks signed out.
+- Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
+  When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
+  then reload the tab in HomePort.
