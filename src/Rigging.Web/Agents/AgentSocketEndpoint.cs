@@ -119,32 +119,61 @@ internal static partial class AgentSocketEndpoint
             return (null, null, null);
         }
 
-        var problem = ChannelMessages.Check(hello, peer!, host.Id, connections.Guard);
-        if (problem is not null)
+        return await HandOverOnSuccessAsync(peer!, async () =>
         {
-            peer!.Dispose();
-            LogRefused(log, problem);
-            return (null, null, null);
-        }
+            var problem = ChannelMessages.Check(hello, peer!, host.Id, connections.Guard);
+            if (problem is not null)
+            {
+                LogRefused(log, problem);
+                return (null, null);
+            }
 
-        // Targeted updates, not a save of the row read above: a re-pair may have changed the row since, and its key
-        // and version must win. The version is only taken from a hello signed with the key that's still pinned.
-        var now = time.GetUtcNow();
-        var key = host.AgentSigningKey;
-        deadline.Apply(db);
-        await db.Hosts.Where(h => h.Id == host.Id && !h.Removed)
-            .ExecuteUpdateAsync(s => s.SetProperty(h => h.LastSeenAt, now), ct);
-        var version = ChannelMessages.ReadBody<AgentHello>(hello.Body)?.AgentVersion;
-        if (version is not null && VersionPattern().IsMatch(version))
-        {
+            // Targeted updates, not a save of the row read above: a re-pair may have changed the row since, and its
+            // key and version must win. The version is only taken from a hello signed with the key that's still pinned.
+            var now = time.GetUtcNow();
+            var key = host.AgentSigningKey;
             deadline.Apply(db);
-            await db.Hosts.Where(h => h.Id == host.Id && !h.Removed && h.AgentSigningKey == key)
-                .ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, version), ct);
-        }
+            await db.Hosts.Where(h => h.Id == host.Id && !h.Removed)
+                .ExecuteUpdateAsync(s => s.SetProperty(h => h.LastSeenAt, now), ct);
+            var version = ChannelMessages.ReadBody<AgentHello>(hello.Body)?.AgentVersion;
+            if (version is not null && VersionPattern().IsMatch(version))
+            {
+                deadline.Apply(db);
+                await db.Hosts.Where(h => h.Id == host.Id && !h.Removed && h.AgentSigningKey == key)
+                    .ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, version), ct);
+            }
 
-        return (host.Id, key, peer);
+            return (host.Id, key);
+        });
     }
 
+    /// <summary>
+    /// Runs the checks and writes that follow importing <paramref name="peer"/>. The caller gets the key only when
+    /// they succeed (a host id comes back); when they refuse, run out of time or a write fails, it's disposed here.
+    /// </summary>
+    internal static async Task<(string? HostId, string? AgentKey, PeerKey? Peer)> HandOverOnSuccessAsync(
+        PeerKey peer, Func<Task<(string? HostId, string? AgentKey)>> verify)
+    {
+        var handedOver = false;
+        try
+        {
+            var (hostId, agentKey) = await verify();
+            if (hostId is null)
+            {
+                return (null, null, null);
+            }
+
+            handedOver = true;
+            return (hostId, agentKey, peer);
+        }
+        finally
+        {
+            if (!handedOver)
+            {
+                peer.Dispose();
+            }
+        }
+    }
     /// <summary>
     /// One deadline for the whole handshake. Microsoft.Data.Sqlite runs commands synchronously and its busy wait
     /// ignores cancellation, so each SQL command gets only the time left (whole seconds, at least 1) as its timeout,
