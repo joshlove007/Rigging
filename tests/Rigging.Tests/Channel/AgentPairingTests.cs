@@ -157,6 +157,30 @@ public sealed class AgentPairingTests : IDisposable
         Assert.DoesNotContain(Directory.EnumerateFiles(state.Directory), f => Path.GetFileName(f).StartsWith('.'));
     }
 
+    [Theory]
+    [InlineData(307, "https://user:pw-canary@evil.example:8443/agent/v1/pair?token=canary", "https://evil.example:8443")]
+    [InlineData(308, "http://evil.example/canary#canary", "http://evil.example")]
+    [InlineData(307, "/elsewhere?canary=1", "https://rigging.example.com")]
+    public async Task A_redirect_is_refused_and_shows_only_its_origin(int status, string location, string origin)
+    {
+        var state = new AgentState(Path.Combine(_root, "state"));
+
+        var (exit, output, controlPlane) = await PairAsync(
+            state, new FakeControlPlane { Redirect = ((HttpStatusCode)status, location) });
+
+        Assert.Equal(1, exit);
+        Assert.Equal(1, controlPlane.Calls);
+        Assert.Contains($"Rigging answered with a redirect to {origin}; use the final address in --url.", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("canary", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("K7QX", output, StringComparison.Ordinal);
+        Assert.False(File.Exists(state.SigningKeyPath));
+        Assert.False(File.Exists(state.PairingPath));
+
+        // The client pair uses never follows a redirect itself, so the code can't be resent before this check.
+        using var handler = AgentPairing.CreateHandler();
+        Assert.False(handler.AllowAutoRedirect);
+    }
+
     private static async Task<(int Exit, string Output, FakeControlPlane ControlPlane)> PairAsync(
         AgentState state, FakeControlPlane? controlPlane = null, TimeSpan? timeout = null, CancellationToken? ct = null)
     {
@@ -185,6 +209,9 @@ public sealed class AgentPairingTests : IDisposable
 
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Answers with this redirect instead.</summary>
+        public (HttpStatusCode Status, string Location)? Redirect { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Calls++;
@@ -192,6 +219,13 @@ public sealed class AgentPairingTests : IDisposable
             if (Hang)
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            if (Redirect is { } redirect)
+            {
+                var response = new HttpResponseMessage(redirect.Status);
+                response.Headers.Location = new Uri(redirect.Location, UriKind.RelativeOrAbsolute);
+                return response;
             }
 
             var pair = await request.Content!.ReadFromJsonAsync<PairRequest>(RiggingJson.Options, cancellationToken);

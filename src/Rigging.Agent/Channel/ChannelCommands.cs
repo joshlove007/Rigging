@@ -19,7 +19,7 @@ internal static class ChannelCommands
             return 2;
         }
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        using var http = AgentPairing.CreateHttpClient();
         return await AgentPairing.PairAsync(
             http, controlPlane, code, AgentState.Resolve(Option(args, "--state")), TimeProvider.System, Console.Out, ct);
     }

@@ -59,6 +59,13 @@ internal static partial class AgentPairing
 
         using (response)
         {
+            if ((int)response.StatusCode is >= 300 and < 400)
+            {
+                output.WriteLine($"Rigging answered with a redirect to {RedirectOrigin(response, controlPlane)}; use the final address in --url.");
+                output.WriteLine("The code wasn't sent there and nothing was saved.");
+                return 1;
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 output.WriteLine(await RefusalAsync(response, ct));
@@ -132,6 +139,28 @@ internal static partial class AgentPairing
             output.WriteLine("Check that Rigging shows the same six words for this host. If they differ, remove the host in Rigging.");
             return 0;
         }
+    }
+
+    /// <summary>
+    /// The HTTP client for pairing. It never follows redirects: a 307 or 308 would send the one-time code to wherever
+    /// the redirect points.
+    /// </summary>
+    public static HttpClient CreateHttpClient() => new(CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) };
+
+    internal static SocketsHttpHandler CreateHandler() => new() { AllowAutoRedirect = false };
+
+    /// <summary>Where a redirect points, as scheme, host and port only: a full Location could carry secrets.</summary>
+    internal static string RedirectOrigin(HttpResponseMessage response, Uri controlPlane)
+    {
+        if (response.Headers.Location is not { } location)
+        {
+            return "an address it didn't give";
+        }
+
+        var target = location.IsAbsoluteUri ? location : new Uri(controlPlane, location);
+        return target.Scheme is "http" or "https"
+            ? $"{target.Scheme}://{target.Host}{(target.IsDefaultPort ? "" : $":{target.Port}")}"
+            : "a non-web address";
     }
 
     /// <summary>The control plane's address plus an agent path, keeping any path base (https://x/rigging).</summary>
