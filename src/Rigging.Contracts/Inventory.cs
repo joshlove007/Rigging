@@ -32,7 +32,11 @@ public sealed record ContainerInfo(
     IReadOnlyList<MountInfo> Mounts,
     IReadOnlyList<string> LabelKeys,
     IReadOnlyDictionary<string, string> AllowedLabels,
-    RiskFlags Risk);
+    RiskFlags Risk)
+{
+    /// <summary>Values of allow-listed labels that passed their check (<see cref="LabelPolicy"/>); always filtered.</summary>
+    public IReadOnlyDictionary<string, string> AllowedLabels { get; } = LabelPolicy.Filter(AllowedLabels);
+}
 
 public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
 
@@ -55,7 +59,10 @@ public sealed record ComposeInfo(
 /// </summary>
 public sealed record PortBinding(string HostIp, int HostPort, int ContainerPort, string Protocol)
 {
-    public bool IsLoopback => HostIp is "127.0.0.1" or "::1" || HostIp.StartsWith("127.", StringComparison.Ordinal);
+    /// <summary>True only for a parseable loopback address (any spelling, including IPv4-mapped IPv6).</summary>
+    public bool IsLoopback =>
+        System.Net.IPAddress.TryParse(HostIp, out var ip)
+        && System.Net.IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
 }
 
 public sealed record NetworkAttachment(string Name, string? IpAddress, IReadOnlyList<string> Aliases)

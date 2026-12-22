@@ -36,6 +36,42 @@ public sealed class ContractsTests
     [InlineData("0.0.0.0", false)]
     [InlineData("::", false)]
     [InlineData("192.168.0.113", false)]
+    [InlineData("0:0:0:0:0:0:0:1", true)]
+    [InlineData("::ffff:127.0.0.1", true)]
+    [InlineData("", false)]
+    [InlineData("not-an-ip", false)]
     public void Loopback_bindings_are_recognised(string hostIp, bool loopback) =>
         Assert.Equal(loopback, new PortBinding(hostIp, 1, 1, "tcp").IsLoopback);
+
+    [Fact]
+    public void Only_allow_listed_label_values_that_pass_their_check_survive()
+    {
+        var labels = new Dictionary<string, string>
+        {
+            ["com.docker.compose.project"] = "arr",
+            ["com.docker.compose.service"] = "Bad Service!",
+            ["com.docker.compose.project.working_dir"] = "/volume1/docker/arr",
+            ["com.docker.compose.project.config_files"] = "https://user:CANARY-tok@host/compose.yaml",
+            ["org.opencontainers.image.title"] = "Sonarr",
+            ["org.opencontainers.image.version"] = "CANARYghp_0123456789abcdefghijklmnopqrstuv",
+            ["org.opencontainers.image.source"] = "https://user:CANARY-src@github.com/x",
+            ["io.rigging.app"] = "sonarr",
+            ["secret.token"] = "CANARY-other",
+        };
+        var c = new ContainerInfo(
+            "id", "n", ContainerState.Running, HealthState.None, "no", DateTimeOffset.UnixEpoch, new ImageInfo("x", null),
+            null, [], [], [], [.. labels.Keys], labels, new RiskFlags(false, false, false, false, false, []));
+
+        var json = JsonSerializer.Serialize(c, RiggingJson.Options);
+
+        Assert.Equal(["com.docker.compose.project", "com.docker.compose.project.working_dir", "io.rigging.app", "org.opencontainers.image.title"],
+            c.AllowedLabels.Keys.Order(StringComparer.Ordinal));
+        Assert.DoesNotContain("CANARY", json, StringComparison.Ordinal);
+        // Filtering also happens when JSON is read back, so a forged message can't smuggle values in either.
+        var forged = json.Replace("\"allowedLabels\":{", "\"allowedLabels\":{\"secret.token\":\"CANARY-in\",", StringComparison.Ordinal);
+        var back = JsonSerializer.Deserialize<ContainerInfo>(forged, RiggingJson.Options)!;
+        Assert.Contains("CANARY-in", forged, StringComparison.Ordinal);
+        Assert.False(back.AllowedLabels.ContainsKey("secret.token"));
+        Assert.Equal("arr", back.AllowedLabels["com.docker.compose.project"]);
+    }
 }
