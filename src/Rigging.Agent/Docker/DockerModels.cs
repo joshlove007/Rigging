@@ -1,6 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Rigging.Agent.Inventory;
+using Rigging.Contracts;
 
 namespace Rigging.Agent.Docker;
 
@@ -146,10 +146,10 @@ internal sealed class ContainerLabelsConverter : JsonConverter<ContainerLabels>
             var key = reader.GetString()!;
             reader.Read();
             keys.Add(key);
-            if (reader.TokenType == JsonTokenType.String && LabelPolicy.IsAllowed(key))
+            if (reader.TokenType == JsonTokenType.String && LabelPolicy.AllowedKeys.Contains(key))
             {
                 var value = reader.GetString()!;
-                if (LabelPolicy.Passes(key, value))
+                if (LabelPolicy.Allows(key, value))
                     allowed[key] = value;
             }
             else

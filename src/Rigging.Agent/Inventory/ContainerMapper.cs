@@ -7,6 +7,13 @@ namespace Rigging.Agent.Inventory;
 /// <summary>Turns Docker's container inspect answer into the redacted <see cref="ContainerInfo"/> (docs/design.md §6.1).</summary>
 internal static class ContainerMapper
 {
+    // Compose's labels; their values arrive already checked by LabelPolicy, and ComposeInfo checks them again.
+    private const string ComposeProject = "com.docker.compose.project";
+    private const string ComposeService = "com.docker.compose.service";
+    private const string ComposeWorkingDir = "com.docker.compose.project.working_dir";
+    private const string ComposeConfigFiles = "com.docker.compose.project.config_files";
+    private const string ComposeConfigHash = "com.docker.compose.config-hash";
+
     /// <param name="container">The container inspect answer.</param>
     /// <param name="volumes">Inspected <c>local</c> volumes by name; missing ones are reported without type and device.</param>
     /// <param name="imageDigest">The image's digest when known (from its <c>RepoDigests</c>).</param>
@@ -69,16 +76,16 @@ internal static class ContainerMapper
 
     private static ComposeInfo? MapCompose(IReadOnlyDictionary<string, string> allowed)
     {
-        if (!allowed.TryGetValue(LabelPolicy.ComposeProject, out var project)
-            || !allowed.TryGetValue(LabelPolicy.ComposeService, out var service))
+        if (!allowed.TryGetValue(ComposeProject, out var project)
+            || !allowed.TryGetValue(ComposeService, out var service))
             return null;
 
         return new ComposeInfo(
             project,
             service,
-            allowed.GetValueOrDefault(LabelPolicy.ComposeWorkingDir),
-            allowed.TryGetValue(LabelPolicy.ComposeConfigFiles, out var files) ? files.Split(',') : [],
-            allowed.GetValueOrDefault(LabelPolicy.ComposeConfigHash));
+            allowed.GetValueOrDefault(ComposeWorkingDir),
+            allowed.TryGetValue(ComposeConfigFiles, out var files) ? files.Split(',') : [],
+            allowed.GetValueOrDefault(ComposeConfigHash));
     }
 
     /// <summary>
@@ -158,7 +165,7 @@ internal static class ContainerMapper
     // credential-shaped is dropped.
     private static string? CheckedDevice(string? device) =>
         device is { Length: > 0 and <= 512 } && !device.Contains("://", StringComparison.Ordinal)
-        && !device.Contains('@', StringComparison.Ordinal) && LabelPolicy.IsPrintable(device)
+        && !device.Contains('@', StringComparison.Ordinal) && device.All(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format)
             ? device
             : null;
 
