@@ -361,7 +361,7 @@ public sealed class AgentPairingTests : IDisposable
         }
 
         using var output = new StringWriter();
-        var exit = await AgentPairing.PairAsync(http, new Uri("https://rigging.example.com"), "K7QX-M2PD", state,
+        var exit = await AgentPairing.PairAsync(http, new Uri("https://rigging.example.com"), "7KQ2-K7QX-M2PD", state,
             TimeProvider.System, output, ct ?? TestContext.Current.CancellationToken);
         return (exit, output.ToString(), controlPlane);
     }

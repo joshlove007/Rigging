@@ -43,7 +43,7 @@ public sealed class ForwardedHeadersTests
 
     private static async Task<int> PairFromAsync(WebApplicationFactory<Program> app, string remote, string forwardedFor)
     {
-        var body = JsonSerializer.SerializeToUtf8Bytes(AgentTestHost.NewRequest("ZZZZ-ZZZZ"), RiggingJson.Options);
+        var body = JsonSerializer.SerializeToUtf8Bytes(AgentTestHost.NewRequest("ZZZZ-ZZZZ-ZZZZ"), RiggingJson.Options);
         var context = await app.Server.SendAsync(c =>
         {
             c.Connection.RemoteIpAddress = IPAddress.Parse(remote);

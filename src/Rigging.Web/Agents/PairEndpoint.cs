@@ -45,7 +45,7 @@ internal static class PairEndpoint
         if (code is null)
         {
             await transaction.CommitAsync(ct);
-            return Error(refusal == "unknown" ? "invalid-code" : "code-not-usable");
+            return Error(refusal is "unknown" or "wrong-secret" ? "invalid-code" : "code-not-usable");
         }
 
         var now = time.GetUtcNow();
