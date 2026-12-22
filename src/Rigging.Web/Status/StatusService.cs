@@ -1,0 +1,333 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
+using Rigging.Web.Agents;
+using Rigging.Web.Data;
+using Rigging.Web.HomePort;
+using Rigging.Web.Settings;
+
+namespace Rigging.Web.Status;
+
+/// <summary>The checks that leave the control plane, as delegates so tests can replace them.</summary>
+public sealed class StatusProbes
+{
+    /// <summary>Resolves a public host name; throws <see cref="SocketException"/> when it doesn't resolve.</summary>
+    public required Func<string, CancellationToken, Task<IPAddress[]>> ResolveAsync { get; init; }
+
+    /// <summary>Asks the agent on a host (by host id) for the certificate served at a host name, port 443.</summary>
+    public required Func<string, string, CancellationToken, Task<CertificateStatus?>> CertificateAsync { get; init; }
+
+    public required Func<string, bool> IsConnected { get; init; }
+
+    public static StatusProbes For(AgentConnections connections)
+    {
+        ArgumentNullException.ThrowIfNull(connections);
+        return new StatusProbes
+        {
+            ResolveAsync = (name, ct) => Dns.GetHostAddressesAsync(name, ct),
+            CertificateAsync = async (hostId, name, ct) =>
+                await connections.CallAsync<CertificateStatus?>(hostId, AgentOps.CertStatus, new CertStatusArgs(name, 443), ct),
+            IsConnected = connections.IsConnected,
+        };
+    }
+}
+
+/// <summary>
+/// Works out the status of every app on every paired host (docs/design.md §6.2): the stored inventories, HomePort's
+/// gate apps and tabs, DNS for the apps' addresses and their certificates, asked through a connected agent (the edge
+/// host's when it's connected). The result is cached for <see cref="Interval"/> and refreshed on that timer while
+/// someone looks at it; an idle Rigging doesn't probe anything.
+/// </summary>
+public sealed partial class StatusService(
+    IServiceScopeFactory scopes,
+    StatusProbes probes,
+    TimeProvider time,
+    ILogger<StatusService> log) : BackgroundService
+{
+    public static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
+
+    private const int DnsParallelism = 8;
+    private const int CertificateParallelism = 4;
+
+    private readonly Lock _lock = new();
+    private readonly CancellationTokenSource _stop = new();
+    private Task<StatusReport>? _running;
+    private StatusReport? _latest;
+    private bool _stale;
+    private long _lastAskedTicks;
+
+    internal TimeSpan DnsTimeout { get; init; } = TimeSpan.FromSeconds(3);
+
+    internal TimeSpan CertificateTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>The timer stops refreshing when nobody has asked for this long.</summary>
+    internal TimeSpan IdleAfter { get; init; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>The last report, or null before the first one.</summary>
+    public StatusReport? Latest => Volatile.Read(ref _latest);
+
+    /// <summary>The cached report when it's fresh, otherwise a new one. Counts as someone looking.</summary>
+    public async Task<StatusReport> GetAsync(CancellationToken ct)
+    {
+        MarkAsked();
+        return IsFresh(Interval) is { } latest ? latest : await StartOrJoin().WaitAsync(ct);
+    }
+
+    /// <summary>Something the status depends on changed (a host, its wiring, HomePort's settings): the next ask recomputes.</summary>
+    public void MarkStale() => Volatile.Write(ref _stale, true);
+
+    /// <summary>A new report, sharing one that's already being worked out. Counts as someone looking.</summary>
+    public Task<StatusReport> RefreshAsync(CancellationToken ct)
+    {
+        MarkAsked();
+        return StartOrJoin().WaitAsync(ct);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(Interval, time);
+        while (await timer.WaitForNextTickAsync(stoppingToken))
+        {
+            await TickAsync(stoppingToken);
+        }
+    }
+
+    /// <summary>
+    /// One timer round. It isn't someone looking: it does nothing once nobody has asked for <see cref="IdleAfter"/>,
+    /// keeps a report someone asked for less than half an interval ago (the timer's own last report is about an
+    /// interval old by now), and shares work already running. Whatever goes wrong is logged and the next round tries
+    /// again; only shutdown stops it.
+    /// </summary>
+    internal async Task TickAsync(CancellationToken stoppingToken)
+    {
+        if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks || IsFresh(Interval / 2) is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            await StartOrJoin().WaitAsync(stoppingToken);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
+        {
+            LogFailed(ex.GetType().Name);
+        }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _stop.CancelAsync();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed: nothing is running any more.
+        }
+
+        await base.StopAsync(cancellationToken);
+    }
+
+    public override void Dispose()
+    {
+        _stop.Dispose();
+        base.Dispose();
+    }
+
+    private void MarkAsked() => Interlocked.Exchange(ref _lastAskedTicks, time.GetUtcNow().UtcTicks);
+
+    /// <summary>The latest report when it's younger than <paramref name="maxAge"/> and nothing it depends on changed.</summary>
+    private StatusReport? IsFresh(TimeSpan maxAge) =>
+        !Volatile.Read(ref _stale) && Latest is { } latest && time.GetUtcNow() - latest.ComputedAt < maxAge ? latest : null;
+
+    /// <summary>The report being worked out, or a new one started.</summary>
+    private Task<StatusReport> StartOrJoin()
+    {
+        lock (_lock)
+        {
+            // Started on the pool, so its finally (which takes the lock) can't run before this assignment.
+            return _running ??= Task.Run(RunAsync, CancellationToken.None);
+        }
+    }
+
+    private async Task<StatusReport> RunAsync()
+    {
+        try
+        {
+            // Cleared before the work starts, so a change made meanwhile still counts.
+            Volatile.Write(ref _stale, false);
+            var report = await ComputeAsync(_stop.Token);
+            Volatile.Write(ref _latest, report);
+            return report;
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _running = null;
+            }
+        }
+    }
+
+    internal async Task<StatusReport> ComputeAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var hosts = await db.Hosts.AsNoTracking().Where(h => !h.Removed).OrderBy(h => h.Name)
+            .Select(h => new { h.Id, h.Name }).ToListAsync(ct);
+        var hostIds = hosts.Select(h => h.Id).ToList();
+        var records = await db.Inventories.AsNoTracking().Where(i => hostIds.Contains(i.HostId))
+            .ToDictionaryAsync(i => i.HostId, StringComparer.Ordinal, ct);
+        var wirings = await HostWirings.GetAllAsync(db, ct);
+
+        var notes = new List<string>();
+        var inventories = new List<HostInventory>();
+        foreach (var host in hosts)
+        {
+            if (!records.TryGetValue(host.Id, out var record))
+            {
+                notes.Add($"{host.Name} hasn't reported its containers yet.");
+                continue;
+            }
+
+            if (ReadSnapshot(record.SnapshotJson) is not { } snapshot)
+            {
+                notes.Add($"Rigging couldn't read the containers {host.Name} reported last.");
+                continue;
+            }
+
+            var wiring = wirings.GetValueOrDefault(host.Id) ?? HostWiring.None;
+            inventories.Add(new HostInventory(host.Id, snapshot, wiring.Addresses, wiring.RunsEdge, wiring.EdgeContainer));
+        }
+
+        var (homePort, homePortState) = await ReadHomePortAsync(scope.ServiceProvider, db, ct);
+        var names = AppStatusEngine.HostNamesToCheck(inventories, homePort, new StatusOptions(time.GetUtcNow()));
+
+        // Probe from the edge host when it's connected (it sees what the gate serves), otherwise from any connected host.
+        var prober = inventories.Where(i => i.IsEdgeHost).Select(i => i.HostId).Concat(hostIds).FirstOrDefault(probes.IsConnected);
+        if (names.Count > 0 && prober is null)
+        {
+            notes.Add("No agent is connected, so certificates weren't checked.");
+        }
+
+        var dnsTask = ResolveAllAsync(names, ct);
+        var certificatesTask = prober is null
+            ? Task.FromResult<IReadOnlyDictionary<string, CertificateStatus>>(new Dictionary<string, CertificateStatus>())
+            : ProbeAllAsync(prober, names, ct);
+        var dns = await dnsTask;
+        var certificates = await certificatesTask;
+
+        var now = time.GetUtcNow();
+        var statuses = AppStatusEngine.Compute(inventories, homePort, dns, certificates, new StatusOptions(now));
+        // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
+        // never stop the status of every host.
+        var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();
+        foreach (var inventory in inventories)
+        {
+            foreach (var app in AppGrouping.Group(inventory.Snapshot))
+            {
+                containers.TryAdd((inventory.HostId, app.Id), app.Containers);
+            }
+        }
+
+        var hostNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var host in hosts)
+        {
+            hostNames.TryAdd(host.Id, host.Name);
+        }
+
+        var rows = statuses
+            .Select(s => new AppRow(s, hostNames.GetValueOrDefault(s.HostId, s.HostId), containers.GetValueOrDefault((s.HostId, s.AppId)) ?? []))
+            .OrderBy(r => r.Status.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return new StatusReport(now, rows, hosts.Count, homePortState, notes);
+    }
+
+    /// <summary>The stored snapshot, or null when it isn't JSON or lacks a field the status needs.</summary>
+    private static InventorySnapshot? ReadSnapshot(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<InventorySnapshot>(json, RiggingJson.Options) is { } snapshot
+                && SnapshotCheck.IsComplete(snapshot)
+                ? snapshot
+                : null;
+        }
+        catch (Exception e) when (e is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<(HomePortSnapshot?, HomePortState)> ReadHomePortAsync(
+        IServiceProvider services, RiggingDb db, CancellationToken ct)
+    {
+        var connection = await HomePortSettings.GetAsync(db, services.GetRequiredService<IDataProtectionProvider>(), ct);
+        if (connection.Url is null)
+        {
+            return (null, HomePortState.NotConfigured);
+        }
+
+        // An empty token makes the client answer "No HomePort token is set." without sending anything.
+        var snapshot = await services.GetRequiredService<HomePortClient>().FetchAsync(connection.Url, connection.Token ?? "", ct);
+        return (snapshot, new HomePortState(true, HomePortCheck.Problem(snapshot)));
+    }
+
+    private async Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> ResolveAllAsync(IReadOnlyList<string> names, CancellationToken ct)
+    {
+        var result = new ConcurrentDictionary<string, IReadOnlyList<IPAddress>>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(names, new ParallelOptions { MaxDegreeOfParallelism = DnsParallelism, CancellationToken = ct },
+            async (name, token) =>
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(DnsTimeout);
+                try
+                {
+                    result[name] = await probes.ResolveAsync(name, timeout.Token).WaitAsync(timeout.Token);
+                }
+                catch (SocketException e) when (e.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData)
+                {
+                    result[name] = [];
+                }
+                catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+                {
+                    // Timed out or failed for another reason: "not checked" rather than a guess.
+                }
+            });
+        return result;
+    }
+
+    private async Task<IReadOnlyDictionary<string, CertificateStatus>> ProbeAllAsync(
+        string prober, IReadOnlyList<string> names, CancellationToken ct)
+    {
+        var result = new ConcurrentDictionary<string, CertificateStatus>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(names, new ParallelOptions { MaxDegreeOfParallelism = CertificateParallelism, CancellationToken = ct },
+            async (name, token) =>
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(CertificateTimeout);
+                try
+                {
+                    if (await probes.CertificateAsync(prober, name, timeout.Token).WaitAsync(timeout.Token) is { } certificate)
+                    {
+                        result[name] = certificate;
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+                {
+                    // The agent couldn't answer in time, or failed: "not checked".
+                }
+            });
+        return result;
+    }
+
+    [LoggerMessage(LogLevel.Warning, "Working out the app status failed: {Error}")]
+    private partial void LogFailed(string error);
+}

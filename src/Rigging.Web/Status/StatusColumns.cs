@@ -134,12 +134,15 @@ internal static class StatusColumns
     public static HealthStatus Health(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes)
     {
         var total = containers.Count;
-        var running = containers.Count(c => c.State == ContainerState.Running);
+        // Docker keeps a stopped container's last health status; only a running container's check means anything now.
+        var live = containers.Where(c => c.State == ContainerState.Running).ToList();
+        var running = live.Count;
         var state =
-            containers.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
-            : running == 0 ? ContainerHealth.NotRunning
-            : containers.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
-            : containers.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
+            running == 0 ? ContainerHealth.NotRunning
+            : running < total ? ContainerHealth.PartlyRunning
+            : live.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
+            : live.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
+            : live.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
             : ContainerHealth.NoCheck;
 
         // Any unhealthy route wins; otherwise any healthy one is evidence, and routes not checked yet add nothing.
@@ -156,9 +159,11 @@ internal static class StatusColumns
             _ => null,
         };
 
-        // The gate's check of the upstream is evidence too, but "unknown" from the gate adds nothing: never invent up.
+        // A container that isn't running decides the verdict; the gate's check is extra evidence for a running app,
+        // but "unknown" from the gate adds nothing: never invent up.
         var overall =
             state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
+            : state == ContainerHealth.PartlyRunning ? HealthVerdict.PartlyRunning
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
             : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
@@ -169,11 +174,18 @@ internal static class StatusColumns
         {
             ContainerHealth.SomeUnhealthy => "Unhealthy",
             ContainerHealth.NotRunning => "Not running",
+            ContainerHealth.PartlyRunning => "Partly running",
             ContainerHealth.Starting => "Starting",
             ContainerHealth.AllHealthy => "Healthy",
             _ => "No health check",
         };
         text += $" ({running} of {total} running)";
+        // In a partly running app, a running container's failing check is still worth saying.
+        if (state == ContainerHealth.PartlyRunning
+            && live.Where(c => c.Health == HealthState.Unhealthy).Select(AppGrouping.ContainerName).ToList() is { Count: > 0 } sick)
+        {
+            text += $"; {string.Join(", ", sick)} {(sick.Count == 1 ? "is" : "are")} unhealthy";
+        }
         if (gate is { } g)
         {
             text += g switch

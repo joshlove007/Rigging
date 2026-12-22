@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Certificates;
@@ -27,10 +26,12 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     public async Task<HostFacts> HostFactsAsync(CancellationToken ct)
     {
         var version = await docker.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, ct);
+        // The host's OS and architecture as the daemon reports them: the agent's own are its container image's.
+        var info = await docker.GetJsonAsync("/info", DockerJson.Default.DockerSystemInfo, ct);
         return new HostFacts(
             AgentVersion,
-            RuntimeInformation.OSDescription,
-            RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant(),
+            NullIfBlank(info?.OperatingSystem) ?? "unknown",
+            NullIfBlank(info?.Architecture) ?? "unknown",
             version?.Version ?? "unknown",
             ComposeVersion: null,
             DiskFreeBytes(),
@@ -102,6 +103,8 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     // Connection failures and the caller's cancellation still end the whole operation.
     private static bool IsItemFailure(Exception e) =>
         e is JsonException or InvalidDataException or TimeoutException or HttpRequestException { StatusCode: not null };
+
+    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     // The root of the host when it's mounted at /host (as the agent's compose file does), else the agent's own root.
     private static long? DiskFreeBytes()

@@ -108,12 +108,54 @@ public sealed class StatusColumnsTests
         Assert.Equal(ContainerHealth.Starting, StatusColumns.Health([Container("a", health: HealthState.Starting)], []).Containers);
         Assert.Equal(ContainerHealth.NotRunning, StatusColumns.Health([Container("a", state: ContainerState.Exited)], []).Containers);
 
-        var noCheck = StatusColumns.Health([Container("a"), Container("b", state: ContainerState.Exited)], down);
+        var noCheck = StatusColumns.Health([Container("a"), Container("b")], down);
         Assert.Equal(ContainerHealth.NoCheck, noCheck.Containers);
         Assert.Equal(GateHealth.Unhealthy, noCheck.Gate);
         Assert.Equal(HealthVerdict.Unhealthy, noCheck.Overall);
-        Assert.Equal("No health check (1 of 2 running); gate: can't reach the app", noCheck.Text);
+        Assert.Equal("No health check (2 of 2 running); gate: can't reach the app", noCheck.Text);
         Assert.Null(StatusColumns.Health([Container("a")], []).Gate);
+    }
+
+    // Docker keeps a stopped container's last health status. It's stale: a container that isn't running is never
+    // "unhealthy" (or "healthy"), and the gate failing to reach it doesn't make it so either.
+    [Theory]
+    [InlineData(ContainerState.Exited, HealthState.Unhealthy)] // Exited (137) after failing its check
+    [InlineData(ContainerState.Exited, HealthState.None)] // Exited (0), no check
+    [InlineData(ContainerState.Exited, HealthState.Healthy)]
+    [InlineData(ContainerState.Created, HealthState.None)]
+    [InlineData(ContainerState.Restarting, HealthState.Unhealthy)]
+    [InlineData(ContainerState.Paused, HealthState.Healthy)]
+    [InlineData(ContainerState.Dead, HealthState.Starting)]
+    public void A_container_that_is_not_running_is_not_running_whatever_its_last_health(ContainerState state, HealthState lastHealth)
+    {
+        GateApp[] down = [Gate("a.example.com", "a:1", health: GateHealth.Unhealthy)];
+
+        foreach (var routes in new[] { Array.Empty<GateApp>(), down })
+        {
+            var health = StatusColumns.Health([Container("a", state: state, health: lastHealth)], routes);
+
+            Assert.Equal(ContainerHealth.NotRunning, health.Containers);
+            Assert.Equal(HealthVerdict.NotRunning, health.Overall);
+            Assert.StartsWith("Not running (0 of 1 running)", health.Text, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void An_app_with_some_containers_stopped_is_partly_running_and_only_running_checks_are_named()
+    {
+        var health = StatusColumns.Health(
+            [
+                Container("db", health: HealthState.Unhealthy),
+                Container("web", state: ContainerState.Exited, health: HealthState.Unhealthy),
+                Container("worker", health: HealthState.Healthy),
+            ],
+            []);
+        var quiet = StatusColumns.Health([Container("web"), Container("init", state: ContainerState.Exited)], []);
+
+        Assert.Equal((ContainerHealth.PartlyRunning, HealthVerdict.PartlyRunning), (health.Containers, health.Overall));
+        Assert.Equal("Partly running (2 of 3 running); db is unhealthy", health.Text);
+        Assert.Equal((ContainerHealth.PartlyRunning, HealthVerdict.PartlyRunning), (quiet.Containers, quiet.Overall));
+        Assert.Equal("Partly running (1 of 2 running)", quiet.Text);
     }
 
     [Theory]

@@ -12,6 +12,13 @@ internal sealed class DockerVersionInfo
     public string? Version { get; init; }
 }
 
+/// <summary>From <c>/info</c>: the host's operating system and architecture, as the daemon sees them.</summary>
+internal sealed class DockerSystemInfo
+{
+    public string? OperatingSystem { get; init; }
+    public string? Architecture { get; init; }
+}
+
 internal sealed class DockerContainerSummary
 {
     public string Id { get; init; } = "";
@@ -40,6 +47,7 @@ internal sealed class DockerContainer
 internal sealed class DockerState
 {
     public string? Status { get; init; }
+    public long? ExitCode { get; init; }
     public DockerHealth? Health { get; init; }
 }
 
@@ -231,6 +239,7 @@ internal sealed class NonEmptyArrayConverter : JsonConverter<bool>
 }
 
 [JsonSerializable(typeof(DockerVersionInfo))]
+[JsonSerializable(typeof(DockerSystemInfo))]
 [JsonSerializable(typeof(IReadOnlyList<DockerContainerSummary>))]
 [JsonSerializable(typeof(DockerContainer))]
 [JsonSerializable(typeof(DockerVolume))]
