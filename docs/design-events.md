@@ -1,10 +1,18 @@
-# Rigging to HomePort: signed events (proposal)
+# Rigging as a Logbook source (proposal)
 
-Status: proposal, reviewed from HomePort's intake side (PR #39). HomePort owns monitoring, alerts, the Logbook and
-delivery (email); Rigging is one source. What HomePort stores, shows or sends is HomePort's call; section 6 records
-what it has said it will do.
+Status: proposal, reviewed from HomePort's intake side (PR #39). HomePort's Logbook takes signed events from every
+docked app (Rigging first, SHIP and others later), and HomePort owns that contract: `docs/logbook-events.md` in the
+HomePort repo (PR pending), with test vectors at HomePort's `docs/vectors/events-v1.json`. HomePort also owns
+monitoring, alerts and delivery (email); what it stores, shows or sends is its call.
+
+This doc is Rigging's side: its `io.rigging.*.v1` types and data shapes, the redaction of untrusted text, the
+outbox (retries, eviction and losses), the standalone fallback, key storage and the settings UI. Sections marked
+**Generic** describe the shared contract as agreed so far. They're kept here until HomePort's doc merges, then
+trimmed to a pointer. **Moving to HomePort `docs/logbook-events.md` (PR pending); that doc wins on conflict.**
 
 ## 1. Envelope and signature
+
+**Generic.** Moving to HomePort `docs/logbook-events.md` (PR pending); that doc wins on conflict.
 
 One event is a CloudEvents 1.0 JSON object (structured mode), sent as the whole request body:
 
@@ -13,7 +21,7 @@ POST /api/admin/v1/logbook/events HTTP/1.1
 Host: homeport:8080
 Authorization: Bearer hp_...
 Content-Type: application/cloudevents+json
-Rigging-Signature: keyid="k7Vq2xN4pL8sR1tY6wZ0aA", sig="<86 base64url characters>"
+Logbook-Signature: keyid="k7Vq2xN4pL8sR1tY6wZ0aA", sig="<86 base64url characters>"
 
 {"specversion":"1.0","id":"8f3c2a1e5b7d4c09a6e1f2b3c4d5e6f7","source":"rigging://3f9e2c7a41b84d0c9e5f1a2b3c4d5e6f",
 "type":"io.rigging.exposure.changed.v1","subject":"host/9a1c3e5f7b2d4a6c8e0f/container/<64 lowercase hex>",
@@ -24,20 +32,20 @@ Rigging-Signature: keyid="k7Vq2xN4pL8sR1tY6wZ0aA", sig="<86 base64url characters
 | --- | --- |
 | `specversion` | `"1.0"` |
 | `id` | 32 lowercase hex (128 random bits); the same on every retry |
-| `source` | `rigging://` and Rigging's install id (32 lowercase hex, made on first start, never changes) |
-| `type` | `io.rigging.<area>.<what>.v<n>`: exactly two words, each `[a-z]+`, and `n` an integer from 1; a new `data` shape gets a new `v` |
-| `subject` | optional; one of the formats in section 5, built only from Rigging's own ids |
+| `source` | `<kind>://<install id>`: `kind` is 1-16 `[a-z]`, the kind of sender, and intake treats it as such; it must equal the kind that owns the token (section 2). The install id is 32 lowercase hex for every source, made on first start, never changes. Rigging's kind is `rigging` |
+| `type` | `io.<namespace>.<area>.<what>.v<n>`: `namespace` is the `source` kind or `logbook` and nothing else (another is `invalid-envelope`), `area` and `what` are each `[a-z]+`, and `n` an integer from 1; a new `data` shape gets a new `v`. Rigging sends its own `io.rigging.*` types and the shared `io.logbook.*` ones (section 5) |
+| `subject` | optional; one of the sender's formats (Rigging's are in section 5), built only from the sender's own ids |
 | `time` | when it happened, `yyyy-MM-ddTHH:mm:ss.fffZ` (UTC, milliseconds), by Rigging's clock |
 | `datacontenttype` | `"application/json"` |
 | `severity` | `"info"`, `"warning"` or `"alert"` (Rigging's suggestion) |
 | `data` | a JSON object, exactly the members its type lists (section 5) |
 
 **What's signed: the exact body bytes.** ECDSA P-256 with SHA-256, IEEE P1363 (64 bytes), over the bytes
-`rigging/event/v1\n` followed by the request body exactly as sent. Nothing is re-serialised, so neither side depends
+`logbook/event/v1\n` followed by the request body exactly as sent. Nothing is re-serialised, so neither side depends
 on a JSON library's escaping. The body is UTF-8 (invalid sequences are refused) without a byte order mark, at most
 16,384 bytes, with no `Content-Encoding`.
 
-**`Rigging-Signature` header**, exactly `keyid="<22 base64url>", sig="<86 base64url>"`: both parameters, once each,
+**`Logbook-Signature` header**, exactly `keyid="<22 base64url>", sig="<86 base64url>"`: both parameters, once each,
 in that order, nothing else, one header. Keys are SubjectPublicKeyInfo in DER for the P-256 named curve with an
 uncompressed point (91 bytes); any other form is refused at registration. `keyid` is the first 128 bits of SHA-256
 over those DER bytes, base64url.
@@ -71,31 +79,37 @@ only verified, parsed requests. Everything
 downstream (storage, display, email) uses the parsed, validated object. HomePort also stores the raw body, `keyid`
 and `sig` with the entry, so it can check the signature again later.
 
-**Test vectors:** a plain JSON file at a stable path in the Rigging repo, `docs/vectors/events-v1.json`, added with
-the implementation. It holds the keys (DER), their `keyid`s, the word list with its SHA-256, the six words for a
+**Test vectors:** a plain JSON file in the HomePort repo, `docs/vectors/events-v1.json`, which HomePort owns. It holds
+the keys (DER), their `keyid`s, the word list with its SHA-256, the six words for a
 sample registration, valid requests (body as a string, the exact bytes as base64, the header and the expected parse)
 and negative cases with their expected status and `code`: a tampered byte; another key; another source's key and
 token; a rotation-domain signature sent as an event; a channel message; header shapes (missing, extra or reordered
 parameter, two headers); a repeated name at each level, and one hidden by an escape (`"\u0069d"`); an unknown
 attribute; an extra `data` member; an uppercase `id`; a `time` with an offset; integers as `1.0`, `1e2`, `-0`, `01`
 and 2,147,483,648; invalid UTF-8; a lone surrogate; a byte order mark; bodies of exactly 16,384 and 16,385 bytes; and
-rotation requests (section 3). HomePort copies the file into its tests, and its CI fails if the copy drifts.
+a `source` kind that isn't the token's owner; a `type` in another kind's namespace; and rotation requests
+(section 3). Rigging copies the file into its tests, and its CI fails if the copy drifts. HomePort
+may include Rigging's `io.rigging.*` types in it; if it doesn't, Rigging adds them in a follow-up PR to HomePort.
 
 ## 2. Pairing Rigging with HomePort
 
+**Generic,** except the Settings UI text and Rigging's key file layout in items 1 and 2, which stay here. Moving to
+HomePort `docs/logbook-events.md` (PR pending); that doc wins on conflict.
+
 Rigging keeps its read-only HomePort token for reading. Events use a second token, so each can be revoked alone.
 
-1. In HomePort, the admin creates a service token owned by `rigging` with the single scope `logbook:write`. It works
-   only on the logbook routes (`/logbook/sources...` and `/logbook/events`). The admin pastes it into Rigging
-   (Settings, HomePort, "Send events"), which stores it encrypted, like the read token.
-2. Rigging makes a fresh event key for every registration (one file per key, `<data>/keys/events/<keyid>.key`,
-   PKCS#8, owner-only, separate from the channel key) and registers it. HomePort first treats an exact repeat (same
-   token, key and URL) as idempotent (item 4 below), then refuses a key this `source` has ever registered
-   (`409 key-reused`). HomePort answers with its own install id, so Rigging learns it here:
+1. In HomePort, the admin creates a service token owned by the sender kind (`rigging` here) with the single scope
+   `logbook:write`. It works only on the logbook routes (`/logbook/sources...` and `/logbook/events`). The admin pastes
+   it into Rigging (Settings, HomePort, "Send events"), which stores it encrypted, like the read token.
+2. Rigging makes a fresh event key for every registration (one file per key, `<data>/keys/events/<keyid>.key`, PKCS#8,
+   owner-only, separate from the channel key) and registers it. HomePort first treats an exact repeat (same token, key
+   and URL) as idempotent (item 4 below), then refuses a key this `source` has ever registered (`409 key-reused`), and
+   refuses a `source` whose kind isn't the token's owner (`400 source-mismatch`). HomePort answers with its own install
+   id, so Rigging learns it here:
 
 ```text
 POST /api/admin/v1/logbook/sources        (Bearer logbook:write token)
-SourceRegistration { source, name (1-64 printable), publicKey (DER SPKI, standard base64), riggingUrl }
+SourceRegistration { source, name (1-64 printable), publicKey (DER SPKI, standard base64), sourceUrl }
 201 SourceRegistered { source, state: "pending", homeportId (32 lowercase hex), keyId, generation: 0 }
 
 GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
@@ -103,8 +117,8 @@ GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
                    drainingKeyId?, oldKeyRetiresAt? }     (a valid token of a revoked source reads `revoked`)
 ```
 
-3. `riggingUrl` is canonical: `https://`, lowercase host, a port only if not 443, no path, no trailing slash. Both
-   sides show six words: SHA-256 over `homeportId`, `source` and `riggingUrl` (as UTF-8 text) and the DER key bytes,
+3. `sourceUrl` is canonical: `https://`, lowercase host, a port only if not 443, no path, no trailing slash. Both
+   sides show six words: SHA-256 over `homeportId`, `source` and `sourceUrl` (as UTF-8 text) and the DER key bytes,
    each with a 32-bit big-endian length, one word per byte from the agent-pairing word list. Rigging shows them in
    its settings; HomePort shows them on a top-level-only Admin page (`frame-ancestors 'none'`, like its plan
    approval page) with a plain confirmation. Only a signed-in HomePort Admin can approve; no token can. Approving is
@@ -112,7 +126,7 @@ GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
 4. One token, one registration: the first registration binds the token. Repeating the same request is idempotent
    (`200` with the registration's current state); the same token with another key or URL gets
    `409 already-registered`. There is at most one live registration per `source`: another token claiming a live
-   `source` gets `409 source-taken`. The approved `riggingUrl` can't be changed by any token request.
+   `source` gets `409 source-taken`. The approved `sourceUrl` can't be changed by any token request.
 5. HomePort then accepts events for that source only with its token and a signature by that registration's keys.
    While pending, intake answers `source-pending`; the events stay in Rigging's outbox and Rigging reads the status
    every minute, resuming once it says `approved` and its current `keyId` is a key Rigging holds, which it signs
@@ -120,11 +134,14 @@ GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
 
 ## 3. Rotation and revocation
 
+**Generic,** except **Rigging's side** and its key handling, which stay here. Moving to HomePort
+`docs/logbook-events.md` (PR pending); that doc wins on conflict.
+
 A registration has one **current** key, plus at most one **draining** key that only verifies events sent before the
 rotation.
 
 ```text
-POST /api/admin/v1/logbook/sources/{installId}/rotations   (Bearer: the source's token; Rigging-Signature: old key)
+POST /api/admin/v1/logbook/sources/{installId}/rotations   (Bearer: the source's token; Logbook-Signature: old key)
 RotationRequest { homeportId, source, oldKeyId, newPublicKey, generation, expires }
 200 RotationAccepted { keyId, generation, oldKeyRetiresAt }
 ```
@@ -132,13 +149,13 @@ RotationRequest { homeportId, source, oldKeyId, newPublicKey, generation, expire
 | Member | Exact form |
 | --- | --- |
 | `homeportId` | HomePort's install id, 32 lowercase hex |
-| `source` | as in events; `{installId}` in the path is its last 32 hex characters |
+| `source` | as in events; `{installId}` in the path is the install id after `://`, looked up within the token's kind, so two kinds with the same install id never collide |
 | `oldKeyId` | the current key's id, 22 base64url |
 | `newPublicKey` | DER SPKI as at registration, standard base64; never a key this source has registered before |
 | `generation` | integer, the current generation plus 1 |
 | `expires` | the event time format; Rigging sets its own clock plus 5 minutes; HomePort refuses more than 10 minutes ahead of its clock |
 
-- Signed like an event with its own domain, `rigging/event-key-rotation/v1\n` followed by the exact body, so a
+- Signed like an event with its own domain, `logbook/key-rotation/v1\n` followed by the exact body, so a
   rotation can never pass as an event or the other way round. It needs both the token and the current key.
 - HomePort keeps, for the last accepted rotation, the SHA-256 of its body, its old public key and its answer, until
   the next rotation. Checks, in order:
@@ -185,6 +202,10 @@ RotationRequest { homeportId, source, oldKeyId, newPublicKey, generation, expire
 
 ## 4. Delivery
 
+**Generic:** HomePort's intake, its window and records, the heartbeat rules at HomePort and the meaning of each
+answer. **Rigging's:** the outbox, what Rigging does with each answer, clock limits, its heartbeat sending and the
+fallback. Moving to HomePort `docs/logbook-events.md` (PR pending); that doc wins on conflict.
+
 HomePort's intake is `http://homeport:8080/api/admin/v1/logbook/...` from Rigging's container, on the same private
 Docker network as the read API (see section 7 about plain HTTP there).
 
@@ -200,7 +221,7 @@ bytes. The age limit uses `enqueuedAt`, never the event's `time`. One sender dra
   dropped.
 - Every loss (evicted, aged out, dropped on admission, refused for good by HomePort) adds to durable counters per
   severity, in a settings row outside the outbox. When the outbox has room and no loss report is queued, Rigging
-  queues one `io.rigging.events.dropped.v1` with the counts so far and resets them in the same transaction; if that
+  queues one `io.logbook.events.dropped.v1` with the counts so far and resets them in the same transaction; if that
   report is itself lost, its counts go back into the counters. Reports are coalesced, never one per loss.
 - Delivery is **at least once, for retained events only**, with no ordering; HomePort sorts by `time`.
 
@@ -236,7 +257,7 @@ Rigging's clock-health warning shows how far its clock is from HomePort's (from 
 answers, for display only), how many events are waiting on `time-ahead`, and how many were lost as `too-old`; lost
 alerts are also shown locally (fallback, below).
 
-**Heartbeat.** Every 15 minutes Rigging sends `io.rigging.source.heartbeat.v1`, signed like any event but sent
+**Heartbeat.** Every 15 minutes Rigging sends `io.logbook.source.heartbeat.v1`, signed like any event but sent
 directly, never through the outbox and never counted as a loss; while sending is paused, the status reads take its
 place. When a heartbeat gets no answer, Rigging sends a fresh one (a new `id` and `time`) every minute until one is
 answered. Heartbeats have their own small rate-limit bucket at HomePort, so draining a backlog never starves them.
@@ -255,9 +276,10 @@ later of its current value and the receipt time. HomePort warns when a paired so
   aged out, refused), is shown locally, whatever the heartbeats say.
 
 Events shown locally still go to HomePort while they're retained.
+
 ## 5. First event types
 
-Every `data` has `rigging`: a path on Rigging that follows the link rule in section 6 and, like `subject`, is built
+Every `data` has `link`: a path on Rigging that follows the link rule in section 6 and, like `subject`, is built
 only from Rigging's own ids (host, container, plan, wiring record), never from its internal app ids or any name.
 Limits: names 1-64 printable
 characters; ids lowercase hex (host 20, container 64 as in the inventory, plan 32); counts as in section 1. Subject
@@ -273,8 +295,8 @@ formats, by their short names in the table: host `host/<hostId>`, container
 | `io.rigging.host.removed.v1` | `warning` | host | `hostId`, `hostName`, `by` (admin name) |
 | `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
 | `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app: {id, name?: untrusted}` (`id` is Rigging's own wiring record id, 32 lowercase hex), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
-| `io.rigging.events.dropped.v1` | `warning` | `rigging` | `dropped: {info, warning, alert}`, `since` (time) |
-| `io.rigging.source.heartbeat.v1` | `info` | `rigging` | `queued` (outbox entries waiting) |
+| `io.logbook.events.dropped.v1` (shared; HomePort's doc sets the shape) | `warning` | `rigging` | `dropped: {info, warning, alert}`, `since` (time) |
+| `io.logbook.source.heartbeat.v1` (shared; HomePort's doc sets the shape) | `info` | `rigging` | `queued` (outbox entries waiting) |
 
 Exposure `kind`s and their `detail`:
 
@@ -302,19 +324,25 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
 
 ## 6. What HomePort shows and does (its decisions, from its review)
 
-- **Severities:** `alert` becomes a HomePort Security alert, emailed, behind its own switch "Alerts from Rigging"
-  (on by default); `warning` goes to the Logbook with a badge; `info` to the Logbook only. Email is deduplicated per
-  `type` and `subject` per hour (later ones are counted).
+**Generic.** Moving to HomePort `docs/logbook-events.md` (PR pending); that doc wins on conflict.
+
+- **Severities:** `alert` becomes a HomePort Security alert, emailed, behind a switch per sender kind named after the
+  app ("Alerts from Rigging" here, on by default); `warning` goes to the Logbook with a badge; `info` to the Logbook
+  only. Email is deduplicated per `type` and `subject` per hour (later ones are counted).
 - **Limits per source:** 60 events a minute, 600 an hour, 10 alert emails an hour, and 100,000 acceptance records.
 - **Unknown types** with a valid envelope are stored and shown generically, `data` as escaped text, capped for
   display. A known `type` whose `data` breaks its schema is refused (`invalid-envelope`).
-- **Links:** HomePort links only to the registration's `riggingUrl` plus `data.rigging`, and only when
-  `data.rigging` starts with a single `/`, has no `\`, no `//`, no scheme, no control characters, and is at most
-  256 characters. A value that fails shows the entry without a link; the event isn't refused for it. Links open in a
-  new window with `rel="noopener noreferrer"`. Rigging only ever sends paths that pass; both sides test the rule.
+- **Links:** every known type's `data` has a required `link`, built only from the sender's own ids. HomePort links only
+  to the registration's `sourceUrl` plus `data.link`, and only when `data.link` starts with a single `/`, has no `\`, no
+  `//`, no scheme, no control characters, and is at most 256 characters. A value that fails shows the entry without a
+  link; the event isn't refused for it. Links open in a new window with `rel="noopener noreferrer"`. Rigging only ever
+  sends paths that pass; both sides test the rule.
 - Nothing in an event triggers an action in HomePort.
 
 ## 7. Threat model
+
+**Generic,** except the points about Rigging's own content (untrusted text, privacy). Moving to HomePort
+`docs/logbook-events.md` (PR pending); that doc wins on conflict.
 
 - **Rigging compromised** (or its token and current key stolen): it can make up events, raise false alarms, flood the
   Logbook, rotate the key, or go quiet. It can't act through this path; events only produce records and
@@ -337,8 +365,11 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
 
 ## 8. Test plan
 
-- **Shared vectors** (`docs/vectors/events-v1.json`): Rigging's tests produce and check them; HomePort's CI checks its
-  copy is current and runs every case through its intake.
+- **Shared vectors** (HomePort's `docs/vectors/events-v1.json`): HomePort's intake runs every case; Rigging's CI
+  checks its copy is current and runs every case too: the valid ones through its signer (same bytes, header and
+  signature) and its strict parser, and every negative case through its strict parser. Rigging's own types are in
+  that file, or added in a follow-up PR to HomePort if they aren't. Cases include a source whose kind isn't its
+  token's owner and a `type` in another kind's namespace.
 - **Rigging:**
   - the outbox survives restarts and a HomePort outage; admission and eviction follow section 4 exactly, including a
     full queue of alerts; loss counters survive a restart; one coalesced loss report; the age limit uses `enqueuedAt`;
@@ -363,11 +394,11 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
     and one failed heartbeat doesn't show it; it shows 10 minutes after the first unanswered request and goes on the
     next answer; `429` and `503` never show it; a heartbeat answered `too-old` shows the clock warning;
   - an alert stuck for 10 minutes, and an alert dropped, evicted, aged out or refused, is shown locally;
-  - every `data.rigging` Rigging sends passes the link rule;
+  - every `data.link` Rigging sends passes the link rule;
   - the untrusted check drops credential-shaped names and image references (`postgres://user:pass@db`, a GitHub
     token, an AWS key id), a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`) and a standalone
     container named `postgres://user:pass@db` reaching `plan.failed` as its `app` (the event and its email keep
-    `app.id` and carry no name, and `data.rigging` doesn't contain it either), keeping the ids and the exposure
+    `app.id` and carry no name, and `data.link` doesn't contain it either), keeping the ids and the exposure
     `kind`; env values never appear; the exposure diff per `kind`; typed user names never appear.
 - **HomePort:**
   - every vector gives its expected status and `code`, in the order of section 1; verification runs on the raw bytes
