@@ -309,6 +309,78 @@ public sealed class ContainerMappingTests
     }
 
     [Fact]
+    public void Exit_codes_are_reported_for_exited_containers_only()
+    {
+        var exited = ContainerMapper.Map(Samples.Container("container-risky.json"), SonarrVolumes, null);
+        var running = ContainerMapper.Map(Samples.Container("container-sonarr.json"), SonarrVolumes, null);
+
+        Assert.Equal(137, exited.ExitCode);
+        Assert.Equal("on-failure:3", exited.RestartPolicy);
+        Assert.Null(running.ExitCode);
+        Assert.Contains("\"exitCode\":137", JsonSerializer.Serialize(exited, RiggingJson.Options), StringComparison.Ordinal);
+        Assert.DoesNotContain("exitCode", JsonSerializer.Serialize(running, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("always", "always")]
+    [InlineData("unless-stopped", "unless-stopped")]
+    [InlineData("", "no")]
+    [InlineData("on-failure", "on-failure")]
+    [InlineData("CANARY-policy", "unknown")]
+    [InlineData("always\u001b[2J", "unknown")]
+    public void Restart_policies_are_reported_only_in_dockers_own_forms(string name, string expected)
+    {
+        var container = Parse(JsonSerializer.Serialize(new
+        {
+            Id = "abc",
+            Name = "/one-shot",
+            State = new { Status = "exited", ExitCode = 0 },
+            HostConfig = new { RestartPolicy = new { Name = name, MaximumRetryCount = 0 } },
+        }));
+
+        var info = ContainerMapper.Map(container, SonarrVolumes, null);
+
+        Assert.Equal(expected, info.RestartPolicy);
+        Assert.Equal(0, info.ExitCode);
+    }
+
+    [Theory]
+    [InlineData(ContainerState.Running, "on-failure:0", 1, "unknown", null)]
+    [InlineData(ContainerState.Restarting, "always", 1, "always", null)]
+    [InlineData(ContainerState.Dead, "on-failure:3", 3, "on-failure:3", 3)]
+    [InlineData(ContainerState.Exited, "no\n", 0, "unknown", 0)]
+    public void The_record_itself_drops_odd_restart_policies_and_stray_exit_codes(
+        ContainerState state, string restartPolicy, int exitCode, string expectedPolicy, int? expectedExitCode)
+    {
+        var info = new ContainerInfo("id", "n", state, HealthState.None, restartPolicy, DateTimeOffset.UnixEpoch,
+            new ImageInfo("x", null), null, [], [], [], [], new Dictionary<string, string>(),
+            new RiskFlags(false, false, false, false, false, []), exitCode);
+
+        Assert.Equal(expectedPolicy, info.RestartPolicy);
+        Assert.Equal(expectedExitCode, info.ExitCode);
+    }
+
+    [Theory]
+    [InlineData(@"\\.\pipe\custom_docker", true)]
+    [InlineData("//./pipe/CUSTOM_DOCKER", true)]
+    [InlineData(@"\\.\pipe\other", false)]
+    [InlineData(@"\\host\pipe\custom_docker", false)]
+    public void A_mount_of_the_configured_named_pipe_counts_as_the_socket(string source, bool flagged)
+    {
+        var sockets = ContainerMapper.DaemonSockets("npipe:////./pipe/custom_docker");
+        var container = Parse(JsonSerializer.Serialize(new
+        {
+            Id = "abc",
+            Name = "/win",
+            Mounts = new[] { new { Type = "npipe", Source = source, Destination = @"\\.\pipe\docker_engine_in", RW = true } },
+        }));
+
+        Assert.Contains(@"\\.\pipe\custom_docker", sockets);
+        Assert.Equal(flagged, ContainerMapper.Map(container, SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
+        Assert.False(ContainerMapper.Map(container, SonarrVolumes, null).Risk.DockerSocketMounted);
+    }
+
+    [Fact]
     public void Volumes_are_not_mistaken_for_socket_folders()
     {
         var container = Parse("""

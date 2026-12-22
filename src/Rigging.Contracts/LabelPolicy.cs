@@ -31,6 +31,12 @@ public static partial class LabelPolicy
     public static bool Allows(string key, string? value) =>
         value is not null && Checks.TryGetValue(key, out var check) && check(value) && !LooksLikeCredential(value);
 
+    /// <summary>
+    /// True for the restart policies Docker has, in the form the agent reports them (<c>on-failure:N</c> carries its
+    /// retry count), and <c>unknown</c>.
+    /// </summary>
+    public static bool IsRestartPolicy(string? value) => value is not null && RestartPolicy().IsMatch(value);
+
     /// <summary>The allowed keys whose values pass their check; everything else is dropped.</summary>
     public static IReadOnlyDictionary<string, string> Filter(IReadOnlyDictionary<string, string>? labels)
     {
@@ -106,6 +112,9 @@ public static partial class LabelPolicy
 
     [GeneratedRegex("^sha256:[0-9a-f]{64}\\z")]
     private static partial Regex PlanHash();
+
+    [GeneratedRegex("^(no|always|unless-stopped|on-failure(:[1-9][0-9]{0,8})?|unknown)\\z")]
+    private static partial Regex RestartPolicy();
 
     [GeneratedRegex(@"^[A-Za-z]:\\")]
     private static partial Regex WindowsPath();

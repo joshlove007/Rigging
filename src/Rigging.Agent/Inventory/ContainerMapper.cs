@@ -43,7 +43,8 @@ internal static class ContainerMapper
             [.. mounts.OrderBy(m => m.Destination, StringComparer.Ordinal).Select(m => MapMount(m, volumes))],
             labels.Keys,
             labels.Allowed,
-            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets));
+            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets),
+            container.State?.ExitCode);
     }
 
     /// <summary>
@@ -212,11 +213,19 @@ internal static class ContainerMapper
     /// <summary>The usual places of the Docker socket on a Linux host.</summary>
     public static readonly IReadOnlyList<string> DefaultDaemonSockets = ["/var/run/docker.sock", "/run/docker.sock"];
 
-    /// <summary>The default socket paths, plus the socket <c>DOCKER_HOST</c> names when it's a <c>unix://</c> one.</summary>
-    public static IReadOnlyList<string> DaemonSockets(string? dockerHost) =>
-        dockerHost is not null && dockerHost.StartsWith("unix:///", StringComparison.Ordinal)
-            ? [.. DefaultDaemonSockets.Append(NormalizePath(dockerHost["unix://".Length..])).Distinct(StringComparer.Ordinal)]
-            : DefaultDaemonSockets;
+    /// <summary>
+    /// The default socket paths, plus the socket <c>DOCKER_HOST</c> names: a <c>unix://</c> path, or a Windows named pipe
+    /// (as <c>\\.\pipe\name</c>) for <c>npipe://</c>.
+    /// </summary>
+    public static IReadOnlyList<string> DaemonSockets(string? dockerHost)
+    {
+        string? configured = null;
+        if (dockerHost is not null && dockerHost.StartsWith("unix:///", StringComparison.Ordinal))
+            configured = NormalizePath(dockerHost["unix://".Length..]);
+        else if (dockerHost is not null && dockerHost.StartsWith("npipe://", StringComparison.Ordinal))
+            configured = NormalizePipe(dockerHost["npipe://".Length..]);
+        return configured is null ? DefaultDaemonSockets : [.. DefaultDaemonSockets.Append(configured).Distinct(StringComparer.Ordinal)];
+    }
 
     private static RiskFlags MapRisk(
         DockerHostConfig? host, IReadOnlyList<DockerMount> mounts, IReadOnlyDictionary<string, DockerVolume> volumes,
@@ -226,7 +235,8 @@ internal static class ContainerMapper
         host?.PidMode == "host",
         mounts.Any(m => IsDockerSocket(NormalizePath(m.Source)) || IsDockerSocket(NormalizePath(m.Destination))
             || (NormalizePath(HostPath(m, volumes)) is { } path
-                && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))),
+                && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))
+            || IsConfiguredPipe(m.Source, daemonSockets) || IsConfiguredPipe(m.Destination, daemonSockets)),
         host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
         host?.CapAdd ?? []);
 
@@ -272,6 +282,22 @@ internal static class ContainerMapper
         }
 
         return "/" + string.Join('/', parts);
+    }
+
+    // A Windows named pipe (\\.\pipe\name or //./pipe/name) that is the daemon's pipe from DOCKER_HOST. Pipe names
+    // aren't case-sensitive.
+    private static bool IsConfiguredPipe(string? path, IReadOnlyList<string> daemonSockets) =>
+        NormalizePipe(path) is { } pipe && daemonSockets.Contains(pipe, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>A local named-pipe path in the form <c>\\.\pipe\name</c>, or null when it isn't one.</summary>
+    internal static string? NormalizePipe(string? path)
+    {
+        const string localPipes = @"\\.\pipe\";
+        var pipe = path?.Replace('/', '\\');
+        return pipe is not null && pipe.StartsWith(localPipes, StringComparison.OrdinalIgnoreCase)
+            && pipe.Length > localPipes.Length && !pipe[localPipes.Length..].Contains('\\', StringComparison.Ordinal)
+            ? localPipes + pipe[localPipes.Length..]
+            : null;
     }
 
     private static bool IsDockerSocket(string? path) =>
