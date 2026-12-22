@@ -162,7 +162,10 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
 
 - **HomePort's edge runs on this host**, and optionally the edge **container's name** (leave it empty and Rigging
   finds HomePort's container by its image). Only then can a gate route that names a container (`http://sonarr:8989`)
-  be matched to an app, and certificates are checked from this host when its agent is connected.
+  be matched to an app, and certificates are checked from this host when its agent is connected. In v0 such a route
+  is only confirmed when the container also publishes the route's port over TCP (container port 8989 mapped to any
+  host port): the agent doesn't report ports that are only exposed yet, so a container on a shared network that only
+  exposes the port stays "unknown" ([#7](https://github.com/joshlove007/Rigging/issues/7) will handle that).
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
   `192.168.0.10`), separated by commas.
 
