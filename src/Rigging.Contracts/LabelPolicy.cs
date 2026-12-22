@@ -1,0 +1,118 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Rigging.Contracts;
+
+/// <summary>
+/// The only Docker labels whose values Rigging reports (docs/design.md §6.1), each with its own check. Every other
+/// label is reported by key only. <see cref="ContainerInfo"/> runs its values through <see cref="Filter"/> when it's
+/// constructed, so a value that isn't allowed can't be serialized even if a caller passes the full label map.
+/// </summary>
+public static partial class LabelPolicy
+{
+    private static readonly Dictionary<string, Func<string, bool>> Checks = new(StringComparer.Ordinal)
+    {
+        ["com.docker.compose.project"] = v => ComposeName().IsMatch(v),
+        ["com.docker.compose.service"] = v => ComposeService().IsMatch(v),
+        ["com.docker.compose.config-hash"] = v => Sha256Hex().IsMatch(v),
+        ["com.docker.compose.project.working_dir"] = IsSafePathList,
+        ["com.docker.compose.project.config_files"] = IsSafePathList,
+        ["org.opencontainers.image.title"] = IsSafeText,
+        ["org.opencontainers.image.version"] = IsSafeText,
+        ["io.rigging.managed"] = v => v == "true",
+        ["io.rigging.app"] = v => RiggingAppId().IsMatch(v),
+        ["io.rigging.plan"] = v => PlanHash().IsMatch(v),
+    };
+
+    public static IReadOnlyCollection<string> AllowedKeys => Checks.Keys;
+
+    /// <summary>True when <paramref name="key"/> is allow-listed and <paramref name="value"/> passes its check.</summary>
+    public static bool Allows(string key, string? value) =>
+        value is not null && Checks.TryGetValue(key, out var check) && check(value);
+
+    /// <summary>The allowed keys whose values pass their check; everything else is dropped.</summary>
+    public static IReadOnlyDictionary<string, string> Filter(IReadOnlyDictionary<string, string>? labels)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (labels is null)
+        {
+            return result;
+        }
+
+        foreach (var (key, value) in labels)
+        {
+            if (Allows(key, value))
+            {
+                result[key] = value;
+            }
+        }
+
+        return result;
+    }
+
+    // Absolute paths only (one, or a comma-separated list), printable, no URLs or user info.
+    private static bool IsSafePathList(string value) =>
+        value.Length <= 8192 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
+        && !value.Contains('@', StringComparison.Ordinal) && !LooksLikeCredential(value)
+        && value.Split(',').All(p => p.Length <= 512 && (p.StartsWith('/') || WindowsPath().IsMatch(p))
+            && p.Split('/', '\\').All(segment => segment.Length < 32));
+
+    // Short human text: no URLs, no user info, and nothing that looks like a token (a long run without spaces).
+    private static bool IsSafeText(string value) =>
+        value.Length <= 128 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
+        && !value.Contains('@', StringComparison.Ordinal) && !LongRun().IsMatch(value) && !LooksLikeCredential(value);
+
+    /// <summary>Well-known credential shapes (GitHub, GitLab, Slack, OpenAI-style, AWS, Google, JWTs), at any length.</summary>
+    public static bool LooksLikeCredential(string value) => CredentialShape().IsMatch(value);
+
+    // No control, format (bidi, zero-width), line or paragraph separator, private-use or lone surrogate characters, so a
+    // value can't fake a line break or hide text in a log or terminal.
+    private static bool IsPrintable(string value)
+    {
+        if (value.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < value.Length; i += Rune.GetRuneAt(value, i).Utf16SequenceLength)
+        {
+            // A lone surrogate isn't a rune at all.
+            if (!Rune.TryGetRuneAt(value, i, out var rune)
+                || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.PrivateUse
+                    or UnicodeCategory.OtherNotAssigned)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    [GeneratedRegex("^[a-z0-9][a-z0-9_.-]{0,127}\\z")]
+    private static partial Regex ComposeName();
+
+    // Compose lowercases project names but keeps service names as written.
+    [GeneratedRegex("^[a-zA-Z0-9._-]{1,128}\\z")]
+    private static partial Regex ComposeService();
+
+    [GeneratedRegex("^[0-9a-f]{64}\\z")]
+    private static partial Regex Sha256Hex();
+
+    // Short words joined by hyphens (home-assistant, paperless-ngx): long runs look like tokens, so they fail.
+    [GeneratedRegex("^[a-z0-9]{1,20}(-[a-z0-9]{1,20}){0,3}\\z")]
+    private static partial Regex RiggingAppId();
+
+    [GeneratedRegex("^sha256:[0-9a-f]{64}\\z")]
+    private static partial Regex PlanHash();
+
+    [GeneratedRegex(@"^[A-Za-z]:\\")]
+    private static partial Regex WindowsPath();
+
+    [GeneratedRegex(@"(?i)(gh[pousr]_|github_pat_|glpat-|gl(dt|rt|cbt|ptt)-|xox[abposr]-|sk-|sk_live_|rk_live_|AKIA[0-9A-Z]{8}|ASIA[0-9A-Z]{8}|AIza[0-9A-Za-z_-]{8}|eyJ[A-Za-z0-9_-]{8,}\.|npm_[A-Za-z0-9]{8}|hf_[A-Za-z0-9]{8}|-----BEGIN)")]
+    private static partial Regex CredentialShape();
+
+    [GeneratedRegex(@"[^\s]{32,}")]
+    private static partial Regex LongRun();
+}

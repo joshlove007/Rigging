@@ -16,13 +16,48 @@ internal static class DataSetup
     public static void AddRiggingData(this WebApplicationBuilder builder)
     {
         var dataPath = DataPath(builder.Configuration, builder.Environment);
-        Directory.CreateDirectory(dataPath);
-        var keys = Directory.CreateDirectory(Path.Combine(dataPath, "keys"));
+        // The database holds password hashes, so the whole data folder is private to the app's user, like the keys.
+        OwnerOnlyDirectory(dataPath);
+        var keys = OwnerOnlyDirectory(Path.Combine(dataPath, "keys"));
 
-        builder.Services.AddDbContext<RiggingDb>(o => o.UseSqlite($"Data Source={Path.Combine(dataPath, "rigging.db")}"));
+        var connection = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(dataPath, "rigging.db") };
+        builder.Services.AddDbContext<RiggingDb>(o => o.UseSqlite(connection.ToString()));
         builder.Services.AddDataProtection()
             .SetApplicationName("Rigging")
             .PersistKeysToFileSystem(keys);
+    }
+
+    /// <summary>
+    /// Creates the folder (or tightens an existing one) so only the app's own user can list or enter it. On Windows the
+    /// folder keeps the inherited ACL of the data folder.
+    /// </summary>
+    internal static DirectoryInfo OwnerOnlyDirectory(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return Directory.CreateDirectory(path);
+        }
+
+        const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        var dir = Directory.CreateDirectory(path, ownerOnly);
+        if (File.GetUnixFileMode(path) == ownerOnly)
+        {
+            return dir;
+        }
+
+        try
+        {
+            File.SetUnixFileMode(path, ownerOnly);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Starting anyway would leave the keys readable (or replaceable) by other users, so refuse with the fix.
+            throw new InvalidOperationException(
+                $"Rigging needs {path} to be owned by the user it runs as ({Environment.UserName}) so it can make it " +
+                "private. Fix the owner on the host, for example: chown -R <that user's uid> <your data folder>/keys", ex);
+        }
+
+        return dir;
     }
 
     public static async Task MigrateAsync(this WebApplication app)

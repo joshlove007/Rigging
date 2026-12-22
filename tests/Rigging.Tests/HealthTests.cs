@@ -26,5 +26,12 @@ public sealed class HealthTests(RiggingFactory factory) : IClassFixture<RiggingF
         Assert.Empty(await db.Database.GetPendingMigrationsAsync(TestContext.Current.CancellationToken));
         Assert.True(File.Exists(Path.Combine(factory.DataPath, "rigging.db")));
         Assert.True(Directory.Exists(Path.Combine(factory.DataPath, "keys")));
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(Path.Combine(factory.DataPath, "keys")));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(factory.DataPath));
+        }
     }
 }
