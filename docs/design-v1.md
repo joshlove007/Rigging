@@ -26,7 +26,7 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
 | D7 | **v1 always isolates**, and only wires projects whose compose files are on the host. Isolation uses a **compose override kept in the agent's protected state**, applied with a pinned, bundled `docker compose`. It **replaces** the service's networks (`!override`) and keeps only private bridge networks, **pins the image digest** from the approved plan, never builds or pulls, and **creates every container without starting it**, inspects it, then starts that exact container | "No file edited"; what was approved is exactly what runs, and nothing unapproved ever starts. A wiring that keeps the side door open is a different plan shape, so it waits (v1 §4.4) |
 | D8 | Recipes in v1 are **only the built-in index**, in the `x-rigging` schema with nine fields | v1 wires existing apps; nothing else is needed |
 | D9 | v1 **depends on HomePort** for a `gate.app.delete` plan op (HP-1), a returned, searchable `clientRef` on plans (HP-2) and a per-app `identityHeaders` switch (HP-6), all **merged (HomePort d1d2395)** and contract-tested against the pinned HomePort release before the NAS pilot | Without HP-1, Unwire leaves a disabled gate app behind; without HP-2, a lost answer can't be recovered |
-| D10 | Rigging calls HomePort's API at `http://homeport:8080` on the `homeport` network, and uses HomePort's public address only for links. Rigging's UI stays **behind HomePort's gate** and opens as a new-window tab, not docked (question 4) | HomePort refuses to dock an app on a host its gate serves (Dock §2.3); the gate is the second sign-in layer §13.3 asked for |
+| D10 | Rigging calls HomePort's API at `http://homeport:8080` on the `homeport` network, and uses HomePort's public address only for links. Rigging's UI stays **behind HomePort's gate** (app 23, `identityHeaders` off) and is **docked there through Dock 1.2.0 "gated docking"** (v1 §6.2; decided, HomePort's Dock 1.2.0 spec PR pending) | The gate is the second sign-in layer §13.3 asked for, and gated docking keeps it while Rigging lives inside HomePort |
 | D11 | **Unwire restarts the app once.** The network attach and detach around it are live | One restart to budget and one to fail (v1 §7) |
 
 ## 2. The flow, with Immich
@@ -98,9 +98,11 @@ Until Josh picks, the agent reports in `host.facts` which write calls its Docker
 
 **Direct routing on the NAS (what it means for the Immich milestone).** The NAS runs Docker Engine 24.0.2 with
 `bridge-nf-call-iptables` on, which doesn't stop a LAN client from routing straight to a container's address (v1 §4.1,
-adoption check 4). So **wiring Immich on the NAS needs a host firewall rule first**, or the agent refuses with
-`wire.host-not-isolating`. The rule is **generated** by `rigging-agent firewall plan` from the live Docker networks
-and interfaces, so it matches this host rather than a guess. For the NAS today it comes out like this:
+adoption check 4). Synology's Container Manager stays on Engine 24.0.2 for good, DSM 7.4 included, so this is the
+NAS's permanent setup, not a stopgap. **Wiring Immich on the NAS needs a host firewall rule first**, or the agent
+refuses with `wire.host-not-isolating`. Rigging **generates, explains and verifies** the rule and never writes it:
+`rigging-agent firewall plan` builds it from the live Docker networks and interfaces, so it matches this host rather
+than a guess. For the NAS today it comes out like this:
 
 ```sh
 # Manual root step, after a backup. Rigging prints this; it never changes the host firewall itself.
@@ -112,8 +114,8 @@ iptables -t raw -A RIGGING-DIRECT -d 172.17.0.0/16 -j DROP      # bridge
 iptables -t raw -A RIGGING-DIRECT -d 172.16.91.0/24 -j DROP     # ship_ship
 iptables -t raw -A RIGGING-DIRECT -d 10.250.80.0/24 -j DROP     # homeport
 iptables -t raw -A RIGGING-DIRECT -d 10.250.81.0/24 -j DROP     # arcane-internal
-iptables -t raw -A RIGGING-DIRECT -d 172.72.0.0/16 -j DROP      # psrunner_bridge
-iptables -t raw -A RIGGING-DIRECT -d 172.10.0.0/16 -j DROP      # vpn_bridge
+iptables -t raw -A RIGGING-DIRECT -d 172.72.0.0/16 -j DROP      # psrunner_bridge (public address space, #42)
+iptables -t raw -A RIGGING-DIRECT -d 172.10.0.0/16 -j DROP      # vpn_bridge (public address space, #42)
 iptables -t raw -A RIGGING-DIRECT -d 172.12.0.0/24 -j DROP      # vpn_bridge2
 #   ...one line per remaining network, including each 192.168.x.0/20 compose default, as generated
 iptables -t raw -A RIGGING-DIRECT -d 10.250.96.0/20 -j DROP     # policy subnetPool for rigging-<app> networks
@@ -130,9 +132,13 @@ iptables -t raw -C PREROUTING -j RIGGING-DIRECT 2>/dev/null || iptables -t raw -
 - **Why "not from a Docker bridge" rather than "from the LAN interface".** Traffic between containers on a bridge
   (gate to app, app to database) arrives on that bridge, so it returns untouched, and so does the host's own traffic
   to a bridge's gateway address, which loops back on `lo`. Anything else, the LAN port, an Open vSwitch port, a VPN
-  server's interface, is dropped; matching only the LAN interface would leave those open. The
-  generator takes the bridge names from the live interfaces (`docker0` and `docker-<8hex>` here, `br-<12hex>` on most
-  other hosts) and refuses if a Docker bridge doesn't match the prefixes it writes.
+  server's interface, is dropped; matching only the LAN interface would leave those open. **The exemptions come from
+  Docker's actual bridges, never from a name pattern alone:** the generator lists the bridge interface of every Docker
+  network, and writes a prefix (here `docker+`, for `docker0` and `docker-<8hex>`) only if every interface on the
+  host that the prefix matches is one of those bridges or a container's own veth end; otherwise it writes each bridge
+  by its exact name. A non-Docker bridge that happens to match (a `br-lan` on a host whose Docker bridges are `br-+`)
+  makes it fall back to exact names, and the evidence check (v1 §4.1, check 4) applies the same test to the live
+  interfaces, so a rule that exempts a non-Docker interface never counts as proof.
 - **Guards in the generator.** It refuses a subnet that contains an address of the host's **non-Docker** interfaces
   (LAN, Open vSwitch, VPN server, VM bridges) or the default gateway's address, or overlaps a non-default route that
   leaves through one, such as the LAN (`192.168.0.0/24`), so the rule can't cut the NAS off. The default route itself
@@ -142,8 +148,9 @@ iptables -t raw -C PREROUTING -j RIGGING-DIRECT 2>/dev/null || iptables -t raw -
   from outside Docker's bridges (a VM on the NAS, for example) stops working, so check for that before applying. New
   networks need the rule regenerated; `rigging-<app>` networks come from `subnetPool`, which the rule already covers.
 - **Keeping it.** A DSM boot-up task (root) re-applies the generated script, and a 5-minute task writes the evidence
-  (v1 §4.1, check 4). Which suite app owns host firewall rules in the long run is for the Suite chat to decide; v1
-  only prints them.
+  (v1 §4.1, check 4). Which OwnWaters app owns host firewall rules in the long run is for the OwnWaters chat to
+  decide; v1 only prints them. The two bridges in public address space (`172.72.0.0/16`, `172.10.0.0/16`) are a
+  separate exposure-audit finding, #42.
 
 ## 3. The plan model
 
@@ -274,14 +281,16 @@ the agent's journal:
 | **Applied** | A read shows `applied` (with `planOnly: true`) | Phase A, plus HomePort's route and tab: the app works through the gate on the live network attach | Phase B, if its permission is still valid. Otherwise `parked`: Rigging offers **Finish wiring** (a phase-B-only plan, approved on the host) or **Undo** (a HomePort undo plan; the agent rolls back phase A only once a read shows that undo `applied`) |
 | **Unknown, cleanup pending** | HomePort unreachable, an answer lost, or Rigging was down at the deadline. HomePort's plan may still be pending and could still be approved | Phase A. Possibly a pending HomePort plan | Rigging keeps the recovery record and retries "find, cancel, then read" with backoff (1 minute, up to 15) until a read settles it. The app row says "Wiring stuck: HomePort's answer unknown since 19:40". If nothing can settle it, it stays here (step 7 below) |
 
-**Finding a plan again uses HP-2** (v1 §9, merged in HomePort d1d2395): a `clientRef` set on create, returned on the
-plan, searchable with `GET /plans?clientRef=` (answering `{ "items": [...] }`, the token's own plans only, any age),
-unique per token (a reuse is `409 plan.client-ref-exists` with `planId`), and kept forever, since HomePort never
-deletes plans.
+**Finding a plan again uses HP-2 and HP-7** (v1 §9; HP-2 merged in HomePort d1d2395, HP-7 in bc69860): a `clientRef`
+set on create, returned on the plan, searchable with `GET /plans?clientRef=` (answering `{ "items": [...] }`, any
+age), unique within its scope (a reuse is `409 plan.client-ref-exists` with `planId`), and kept forever, since
+HomePort never deletes plans. With HP-7 the scope for plans from Rigging's service token is the owner `rigging`, not
+the single token (v1 §3.7).
 
 **Recovery records.** Rigging's `wiring_sagas` table holds, per plan: its id and hash, the saga state, and per HomePort
 attempt its `clientRef` (`rg1/<plan id>/<attempt>`), its `Idempotency-Key`, the **scope it was sent in** (HomePort's
-API address, a SHA-256 fingerprint of the token, never the token, and with HP-7 the plan's `createdByToken.id`),
+API address, a SHA-256 fingerprint of the token, never the token, and the plan's `createdByToken.id` when HomePort
+gives one; it may be null),
 when it was first sent, HomePort's plan id once known, the last status read and when. Each record is written
 **before** the external call it describes, so a crash between "POST sent" and "answer stored" can be recovered. The
 agent keeps `/state/plans/<id>.json` (phase status, approval expiry, registered attempts, fence, undo list) beside its
@@ -297,14 +306,14 @@ acknowledgement before it POSTs and never POSTs an attempt without one. Every `p
 settles, and the agent applies it to that attempt only. So the agent always knows every attempt that might exist, an
 undo can't race a new proposal, and an outcome for one attempt can't release another.
 
-**Recovery only runs in the attempt's own scope.** Before HP-7, HomePort shows a plan, and finds a `clientRef`, only
-for the token that made it. So if the HomePort address or the token has changed since the attempt (a replaced token, a
-moved HomePort), steps 2 to 6 below don't run for it: no lookup that would miss it, **no re-POST** and **no inference
-of absence from a lookup**; the saga stays `homeport-unknown` until the original token is back. **With HP-7** (v1 §9),
-lookups, reads and `clientRef` uniqueness span every `rigging` token, revoked and expired ones included, so a replaced
-token no longer blocks recovery; only a changed HomePort address still does. Step 7's settlement after expiry works
-across a token change but never across an address change. Settings warns before replacing the token while any attempt
-is unsettled and HP-7 isn't there.
+**Recovery only runs in the attempt's own scope.** HP-7 (merged, HomePort bc69860) shares plans made by any
+`rigging`-owned token **except agent tokens** across all `rigging` tokens, revoked and expired ones included: lookups,
+reads, `clientRef` uniqueness and cancelling (by any active `rigging` token). Rigging's token is a service token, so a
+replaced token doesn't block recovery. What still does is a changed **HomePort address** (a moved or restored
+HomePort): then steps 2 to 6 below don't run for that attempt, so no lookup that would miss it, **no re-POST** and
+**no inference of absence from a lookup**, and the saga stays `homeport-unknown`. Step 7's settlement after expiry
+works across a token change but never across an address change. Against a HomePort older than bc69860 (which Rigging
+doesn't support for v1), a token change would block recovery the same way.
 
 **After a restart** Rigging:
 
@@ -409,9 +418,10 @@ Then on josh-NAS, once https://photos.josh-nas.com/api/server/ping answers throu
   already set on the NAS). Test connection names that setting when it gets the 404. HomePort's **public** address is
   configured separately and used only for what a browser or the readiness check sees: approval links and the
   handshake redirect. Settings keeps both, and **Test connection** checks each.
-- **Token:** a HomePort service token owned by `rigging` with `read`, `gate:read`, `config:plan` and (until HomePort
-  changes it, v1 §9) `gate:write`. Never `config:apply`. **Every** plan answer is checked: if `planOnly` isn't `true`,
-  Rigging cancels the plan, stops using the token and raises an alert.
+- **Token:** a HomePort **service** token owned by `rigging` (never an agent token: HP-7 doesn't share agent-token
+  plans across tokens) with `read`, `gate:read`, `config:plan` and (until HomePort changes it, v1 §9) `gate:write`.
+  Never `config:apply`. **Every** plan answer is checked: if `planOnly` isn't `true`, Rigging cancels the plan, stops
+  using the token and raises an alert.
 - **Create:** `POST /api/admin/v1/plans` with the attempt's `clientRef` (HP-2) and `Idempotency-Key`; retries and
   recovery follow v1 §3.5.
 - **Status:** poll `GET /plans/{id}` every 5 seconds while someone has the plan open in Rigging, every 30 seconds
@@ -476,24 +486,37 @@ networks:
   fix, and each input goes into the basis:
   1. **Reproducible recreate.** The agent runs its exact Compose invocation (bundled Compose, the project's files,
      `.env` and every `env_file`, `--project-directory`, and an **empty environment**, so no shell variable leaks in)
-     as `config --hash <service>` and compares it with the running container's `com.docker.compose.config-hash`
-     label. A mismatch (a value that came from a shell when it was started, or a different Compose's hash) refuses
+     as `config --hash <service>`. It checks two things, separately:
+     - **the running state against its active approved configuration**: before Wire, the user's files alone; once
+       wired, the user's files plus Rigging's override. That hash must equal the running container's
+       `com.docker.compose.config-hash` label, so a normal Unwire of a wired app isn't mistaken for drift;
+     - **each recreate's target on its own**: Wire's target is files plus the new override; Unwire's restore target is
+       the user's files alone, whose hash must equal the one recorded at adoption (or the one the Unwire plan shows,
+       if Josh changed his files since).
+
+     A mismatch (a value that came from a shell when it was started, or a different Compose's hash) refuses
      (`wire.not-reproducible`: "put the value in the project's `.env`, recreate it once, then try again"). Every
      consumed env file (`.env` and each `env_file`) is HMACed into the basis and watched for drift. So undo and
      Unwire, from the same files, give back the same service.
-  2. **No ingress except through the gate.** The agent walks the **whole reachable component**: every container,
-     running or stopped, by its configured networks, on every network the app keeps, then every network those
-     containers are on, and so on, stopping only at the policy's edge container (the gate, which is the one allowed
-     way in). It also checks every service in the project's resolved config, with **all profiles** included, so a
-     service that hasn't been created yet counts. Every network in the component must pass the private-bridge rule
-     above (no `macvlan`, `ipvlan`, `host` or other drivers), and no container or service in it may publish a port,
-     use host networking or share another container's network namespace outside the component. Otherwise any of them
-     could carry traffic to the app around the gate (an nginx publishing 8080 to `immich-server` over
-     `immich_default`, or a sibling that also has a `macvlan` address). v1 refuses (`wire.sibling-ingress`, naming
-     the container and the way in) rather than isolating others too. The walk runs again before and after phase B
-     and on every Docker event that touches the component (a container created or started, a network connected),
-     reporting any new way in as "side door" drift. It can't see a tunnel a container opens outward (cloudflared,
-     Tailscale Funnel, frp); v1 refuses known tunnel images in the component and says that others aren't detected.
+  2. **No ingress except through the gate.** The agent walks the **whole reachable component**, starting from the
+     app's **approved attachments for the phase** (before phase B and after it: the project networks it keeps plus
+     `rigging-<app>`; never a network the plan removes, such as `proxy`, so a publisher there can't block the
+     isolation that removes it). From each container it reaches, it follows **every** configured network, running
+     or stopped, then every network those containers are on, and so on, stopping only at the policy's edge container
+     (the gate, which is the one allowed way in). It also checks every service in the project's resolved config,
+     with **all profiles** included, so a service that hasn't been created yet counts. Every network in the
+     component must pass the private-bridge rule above (no `macvlan`, `ipvlan`, `host` or other drivers), and **no
+     container or service other than the app** may publish a port, use host networking or share another container's
+     network namespace outside the component. Otherwise any of them could carry traffic to the app around the gate
+     (an nginx publishing 8080 to `immich-server` over `immich_default`, or a sibling that also has a `macvlan`
+     address). v1 refuses (`wire.sibling-ingress`, naming the container and the way in) rather than isolating others
+     too. **The app itself** is checked against its phase-specific state instead: its actual attachments and port
+     bindings, and its effective config, must match what the approved plan says for that moment (its original
+     ports before phase B, none after, the restored ones during Unwire and compensation). The walk runs again before
+     and after phase B and on every Docker event that touches the component (a container created or started, a
+     network connected), reporting any new way in as "side door" drift. It can't see a tunnel a container opens
+     outward (cloudflared, Tailscale Funnel, frp); v1 refuses known tunnel images in the component and says that
+     others aren't detected.
   3. **No anonymous volumes** on the service Rigging recreates (including ones from the image's `VOLUME`): a
      recreate's undo can't be sure to get them back (`wire.not-adoptable`). Immich's server has none.
   4. **The host blocks direct routing to container addresses**, shown by evidence, never assumed from a version.
@@ -503,12 +526,13 @@ networks:
      evidence** shows an effective drop: a root task writes `iptables-save -t raw`, the boot id and the time every 5
      minutes into the evidence folder (`docker.hostEvidence`, v1 §5), and the agent requires it to be from this boot,
      under 10 minutes old, to show the jump ahead of any other raw `PREROUTING` rule that could accept those packets,
-     to return only Docker's bridges and `lo`, and to drop **every subnet in the component check 2 walked**, not only
-     the app's own
+     to exempt only `lo` and the host's actual Docker bridges (a prefix counts only if nothing else on the host
+     matches it, v1 §2.4), and to drop **every subnet in the component check 2 walked**, not only the app's own
      (Rigging's generated chain of v1 §2.4, or Engine 28's own drops if they cover them). Otherwise
-     `wire.host-not-isolating`, with the fix. Evidence that later goes stale or loses coverage raises a "side door:
-     direct routing no longer blocked" alert. The host itself, and containers with host networking (a policy
-     exception such as Jellyfin), can still reach container addresses; they count as the host.
+     `wire.host-not-isolating`, with the fix. Evidence that later goes missing, stale or not covering raises
+     `io.rigging.firewall.unverified.v1`, a **direct + Logbook** alert (v1 §12). The host itself, and containers with
+     host networking (a policy exception such as Jellyfin), can still reach container addresses; they count as the
+     host.
 
      The **evidence folder** is a protected path like the agent's state and the secrets root (§5.4): no app mount at,
      inside or above it, checked by file identity, so aliases don't help. The agent mounts it read-only and checks
@@ -536,9 +560,17 @@ networks:
   | Unwire (`stack.restore`) | the plan's | the original ones | exactly the original bindings the Unwire plan shows and approves (recorded at adoption, or from Josh's files if he changed them since) |
   | Undo of either | the plan's | as the journal recorded before the step | as the journal recorded before the step |
 
-  Any difference removes the created container unstarted and undoes the step, so no unapproved image's entrypoint
-  ever runs. An undo that fails its own check stops with an alert instead of starting anything. Health is checked
-  after start.
+  Before the start, the agent also compares the created container's **full effective configuration** (command,
+  entrypoint, environment, user, working directory, labels including `com.docker.compose.config-hash`, mounts,
+  capabilities, devices, security options, restart policy) with a target it resolved at the check and bound to the
+  plan by hash. Compose rereads the user's files at create time, so an edit in between (a changed `command` or
+  `environment`) shows up here even when image, networks, ports and mounts still match. Environment values are
+  compared on the host only; the plan and journal carry their hash, never the values. The same holds for every
+  undo.
+
+  Any difference removes the created container unstarted and undoes the step, so no unapproved configuration or
+  image's entrypoint ever runs. An undo that fails its own check stops with an alert instead of starting anything.
+  Health is checked after start.
 
 ### 4.2 DNS rights, credentials and audit
 
@@ -691,8 +723,18 @@ The tab's group follows the gate group (User for `open` and `lan-only`). Later, 
   Parked plans offer **Finish wiring** and **Undo**.
 - **Plans** (`/plans`): pending, running, stuck and recent plans.
 - **Settings > HomePort:** API address and public address, the scopes v1 needs, and a warning about too many.
-- **Dock:** not on the NAS in v1: Rigging stays behind the gate (app 23) as a new-window tab, since HomePort won't
-  dock an app its gate serves (question 4). Approvals never open inside a frame.
+- **Dock: gated docking (Dock 1.2.0, decided; HomePort is drafting the spec, PR pending).** Rigging stays behind the
+  gate (app 23, `identityHeaders` off) and is docked anyway:
+  - the manifest sets `embed.hostGate: "allowed"`; the admin acknowledges it at pairing, and both sides record
+    `gated: true`;
+  - the gate passes Rigging's own headers through untouched, and the host fetches the manifest and runs the framing
+    check through its proxy path;
+  - the gate's handshake, refusal and maintenance pages are framable by the host only and never take credentials;
+  - a `badges: { path }` capability ("1 plan waiting"), read by the browser with the admin's session, with
+    credentialed CORS for the host's origin only;
+  - a `rigging.wire` surface whose `dock:context` subjects are a container, a project or a host name, so HomePort can
+    offer "Wire this app" in context;
+  - Apps, Hosts and Plans as sections; approvals and sign-in always open top level, never in the frame.
 
 ### 6.3 API
 
@@ -786,10 +828,14 @@ Other tests:
 - **Adoption checks:** a sibling nginx publishing 8080 to the app over the project network is refused
   (`wire.sibling-ingress`), and so is a sibling with no published port that is also on a `macvlan` network, or on a
   second bridge with a container that publishes one, a **stopped** sibling or a not-yet-created profile service that
-  publishes one, and a known tunnel image in the component; a sibling started after wiring raises "side door" drift;
-  a service started with a shell-supplied variable (config hash
-  differs under the agent's empty environment) is refused (`wire.not-reproducible`); a service with an anonymous
-  volume is refused; the Compose contract test above passes.
+  publishes one, and a known tunnel image in the component; a sibling started after wiring raises "side door" drift.
+  The app's own port 2283 before phase B doesn't refuse it, and a publisher on `proxy` (a network the plan removes)
+  doesn't block the isolation that removes it. A service started with a shell-supplied variable (config hash differs
+  under the agent's empty environment) is refused (`wire.not-reproducible`), but a normal Unwire of a wired app isn't;
+  a `command` or `environment` edited between the check and the create leaves the created container unstarted and
+  removed; a service with an anonymous volume is refused; the Compose contract test above passes. A non-Docker
+  bridge matching the exemption prefix (`br-lan` beside Docker's `br-*`) makes the generator write exact names, and
+  evidence that exempts it is refused.
 - **Direct routing:** on a Synology-style host (bridges named `docker0` and `docker-<8hex>`, `bridge-nf-call-iptables`
   on) with the generated rule applied: gate to app over `rigging-<app>`, app to database over the project network,
   and a container reaching a published port on the host's own address all still work; a LAN client reaching a
@@ -798,8 +844,9 @@ Other tests:
   a subnet or behind an earlier raw rule, adoption is refused (`wire.host-not-isolating`), and on Engine 28 with
   `iptables: false` too. The generator refuses a subnet that overlaps a non-Docker interface's address or route, and a
   network with masquerading off. The NAS pilot repeats the LAN test from Josh's PC before Immich.
-- **Scope and offline undo:** before HP-7, a token replaced with an attempt unsettled stays `homeport-unknown` (no
-  lookup, no re-POST, no absence inferred from a lookup) until expiry; with HP-7 it recovers through the new token.
+- **Scope and offline undo:** a token replaced with an attempt unsettled recovers through the new token (HP-7, in the
+  contract stage against bc69860), while a changed HomePort address stays `homeport-unknown` (no lookup, no re-POST,
+  no absence inferred from a lookup) until expiry.
   `plans undo` refuses while any registered attempt is unknown and works once all are settled; once an undo has
   started, any forward `plan.attempt`, new or known, is refused, Rigging makes no POST for it and phase B can't start,
   while the undo attempt still goes through (and a lost undo POST is re-sent). A crash after an acknowledgement but
@@ -842,9 +889,9 @@ Other tests:
 | **HP-4:** confirm a Rigging tab can go into a category HomePort owns | HomePort | The form offers existing categories | Asked; blocks the "existing category" choice |
 | **HP-5:** a "never proxy" host list (`ship.*`) | HomePort | Defence in depth for the SHIP rule | Asked |
 | **HP-6:** `identityHeaders` (bool, default `true`) in `gate.import` apps (`homeport-gate/1.1`), `gate.app.update` step bodies and `PATCH /gate/apps/{id}`, returned by `GET /gate/apps` and `/gate/apps/{id}`. Off: no `Remote-*` headers; client `Remote-*` headers always stripped. `false` → `true` High (`admin:high` for a token, the approver's TOTP on a plan); → `false` Normal | HomePort | Before it, every mode but `open` without sign-in paths sent `Remote-*` headers, which a side door lets a LAN client forge (v1 §6.1) | **Merged (HomePort d1d2395)** |
-| **HP-7:** for owner `rigging`, `clientRef` uniqueness, `GET /plans?clientRef=`, `GET /plans/{id}` and the plan list span every `rigging` token, revoked and expired ones included; any active `rigging` token can cancel a pending `rigging` plan; plans gain `createdByToken { id, name }` | HomePort | HP-2 alone is per token, so a replaced token couldn't find or cancel earlier attempts; they'd stay `homeport-unknown` (v1 §3.5) | **Agreed, being built** (HomePort live at d1d2395); until it ships, don't replace the token while attempts are unsettled |
+| **HP-7:** plans from any `rigging`-owned token except agent tokens are shared across `rigging` tokens, revoked and expired ones included (`AgentPlans.SharedOwner`, a unique `(SharedOwner, ClientRef)` index): `clientRef` uniqueness, `GET /plans?clientRef=`, `GET /plans/{id}` and the plan list; any active `rigging` token can cancel a pending one; plans carry `createdByToken { id, name }`, which may be null | HomePort | HP-2 alone is per token, so a replaced token couldn't find or cancel earlier attempts; they'd stay `homeport-unknown` (v1 §3.5) | **Merged (HomePort #176, bc69860)** |
 
-Rigging pins a HomePort release at or after d1d2395. WP7's **contract stage** runs WP5's client, lost-answer recovery
+Rigging pins a HomePort release at or after bc69860. WP7's **contract stage** runs WP5's client, lost-answer recovery
 (including lookup past 50 plans and `409 plan.client-ref-exists`), HP-6's read-back and the Unwire path against that
 real HomePort image (not the fake) before the NAS pilot, and again whenever the pin moves.
 
@@ -858,14 +905,13 @@ real HomePort image (not the fake) before the NAS pilot, and again whenever the 
    first if it's a Portainer stack.*
 3. **Immich's address and access?** *Recommended: `photos.josh-nas.com`, `open` (Immich's own sign-in; the mobile app
    keeps working). Keeping `immich.josh-nas.com` means removing its DSM rule by hand first.*
-4. **Rigging's own address, given HomePort won't dock an app its gate serves?** *Recommended: keep Rigging behind the
-   gate (app 23, Admins only) as a new-window tab, the second sign-in layer, rather than a direct route; revisit
-   docking when HomePort can dock a gated, Admin-only app safely.*
+4. **Rigging's own address?** *Decided: Rigging stays behind the gate (app 23, Admins only, `identityHeaders` off)
+   and is docked through Dock 1.2.0 gated docking (D10, v1 §6.2), pending HomePort's Dock 1.2.0 spec PR.*
 5. **How does the agent get write access to Docker on the NAS (v1 §2.4)?** *Recommended: widen the wollomatic
    allowlist to exactly v1's calls, keeping exec, build, pull, volume create, plugins and swarm refused. It keeps one
    Docker path and an outside layer, and says plainly that the agent's own checks are the real guard.*
 6. **Pilot v1 before HomePort ships HP-3?** *Recommended: yes, with the residual written in the security model. HP-1,
-   HP-2 and HP-6 are merged (HomePort d1d2395). (Approval stays host CLI only in v1, D4.)*
+   HP-2, HP-6 and HP-7 are merged (HomePort d1d2395 and bc69860). (Approval stays host CLI only in v1, D4.)*
 7. **Which standalone built-ins first (v1 §12)?** *Recommended order: health probes in v1; then the Viewer role and
    email or webhook alerts; then the built-in route, with its own design; recipe installs stay out for now.*
 
@@ -884,12 +930,12 @@ on every state.
 | **WP4 Docker writes and probes** | Bundled pinned Compose (v5.5.0 or later, checksum checked), `stack.adopt/release`, `network.attach/detach`, `stack.isolate/restore` with `!override` networks and the private-bridge rule, digest pinning, no pull or build, create-inspect-start for every recreate and undo, Unwire's single recreate; event-driven reattach; reporting which write calls the Docker path allows; `cert.status` with SNI, `probe.http`, `probe.port` | WP1, WP2 | L |
 | **WP5 HomePort client and saga** | HomePort client at the API address (create with `clientRef`, poll, cancel, idempotency, `planOnly` check, error words); `wiring_sagas` with write-ahead records, restart recovery by `clientRef` (re-POST only inside the 24-hour window) and the orphan sweep; mapping answers to HomePort steps and `ownerRef`; read-back verify | WP1 (saga contract merged) | M |
 | **WP6 UI, API and MCP** | Wire form, plan page with approvals panel and saga state, Plans page, Apps buttons and columns, standalone health probes (v1 §12), Settings (both HomePort addresses), `/api/v1` plan routes and scopes, the three MCP tools, recipe index v1 and the Immich entry, docs (`api.md`, `security-model.md`, `configuration.md`) | WP1, WP5 | L |
-| **WP7 End-to-end, hostile and contract tests** | Docker-in-Docker test host with a small fake Immich, fake HomePort and fake Azure DNS; the hostile control plane and hostile HomePort; the canary; the `:8443` run; the isolation, image, saga, lost-answer and Unwire tests of v1 §8; Wire then Unwire leaves nothing; then the **contract stage** against the pinned real HomePort | WP1 now; the rest as they land; the contract stage pins HomePort d1d2395 or later | M |
-| **HP-1, HP-2, HP-6 (HomePort's repo)** | `gate.app.delete`; `clientRef` on plans; `identityHeaders` | Merged in HomePort PR #173 (d1d2395) | Done |
+| **WP7 End-to-end, hostile and contract tests** | Docker-in-Docker test host with a small fake Immich, fake HomePort and fake Azure DNS; the hostile control plane and hostile HomePort; the canary; the `:8443` run; the isolation, image, saga, lost-answer and Unwire tests of v1 §8; Wire then Unwire leaves nothing; then the **contract stage** against the pinned real HomePort | WP1 now; the rest as they land; the contract stage pins HomePort bc69860 or later | M |
+| **HP-1, HP-2, HP-6, HP-7 (HomePort's repo)** | `gate.app.delete`; `clientRef` on plans; `identityHeaders`; plans shared across `rigging` tokens | Merged in HomePort #173 (d1d2395) and #176 (bc69860) | Done |
 
 **First PR order:** (1) WP1 saga contract and plan model; (2) WP2 approve CLI with a no-op test op; (3) WP3 against
 the fake DNS and WP5 against the fake HomePort, in parallel; (4) WP4; (5) WP6; (6) WP7 green on Docker Desktop;
-(7) WP7 contract stage against HomePort d1d2395 or later; (8) the NAS pilot.
+(7) WP7 contract stage against HomePort bc69860 or later; (8) the NAS pilot.
 
 **NAS pilot**, following the homelab rules: back up first; set up the lab subzone and its service principal (vault
 first) and run `dns selftest`; write `policy.yaml`; give the agent its write path (question 5) and its new mounts;
@@ -903,7 +949,7 @@ image and saga tests pass in CI.
 
 ## 12. Standalone Rigging (no HomePort, no SHIP)
 
-Rigging has to stand on its own and give value without the rest of the suite, as Cosmos does. So a few features exist
+Rigging has to stand on its own and give value without the rest of OwnWaters, as Cosmos does. So a few features exist
 twice on purpose, under one rule: **when the owning app is connected, Rigging delegates; otherwise it offers a simpler
 built-in, which steps aside cleanly when the owner connects.** HomePort owns the gate, routes, tabs, per-route health,
 alerts and the Logbook; SHIP owns identity and step-up. Settings shows, per host, who owns each capability.
@@ -916,9 +962,20 @@ HomePort has agreed to three **step-aside conditions**:
    `route.delete` is its phase B, approved on the host and started by its own readiness check, so a false "served"
    only changes when an approved removal happens. Unwire goes the other way: Rigging's proxy serves the name again
    only after HomePort's route is gone. Never two proxies on 443 for one name.
-2. **Alerts.** Once paired, Rigging sends its events to HomePort and stops its own delivery for those events. The one
-   exception is a clearly labelled "HomePort unreachable" fallback, sent after about 10 minutes of HomePort being
-   unreachable. No double alerts on a normal day.
+2. **Alerts** (an OwnWaters-wide rule; the wording matches the events design, #39, `docs/design-events.md`). Once
+   paired, Rigging sends its events to HomePort's Logbook and also delivers some itself ("directly"). Until Rigging
+   has email or webhook delivery, "directly" means its alert banner plus its audit log.
+   - **Per event:** any event (heartbeats aside) without a `202` (`accepted` or `duplicate`) within 10 minutes of
+     being queued, or lost for any reason (dropped, evicted, aged out, refused), is delivered directly, labelled
+     "Logbook didn't confirm". A later `202` doesn't recall it, and the event still goes to HomePort while it's kept.
+   - **Always direct + Logbook**, whatever HomePort answers, with no second direct copy from the per-event rule:
+     (A) the integration's own trust: the HomePort token or connection, the Logbook source pairing, agent pairing and
+     unpairing, Dock pairing (later), the DNS provider credential, the Docker write path; and (B) Tier-0 changes: a
+     host policy change, a new approver (created, JIT-approved, re-enabled, `link --replace`), an admin disabled or
+     deprovisioned, break-glass or local-admin use, sign-in provider changes, break-glass networks widened, and host
+     firewall evidence missing, stale or not covering (`io.rigging.firewall.unverified.v1`, v1 §4.1, check 4).
+   - **"HomePort unreachable"** is a separate status, not a delivery: shown once HomePort has given no answer for 10
+     minutes, cleared by the next answer. No double alerts on a normal day.
 3. **Health.** Once connected, Rigging shows HomePort's per-route health (from the gate API) instead of its own
    probe **for each app that has a matching HomePort route**, keeps its own probes for apps without one, and keeps
    container-level health from Docker for all. (Plan readiness checks and verification, v1 §3.1 and §3.6, aren't
@@ -932,9 +989,9 @@ built-ins is built**, so it can check the handover against its code.
 | --- | --- | --- | --- |
 | HTTP health probes | The agent probes each recognised app's health path (from the index) on its published port at this host's own LAN address, shown on Apps. `probe.http` gains that target, limited to the host's own addresses and the app's published ports | Replaced, per app, by HomePort's per-route health where a HomePort route covers the app; kept for the others; Docker's container health stays (condition 3) | **v1**: a small extension of a probe v1 already has |
 | Viewer role | v0 already allows several admins (`admin create`). A Viewer sees Apps, Hosts and Plans, can't make, queue or cancel plans or open Settings, and its API tokens are `read` only | SHIP groups map to Admin and Viewer | **Right after v1**, with the sign-in work |
-| Email and webhook alerts | Health and drift alerts by SMTP or webhook; the URL and SMTP password are write-only and encrypted, payloads carry no secrets and requests carry none of Rigging's tokens or cookies, only admins set them | Events go to HomePort; only the "HomePort unreachable" fallback is sent directly (condition 2) | **Right after v1** |
+| Email and webhook alerts | Health and drift alerts by SMTP or webhook; the URL and SMTP password are write-only and encrypted, payloads carry no secrets and requests carry none of Rigging's tokens or cookies, only admins set them | Events go to HomePort's Logbook; Rigging delivers directly only unconfirmed events and the direct + Logbook types (condition 2) | **Right after v1** |
 | Built-in route through a proxy adapter | A Rigging-managed Caddy (or Traefik) container written only by the agent (`route.upsert/delete`, admin API on a Unix socket), with its own sign-in in front | Handed over by a HomePort plan, then stops serving (condition 1) | **After those, with its own design**: a route with sign-in in front is a gate, which needs its own threat model |
-| Install an app from a recipe | The "add a new app" flow (§9) | In the suite, Arcane installs and Rigging wires | **Out for now**; revisit after the built-in route |
+| Install an app from a recipe | The "add a new app" flow (§9) | In OwnWaters, Arcane installs and Rigging wires | **Out for now**; revisit after the built-in route |
 
 Until the built-in route lands, a standalone Rigging discovers apps and shows their status, health, DNS and
 certificates; "Wire this app" needs a router, so it needs HomePort.
