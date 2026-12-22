@@ -40,8 +40,9 @@ public static class AgentsSetup
         app.UseTrustedProxies();
         app.UseWebSockets();
         app.UseRateLimiter();
-        app.MapPost(ChannelPaths.Pair, PairEndpoint.HandleAsync).RequireRateLimiting(PairPolicy);
-        app.Map(ChannelPaths.Socket, AgentSocketEndpoint.HandleAsync).RequireRateLimiting(ConnectPolicy);
+        // No admin session here: pairing is proven by the one-time code, the socket by the agent's pinned key.
+        app.MapPost(ChannelPaths.Pair, PairEndpoint.HandleAsync).RequireRateLimiting(PairPolicy).AllowAnonymous();
+        app.Map(ChannelPaths.Socket, AgentSocketEndpoint.HandleAsync).RequireRateLimiting(ConnectPolicy).AllowAnonymous();
     }
 
     private static RateLimitPartition<string> PerAddress(HttpContext http, Func<AgentOptions, int> permits)

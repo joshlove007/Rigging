@@ -1,0 +1,22 @@
+@* What a page shows when it has nothing yet: a muted icon and one sentence, and optionally the main action. *@
+<div class="rg-empty">
+    <MudIcon Icon="@Icon" Class="rg-empty-icon" />
+    <p class="rg-empty-text">@Text</p>
+    @if (Action is not null)
+    {
+        <div class="rg-empty-action">@Action</div>
+    }
+</div>
+
+@code {
+    /// <summary>A Material icon, for example <c>Icons.Material.Outlined.Dns</c>.</summary>
+    [Parameter, EditorRequired]
+    public string Icon { get; set; } = default!;
+
+    /// <summary>One sentence saying what's missing and what it's for.</summary>
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = default!;
+
+    [Parameter]
+    public RenderFragment? Action { get; set; }
+}

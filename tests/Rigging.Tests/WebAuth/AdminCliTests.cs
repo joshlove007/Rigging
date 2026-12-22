@@ -1,0 +1,91 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Rigging.Web.Auth;
+using Rigging.Web.Data;
+
+namespace Rigging.Tests.WebAuth;
+
+// The command builds its own host; keep it away from the in-process web hosts other tests start.
+[CollectionDefinition(nameof(AdminCliTests), DisableParallelization = true)]
+public sealed class AdminCliRunsAlone;
+
+[Collection(nameof(AdminCliTests))]
+public sealed class AdminCliTests : IDisposable
+{
+    private readonly string _dataPath = Path.Combine(Path.GetTempPath(), "rigging-tests", "cli-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public async Task Create_reads_the_password_from_stdin()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+
+        var exit = await AdminCli.RunAsync(["admin", "create", "Alice", $"--Rigging:DataPath={_dataPath}"],
+            new StringReader("a password from stdin\n"), output, error);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("Created admin alice", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("a password from stdin", output.ToString() + error.ToString(), StringComparison.Ordinal);
+        await using var db = OpenDb();
+        var admin = await db.Admins.SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal("alice", admin.UserName);
+        Assert.True(AdminPasswords.Verify("a password from stdin", admin.PasswordHash));
+        Assert.Null(admin.TotpSecretProtected);
+    }
+
+    [Fact]
+    public async Task Create_refuses_a_short_password_and_a_taken_name()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        string[] args = ["admin", "create", "bob", $"--Rigging:DataPath={_dataPath}"];
+
+        Assert.Equal(1, await AdminCli.RunAsync(args, new StringReader("too short\n"), output, error));
+        Assert.Equal(0, await AdminCli.RunAsync(args, new StringReader("long enough password\n"), output, error));
+        Assert.Equal(1, await AdminCli.RunAsync(args, new StringReader("another long password\n"), output, error));
+        Assert.Contains("already an admin called bob", error.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Disable_and_reset_totp_end_the_admins_sessions()
+    {
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var setting = $"--Rigging:DataPath={_dataPath}";
+        await AdminCli.RunAsync(["admin", "create", "carol", setting], new StringReader("long enough password\n"), output, error);
+        await using (var db = OpenDb())
+        {
+            var admin = await db.Admins.SingleAsync(TestContext.Current.CancellationToken);
+            admin.TotpSecretProtected = "something";
+            db.AdminSessions.Add(new AdminSession { Id = "s1", AdminId = admin.Id, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) });
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal(0, await AdminCli.RunAsync(["admin", "reset-totp", "carol", setting], TextReader.Null, output, error));
+        Assert.Equal(0, await AdminCli.RunAsync(["admin", "disable", "carol", setting], TextReader.Null, output, error));
+        Assert.Equal(0, await AdminCli.RunAsync(["admin", "list", setting], TextReader.Null, output, error));
+
+        await using var after = OpenDb();
+        var carol = await after.Admins.SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Null(carol.TotpSecretProtected);
+        Assert.True(carol.Disabled);
+        Assert.NotNull((await after.AdminSessions.SingleAsync(TestContext.Current.CancellationToken)).RevokedAt);
+        Assert.Contains("carol", output.ToString(), StringComparison.Ordinal);
+    }
+
+    private RiggingDb OpenDb() =>
+        new(new DbContextOptionsBuilder<RiggingDb>().UseSqlite($"Data Source={Path.Combine(_dataPath, "rigging.db")}").Options);
+
+    public void Dispose()
+    {
+        SqliteConnection.ClearAllPools();
+        try
+        {
+            Directory.Delete(_dataPath, recursive: true);
+        }
+        catch (IOException)
+        {
+            // A file still open on Windows; the temp folder gets cleaned eventually.
+        }
+    }
+}

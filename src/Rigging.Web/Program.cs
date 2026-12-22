@@ -8,18 +8,20 @@ if (args.Contains("--healthcheck"))
     return await HealthCheck.RunAsync(args);
 }
 
+if (Rigging.Web.Auth.AdminCli.Matches(args)) return await Rigging.Web.Auth.AdminCli.RunAsync(args);
+
 var builder = WebApplication.CreateBuilder(args);
 builder.AddRiggingData();
 builder.Services.AddHomePortClient();
 builder.AddAgents();
+builder.AddRiggingWeb();
 
 var app = builder.Build();
 await app.MigrateAsync();
+app.UseRiggingWeb();
 app.MapAgents();
 
-app.MapGet("/healthz", () => Results.Text("ok"));
-app.MapGet("/", () => Results.Text(
-    "Rigging: wiring for your own cloud. Nothing to see yet; the design is at https://github.com/joshlove007/Rigging/blob/main/docs/design.md"));
+app.MapGet("/healthz", () => Results.Text("ok")).AllowAnonymous();
 
 await app.RunAsync();
 return 0;

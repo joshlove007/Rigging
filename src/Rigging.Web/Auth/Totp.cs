@@ -1,0 +1,128 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace Rigging.Web.Auth;
+
+/// <summary>
+/// RFC 6238 time-based one-time passwords as authenticator apps use them: HMAC-SHA1, 6 digits, 30-second steps, one
+/// step either side of now. The secret is 20 random bytes, shown to the person as base32.
+/// </summary>
+internal static class Totp
+{
+    public const int StepSeconds = 30;
+    public const int Digits = 6;
+    public const int Window = 1;
+
+    private const string Base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    public static byte[] NewSecret() => RandomNumberGenerator.GetBytes(20);
+
+    public static long StepAt(DateTimeOffset time) => time.ToUnixTimeSeconds() / StepSeconds;
+
+    public static string Code(ReadOnlySpan<byte> key, long step, int digits = Digits)
+    {
+        Span<byte> counter = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64BigEndian(counter, step);
+        Span<byte> hash = stackalloc byte[HMACSHA1.HashSizeInBytes];
+        // RFC 6238 and every authenticator app use HMAC-SHA1 here; the standard requires it.
+#pragma warning disable CA5350
+        HMACSHA1.HashData(key, counter, hash);
+#pragma warning restore CA5350
+        var offset = hash[^1] & 0x0f;
+        var modulus = 1;
+        for (var i = 0; i < digits; i++)
+        {
+            modulus *= 10;
+        }
+
+        var value = (BinaryPrimitives.ReadInt32BigEndian(hash[offset..]) & 0x7fffffff) % modulus;
+        return value.ToString(new string('0', digits), CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// The step <paramref name="code"/> belongs to if it's valid at <paramref name="now"/> and newer than
+    /// <paramref name="lastUsedStep"/> (a code is never accepted twice); otherwise null.
+    /// </summary>
+    public static long? Match(ReadOnlySpan<byte> key, string? code, DateTimeOffset now, long? lastUsedStep)
+    {
+        code = code?.Replace(" ", string.Empty, StringComparison.Ordinal).Trim();
+        if (code is not { Length: Digits } || !code.All(char.IsAsciiDigit))
+        {
+            return null;
+        }
+
+        var given = Encoding.ASCII.GetBytes(code);
+        var current = StepAt(now);
+        long? match = null;
+        for (var step = current - Window; step <= current + Window; step++)
+        {
+            // Every step is checked, so the time taken doesn't say which one matched.
+            if (CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(Code(key, step)), given) &&
+                step > (lastUsedStep ?? long.MinValue))
+            {
+                match ??= step;
+            }
+        }
+
+        return match;
+    }
+
+    /// <summary>The <c>otpauth://</c> link authenticator apps read from the QR code.</summary>
+    public static string OtpAuthUri(string issuer, string account, ReadOnlySpan<byte> key) =>
+        string.Create(CultureInfo.InvariantCulture,
+            $"otpauth://totp/{Uri.EscapeDataString(issuer)}:{Uri.EscapeDataString(account)}?secret={ToBase32(key)}&issuer={Uri.EscapeDataString(issuer)}&algorithm=SHA1&digits={Digits}&period={StepSeconds}");
+
+    public static string ToBase32(ReadOnlySpan<byte> bytes)
+    {
+        var builder = new StringBuilder((bytes.Length * 8 + 4) / 5);
+        int buffer = 0, bits = 0;
+        foreach (var b in bytes)
+        {
+            buffer = (buffer << 8) | b;
+            bits += 8;
+            while (bits >= 5)
+            {
+                builder.Append(Base32Alphabet[(buffer >> (bits - 5)) & 31]);
+                bits -= 5;
+            }
+        }
+
+        if (bits > 0)
+        {
+            builder.Append(Base32Alphabet[(buffer << (5 - bits)) & 31]);
+        }
+
+        return builder.ToString();
+    }
+
+    public static byte[] FromBase32(string text)
+    {
+        var output = new List<byte>(text.Length * 5 / 8);
+        int buffer = 0, bits = 0;
+        foreach (var c in text.ToUpperInvariant())
+        {
+            if (c is '=' or ' ')
+            {
+                continue;
+            }
+
+            var value = Base32Alphabet.IndexOf(c, StringComparison.Ordinal);
+            if (value < 0)
+            {
+                throw new FormatException("Not base32 text.");
+            }
+
+            buffer = (buffer << 5) | value;
+            bits += 5;
+            if (bits >= 8)
+            {
+                output.Add((byte)(buffer >> (bits - 8)));
+                bits -= 8;
+            }
+        }
+
+        return [.. output];
+    }
+}

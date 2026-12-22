@@ -5,12 +5,11 @@ using System.Net.Sockets;
 namespace Rigging.Web.Hosting;
 
 /// <summary>
-/// The key that groups requests from one client for rate limits and quotas. One IPv6 host usually owns a whole /64,
-/// so IPv6 addresses are grouped by their /64; IPv4-mapped IPv6 addresses count as the IPv4 address.
+/// The key for "one client" in rate limits and audit grouping: an IPv4 address as itself, an IPv6 address by its /64,
+/// since one home or VM usually gets a whole /64 and can rotate through it.
 /// </summary>
 internal static class ClientAddress
 {
-    /// <summary>"192.0.2.7", "2001:db8:0:1::/64", or "unknown" when there's no address.</summary>
     public static string Key(IPAddress? ip)
     {
         if (ip is null)
@@ -29,8 +28,7 @@ internal static class ClientAddress
         }
 
         var bytes = ip.GetAddressBytes();
-        var hextets = Enumerable.Range(0, 4)
-            .Select(i => ((bytes[2 * i] << 8) | bytes[(2 * i) + 1]).ToString("x", CultureInfo.InvariantCulture));
-        return string.Join(':', hextets) + "::/64";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{bytes[0] << 8 | bytes[1]:x}:{bytes[2] << 8 | bytes[3]:x}:{bytes[4] << 8 | bytes[5]:x}:{bytes[6] << 8 | bytes[7]:x}::/64");
     }
 }
