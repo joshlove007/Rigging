@@ -162,9 +162,14 @@ The executor checks the approval, never the control plane. The difficulty: a com
 ask you to approve plan B, and a TOTP code can't tell the difference. So **the person must read the plan on a display
 the threatened parts can't fake**, rendered from the canonical plan by something they can't control.
 
-- **Interim, default: approve on the host.** `rigging-agent plans show <id>` renders the plan from the agent's own copy
-  and `rigging-agent plans approve <id>` approves it (having the host is the proof, the same idea as the
-  `admin approve-plan` command proposed for HomePort). The agent binds the approval to the plan hash, uses it once and expires it after 10 minutes.
+- **Interim, default: approve on the host.** `rigging-agent plans approve <id>` always prints the complete plan from
+  the agent's own copy and asks for a typed confirmation; the approval is bound to the hash of exactly what it printed,
+  in one step, so there's no way to approve without seeing the plan (having the host is the proof, the same idea as
+  the `admin approve-plan` command proposed for HomePort). The approval is used once and expires after 10 minutes.
+  The printout is a complete rendering of every field the hash covers, and every string in it (names, images, DNS
+  names, labels) is shown with control, bidi and invisible characters escaped visibly; plans that contain them in
+  names, zones or images are refused outright. The push rendering below uses the same escaping and refusal rules, but
+  it's only a summary (push services cap message size).
   The Rigging UI only shows the command to run. This is the only mode that meets "a compromised HomePort, SHIP or
   Rigging UI can't apply anything" without new infrastructure.
 - **Interim, opt-in: TOTP plus a check code from an independent channel.** For approvals away from the host:
@@ -177,8 +182,9 @@ the threatened parts can't fake**, rendered from the canonical plan by something
   3. The admin types the TOTP code and the check code into Rigging. The agent accepts them only for that plan hash,
      once, within 10 minutes, and refuses a reused TOTP time step.
 
-  Residual risk, said plainly: whoever controls that push service or the admin's phone could show a false summary.
-  That's why it's opt-in, per host, in `policy.yaml`.
+  Residual risk, said plainly: the push message is a summary, not the whole plan, and whoever controls that push
+  service or the admin's phone could show a false one. So this mode is weaker than host approval, and that's why it's
+  opt-in, per host, in `policy.yaml`.
 - **Later, opt-in: SHIP's plan approval** (proposed for SHIP, not built yet). SHIP renders the plan from its canonical JSON on its own
   origin, asks for MFA, and returns a short-lived token with `authorization_details.plan_sha256` (RFC 9396), `acr=mfa`
   and the executor as audience. The agent, HomePort and SHIP's broker each verify it against SHIP's pinned broker key
@@ -430,7 +436,8 @@ sealed to the agent's key. Neither is needed for v0.
 isolation on a private network (removing the published port, which recreates the container), health. The agent's
 steps are approved on the host (or TOTP plus check code where the host allows it) and the gate route and tab in
 HomePort: two approvals (a host that opts into SHIP's approval later can cover both with one). **Unwire** removes every trace and restores the
-original exposure. Target: under 5 minutes, no file edited. SHIP sign-in client when SHIP's provider ships.
+original exposure. Target: under 5 minutes, no file edited. SHIP sign-in client when SHIP's provider ships. Tests include a plan seeded
+with ANSI and bidi sequences, which `plans approve` must refuse or show escaped.
 
 ### After
 
