@@ -39,7 +39,23 @@ internal static class DataSetup
 
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
         var dir = Directory.CreateDirectory(path, ownerOnly);
-        File.SetUnixFileMode(path, ownerOnly);
+        if (File.GetUnixFileMode(path) == ownerOnly)
+        {
+            return dir;
+        }
+
+        try
+        {
+            File.SetUnixFileMode(path, ownerOnly);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            // Starting anyway would leave the keys readable (or replaceable) by other users, so refuse with the fix.
+            throw new InvalidOperationException(
+                $"Rigging needs {path} to be owned by the user it runs as ({Environment.UserName}) so it can make it " +
+                "private. Fix the owner on the host, for example: chown -R <that user's uid> <your data folder>/keys", ex);
+        }
+
         return dir;
     }
 
