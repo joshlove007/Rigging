@@ -38,6 +38,9 @@ public static class AppStatusEngine
             var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact)
                 .Select(m => m.Gate with { Upstream = HomePortJson.SafeUrl(m.Gate.Upstream, requirePort: true) ?? "" })
                 .ToList();
+            // Every gate upstream that matched this app, exactly or not: a container one of them names isn't a one-shot step.
+            var upstreamHosts = gateMatches.Select(m => EndpointMatcher.ParseUpstream(m.Gate.Upstream)?.Host).OfType<string>()
+                .ToHashSet(StringComparer.Ordinal);
             // Only routes the running gate serves are a gate in front of the app: for health evidence and for exposure.
             var servedRoutes = routes.Where(r => r is { Enabled: true, Served: true }).ToList();
             var address = Address(homePort, gateMatches, app.App.Containers);
@@ -56,7 +59,7 @@ public static class AppStatusEngine
                 Route(address, routes),
                 StatusColumns.Tab(homePort, address.Hosts, routes),
                 StatusColumns.SignIn(recognized),
-                StatusColumns.Health(app.App.Containers, servedRoutes),
+                StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts),
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
                 [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0))]);
         })];

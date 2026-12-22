@@ -299,25 +299,37 @@ internal static class StatusColumns
     }
 
     /// <summary>
-    /// A one-shot container that ran to completion: it exited with code 0 and its restart policy (<c>no</c>,
-    /// <c>on-failure</c>) means Docker won't start it again, like an init or migration step. It isn't "not running".
+    /// A one-shot step of a compose app that ran to completion, like an init or migration container. Exit code 0 with
+    /// restart policy <c>no</c> (the default) or <c>on-failure</c> alone isn't enough: a service stopped with
+    /// <c>docker stop</c> exits 0 too. So it must also be a quiet helper of an app that is otherwise up: another
+    /// container of its compose project is running, it publishes no ports, and no gate route (matched or only
+    /// possibly) points at its name or aliases. A standalone container is never "finished".
     /// </summary>
-    internal static bool IsFinished(ContainerInfo container) =>
-        container is { State: ContainerState.Exited, ExitCode: 0 }
-        && (container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal));
+    /// <param name="upstreamHosts">The hosts of every gate upstream that matched the app, exactly or not.</param>
+    internal static bool IsFinished(ContainerInfo container, IReadOnlyList<ContainerInfo> app, IReadOnlySet<string> upstreamHosts) =>
+        container is { State: ContainerState.Exited, ExitCode: 0, Compose: not null, Ports.Count: 0 }
+        && (container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))
+        && app.Any(other => other.State == ContainerState.Running && other.Compose?.Project == container.Compose.Project)
+        && !container.Networks.SelectMany(n => n.Aliases).Append(AppGrouping.ContainerName(container))
+            .Any(name => upstreamHosts.Contains(name.ToLowerInvariant()));
 
-    public static HealthStatus Health(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes)
+    /// <param name="upstreamHosts">
+    /// The hosts of every gate upstream that matched the app, exactly or not: a container they name is never taken for a
+    /// finished one-shot step.
+    /// </param>
+    public static HealthStatus Health(
+        IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes, IReadOnlySet<string>? upstreamHosts = null)
     {
-        // Finished one-shot containers are left out of the verdict and only named in the text.
-        var finished = containers.Where(IsFinished).ToList();
-        var counted = containers.Where(c => !IsFinished(c)).ToList();
+        // Finished one-shot steps are left out of the verdict and only named in the text.
+        upstreamHosts ??= new HashSet<string>();
+        var finished = containers.Where(c => IsFinished(c, containers, upstreamHosts)).ToList();
+        var counted = containers.Except(finished).ToList();
         var total = counted.Count;
         // Docker keeps a stopped container's last health status; only a running container's check means anything now.
         var live = counted.Where(c => c.State == ContainerState.Running).ToList();
         var running = live.Count;
         var state =
-            total == 0 && finished.Count > 0 ? ContainerHealth.Finished
-            : running == 0 ? ContainerHealth.NotRunning
+            running == 0 ? ContainerHealth.NotRunning
             : running < total ? ContainerHealth.PartlyRunning
             : live.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
             : live.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
@@ -343,8 +355,7 @@ internal static class StatusColumns
         // but "unknown" from the gate adds nothing: never invent up. Nor does a healthy gate vouch for a container whose
         // health couldn't be read.
         var overall =
-            state == ContainerHealth.Finished ? HealthVerdict.Finished
-            : state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
+            state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
             : state == ContainerHealth.PartlyRunning ? HealthVerdict.PartlyRunning
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
@@ -362,13 +373,10 @@ internal static class StatusColumns
             ContainerHealth.AllHealthy => "Healthy",
             ContainerHealth.Unknown => "Health unknown: " + string.Join(", ", live.Where(c => c.Health == HealthState.Unknown)
                 .Select(AppGrouping.ContainerName)) + " couldn't be inspected",
-            ContainerHealth.Finished => "Finished",
             _ => "No health check",
         };
-        text += state == ContainerHealth.Finished
-            ? $" ({string.Join(", ", finished.Select(AppGrouping.ContainerName))} ran to completion)"
-            : $" ({running} of {total} running)";
-        if (state != ContainerHealth.Finished && finished.Count > 0)
+        text += $" ({running} of {total} running)";
+        if (finished.Count > 0)
         {
             text += $"; finished: {string.Join(", ", finished.Select(AppGrouping.ContainerName))}";
         }
@@ -390,7 +398,7 @@ internal static class StatusColumns
             };
         }
 
-        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text);
+        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text, [.. finished.Select(AppGrouping.ContainerName)]);
     }
 
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)

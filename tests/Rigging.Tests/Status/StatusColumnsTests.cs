@@ -186,7 +186,7 @@ public sealed class StatusColumnsTests
     [InlineData("unless-stopped", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
     [InlineData("always", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
     [InlineData("unknown", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
-    public void A_one_shot_container_that_exited_cleanly_is_finished_not_stopped(string restartPolicy, long exitCode, HealthVerdict overall, string text)
+    public void A_migrate_step_next_to_a_running_app_is_finished(string restartPolicy, long exitCode, HealthVerdict overall, string text)
     {
         var web = Container("web", project: "app", health: HealthState.Healthy);
         var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: restartPolicy, exitCode: exitCode);
@@ -195,21 +195,70 @@ public sealed class StatusColumnsTests
 
         Assert.Equal(overall, health.Overall);
         Assert.Equal(text, health.Text);
-        Assert.Equal(StatusColumns.IsFinished(migrate) ? "finished" : "exited", StatusChips.ContainerState(migrate));
+        Assert.Equal(overall == HealthVerdict.Healthy ? "finished" : "exited", StatusChips.ContainerState(migrate, health));
     }
 
     [Fact]
-    public void An_app_of_only_finished_steps_is_finished()
+    public void A_fully_stopped_compose_app_is_not_running_however_it_stopped()
     {
-        var migrate = Container("migrate", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
-        var dead = Container("dead", state: ContainerState.Dead, restartPolicy: "no", exitCode: 0);
+        // docker stop: SIGTERM, and postgres and nginx exit 0; the default restart policy is "no".
+        var web = Container("web", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+        var db = Container("db", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
 
-        var health = StatusColumns.Health([migrate], []);
+        var health = StatusColumns.Health([web, db], []);
 
-        Assert.Equal((HealthVerdict.Finished, ContainerHealth.Finished), (health.Overall, health.Containers));
-        Assert.Equal("Finished (migrate ran to completion)", health.Text);
-        Assert.Equal(("finished", ChipTone.Neutral), (StatusChips.Health(health).Label, StatusChips.Health(health).Tone));
-        Assert.Equal(HealthVerdict.NotRunning, StatusColumns.Health([dead], []).Overall);
+        Assert.Equal((HealthVerdict.NotRunning, "Not running (0 of 2 running)"), (health.Overall, health.Text));
+        Assert.Empty(health.Finished!);
+        Assert.Equal(ChipTone.Bad, StatusChips.Health(health).Tone);
+    }
+
+    [Fact]
+    public void A_stopped_web_container_with_a_published_port_is_not_a_finished_step()
+    {
+        var web = Container("web", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, ports: [Port("0.0.0.0", 8080, 80)]);
+        var db = Container("db", project: "app");
+
+        var health = StatusColumns.Health([web, db], []);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(web, health));
+    }
+
+    [Theory]
+    [InlineData("web")]
+    [InlineData("frontend")]
+    public void A_stopped_container_a_gate_route_points_at_is_not_a_finished_step(string upstreamHost)
+    {
+        var web = Container("web", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, networks: [Net("edge", "frontend")]);
+        var db = Container("db", project: "app");
+
+        var health = StatusColumns.Health([web, db], [], new HashSet<string> { upstreamHost });
+
+        Assert.Equal(HealthVerdict.PartlyRunning, health.Overall);
+    }
+
+    [Fact]
+    public void A_standalone_container_that_exited_cleanly_is_not_running()
+    {
+        var job = Container("job", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        Assert.Equal(HealthVerdict.NotRunning, StatusColumns.Health([job], []).Overall);
+    }
+
+    [Fact]
+    public void The_engine_passes_doubtful_routes_too()
+    {
+        // HomePort routes "wiki:3000" to this app, but the port isn't confirmed: only a doubtful match. The stopped
+        // container it names is still the app's web service, not a finished step.
+        var host = Host("h1", Snapshot(
+            Container("wiki", project: "wiki", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, networks: [Net("edge")]),
+            Container("wiki-db", project: "wiki", networks: [Net("wiki_default")]),
+            Edge("edge")), edge: true);
+
+        var wiki = Compute(HomePort(Gate("wiki.example.com", "http://wiki:3000")), host).App("compose:wiki");
+
+        Assert.Equal(AddressState.Unknown, wiki.Address.State);
+        Assert.Equal(HealthVerdict.PartlyRunning, wiki.Health.Overall);
     }
 
     [Fact]
