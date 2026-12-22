@@ -93,4 +93,57 @@ public sealed class ContractsTests
         Assert.Null(c.Compose);
         Assert.DoesNotContain("CANARY", JsonSerializer.Serialize(good, RiggingJson.Options), StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("Sonarr", true)]
+    [InlineData("", false)]
+    [InlineData("line\u2028break", false)]
+    [InlineData("para\u2029graph", false)]
+    [InlineData("private\uE000use", false)]
+    [InlineData("bidi\u202Eoverride", false)]
+    [InlineData("emoji \U0001F680 ok", true)]
+    public void Title_values_must_be_plain_printable_text(string value, bool allowed) =>
+        Assert.Equal(allowed, LabelPolicy.Allows("org.opencontainers.image.title", value));
+
+    [Fact]
+    public void A_lone_surrogate_is_not_printable_text() =>
+        Assert.False(LabelPolicy.Allows("org.opencontainers.image.title", "lone" + (char)0xD800 + "surrogate"));
+
+    [Theory]
+    [InlineData("sonarr", true)]
+    [InlineData("home-assistant", true)]
+    [InlineData("paperless-ngx", true)]
+    [InlineData("xoxb-000000000000-000000000000-aaaaaaaaaaaaaaaaaaaaaaaa", false)]
+    [InlineData("ghp0123456789abcdefghijklmnop", false)]
+    [InlineData("a-b-c-d-e", false)]
+    public void Rigging_app_ids_are_short_words_not_tokens(string value, bool allowed) =>
+        Assert.Equal(allowed, LabelPolicy.Allows("io.rigging.app", value));
+
+    [Theory]
+    [InlineData("org.opencontainers.image.title", "glpat-0123456789abcdefghij")]
+    [InlineData("org.opencontainers.image.version", "ghp_abcdefghij0123456789ABCD")]
+    [InlineData("org.opencontainers.image.title", "token xoxb-1234-5678-abcdef")]
+    [InlineData("org.opencontainers.image.title", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIi.x")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/sk-abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuv")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/AKIAABCDEFGHIJKLMNOP/app")]
+    [InlineData("com.docker.compose.project.config_files", "/ok/compose.yaml,/srv/glpat-0123456789abcdefghij/c.yaml")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/0123456789abcdef0123456789abcdef01/app")]
+    [InlineData("com.docker.compose.project", "glpat-0123456789abcdefghij")]
+    [InlineData("com.docker.compose.service", "glpat-0123456789abcdefghij")]
+    [InlineData("io.rigging.app", "glpat-0123456789abcdefghij")]
+    public void Credential_shaped_values_are_dropped(string key, string value) =>
+        Assert.False(LabelPolicy.Allows(key, value));
+
+    [Theory]
+    [InlineData("com.docker.compose.project.working_dir", "/volume1/docker/sk8board")]
+    [InlineData("org.opencontainers.image.title", "Home Assistant")]
+    [InlineData("org.opencontainers.image.version", "2026.12.1")]
+    [InlineData("com.docker.compose.project.working_dir", "/mnt/disk-1/appdata")]
+    [InlineData("com.docker.compose.project.working_dir", "/opt/stacks/flask-app")]
+    [InlineData("org.opencontainers.image.title", "task-runner")]
+    [InlineData("com.docker.compose.project.working_dir", "/srv/asiapacific01")]
+    [InlineData("com.docker.compose.project.working_dir", "/mnt/user/appdata/npm_registry")]
+    [InlineData("com.docker.compose.project.working_dir", "/opt/laughs_and_jokes")]
+    public void Ordinary_values_still_pass(string key, string value) =>
+        Assert.True(LabelPolicy.Allows(key, value));
 }
