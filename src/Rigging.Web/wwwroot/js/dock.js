@@ -141,9 +141,11 @@ function navigate(path) {
   }
 }
 
-// Text the host shows: no control, bidi or zero-width characters, whitespace collapsed (§6).
+// Text the host shows (§6, revision 1.0.1): tab, LF and CR become a space, other control, bidi and zero-width
+// characters go, whitespace collapses.
 function cleanText(text, max) {
   return text
+    .replace(/[\t\n\r]/g, ' ')
     .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g, '')
     .replace(/\s+/g, ' ')
     .trim()

@@ -35,13 +35,90 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         var root = manifest.RootElement;
         Assert.Equal("app.rigging", root.GetProperty("id").GetString());
         Assert.Equal(DockScript.Capabilities, root.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
-        Assert.Equal("/apps", root.GetProperty("embed").GetProperty("url").GetString());
+        Assert.Equal("/dock/start", root.GetProperty("embed").GetProperty("url").GetString());
         Assert.True(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
         Assert.Equal(["apps", "hosts", "settings", "audit"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
         Assert.All(root.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("id").GetString() is "settings" or "audit"),
             s => Assert.Equal("admin", s.GetProperty("requires").GetString()));
         Assert.Contains(root.GetProperty("links").EnumerateArray(),
             l => l.GetProperty("rel").GetString() == "status" && l.GetProperty("path").GetString() == "/apps");
+
+        // Hosts turn tab, LF and CR in manifest text into spaces (revision 1.0.1); Rigging's text has none to begin with.
+        Assert.All(Strings(root), s => Assert.DoesNotContain(s, c => char.IsControl(c)));
+    }
+
+    private static IEnumerable<string> Strings(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => [element.GetString()!],
+        JsonValueKind.Object => element.EnumerateObject().SelectMany(p => Strings(p.Value)),
+        JsonValueKind.Array => element.EnumerateArray().SelectMany(Strings),
+        _ => [],
+    };
+
+    /// <summary>
+    /// A host's framing check (protocol §10.4, revision 1.0.1): a GET of the embed URL, following redirects on the app's
+    /// origin (at most 3), with or without <c>Sec-Fetch-Dest: iframe</c>, judged on the final answer. The tab's own load
+    /// carries the admin's session; the check carries none. Both must end framable by the paired host.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task The_embed_url_ends_framable_by_the_host_with_or_without_sec_fetch_and_a_session(bool secFetch, bool signedIn)
+    {
+        const string host = "https://homeport.example.com";
+        await using var framable = fixture.App.WithWebHostBuilder(b => b.UseSetting(SecurityHeaders.FrameAncestorsSetting, host));
+        string? session = null;
+        if (signedIn)
+        {
+            session = await SessionAsync(framable, await AddAdminAsync(framable, $"dock-start-{secFetch}"));
+        }
+
+        using var client = Client(framable);
+        var path = DockEndpoints.Manifest.Embed.Url;
+        HttpResponseMessage? response = null;
+        for (var hop = 0; hop <= 3; hop++)
+        {
+            response?.Dispose();
+            using var request = new HttpRequestMessage(HttpMethod.Get, path);
+            if (secFetch)
+            {
+                request.Headers.Add("Sec-Fetch-Dest", "iframe");
+                request.Headers.Add("Sec-Fetch-Mode", "navigate");
+                request.Headers.Add("Sec-Fetch-Site", "same-site");
+            }
+
+            if (session is not null)
+            {
+                request.Headers.Add("Cookie", $"__Host-rigging={session}");
+            }
+
+            response = await client.SendAsync(request, Ct);
+            if ((int)response.StatusCode is < 300 or >= 400)
+            {
+                break;
+            }
+
+            var location = response.Headers.Location!;
+            Assert.False(location.IsAbsoluteUri && location.Host != "localhost", "redirects stay on the app's origin");
+            path = location.OriginalString;
+        }
+
+        using var final = response!;
+        Assert.Equal(HttpStatusCode.OK, final.StatusCode);
+        Assert.EndsWith($"frame-ancestors {host}", final.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+        Assert.False(final.Headers.Contains("X-Frame-Options"));
+        var html = await final.Content.ReadAsStringAsync(Ct);
+        if (signedIn)
+        {
+            Assert.Equal("/apps", path);
+        }
+        else
+        {
+            Assert.Contains(Rigging.Web.Auth.FramedSignIn.LinkText, html, StringComparison.Ordinal);
+            Assert.Contains("target=\"_blank\" rel=\"noopener\"", html, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -79,6 +156,8 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         var code = await js.Content.ReadAsStringAsync(Ct);
         Assert.Equal(HttpStatusCode.OK, js.StatusCode);
         Assert.Contains("dock:hello", code, StringComparison.Ordinal);
+        // Revision 1.0.1: tab, LF and CR become a space before the other control characters are removed.
+        Assert.Contains(".replace(/[\\t\\n\\r]/g, ' ')\n    .replace(/[\\u0000-\\u001f", code, StringComparison.Ordinal);
         foreach (var sink in new[] { "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "'*'" })
         {
             Assert.DoesNotContain(sink, code, StringComparison.Ordinal);

@@ -105,14 +105,20 @@ never as instructions. Errors are `{ "data": null, "error": { "code", "title" } 
 
 ## Dock
 
-Rigging is a Dock app (HomePort `docs/dock/protocol.md`). Its manifest is at `/.well-known/dock-app.json`
-(anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The manifest sets `embed.sameSiteRequired`: the host must be on the same site (registrable domain) as Rigging, because
-Rigging's session cookie is `SameSite=Strict` and a host on another site would frame a signed-out page. The docked tab
-opens `/apps`, with the sections
-Apps, Hosts, Settings and Audit. Docked, Rigging hides its own navigation (menu and brand) and keeps its header
-with the theme and account menus, so sign-out stays one click away.
+Rigging is a Dock app (HomePort `docs/dock/protocol.md`, wire version 1, revision 1.0.1). Its manifest is at
+`/.well-known/dock-app.json` (anonymous, the same for everyone) and its icon at `/dock/icon.svg`. The manifest sets
+`embed.sameSiteRequired`: the host must be on the same site (registrable domain) as Rigging, because Rigging's session
+cookie is `SameSite=Strict` and a host on another site would frame a signed-out page.
+
+The docked tab loads `/dock/start` (`embed.url`). A signed-in admin is sent on to `/apps`; anyone else gets a short
+"You're signed out" page with a link that opens sign-in in a new tab. Both are framable by the paired hosts, so a
+host's framing check (one GET with no credentials, following redirects on Rigging's origin, with or without
+`Sec-Fetch-Dest: iframe`, judged on the final answer) passes either way. The sections are Apps, Hosts, Settings and
+Audit. Docked, Rigging hides its own navigation (menu and brand) and keeps its header with the theme and account
+menus, so sign-out stays one click away.
 
 v0 implements the capabilities `theme`, `navigate` and `sections` in `wwwroot/js/dock.js`, written for Rigging and
-served from its own origin. There's no pairing page yet: pair by configuration (protocol §10.8) by putting the host's
-origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then lets that host frame
-it and speaks Dock only to it. Sign-in pages are never framed.
+served from its own origin. Text it sends (the page title) has tab, LF and CR turned into spaces and other control,
+bidi and zero-width characters removed. There's no pairing page yet: pair by configuration (protocol §10.8) by
+putting the host's origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then
+lets that host frame it and speaks Dock only to it. Sign-in pages and token management are never framed.
