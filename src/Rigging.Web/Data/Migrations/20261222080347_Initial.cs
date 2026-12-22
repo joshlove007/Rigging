@@ -1,4 +1,3 @@
-using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -6,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Rigging.Web.Data.Migrations;
 
 /// <inheritdoc />
-public partial class _20261222075707_Initial : Migration
+public partial class _20261222080347_Initial : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -17,10 +16,10 @@ public partial class _20261222075707_Initial : Migration
             {
                 Id = table.Column<string>(type: "TEXT", nullable: false),
                 AdminId = table.Column<int>(type: "INTEGER", nullable: false),
-                CreatedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                LastSeenAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                ExpiresAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                RevokedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: true),
+                CreatedAt = table.Column<long>(type: "INTEGER", nullable: false),
+                LastSeenAt = table.Column<long>(type: "INTEGER", nullable: false),
+                ExpiresAt = table.Column<long>(type: "INTEGER", nullable: false),
+                RevokedAt = table.Column<long>(type: "INTEGER", nullable: true),
                 UserAgent = table.Column<string>(type: "TEXT", nullable: true),
                 Address = table.Column<string>(type: "TEXT", nullable: true)
             },
@@ -39,8 +38,8 @@ public partial class _20261222075707_Initial : Migration
                 PasswordHash = table.Column<string>(type: "TEXT", nullable: false),
                 TotpSecretProtected = table.Column<string>(type: "TEXT", nullable: true),
                 LastTotpStep = table.Column<long>(type: "INTEGER", nullable: true),
-                CreatedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                LastSignInAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: true),
+                CreatedAt = table.Column<long>(type: "INTEGER", nullable: false),
+                LastSignInAt = table.Column<long>(type: "INTEGER", nullable: true),
                 Disabled = table.Column<bool>(type: "INTEGER", nullable: false)
             },
             constraints: table =>
@@ -54,7 +53,7 @@ public partial class _20261222075707_Initial : Migration
             {
                 Id = table.Column<long>(type: "INTEGER", nullable: false)
                     .Annotation("Sqlite:Autoincrement", true),
-                At = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
+                At = table.Column<long>(type: "INTEGER", nullable: false),
                 Actor = table.Column<string>(type: "TEXT", nullable: false),
                 Action = table.Column<string>(type: "TEXT", nullable: false),
                 Details = table.Column<string>(type: "TEXT", nullable: true),
@@ -74,8 +73,8 @@ public partial class _20261222075707_Initial : Migration
                 AgentSigningKey = table.Column<string>(type: "TEXT", nullable: false),
                 AgentSealingKey = table.Column<string>(type: "TEXT", nullable: true),
                 Fingerprint = table.Column<string>(type: "TEXT", nullable: false),
-                PairedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                LastSeenAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: true),
+                PairedAt = table.Column<long>(type: "INTEGER", nullable: false),
+                LastSeenAt = table.Column<long>(type: "INTEGER", nullable: true),
                 AgentVersion = table.Column<string>(type: "TEXT", nullable: true),
                 Removed = table.Column<bool>(type: "INTEGER", nullable: false)
             },
@@ -89,7 +88,7 @@ public partial class _20261222075707_Initial : Migration
             columns: table => new
             {
                 HostId = table.Column<string>(type: "TEXT", nullable: false),
-                TakenAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
+                TakenAt = table.Column<long>(type: "INTEGER", nullable: false),
                 SnapshotJson = table.Column<string>(type: "TEXT", nullable: false),
                 HostFactsJson = table.Column<string>(type: "TEXT", nullable: true)
             },
@@ -106,10 +105,11 @@ public partial class _20261222075707_Initial : Migration
                     .Annotation("Sqlite:Autoincrement", true),
                 CodeHash = table.Column<string>(type: "TEXT", nullable: false),
                 HostName = table.Column<string>(type: "TEXT", nullable: false),
+                HostId = table.Column<string>(type: "TEXT", nullable: true),
                 CreatedByAdminId = table.Column<int>(type: "INTEGER", nullable: false),
-                CreatedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                ExpiresAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false),
-                UsedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: true),
+                CreatedAt = table.Column<long>(type: "INTEGER", nullable: false),
+                ExpiresAt = table.Column<long>(type: "INTEGER", nullable: false),
+                UsedAt = table.Column<long>(type: "INTEGER", nullable: true),
                 FailedAttempts = table.Column<int>(type: "INTEGER", nullable: false)
             },
             constraints: table =>
@@ -124,7 +124,7 @@ public partial class _20261222075707_Initial : Migration
                 Key = table.Column<string>(type: "TEXT", nullable: false),
                 Value = table.Column<string>(type: "TEXT", nullable: true),
                 ProtectedValue = table.Column<string>(type: "TEXT", nullable: true),
-                UpdatedAt = table.Column<DateTimeOffset>(type: "TEXT", nullable: false)
+                UpdatedAt = table.Column<long>(type: "INTEGER", nullable: false)
             },
             constraints: table =>
             {
@@ -143,15 +143,11 @@ public partial class _20261222075707_Initial : Migration
             unique: true);
 
         migrationBuilder.CreateIndex(
-            name: "IX_Audit_At",
-            table: "Audit",
-            column: "At");
-
-        migrationBuilder.CreateIndex(
             name: "IX_Hosts_Name",
             table: "Hosts",
             column: "Name",
-            unique: true);
+            unique: true,
+            filter: "\"Removed\" = 0");
 
         migrationBuilder.CreateIndex(
             name: "IX_PairingCodes_CodeHash",

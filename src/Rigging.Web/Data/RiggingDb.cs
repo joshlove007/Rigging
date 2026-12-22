@@ -17,14 +17,26 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<AuditEntry> Audit => Set<AuditEntry>();
 
+    // SQLite can't compare or order DateTimeOffset in SQL, so every one is stored as UTC ticks (an integer). Queries
+    // like "sessions not yet expired" then run in the database, and ordering by time is correct.
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        configurationBuilder.Properties<DateTimeOffset>().HaveConversion<UtcTicksConverter>();
+        configurationBuilder.Properties<DateTimeOffset?>().HaveConversion<UtcTicksConverter>();
+    }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Admin>().HasIndex(a => a.UserName).IsUnique();
         modelBuilder.Entity<AdminSession>().HasIndex(s => s.AdminId);
-        modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique();
+        // Removed hosts keep their row for history, so only active hosts need unique names.
+        modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique().HasFilter("\"Removed\" = 0");
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.CodeHash).IsUnique();
-        modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
     }
+
+    private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
+        v => v.UtcTicks,
+        ticks => new DateTimeOffset(ticks, TimeSpan.Zero));
 }
 
 /// <summary>A person who can sign in to Rigging. v0 has local admins only (design §10).</summary>
@@ -86,6 +98,8 @@ public sealed class PairingCode
     public required string CodeHash { get; set; }
     /// <summary>The name the admin chose for the host.</summary>
     public required string HostName { get; set; }
+    /// <summary>Set when the code re-pairs an existing host, whose key it then replaces; null for a new host.</summary>
+    public string? HostId { get; set; }
     public int CreatedByAdminId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
