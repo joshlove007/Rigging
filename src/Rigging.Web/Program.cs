@@ -17,11 +17,13 @@ builder.Services.AddHomePortClient();
 builder.AddAgents();
 builder.AddStatus();
 builder.AddRiggingWeb();
+builder.AddRiggingApi();
 
 var app = builder.Build();
 await app.MigrateAsync();
 app.UseRiggingWeb();
 app.MapAgents();
+app.MapRiggingApi();
 
 app.MapGet("/healthz", () => Results.Text("ok")).AllowAnonymous();
 

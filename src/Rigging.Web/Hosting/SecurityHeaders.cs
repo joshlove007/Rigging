@@ -12,8 +12,11 @@ internal static class SecurityHeaders
 {
     public const string FrameAncestorsSetting = "Rigging:FrameAncestors";
 
-    /// <summary>Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>.</summary>
-    public static readonly string[] TopLevelOnlyPaths = ["/signin"];
+    /// <summary>
+    /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: the sign-in pages, where
+    /// passwords are typed, and token management, where credentials are made (a framing host could steer clicks).
+    /// </summary>
+    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens"];
 
     public static string ContentSecurityPolicy(string frameAncestors) =>
         "default-src 'self'; " +

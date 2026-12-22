@@ -1,0 +1,17 @@
+@using Rigging.Web.Dock
+@inject IConfiguration Configuration
+
+@* The Dock helper, only when some host may frame Rigging (Rigging:FrameAncestors). It does nothing unless the page is
+   framed by one of those hosts and that host answers the handshake. *@
+@if (_hosts.Length > 0)
+{
+    <meta name="rigging-dock-hosts" content="@_hosts" />
+    <link rel="stylesheet" href="@DockScript.ThemeCssUrl" />
+    <script type="module" src="@Assets["js/dock.js"]"></script>
+}
+
+@code {
+    private string _hosts = string.Empty;
+
+    protected override void OnInitialized() => _hosts = DockScript.HostOrigins(Configuration);
+}
