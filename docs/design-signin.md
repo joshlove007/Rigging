@@ -96,19 +96,27 @@ A removed admin must lose access in bounded time on every path, not only when th
 - **Enforced everywhere:** past the deadline the admin isn't authorized, whatever the session or token says. The
   session handler checks it on every request, the live-page check (`SessionRevalidation`, and `LiveSession` before
   every write) checks it on Blazor operations, and the API token handler checks it on every call.
-- **Renewal:**
+- **What a renewal must prove, all three:** the same identity (the link key), the role (group or app role), and an
+  **enabled, unexpired account** at the provider. A disabled account can keep its groups and app-role assignments, so
+  membership alone never renews. A status that can't be read (an attribute hidden from the search account, a missing
+  field in an answer) is not an outage and never counts as success: the deadline isn't extended, and the audit says why.
+- **Renewal per provider:**
   - LDAP: a background check with the search account, a few minutes before each deadline, for admins with live
-    sessions or tokens. No browser needed.
+    sessions or tokens. It reads `objectGUID`, the groups and the account state: `userAccountControl` without
+    ACCOUNTDISABLE (0x2), and `accountExpires` 0, never (0x7FFFFFFFFFFFFFFF) or in the future. A lockout doesn't end
+    access: anyone can lock an account with wrong passwords, so that would hand attackers a way to sign the admin out.
   - OIDC: a top-level page load after the deadline goes to the provider with `prompt=none` and back (HomePort's
-    `OidcRecheck`; SHIP has no refresh tokens). Live pages, fetches and API calls can't do that, so they get "sign in
-    again" or 401 until a page load or a fresh sign-in renews it.
-  - Entra without a browser (optional): a server-side check of the app role assignment through Microsoft Graph with an
-    application permission. Without it, API tokens of an Entra admin stop at the deadline until that admin signs in;
-    long-running automation should use a token of the local break-glass admin.
-- **Outages, bounded:** if the provider or directory can't be reached when a deadline passes, Rigging extends it once
-  by `OutageGraceMinutes` (default 60), audited. After that, access stops until a check succeeds; the break-glass
-  admin covers longer outages.
-- **A definite "no"** (not in the group, disabled, not found, another person) ends all of that admin's sessions, clears
+    `OidcRecheck`; SHIP has no refresh tokens). The provider refuses disabled, expired or paused accounts there (Entra
+    and SHIP both do), so a fresh token is the account check. Live pages, fetches and API calls can't do that, so they
+    get "sign in again" or 401 until a page load or a fresh sign-in renews it.
+  - Entra without a browser (optional): Microsoft Graph with an application permission, reading the user's
+    `accountEnabled` (must be `true`) and the app role assignment. Without it, API tokens of an Entra admin stop at the
+    deadline until that admin signs in; long-running automation should use a token of the local break-glass admin.
+  - SHIP: `prompt=none` as above. SHIP also sends back-channel logout when it disables or pauses an account (S5).
+- **Outages, bounded:** if the provider or directory can't be reached at all when a deadline passes, Rigging extends
+  it once by `OutageGraceMinutes` (default 60), audited. After that, access stops until a check succeeds; the
+  break-glass admin covers longer outages.
+- **A definite "no"** (not in the group, disabled, expired, not found, another person) ends all of that admin's sessions, clears
   `AuthorizedUntil` (so tokens stop at once) and is audited.
 
 ## 5. MFA policy
@@ -208,10 +216,18 @@ that race. **Decision: provider-proven MFA activates; otherwise an existing admi
 local admin may sign in. The address it checks depends on an explicit topology, `Rigging:SignIn:ClientAddressFrom`:
 
 - `connection` (no proxy): the TCP peer. Startup refuses this if `Rigging:TrustedProxies` is set.
-- `proxy`: requires `Rigging:TrustedProxies`. The client is the first address in `X-Forwarded-For` (read right to left)
-  that isn't a trusted proxy. Break-glass is refused when the header is missing, unparsable, longer than 10 hops, or
-  when every hop is a trusted proxy: the proxy's own address (for example HomePort's gate on the LAN) is never the
-  client.
+- `proxy`: requires `Rigging:TrustedProxies`. The client address comes from **one authoritative pass** over the
+  original headers, run once at the start of the pipeline. It replaces ASP.NET's forwarded-headers middleware (not
+  layered on it), and its result (address, scheme, and whether the address was verified) is what break-glass, the
+  sign-in throttle, sessions and the audit all use:
+  1. Start at the TCP peer. If it isn't a trusted proxy, it's the client and every forwarded header is ignored.
+  2. Otherwise walk the original `X-Forwarded-For` list right to left. Each entry is what the hop to its right saw, so
+     it's believable only while that hop is a trusted proxy. The first entry that isn't a trusted proxy is the client
+     (verified); entries further left are never read, so a spoofed prefix like `10.0.0.5, 203.0.113.7` resolves to
+     `203.0.113.7`. The scheme comes from the `X-Forwarded-Proto` entry of the same hop.
+  3. Break-glass is refused (the address is unverified) when the header is missing, any entry it had to read is
+     unparsable, the chain is longer than 10 hops, or every entry is a trusted proxy. The proxy's own address (for
+     example HomePort's gate on the LAN) is never the client. Leftover headers are never scanned again.
 
 ### CLI (HomePort's shape)
 
@@ -221,10 +237,15 @@ local admin may sign in. The address it checks depends on an explicit topology, 
 | `admin link <user> <provider> <subject> [--issuer <issuer>]` | Links an OIDC identity (Entra: object id; SHIP: objectGUID). Issuer from discovery unless given |
 | `admin link-ldap <user> [--as <sAMAccountName>]` | Looks the person up with the search account and links their `objectGUID` |
 | `admin approve <user>` | Activates a pending external admin and prints a one-time enrollment code for their TOTP setup |
-| `admin unlink <user> <provider> [--force]` | Removes a link and ends that admin's sessions from it. Refused when it's their last way in, unless `--force` |
+| `admin unlink <user> <provider> [--force]` | Removes a link and ends that admin's sessions from it. Refused when it's their last way in, unless `--force`, and then it's deprovisioning (below) |
+| `admin disable <user>` | As today, and also clears `AuthorizedUntil` and revokes the admin's API tokens, all in one transaction |
 | `admin sso off` / `admin sso on` | Emergency switch: refuses every OIDC and LDAP sign-in and ends their sessions; break-glass still works from the LAN. Stored as a setting and shown on every page while on |
 
 Every command is one transaction with its audit entry and the stamp change, as today.
+
+**Removing the last link is deprovisioning.** `unlink --force` on an admin's last way in runs `admin disable` in the
+same transaction: the account is disabled, the stamp replaced, every session ended, `AuthorizedUntil` cleared and
+every API token revoked. There's no state where an admin has no way in but still holds live sessions or tokens.
 
 ## 8. Configuration for Josh's NAS
 
@@ -283,7 +304,10 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   - JIT with and without a mapping, a taken user name, Entra overage, `_ship_groups_truncated`;
   - first sign-in with and without MFA proof (active or pending), approval, a wrong or expired enrollment code;
   - a wrong `tid`, and `common` or `organizations` as the tenant;
-  - a `prompt=none` recheck that keeps the session, ends it, or meets an outage;
+  - a `prompt=none` recheck that keeps the session, ends it, or meets an outage; the provider refusing a disabled
+    account at `prompt=none` ends it;
+  - the Entra Graph check with `accountEnabled: false` and the app role still assigned (no renewal), and with the field
+    missing (no renewal, no outage extension);
   - `AuthorizedUntil` with a fake clock: a page, a live-page write and an API token all refused after the deadline,
     one outage extension and no second one;
   - RP logout parameters; the continue page and the Strict cookie; an open-redirect `returnUrl` inside the state.
@@ -293,33 +317,41 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   - nested groups, truncation, a referral;
   - CA pin refusals;
   - throttle answers identical for known and unknown names;
-  - the background recheck renewing, ending and meeting an outage.
+  - the background recheck renewing, ending and meeting an outage;
+  - **a disabled account whose groups haven't changed** (ACCOUNTDISABLE set) ends access at the deadline, and so do an
+    expired `accountExpires` and an account state the search account can't read (no outage extension); a locked-out
+    account renews.
 - **Linux LDAPS integration tests** (trait `Needs=Docker`, skipped without Docker): a throwaway `rigging-test-*`
   Samba AD container with its own CA, testing the real `System.DirectoryServices.Protocols` path on Linux: the CA pin,
   a wrong host name, nested groups, binds. Josh's real AD stays a manual check.
-- **Real browser through HomePort's gate** (Playwright, on demand, not in every CI run): a HomePort container in front
-  of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with Lax and Strict gate cookies,
-  the continue page, the framed sign-in notice and RP logout.
+- **Real browser through HomePort's gate** (Playwright, in a CI job before any OIDC release): a HomePort container in
+  front of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with Lax and Strict gate
+  cookies, the continue page, the framed sign-in notice, RP logout, and a `prompt=none` recheck after the deadline
+  through the gate.
 - **SHIP's "Suite sign-in profile" vectors:** SHIP is drafting the profile (OIDC checks, group mapping, LDAP rules,
   break-glass, logout) with test vectors; its path follows when it's merged. Its vector files run through one theory
   each, so new vectors need no code. Until then, the same cases come from this list.
-- **CLI:** link, link-ldap, approve, unlink (last way in), `sso off/on`, each with its audit and stamp change.
-- **Break-glass topology:** a missing, malformed or over-long `X-Forwarded-For`, one naming only proxies, and a spoofed
-  one from an untrusted peer.
+- **CLI:** link, link-ldap, approve, unlink (last way in, with and without `--force`), disable, `sso off/on`, each
+  with its audit and stamp change. `unlink --force` of the last link leaves no session, no `AuthorizedUntil` and no
+  usable API token.
+- **Break-glass topology:** a missing, malformed or over-long `X-Forwarded-For`, one naming only proxies, a spoofed
+  one from an untrusted peer, and a trusted proxy forwarding `spoofed-private, actual-public-client` (refused: the
+  client is the public address).
 
 ## 10. Work packages
 
 | WP | Content | Depends on |
 | --- | --- | --- |
-| S1 | Shared core: schema (links, `Status`, `AuthorizedUntil`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, `admin link/approve/unlink/sso`, the break-glass topology | |
-| S2 | OIDC: handler per provider, Entra preset with the tenant checks, callback and continue page, consumed states, key pins, RP logout | S1 |
-| S3 | Renewal: `prompt=none` for OIDC, the LDAP background recheck, the bounded outage grace, the optional Entra Graph check | S1 |
-| S4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group reads, throttle and decoy, Linux LDAPS tests | S1 |
+| S1 | Shared core: schema (links, `Status`, `AuthorizedUntil`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, the **renewal interfaces** (an account-status check per provider returning renewed, refused, unreadable or unreachable, and the `prompt=none` contract) with fakes, `admin link/approve/unlink/disable/sso`, the single-pass client address that replaces the forwarded-headers middleware, the break-glass topology | |
+| S2 | OIDC: handler per provider, Entra preset with the tenant checks, callback and continue page, consumed states, key pins, RP logout, the real-browser gate test | S1 |
+| S3 | Renewal, implementing S1's interfaces: `prompt=none` for OIDC, the LDAP background recheck with the account state, the bounded outage grace, the optional Entra Graph check, the gate recheck test | S1 |
+| S4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group and account-state reads, throttle and decoy, Linux LDAPS tests | S1 |
 | S5 | Back-channel logout, the SHIP config profile, the SHIP vectors | S2, SHIP's provider |
-| S6 | Docs and the real-browser gate test: configuration, Entra and SHIP setup, LDAP as a transitional option | S2, S4 |
+| S6 | Docs: configuration, Entra and SHIP setup, LDAP as a transitional option | S2, S4 |
 
-**Release rule:** S2 and S4 ship only together with S3. Expiry of authorization for sessions, live pages and API tokens,
-and the LDAP rechecks, are release criteria for any external sign-in.
+**Release rule:** S2 and S4 ship only together with S3. These are release criteria for any external sign-in, not later
+hardening: expiry of authorization for sessions, live pages and API tokens; renewal that checks the account state; the
+LDAP rechecks; and, for OIDC, the real-browser gate test and the `prompt=none` recheck test through the gate.
 
 Later, not sign-in: SSO clients for wired apps (v1) should use `private_key_jwt` with SHIP where apps support it.
 
