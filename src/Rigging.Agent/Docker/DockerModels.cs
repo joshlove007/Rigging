@@ -1,0 +1,238 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Docker;
+
+// The few fields of Docker's answers the inventory uses. Anything not declared here (environment, command, entrypoint,
+// arguments, label values, volume options other than type and device) is skipped by the parser and never held.
+
+internal sealed class DockerVersionInfo
+{
+    public string? Version { get; init; }
+}
+
+internal sealed class DockerContainerSummary
+{
+    public string Id { get; init; } = "";
+    public IReadOnlyList<string>? Names { get; init; }
+    public string? Image { get; init; }
+    public string? State { get; init; }
+    public long Created { get; init; }
+}
+
+internal sealed class DockerContainer
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string? Created { get; init; }
+
+    /// <summary>The image id (<c>sha256:…</c>); the reference as configured is <see cref="DockerConfig.Image"/>.</summary>
+    public string? Image { get; init; }
+
+    public DockerState? State { get; init; }
+    public DockerConfig? Config { get; init; }
+    public DockerHostConfig? HostConfig { get; init; }
+    public DockerNetworkSettings? NetworkSettings { get; init; }
+    public IReadOnlyList<DockerMount>? Mounts { get; init; }
+}
+
+internal sealed class DockerState
+{
+    public string? Status { get; init; }
+    public DockerHealth? Health { get; init; }
+}
+
+internal sealed class DockerHealth
+{
+    public string? Status { get; init; }
+}
+
+internal sealed class DockerConfig
+{
+    public string? Image { get; init; }
+
+    [JsonConverter(typeof(ContainerLabelsConverter))]
+    public ContainerLabels? Labels { get; init; }
+}
+
+internal sealed class DockerHostConfig
+{
+    public bool Privileged { get; init; }
+    public string? NetworkMode { get; init; }
+    public string? PidMode { get; init; }
+    public IReadOnlyList<string>? CapAdd { get; init; }
+    public IReadOnlyList<DockerDevice>? Devices { get; init; }
+
+    /// <summary>Whether there are device requests (<c>--gpus</c>); the requests themselves aren't kept.</summary>
+    [JsonPropertyName("DeviceRequests")]
+    [JsonConverter(typeof(NonEmptyArrayConverter))]
+    public bool HasDeviceRequests { get; init; }
+    public DockerRestartPolicy? RestartPolicy { get; init; }
+    public IReadOnlyDictionary<string, IReadOnlyList<DockerPortBinding>?>? PortBindings { get; init; }
+}
+
+internal sealed class DockerDevice
+{
+    public string? PathOnHost { get; init; }
+}
+
+internal sealed class DockerRestartPolicy
+{
+    public string? Name { get; init; }
+    public int MaximumRetryCount { get; init; }
+}
+
+internal sealed class DockerPortBinding
+{
+    public string? HostIp { get; init; }
+    public string? HostPort { get; init; }
+}
+
+internal sealed class DockerNetworkSettings
+{
+    public IReadOnlyDictionary<string, IReadOnlyList<DockerPortBinding>?>? Ports { get; init; }
+    public IReadOnlyDictionary<string, DockerNetworkEndpoint>? Networks { get; init; }
+}
+
+internal sealed class DockerNetworkEndpoint
+{
+    public string? IPAddress { get; init; }
+    public string? GlobalIPv6Address { get; init; }
+    public IReadOnlyList<string>? Aliases { get; init; }
+    public IReadOnlyList<string>? DNSNames { get; init; }
+}
+
+internal sealed class DockerMount
+{
+    public string? Type { get; init; }
+    public string? Name { get; init; }
+    public string? Source { get; init; }
+    public string Destination { get; init; } = "";
+    public string? Driver { get; init; }
+    public bool RW { get; init; }
+}
+
+internal sealed class DockerVolume
+{
+    public string? Driver { get; init; }
+    public DockerVolumeOptions? Options { get; init; }
+}
+
+/// <summary>
+/// Only <c>type</c>, <c>device</c>, and whether <c>o</c> asks for a bind mount. The rest of <c>o</c> can hold
+/// credentials (CIFS) and is never kept.
+/// </summary>
+internal sealed class DockerVolumeOptions
+{
+    [JsonPropertyName("type")]
+    public string? Type { get; init; }
+
+    [JsonPropertyName("device")]
+    public string? Device { get; init; }
+
+    /// <summary>True when the mount options include <c>bind</c> or <c>rbind</c>: <see cref="Device"/> is a host path.</summary>
+    [JsonPropertyName("o")]
+    [JsonConverter(typeof(BindOptionConverter))]
+    public bool IsBind { get; init; }
+}
+
+internal sealed class DockerImage
+{
+    public IReadOnlyList<string>? RepoDigests { get; init; }
+}
+
+/// <summary>A container's label keys, and the values of the allow-listed labels that passed their checks.</summary>
+internal sealed record ContainerLabels(IReadOnlyList<string> Keys, IReadOnlyDictionary<string, string> Allowed);
+
+/// <summary>
+/// Reads a label map one pair at a time and keeps only the keys and the allowed values (<see cref="LabelPolicy"/>), so
+/// other label values are never stored anywhere.
+/// </summary>
+internal sealed class ContainerLabelsConverter : JsonConverter<ContainerLabels>
+{
+    public override ContainerLabels Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("Labels must be an object.");
+
+        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        var allowed = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            var key = reader.GetString()!;
+            reader.Read();
+            keys.Add(key);
+            if (reader.TokenType == JsonTokenType.String && LabelPolicy.AllowedKeys.Contains(key))
+            {
+                var value = reader.GetString()!;
+                if (LabelPolicy.Allows(key, value))
+                    allowed[key] = value;
+            }
+            else
+            {
+                reader.Skip();
+            }
+        }
+
+        if (reader.TokenType != JsonTokenType.EndObject)
+            throw new JsonException("Labels must be an object.");
+        return new ContainerLabels([.. keys], new Dictionary<string, string>(allowed, StringComparer.Ordinal));
+    }
+
+    public override void Write(Utf8JsonWriter writer, ContainerLabels value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Docker labels are only read.");
+}
+
+/// <summary>Reads a volume's <c>o</c> option only far enough to tell whether it's a bind mount, then drops it.</summary>
+internal sealed class BindOptionConverter : JsonConverter<bool>
+{
+    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.String)
+        {
+            reader.Skip();
+            return false;
+        }
+
+        return reader.GetString()!.Split(',').Any(option => option.Trim() is "bind" or "rbind");
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Docker volume options are only read.");
+}
+
+/// <summary>Reads only whether an array has any items; the items are skipped, never parsed.</summary>
+internal sealed class NonEmptyArrayConverter : JsonConverter<bool>
+{
+    public override bool HandleNull => true;
+
+    public override bool Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return false;
+        }
+
+        reader.Read();
+        var any = reader.TokenType != JsonTokenType.EndArray;
+        while (reader.TokenType != JsonTokenType.EndArray)
+        {
+            reader.Skip();
+            reader.Read();
+        }
+
+        return any;
+    }
+
+    public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Docker answers are only read.");
+}
+
+[JsonSerializable(typeof(DockerVersionInfo))]
+[JsonSerializable(typeof(IReadOnlyList<DockerContainerSummary>))]
+[JsonSerializable(typeof(DockerContainer))]
+[JsonSerializable(typeof(DockerVolume))]
+[JsonSerializable(typeof(DockerImage))]
+internal sealed partial class DockerJson : JsonSerializerContext;

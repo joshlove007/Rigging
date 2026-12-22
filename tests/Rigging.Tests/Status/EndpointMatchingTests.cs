@@ -132,9 +132,10 @@ public sealed class EndpointMatchingTests
     [Fact]
     public void A_container_name_or_alias_on_a_network_shared_with_the_edge_is_an_exact_match()
     {
+        // Docker reports the Compose service name as an alias on the project's networks; here it's listed explicitly.
         var host = Host("h1", Snapshot(
             Container("immich_server", "ghcr.io/immich-app/immich-server:v2", "immich", "immich-server",
-                ports: [Port("127.0.0.1", 2283, 2283)], networks: [Net("edge", "photos-backend")]),
+                ports: [Port("127.0.0.1", 2283, 2283)], networks: [Net("edge", "immich-server", "photos-backend")]),
             Container("immich_db", "postgres:16", "immich", "database", networks: [Net("immich_default")]),
             Edge("edge")), edge: true);
 
@@ -144,6 +145,48 @@ public sealed class EndpointMatchingTests
             Assert.Equal(AddressState.Known, immich.Address.State);
             Assert.Equal("immich", immich.Known?.Id);
         }
+    }
+
+    [Fact]
+    public void A_compose_service_name_counts_only_where_docker_reports_it_as_an_alias()
+    {
+        var host = Host("h1", Snapshot(
+            Container("wiki_app", project: "wiki", service: "app", ports: [Port("127.0.0.1", 3001, 3000)], networks: [Net("edge")]),
+            Edge("edge")), edge: true);
+
+        Assert.Equal(AddressState.None, Compute(HomePort(Gate("wiki.example.com", "http://app:3000")), host).App("compose:wiki").Address.State);
+    }
+
+    [Theory]
+    [InlineData("localhost")]
+    [InlineData("wiki.localhost")]
+    [InlineData("127.0.0.1")]
+    [InlineData("10.0.0.7")]
+    [InlineData("::1")]
+    public void Local_names_and_ip_literals_are_never_matched_as_names(string alias)
+    {
+        var host = Host("h1", Snapshot(
+            Container("wiki", ports: [Port("127.0.0.1", 9000, 3000)], networks: [Net("edge", alias)]),
+            Edge("edge")), edge: true);
+        var upstream = alias.Contains(':', StringComparison.Ordinal) ? $"http://[{alias}]:3000" : $"http://{alias}:3000";
+
+        var wiki = Compute(HomePort(Gate("wiki.example.com", upstream)), host).App("container:wiki");
+
+        Assert.Equal(AddressState.None, wiki.Address.State);
+    }
+
+    [Fact]
+    public void Host_docker_internal_is_unknown_without_a_known_edge_container()
+    {
+        var app = Container("immich", ports: [Port("0.0.0.0", 2283, 2283), Port("::", 2283, 2283)]);
+        var gate = HomePort(Gate("photos.example.com", "http://host.docker.internal:2283"));
+
+        var noEdge = Compute(gate, Host("h1", Snapshot(app), Lan, edge: true)).App("container:immich");
+        var twoEdges = Compute(gate, Host("h1", Snapshot(app, Edge("a"), Edge("b") with { Name = "homeport-2" }), Lan, edge: true)).App("container:immich");
+
+        Assert.Equal(AddressState.Unknown, noEdge.Address.State);
+        Assert.Contains("doesn't know HomePort's edge container", noEdge.Address.Text, StringComparison.Ordinal);
+        Assert.Equal(AddressState.Unknown, twoEdges.Address.State);
     }
 
     [Fact]

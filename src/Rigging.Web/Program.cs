@@ -13,11 +13,13 @@ if (Rigging.Web.Auth.AdminCli.Matches(args)) return await Rigging.Web.Auth.Admin
 var builder = WebApplication.CreateBuilder(args);
 builder.AddRiggingData();
 builder.Services.AddHomePortClient();
+builder.AddAgents();
 builder.AddRiggingWeb();
 
 var app = builder.Build();
 await app.MigrateAsync();
 app.UseRiggingWeb();
+app.MapAgents();
 
 app.MapGet("/healthz", () => Results.Text("ok")).AllowAnonymous();
 
