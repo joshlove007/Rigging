@@ -140,7 +140,7 @@ internal static class ApiSupport
     {
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var (token, _) = await ApiTokens.CreateAsync(db, admin.Id, $"admin {admin.UserName}", name, days, TimeProvider.System, Ct);
+        var (token, _) = await ApiTokens.CreateAsync(db, admin.Id, $"admin {admin.UserName}", null, name, days, TimeProvider.System, Ct);
         return token;
     }
 

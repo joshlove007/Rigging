@@ -28,7 +28,7 @@ public sealed class HostLockTests
         // A save and a removal arrive together while the host's lock is busy; neither may run inside the other.
         var held = await locks.AcquireAsync(hostId, ct);
         var save = refresh.SaveAsync(hostId, facts, snapshot, ct);
-        var remove = AgentTestHost.WithDbAsync(app, db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, hostId, ct));
+        var remove = AgentTestHost.WithDbAsync(app, db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, hostId, null, ct));
         await Task.Delay(Settle, ct);
         Assert.False(save.IsCompleted);
         Assert.False(remove.IsCompleted);
@@ -94,7 +94,7 @@ public sealed class HostLockTests
         var oldId = await PairNewHostAsync(app);
         var code = await AgentTestHost.NewCodeAsync(app);
         Assert.Equal(oldId, code.RePairsHostId);
-        Assert.True(await AgentTestHost.WithDbAsync(app, db => hosts.RemoveAsync(db, 1, oldId, ct)));
+        Assert.True(await AgentTestHost.WithDbAsync(app, db => hosts.RemoveAsync(db, 1, oldId, null, ct)));
 
         // Hold the old host's lock, so the pairing waits there having already taken the replacement's lock.
         var held = await locks.AcquireAsync(oldId, ct);
@@ -108,7 +108,7 @@ public sealed class HostLockTests
         }
 
         // Removing the replacement now has to wait until its pairing has committed and pinned its key.
-        var removal = AgentTestHost.WithDbAsync(app, db => hosts.RemoveAsync(db, 1, newId, ct));
+        var removal = AgentTestHost.WithDbAsync(app, db => hosts.RemoveAsync(db, 1, newId, null, ct));
         await Task.Delay(Settle, ct);
         Assert.False(removal.IsCompleted);
 

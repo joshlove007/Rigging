@@ -38,7 +38,7 @@ public sealed class Hosts(AgentConnections connections, HostLocks locks, TimePro
     /// active host. Runs under the host's lock, so an inventory save in flight finishes first and one after it sees
     /// the host removed; either way no inventory is left behind.
     /// </summary>
-    public async Task<bool> RemoveAsync(RiggingDb db, int adminId, string hostId, CancellationToken ct)
+    public async Task<bool> RemoveAsync(RiggingDb db, int adminId, string hostId, string? address, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         using var hostLock = await locks.AcquireAsync(hostId, ct);
@@ -53,7 +53,7 @@ public sealed class Hosts(AgentConnections connections, HostLocks locks, TimePro
         await db.Inventories.Where(i => i.HostId == hostId).ExecuteDeleteAsync(ct);
         var admin = await db.Admins.Where(a => a.Id == adminId).Select(a => a.UserName).FirstOrDefaultAsync(ct);
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
-            "host.removed", AgentAudit.Agent(host.Name, host.Id), null);
+            "host.removed", AgentAudit.Agent(host.Name, host.Id), address);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         connections.Revoke(hostId);

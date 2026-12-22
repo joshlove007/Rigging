@@ -67,8 +67,8 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
             var id = await db.ApiTokens.Where(t => t.Prefix == revoked.Substring(0, 8)).Select(t => t.Id).SingleAsync(Ct);
             (await db.Admins.SingleAsync(a => a.Id == disabledAdmin.Id, Ct)).Disabled = true;
             await db.SaveChangesAsync(Ct);
-            Assert.True(await ApiTokens.RevokeAsync(db, id, "admin tokens-refused", TimeProvider.System, Ct));
-            Assert.False(await ApiTokens.RevokeAsync(db, id, "admin tokens-refused", TimeProvider.System, Ct));
+            Assert.True(await ApiTokens.RevokeAsync(db, id, "admin tokens-refused", null, TimeProvider.System, Ct));
+            Assert.False(await ApiTokens.RevokeAsync(db, id, "admin tokens-refused", null, TimeProvider.System, Ct));
         });
 
         foreach (var (token, reason) in new[] { (expired, "expired"), (revoked, "revoked"), (ofDisabled, "admin-disabled") })
@@ -165,7 +165,7 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         await WithDbAsync(fixture.App, async db =>
         {
             var id = await db.ApiTokens.Where(t => t.Prefix == token.Substring(0, 8)).Select(t => t.Id).SingleAsync(Ct);
-            await ApiTokens.RevokeAsync(db, id, "admin tokens-canary", TimeProvider.System, Ct);
+            await ApiTokens.RevokeAsync(db, id, "admin tokens-canary", null, TimeProvider.System, Ct);
             var audit = string.Join('\n', await db.Audit.AsNoTracking().Select(a => a.Actor + " " + a.Details).ToListAsync(Ct));
             Assert.Contains(token[..8], audit, StringComparison.Ordinal);
             Assert.DoesNotContain(token[8..], audit, StringComparison.Ordinal);
@@ -259,7 +259,7 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         string? kept = null;
         await WithDbAsync(fixture.App, async db =>
         {
-            var created = await ApiTokens.CreateForSessionAsync(db, user, "while signed in", 7, TimeProvider.System, Ct);
+            var created = await ApiTokens.CreateForSessionAsync(db, user, null, "while signed in", 7, TimeProvider.System, Ct);
             Assert.NotNull(created);
             kept = created.Value.Token[..8];
 
@@ -268,9 +268,9 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
 
         await WithDbAsync(fixture.App, async db =>
         {
-            Assert.Null(await ApiTokens.CreateForSessionAsync(db, user, "after sign out", ApiTokens.MaxDays, TimeProvider.System, Ct));
+            Assert.Null(await ApiTokens.CreateForSessionAsync(db, user, null, "after sign out", ApiTokens.MaxDays, TimeProvider.System, Ct));
             var id = await db.ApiTokens.Where(t => t.Prefix == kept).Select(t => t.Id).SingleAsync(Ct);
-            Assert.Null(await ApiTokens.RevokeForSessionAsync(db, user, id, TimeProvider.System, Ct));
+            Assert.Null(await ApiTokens.RevokeForSessionAsync(db, user, null, id, TimeProvider.System, Ct));
 
             var rows = await db.ApiTokens.AsNoTracking().Where(t => t.CreatedByAdminId == admin.Id).ToListAsync(Ct);
             var row = Assert.Single(rows);

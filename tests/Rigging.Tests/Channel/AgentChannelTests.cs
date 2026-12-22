@@ -326,7 +326,7 @@ public sealed class AgentChannelTests
         await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
 
         var removed = await AgentTestHost.WithDbAsync(app, db =>
-            app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, pairing.HostId, cts.Token));
+            app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, pairing.HostId, null, cts.Token));
 
         Assert.True(removed);
         Assert.True(await session.WaitAsync(cts.Token));

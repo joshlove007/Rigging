@@ -71,8 +71,12 @@ public static class HomePortSettings
         return url is not null;
     }
 
-    /// <summary>Saves the URL (null clears it) and audits the change. Throws for a URL <see cref="TryParseUrl"/> refuses.</summary>
-    public static async Task SetUrlAsync(RiggingDb db, string? url, string actor, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Saves the URL (null clears it) and audits the change, from <paramref name="address"/> when known. Throws for a URL
+    /// <see cref="TryParseUrl"/> refuses.
+    /// </summary>
+    public static async Task SetUrlAsync(
+        RiggingDb db, string? url, string actor, string? address, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
         Uri? parsed = null;
@@ -82,12 +86,13 @@ public static class HomePortSettings
         }
 
         await WriteAsync(db, UrlKey, setting => setting.Value = parsed?.AbsoluteUri,
-            actor, "settings.homeport.url", parsed is null ? "cleared" : $"set to {parsed.AbsoluteUri}", cancellationToken);
+            actor, address, "settings.homeport.url", parsed is null ? "cleared" : $"set to {parsed.AbsoluteUri}", cancellationToken);
     }
 
     /// <summary>Replaces the token (null or blank removes it) and audits that it changed, never its value.</summary>
     public static async Task SetTokenAsync(
-        RiggingDb db, IDataProtectionProvider protection, string? token, string actor, CancellationToken cancellationToken = default)
+        RiggingDb db, IDataProtectionProvider protection, string? token, string actor, string? address,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(protection);
@@ -97,7 +102,7 @@ public static class HomePortSettings
         {
             setting.ProtectedValue = protectedValue;
             setting.Value = null;
-        }, actor, "settings.homeport.token", clear ? "removed" : "replaced", cancellationToken);
+        }, actor, address, "settings.homeport.token", clear ? "removed" : "replaced", cancellationToken);
     }
 
     /// <summary>
@@ -105,7 +110,8 @@ public static class HomePortSettings
     /// first saves of the same key, from two tabs, run one after the other instead of both inserting it.
     /// </summary>
     private static async Task WriteAsync(
-        RiggingDb db, string key, Action<Setting> change, string actor, string action, string details, CancellationToken cancellationToken)
+        RiggingDb db, string key, Action<Setting> change, string actor, string? address, string action, string details,
+        CancellationToken cancellationToken)
     {
         // On SQLite this is BEGIN IMMEDIATE: the write lock is taken now, before the read, so a second writer waits here.
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
@@ -119,7 +125,7 @@ public static class HomePortSettings
 
         change(setting);
         setting.UpdatedAt = DateTimeOffset.UtcNow;
-        AuditLog.Add(db, actor, action, details);
+        AuditLog.Add(db, actor, action, details, address);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }

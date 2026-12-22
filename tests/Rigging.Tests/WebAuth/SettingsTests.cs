@@ -22,8 +22,8 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
         {
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var protection = scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>();
-            await HomePortSettings.SetUrlAsync(db, "https://homeport.example.com:8443", "admin settings", Ct);
-            await HomePortSettings.SetTokenAsync(db, protection, Canary, "admin settings", Ct);
+            await HomePortSettings.SetUrlAsync(db, "https://homeport.example.com:8443", "admin settings", null, Ct);
+            await HomePortSettings.SetTokenAsync(db, protection, Canary, "admin settings", null, Ct);
         }
 
         using var client = Client(factory, cookies: false);
@@ -45,8 +45,8 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var protection = scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>();
 
-        await HomePortSettings.SetUrlAsync(db, "https://homeport.example.com", "admin test", Ct);
-        await HomePortSettings.SetTokenAsync(db, protection, Canary, "admin test", Ct);
+        await HomePortSettings.SetUrlAsync(db, "https://homeport.example.com", "admin test", null, Ct);
+        await HomePortSettings.SetTokenAsync(db, protection, Canary, "admin test", null, Ct);
         var connection = await HomePortSettings.GetAsync(db, protection, Ct);
 
         Assert.Equal(new Uri("https://homeport.example.com/"), connection.Url);
@@ -57,7 +57,7 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
         Assert.DoesNotContain(Canary, stored.ProtectedValue!, StringComparison.Ordinal);
         Assert.DoesNotContain(await db.Audit.Select(a => a.Details).ToListAsync(Ct), d => d != null && d.Contains(Canary, StringComparison.Ordinal));
 
-        await HomePortSettings.SetTokenAsync(db, protection, null, "admin test", Ct);
+        await HomePortSettings.SetTokenAsync(db, protection, null, "admin test", null, Ct);
         Assert.False(await HomePortSettings.HasTokenAsync(db, Ct));
         Assert.Null((await HomePortSettings.GetAsync(db, protection, Ct)).Token);
     }

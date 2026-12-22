@@ -13,6 +13,7 @@
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
@@ -344,7 +345,7 @@ else
 
             var known = (await HostList.ListAsync(db, _cts.Token)).ToDictionary(h => h.Id, h => h.Fingerprint, StringComparer.Ordinal);
             var name = _newName!.Trim();
-            _code = await Pairing.CreateAsync(db, adminId, name, _cts.Token);
+            _code = await Pairing.CreateAsync(db, adminId, name, null, Client.Address, _cts.Token);
             _codeHostName = name;
             _nameError = null;
             _paired = null;
@@ -453,7 +454,7 @@ else
                 return;
             }
 
-            await HostWirings.SetAsync(db, host.Id, wiring, actor, _cts.Token);
+            await HostWirings.SetAsync(db, host.Id, wiring, actor, Client.Address, _cts.Token);
             Status.MarkStale();
             _editing = null;
             await LoadAsync();
@@ -487,7 +488,7 @@ else
             return;
         }
 
-        var removed = await HostList.RemoveAsync(db, adminId, host.Id, _cts.Token);
+        var removed = await HostList.RemoveAsync(db, adminId, host.Id, Client.Address, _cts.Token);
         await HostWirings.ClearAsync(db, host.Id, _cts.Token);
         Status.MarkStale();
         await LoadAsync();

@@ -7,6 +7,7 @@
 @inject IDialogService Dialogs
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject Rigging.Web.Auth.CircuitClient Client
 
 @* API tokens for /api/v1 and /mcp. A new token is shown once, here, and never again: only its prefix is kept. *@
 <MudPaper Outlined="true" Class="pa-6 rg-settings">
@@ -157,7 +158,7 @@
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         // Checked against the database now, not the sign-in this page started with.
-        if (await ApiTokens.CreateForSessionAsync(db, (await AuthenticationState).User, _name, _days, Time, CancellationToken.None) is not { } created)
+        if (await ApiTokens.CreateForSessionAsync(db, (await AuthenticationState).User, Client.Address, _name, _days, Time, CancellationToken.None) is not { } created)
         {
             SignInAgain();
             return;
@@ -181,7 +182,7 @@
 
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        switch (await ApiTokens.RevokeForSessionAsync(db, (await AuthenticationState).User, token.Id, Time, CancellationToken.None))
+        switch (await ApiTokens.RevokeForSessionAsync(db, (await AuthenticationState).User, Client.Address, token.Id, Time, CancellationToken.None))
         {
             case null:
                 SignInAgain();

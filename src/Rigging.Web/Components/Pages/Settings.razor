@@ -9,6 +9,7 @@
 @inject HomePortClient HomePort
 @inject StatusService Status
 @inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
 
 <PageTitle>Settings · Rigging</PageTitle>
 
@@ -108,7 +109,7 @@
             return;
         }
 
-        await HomePortSettings.SetUrlAsync(db, _url, actor);
+        await HomePortSettings.SetUrlAsync(db, _url, actor, Client.Address);
         _url = await HomePortSettings.GetUrlTextAsync(db);
         _testResult = null;
         Status.MarkStale();
@@ -128,7 +129,7 @@
             return;
         }
 
-        await HomePortSettings.SetTokenAsync(db, Protection, token, actor);
+        await HomePortSettings.SetTokenAsync(db, Protection, token, actor, Client.Address);
         _newToken = null;
         _hasToken = await HomePortSettings.HasTokenAsync(db);
         _testResult = null;
