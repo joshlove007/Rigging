@@ -93,4 +93,19 @@ public sealed class ContractsTests
         Assert.Null(c.Compose);
         Assert.DoesNotContain("CANARY", JsonSerializer.Serialize(good, RiggingJson.Options), StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("Sonarr", true)]
+    [InlineData("", false)]
+    [InlineData("line\u2028break", false)]
+    [InlineData("para\u2029graph", false)]
+    [InlineData("private\uE000use", false)]
+    [InlineData("bidi\u202Eoverride", false)]
+    [InlineData("emoji \U0001F680 ok", true)]
+    public void Title_values_must_be_plain_printable_text(string value, bool allowed) =>
+        Assert.Equal(allowed, LabelPolicy.Allows("org.opencontainers.image.title", value));
+
+    [Fact]
+    public void A_lone_surrogate_is_not_printable_text() =>
+        Assert.False(LabelPolicy.Allows("org.opencontainers.image.title", "lone" + (char)0xD800 + "surrogate"));
 }

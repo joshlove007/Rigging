@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Rigging.Contracts;
@@ -51,17 +53,38 @@ public static partial class LabelPolicy
 
     // Absolute paths only (one, or a comma-separated list), printable, no URLs or user info.
     private static bool IsSafePathList(string value) =>
-        value.Length <= 512 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
+        value.Length <= 8192 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
         && !value.Contains('@', StringComparison.Ordinal)
-        && value.Split(',').All(p => p.StartsWith('/') || WindowsPath().IsMatch(p));
+        && value.Split(',').All(p => p.Length <= 512 && (p.StartsWith('/') || WindowsPath().IsMatch(p)));
 
     // Short human text: no URLs, no user info, and nothing that looks like a token (a long run without spaces).
     private static bool IsSafeText(string value) =>
         value.Length <= 128 && IsPrintable(value) && !value.Contains("://", StringComparison.Ordinal)
         && !value.Contains('@', StringComparison.Ordinal) && !LongRun().IsMatch(value);
 
-    private static bool IsPrintable(string value) =>
-        value.All(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format);
+    // No control, format (bidi, zero-width), line or paragraph separator, private-use or lone surrogate characters, so a
+    // value can't fake a line break or hide text in a log or terminal.
+    private static bool IsPrintable(string value)
+    {
+        if (value.Length == 0)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < value.Length; i += Rune.GetRuneAt(value, i).Utf16SequenceLength)
+        {
+            // A lone surrogate isn't a rune at all.
+            if (!Rune.TryGetRuneAt(value, i, out var rune)
+                || Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                    or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.PrivateUse
+                    or UnicodeCategory.OtherNotAssigned)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     [GeneratedRegex("^[a-z0-9][a-z0-9_.-]{0,127}\\z")]
     private static partial Regex ComposeName();
