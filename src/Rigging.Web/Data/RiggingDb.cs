@@ -16,6 +16,7 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
     public DbSet<InventoryRecord> Inventories => Set<InventoryRecord>();
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<AuditEntry> Audit => Set<AuditEntry>();
+    public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
 
     // SQLite can't compare or order DateTimeOffset in SQL, so every one is stored as UTC ticks (an integer). Queries
     // like "sessions not yet expired" then run in the database, and ordering by time is correct.
@@ -37,6 +38,8 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
             .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
         // The Audit page reads newest first, a page at a time.
         modelBuilder.Entity<AuditEntry>().HasIndex(a => new { a.At, a.Id });
+        modelBuilder.Entity<ApiToken>().HasIndex(t => t.Prefix);
+        modelBuilder.Entity<ApiToken>().HasIndex(t => t.Hash).IsUnique();
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(

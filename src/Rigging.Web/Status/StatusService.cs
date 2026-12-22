@@ -47,7 +47,7 @@ public sealed partial class StatusService(
     IServiceScopeFactory scopes,
     StatusProbes probes,
     TimeProvider time,
-    ILogger<StatusService> log) : BackgroundService
+    ILogger<StatusService> log) : BackgroundService, IAppStatusSource
 {
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
 

@@ -1,0 +1,155 @@
+@using System.Globalization
+@using Rigging.Web.Api
+@inject IServiceScopeFactory Scopes
+@inject TimeProvider Time
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject NavigationManager Navigation
+
+@* API tokens for /api/v1 and /mcp. A new token is shown once, here, and never again: only its prefix is kept. *@
+<MudPaper Outlined="true" Class="pa-6 rg-settings">
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        Tokens let scripts and AI agents read Rigging through its API (/api/v1) and MCP (/mcp). In this version they can only
+        read. A token acts for you, and stops working when it expires, is revoked, or your account is disabled.
+    </MudText>
+
+    <div class="rg-field-row">
+        <MudTextField @bind-Value="_name" Label="Name" Placeholder="Claude Code on my laptop" Variant="Variant.Outlined"
+                      MaxLength="@ApiTokens.NameMaxLength" Error="@(_nameError is not null)" ErrorText="@_nameError" autocomplete="off" />
+        <MudSelect T="int" @bind-Value="_days" Label="Expires after" Variant="Variant.Outlined" Class="rg-token-days">
+            @foreach (var days in DayChoices)
+            {
+                <MudSelectItem Value="days">@(days == 1 ? "1 day" : $"{days} days")</MudSelectItem>
+            }
+        </MudSelect>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync">Create token</MudButton>
+    </div>
+
+    @if (_created is not null)
+    {
+        <MudAlert Severity="Severity.Success" Class="mt-4" ContentAlignment="HorizontalAlignment.Left">
+            <MudText Typo="Typo.body2">Copy this token now. It won't be shown again.</MudText>
+            <MudTextField Value="_created" ReadOnly="true" Variant="Variant.Outlined" Class="rg-token-value" autocomplete="off" />
+            <MudButton Variant="Variant.Text" OnClick="() => _created = null" Class="mt-2">I've copied it</MudButton>
+        </MudAlert>
+    }
+
+    @if (_tokens.Count > 0)
+    {
+        <MudSimpleTable Dense="true" Hover="true" Outlined="true" Elevation="0" Class="mt-4">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Token</th>
+                    <th>Scopes</th>
+                    <th>Created (UTC)</th>
+                    <th>Expires (UTC)</th>
+                    <th>Last used</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var token in _tokens)
+                {
+                    <tr>
+                        <td>@token.Name</td>
+                        <td><code>@token.Prefix…</code></td>
+                        <td>@string.Join(", ", token.Scopes)</td>
+                        <td class="rg-nowrap">@When(token.CreatedAt)</td>
+                        <td class="rg-nowrap">@When(token.ExpiresAt)</td>
+                        <td>@(token.LastUsedAt is { } used ? $"{When(used)} from {token.LastUsedAddress ?? "unknown"}" : "Never")</td>
+                        <td>
+                            @if (token.RevokedAt is not null)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Revoked</MudChip>
+                            }
+                            else if (!token.IsActive(Time.GetUtcNow()))
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">Expired</MudChip>
+                            }
+                            else
+                            {
+                                <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" OnClick="() => RevokeAsync(token)">Revoke</MudButton>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    }
+</MudPaper>
+
+@code {
+    private static readonly int[] DayChoices = [1, ApiTokens.DefaultDays, 30, ApiTokens.MaxDays];
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private string? _name;
+    private string? _nameError;
+    private int _days = ApiTokens.DefaultDays;
+    private string? _created;
+    private IReadOnlyList<ApiTokenSummary> _tokens = [];
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private static string When(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    private async Task LoadAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        _tokens = await ApiTokens.ListAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None);
+    }
+
+    private async Task CreateAsync()
+    {
+        if (ApiTokens.CleanName(_name) is null)
+        {
+            _nameError = ApiTokens.NameRule;
+            return;
+        }
+
+        _nameError = null;
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // Checked against the database now, not the sign-in this page started with.
+        if (await ApiTokens.CreateForSessionAsync(db, (await AuthenticationState).User, _name, _days, Time, CancellationToken.None) is not { } created)
+        {
+            SignInAgain();
+            return;
+        }
+
+        _created = created.Token;
+        _name = null;
+        _days = ApiTokens.DefaultDays;
+        await LoadAsync();
+    }
+
+    private async Task RevokeAsync(ApiTokenSummary token)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            "Revoke this token?", $"Anything using \"{token.Name}\" ({token.Prefix}…) stops working straight away.",
+            yesText: "Revoke", cancelText: "Cancel");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        switch (await ApiTokens.RevokeForSessionAsync(db, (await AuthenticationState).User, token.Id, Time, CancellationToken.None))
+        {
+            case null:
+                SignInAgain();
+                return;
+            case true:
+                Snackbar.Add("Token revoked.", Severity.Success);
+                break;
+        }
+
+        await LoadAsync();
+    }
+
+    // The sign-in ended (signed out elsewhere, expired, or the admin was disabled): nothing was written.
+    private void SignInAgain() => Navigation.NavigateTo(SignInPaths.SignInFor(ApiTokensPage.Path), forceLoad: true);
+}

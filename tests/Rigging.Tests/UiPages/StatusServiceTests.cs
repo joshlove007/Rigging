@@ -21,7 +21,7 @@ public sealed class StatusServiceTests
 
     private static HttpResponseMessage HomePort(HttpRequestMessage request) => request.RequestUri!.AbsolutePath switch
     {
-        "/api/admin/v1/gate/apps" => Json("""
+        "/api/admin/v1/gate/apps" => StatusHarness.Json("""
             { "items": [
               { "id": 1, "host": "sonarr.example.com", "upstream": "http://sonarr:8989", "mode": "admins", "owner": "homeport",
                 "enabled": true, "maintenance": false, "whoGetsIn": "Admins only",
@@ -31,14 +31,14 @@ public sealed class StatusServiceTests
                 "health": { "status": "unknown", "statusCode": null, "served": false } }
             ] }
             """),
-        "/api/admin/v1/tabs" => Json("""
+        "/api/admin/v1/tabs" => StatusHarness.Json("""
             { "items": [
               { "id": 5, "name": "Sonarr", "url": "https://tv.example.com/", "localUrl": null, "categoryId": 2, "opens": "this-window",
                 "group": 1, "groupMax": 0, "addToAdmin": false, "enabled": true, "default": false, "order": 1,
                 "owner": "homeport", "ownerRef": null, "gatedAppId": 1, "docked": false }
             ] }
             """),
-        "/api/admin/v1/categories" => Json("""{ "items": [ { "id": 3, "categoryId": 2, "name": "Media", "image": null, "default": false, "order": 1, "owner": "homeport", "ownerRef": null } ] }"""),
+        "/api/admin/v1/categories" => StatusHarness.Json("""{ "items": [ { "id": 3, "categoryId": 2, "name": "Media", "image": null, "default": false, "order": 1, "owner": "homeport", "ownerRef": null } ] }"""),
         _ => new HttpResponseMessage(HttpStatusCode.NotFound),
     };
 
