@@ -36,6 +36,8 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         // Two codes that can still be used never share an id; a used code's id may be handed out again.
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.PublicId).IsUnique()
             .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
+        // The lookup reads used codes too (to say a code was already used), which the filtered index can't serve.
+        modelBuilder.Entity<PairingCode>().HasIndex(c => c.PublicId, "IX_PairingCodes_PublicId_Lookup");
         // The Audit page reads newest first, a page at a time.
         modelBuilder.Entity<AuditEntry>().HasIndex(a => new { a.At, a.Id });
         modelBuilder.Entity<ApiToken>().HasIndex(t => t.Prefix);
