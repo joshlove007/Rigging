@@ -35,6 +35,8 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         // Two codes that can still be used never share an id; a used code's id may be handed out again.
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.PublicId).IsUnique()
             .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
+        // The Audit page reads newest first, a page at a time.
+        modelBuilder.Entity<AuditEntry>().HasIndex(a => new { a.At, a.Id });
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(

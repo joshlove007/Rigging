@@ -161,6 +161,8 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("At", "Id");
+
                 b.ToTable("Audit");
             });
 

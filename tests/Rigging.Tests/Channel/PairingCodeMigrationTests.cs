@@ -53,7 +53,7 @@ public sealed class PairingCodeMigrationTests
                    (4, NULL, 'dead', 'b', 1, 0, 0, NULL, 0);
             """, ct);
 
-        await migrator.MigrateAsync("20261222112339_AdminCredentialStamp", ct);
+        await migrator.MigrateAsync("20261222120743_AuditAtIdIndex", ct);
 
         await using var read = connection.CreateCommand();
         read.CommandText = """SELECT "CodeHash" FROM "PairingCodes" ORDER BY "Id" """;

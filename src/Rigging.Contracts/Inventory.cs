@@ -32,8 +32,21 @@ public sealed record ContainerInfo(
     IReadOnlyList<MountInfo> Mounts,
     IReadOnlyList<string> LabelKeys,
     IReadOnlyDictionary<string, string> AllowedLabels,
-    RiskFlags Risk)
+    RiskFlags Risk,
+    long? ExitCode = null)
 {
+    /// <summary>
+    /// Docker's restart policy: <c>no</c>, <c>always</c>, <c>unless-stopped</c>, <c>on-failure</c> or
+    /// <c>on-failure:N</c>, or <c>unknown</c> (not inspected, or anything else, which is dropped).
+    /// </summary>
+    public string RestartPolicy { get; } = LabelPolicy.IsRestartPolicy(RestartPolicy) ? RestartPolicy : "unknown";
+
+    /// <summary>
+    /// The exit code of an exited or dead container; null for any other state, or when it isn't known. A long, because
+    /// Windows exit codes are unsigned 32-bit values such as 3221225781 (0xC0000135).
+    /// </summary>
+    public long? ExitCode { get; } = State is ContainerState.Exited or ContainerState.Dead ? ExitCode : null;
+
     /// <summary>Values of allow-listed labels that passed their check (<see cref="LabelPolicy"/>); always filtered.</summary>
     public IReadOnlyDictionary<string, string> AllowedLabels { get; } = LabelPolicy.Filter(AllowedLabels);
 
