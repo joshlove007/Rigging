@@ -100,13 +100,20 @@ public enum SignInConfigured { Unknown }
 
 public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Configured, string? Notes, string Text);
 
-public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning }
+/// <summary>
+/// What Docker says about the app's containers. <see cref="NotRunning"/>: none is running. <see cref="PartlyRunning"/>:
+/// some are and some aren't. Docker's health checks only count for running containers: a stopped container keeps its
+/// last health status, which is stale, so the other values all mean every container is running.
+/// </summary>
+public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning }
 
 /// <summary>
-/// The app's health from all the evidence: Docker's health checks and, for an app behind the gate, the gate's check of
-/// its upstream. <see cref="Unknown"/>: the gate has routes but hasn't checked yet, and Docker has no check either.
+/// The app's health from all the evidence: Docker's health checks of its running containers and, for an app behind the
+/// gate, the gate's check of its upstream. An app with a container that isn't running is <see cref="NotRunning"/> or
+/// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: the gate has routes but hasn't
+/// checked yet, and Docker has no check either.
 /// </summary>
-public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown }
+public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning }
 
 /// <param name="Overall">The verdict from containers and gate together.</param>
 /// <param name="Gate">HomePort's health for the app's routes the gate serves, or null when it serves none.</param>
