@@ -575,3 +575,22 @@ code, .rg-secret {
   align-items: center;
   margin-top: 24px;
 }
+
+.rg-token-copy {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.rg-token-field {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font-family: var(--rg-font-mono);
+  font-size: .875rem;
+  color: var(--mud-palette-text-primary);
+  background: var(--mud-palette-surface);
+  border: 1px solid var(--mud-palette-lines-inputs);
+  border-radius: var(--rg-radius-md);
+}

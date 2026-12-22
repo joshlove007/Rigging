@@ -48,6 +48,25 @@ public sealed class PagesTests
     }
 
     [Fact]
+    public async Task Settings_tells_the_two_kinds_of_token_apart_and_the_menu_links_to_api_tokens()
+    {
+        await using var factory = new RiggingFactory();
+        var (admin, _) = await CreateAdminAsync(factory, "pages");
+        var token = await AddSessionAsync(factory, admin.Id);
+        using var client = Client(factory, cookies: false);
+
+        using var settings = await GetWithSessionAsync(client, "/settings", token);
+        var body = await settings.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, settings.StatusCode);
+        Assert.Contains("HomePort service token", body, StringComparison.Ordinal);
+        Assert.Contains("Rigging API tokens", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(">API token<", body, StringComparison.Ordinal);
+        Assert.Contains("href=\"/settings/tokens\"", body, StringComparison.Ordinal);
+        Assert.Contains(">API tokens<", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Pages_list_hosts_and_apps_and_show_container_text_only_as_text()
     {
         await using var factory = new RiggingFactory();

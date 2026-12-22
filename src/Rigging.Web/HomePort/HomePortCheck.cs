@@ -38,7 +38,7 @@ public static class HomePortCheck
     private static string? NextStep(string? code) => code switch
     {
         "auth.required" or "auth.token-refused" =>
-            "Make a new service token for Rigging in HomePort (Admin > API tokens) and replace Rigging's token in Settings.",
+            "Make a new service token for Rigging in HomePort (Admin > API tokens) and replace the HomePort service token in Rigging's Settings.",
         "auth.level" => "Make the token for a HomePort Admin who can still sign in.",
         _ => null,
     };

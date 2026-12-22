@@ -1,10 +1,12 @@
 @using System.Globalization
 @using Rigging.Web.Api
+@implements IAsyncDisposable
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 @* API tokens for /api/v1 and /mcp. A new token is shown once, here, and never again: only its prefix is kept. *@
 <MudPaper Outlined="true" Class="pa-6 rg-settings">
@@ -29,7 +31,12 @@
     {
         <MudAlert Severity="Severity.Success" Class="mt-4" ContentAlignment="HorizontalAlignment.Left">
             <MudText Typo="Typo.body2">Copy this token now. It won't be shown again.</MudText>
-            <MudTextField Value="_created" ReadOnly="true" Variant="Variant.Outlined" Class="rg-token-value" autocomplete="off" />
+            <div class="rg-token-copy">
+                <input @ref="_createdField" class="rg-token-field" readonly value="@_created" aria-label="New API token"
+                       autocomplete="off" spellcheck="false" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy"
+                           OnClick="CopyCreatedAsync">Copy</MudButton>
+            </div>
             <MudButton Variant="Variant.Text" OnClick="() => _created = null" Class="mt-2">I've copied it</MudButton>
         </MudAlert>
     }
@@ -89,7 +96,44 @@
     private string? _nameError;
     private int _days = ApiTokens.DefaultDays;
     private string? _created;
+    private ElementReference _createdField;
+    private IJSObjectReference? _copyModule;
     private IReadOnlyList<ApiTokenSummary> _tokens = [];
+
+    // The value is already in the field, so the script copies it from there rather than getting it again.
+    private async Task CopyCreatedAsync()
+    {
+        try
+        {
+            _copyModule ??= await JS.InvokeAsync<IJSObjectReference>("import", $"./{Assets["js/copy.js"]}");
+            if (await _copyModule.InvokeAsync<bool>("copyField", _createdField))
+            {
+                Snackbar.Add("Copied.", Severity.Success);
+                return;
+            }
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // Said below.
+        }
+
+        Snackbar.Add("The browser didn't allow copying; select the token and copy it yourself.", Severity.Warning);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_copyModule is not null)
+        {
+            try
+            {
+                await _copyModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // The connection is gone, and the module with it.
+            }
+        }
+    }
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
