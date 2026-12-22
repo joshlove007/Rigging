@@ -1,0 +1,105 @@
+using System.Net;
+using System.Text.Json.Serialization;
+using Rigging.Contracts;
+using Rigging.Web.HomePort;
+using Rigging.Web.Status.Catalog;
+
+namespace Rigging.Web.Status;
+
+// The wired status of one app (docs/design.md §6.2). Every column is structured data plus a short sentence (Text) for
+// people. Container names, HomePort's rule summaries and tab names inside these are untrusted text: show them as text.
+
+/// <summary>One host's inventory as input to <see cref="AppStatusEngine.Compute"/>.</summary>
+/// <param name="Addresses">The host's own addresses (LAN IPs, host names) a gate upstream may use to reach it.</param>
+/// <param name="EdgeOnThisHost">
+/// HomePort's edge runs on this host, so upstreams to <c>localhost</c>, loopback IPs and <c>host.docker.internal</c>
+/// mean this host, and container names and aliases resolve here.
+/// </param>
+public sealed record HostInventory(
+    string HostId,
+    InventorySnapshot Snapshot,
+    IReadOnlyList<string> Addresses,
+    bool EdgeOnThisHost = false);
+
+public sealed record StatusOptions(DateTimeOffset Now)
+{
+    /// <summary>The public IPs app addresses should resolve to; empty means DNS isn't compared, only resolved.</summary>
+    public IReadOnlyList<IPAddress> ExpectedPublicAddresses { get; init; } = [];
+
+    public KnownAppIndex Index { get; init; } = KnownAppIndex.Default;
+}
+
+public sealed record AppStatus(
+    string HostId,
+    string AppId,
+    string Name,
+    AppKind Kind,
+    IReadOnlyList<string> Containers,
+    IReadOnlyList<KnownApp> Recognized,
+    AddressStatus Address,
+    IReadOnlyList<DnsCheck> Dns,
+    IReadOnlyList<CertificateCheck> Certificates,
+    RouteStatus Route,
+    TabStatus Tab,
+    SignInStatus SignIn,
+    HealthStatus Health,
+    BackupStatus Backups,
+    IReadOnlyList<ExposureWarning> Exposure)
+{
+    /// <summary>The index entry when exactly one was recognised; it only ever suggests a name, icon and address.</summary>
+    [JsonIgnore]
+    public KnownApp? Known => Recognized.Count == 1 ? Recognized[0] : null;
+}
+
+public enum AddressState { None, Known, Unknown }
+
+/// <summary>
+/// The app's public host names, from HomePort gate routes that point at exactly this app. When
+/// <see cref="State"/> is <see cref="AddressState.Unknown"/>, <see cref="Hosts"/> holds only the matches that were
+/// certain (often none) and <see cref="AddressStatus.Text"/> says why.
+/// </summary>
+public sealed record AddressStatus(AddressState State, IReadOnlyList<string> Hosts, string Text);
+
+public enum DnsState { NotChecked, Resolves, WrongIp, DoesNotResolve }
+
+public sealed record DnsCheck(string Host, DnsState State, IReadOnlyList<string> Addresses, string Text);
+
+public enum CertificateState { NotChecked, Valid, Expiring, Invalid, NameMismatch, Unreachable }
+
+public sealed record CertificateCheck(string Host, CertificateState State, int? DaysLeft, string? Issuer, string Text);
+
+public enum RouteState { None, Routed, Unknown }
+
+/// <summary>The gate routes that point at exactly this app, with HomePort's mode and rule summary.</summary>
+public sealed record RouteStatus(RouteState State, IReadOnlyList<GateApp> Routes, string Text);
+
+public enum TabState { None, Found, Unknown }
+
+public sealed record TabStatus(TabState State, IReadOnlyList<Tab> Tabs, string Text);
+
+/// <summary>v0 can't see inside an app, so what's configured is always unknown (v1 learns it from wiring records).</summary>
+public enum SignInConfigured { Unknown }
+
+public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Configured, string? Notes, string Text);
+
+public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning }
+
+/// <param name="Gate">HomePort's health for the app's routes, or null when it has none.</param>
+public sealed record HealthStatus(ContainerHealth Containers, GateHealth? Gate, int Running, int Total, string Text);
+
+/// <summary>Backups aren't known in v0; it says "unknown", never "not set up".</summary>
+public enum BackupState { Unknown }
+
+public sealed record BackupStatus(BackupState State, string Text);
+
+public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd }
+
+/// <param name="HostIp">For published ports: the address it's bound to.</param>
+/// <param name="BypassesGate">For published ports: the app also has a gate route, so this is a way around it.</param>
+public sealed record ExposureWarning(
+    ExposureKind Kind,
+    string Container,
+    string Text,
+    string? HostIp = null,
+    int? HostPort = null,
+    bool BypassesGate = false);

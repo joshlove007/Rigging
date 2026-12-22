@@ -1,0 +1,116 @@
+using System.Net;
+using Rigging.Contracts;
+using Rigging.Web.HomePort;
+
+namespace Rigging.Web.Status;
+
+/// <summary>
+/// Works out the "wired" status of every app on one or more hosts (docs/design.md §6.2). Pure: everything it needs is
+/// passed in, so the caller decides when to read HomePort, resolve DNS and ask agents for certificates.
+/// </summary>
+public static class AppStatusEngine
+{
+    /// <param name="dns">Resolved addresses per host name (empty: doesn't resolve; missing: not checked).</param>
+    /// <param name="certificates">The agent's <c>cert.status</c> per host name (missing: not checked).</param>
+    public static IReadOnlyList<AppStatus> Compute(
+        IReadOnlyList<HostInventory> hosts,
+        HomePortSnapshot? homePort,
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> dns,
+        IReadOnlyDictionary<string, CertificateStatus> certificates,
+        StatusOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(hosts);
+        ArgumentNullException.ThrowIfNull(dns);
+        ArgumentNullException.ThrowIfNull(certificates);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var apps = hosts.SelectMany(h => AppGrouping.Group(h.Snapshot).Select(a => new HostedApp(h, a))).ToList();
+        var matches = homePort?.GateApps is { } gateApps
+            ? EndpointMatcher.Match(apps, gateApps, options.Index)
+            : null;
+        var dnsByHost = ByHostName(dns);
+        var certsByHost = ByHostName(certificates);
+
+        return [.. apps.Select(app =>
+        {
+            var gateMatches = matches?[app] ?? [];
+            var routes = gateMatches.Where(m => m.Kind == GateMatchKind.Exact).Select(m => m.Gate).ToList();
+            var address = Address(homePort, gateMatches);
+            var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
+
+            return new AppStatus(
+                app.Host.HostId,
+                app.App.Id,
+                app.App.Name,
+                app.App.Kind,
+                [.. app.App.Containers.Select(AppGrouping.ContainerName)],
+                recognized,
+                address,
+                [.. address.Hosts.Select(h => StatusColumns.Dns(h, dnsByHost.GetValueOrDefault(h), options.ExpectedPublicAddresses))],
+                [.. address.Hosts.Select(h => StatusColumns.Certificate(h, certsByHost.GetValueOrDefault(h), options.Now))],
+                Route(address, routes),
+                StatusColumns.Tab(homePort, address.Hosts),
+                StatusColumns.SignIn(recognized),
+                StatusColumns.Health(app.App.Containers, routes),
+                new BackupStatus(BackupState.Unknown, "Backups: unknown"),
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, routes.Count > 0))]);
+        })];
+    }
+
+    /// <summary>The public host names Compute will report, so the caller knows what to resolve and probe first.</summary>
+    public static IReadOnlyList<string> HostNamesToCheck(
+        IReadOnlyList<HostInventory> hosts, HomePortSnapshot? homePort, StatusOptions options) =>
+        [.. Compute(hosts, homePort, new Dictionary<string, IReadOnlyList<IPAddress>>(), new Dictionary<string, CertificateStatus>(), options)
+            .SelectMany(a => a.Address.Hosts)
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)];
+
+    private static AddressStatus Address(HomePortSnapshot? homePort, List<GateMatch> matches)
+    {
+        if (homePort is null)
+        {
+            return new AddressStatus(AddressState.Unknown, [], "HomePort isn't connected, so routes can't be seen");
+        }
+
+        if (homePort.GateApps is null)
+        {
+            return new AddressStatus(AddressState.Unknown, [], $"Couldn't read HomePort's gate apps: {homePort.Problem ?? "no answer"}");
+        }
+
+        var hosts = matches.Where(m => m.Kind == GateMatchKind.Exact)
+            .Select(m => m.Gate.Host).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var unknown = matches.Where(m => m.Kind == GateMatchKind.Unknown).Select(m => m.Reason).ToList();
+        if (unknown.Count > 0)
+        {
+            return new AddressStatus(AddressState.Unknown, hosts, string.Join("; ", unknown));
+        }
+
+        return hosts.Count > 0
+            ? new AddressStatus(AddressState.Known, hosts, string.Join(", ", hosts))
+            : new AddressStatus(AddressState.None, [], "No HomePort route points at this app");
+    }
+
+    private static RouteStatus Route(AddressStatus address, List<GateApp> routes)
+    {
+        if (routes.Count > 0)
+        {
+            var text = string.Join("; ", routes.Select(r => $"{r.Host}: {r.Summary ?? r.Mode ?? "no rule summary"}"));
+            return new RouteStatus(RouteState.Routed, routes, text);
+        }
+
+        return address.State == AddressState.Unknown
+            ? new RouteStatus(RouteState.Unknown, [], address.Text)
+            : new RouteStatus(RouteState.None, [], "No gate route");
+    }
+
+    private static Dictionary<string, T> ByHostName<T>(IReadOnlyDictionary<string, T> byName)
+    {
+        var result = new Dictionary<string, T>(StringComparer.Ordinal);
+        foreach (var (name, value) in byName)
+        {
+            result.TryAdd(name.Trim().TrimEnd('.').ToLowerInvariant(), value);
+        }
+
+        return result;
+    }
+}

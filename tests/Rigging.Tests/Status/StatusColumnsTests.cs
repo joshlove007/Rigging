@@ -1,0 +1,144 @@
+using System.Net;
+using Rigging.Contracts;
+using Rigging.Web.HomePort;
+using Rigging.Web.Status;
+using Rigging.Web.Status.Catalog;
+using static Rigging.Tests.Status.Inv;
+
+namespace Rigging.Tests.Status;
+
+public sealed class StatusColumnsTests
+{
+    [Theory]
+    [InlineData("0.0.0.0", "sonarr is published on 0.0.0.0:8989")]
+    [InlineData("::", "sonarr is published on [::]:8989")]
+    [InlineData("192.168.0.10", "sonarr is published on 192.168.0.10:8989")]
+    public void Ports_bound_to_a_non_loopback_address_are_exposure(string hostIp, string text)
+    {
+        var warning = Assert.Single(StatusColumns.Exposure(Container("sonarr", ports: [Port(hostIp, 8989, 8989)]), hasRoute: false));
+
+        Assert.Equal(ExposureKind.PublishedPort, warning.Kind);
+        Assert.Equal(text, warning.Text);
+        Assert.False(warning.BypassesGate);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("::1")]
+    public void Loopback_ports_are_not_exposure(string hostIp) =>
+        Assert.Empty(StatusColumns.Exposure(Container("sonarr", ports: [Port(hostIp, 8989, 8989)]), hasRoute: true));
+
+    [Fact]
+    public void With_a_gate_route_a_published_port_bypasses_the_gate()
+    {
+        var warning = Assert.Single(StatusColumns.Exposure(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989, "udp")]), hasRoute: true));
+
+        Assert.True(warning.BypassesGate);
+        Assert.Equal("sonarr is reachable on 0.0.0.0:8989/udp, bypassing the gate", warning.Text);
+    }
+
+    [Fact]
+    public void The_default_bridge_and_risk_flags_are_exposure()
+    {
+        var risky = Container("box", networks: [Net("bridge")], risk: new RiskFlags(true, true, true, true, true, ["NET_ADMIN", "SYS_ADMIN"]));
+
+        var kinds = StatusColumns.Exposure(risky, hasRoute: false).ToList();
+
+        Assert.Equal(
+            [ExposureKind.DefaultBridge, ExposureKind.Privileged, ExposureKind.HostNetwork, ExposureKind.HostPid, ExposureKind.DockerSocket, ExposureKind.Devices, ExposureKind.CapAdd],
+            kinds.Select(k => k.Kind));
+        Assert.Equal("box adds capabilities: NET_ADMIN, SYS_ADMIN", kinds[^1].Text);
+    }
+
+    [Theory]
+    [InlineData(61.5, true, true, CertificateState.Valid, 61)]
+    [InlineData(13.9, true, true, CertificateState.Expiring, 13)]
+    [InlineData(-1, true, true, CertificateState.Invalid, -1)]
+    [InlineData(90, false, true, CertificateState.Invalid, 90)]
+    [InlineData(90, true, false, CertificateState.Unreachable, null)]
+    public void Certificate_states(double daysLeft, bool chainValid, bool reachable, CertificateState state, int? days)
+    {
+        var cert = new CertificateStatus("photos.example.com", 443, reachable, "R11", ["photos.example.com"], Now.AddDays(daysLeft), chainValid, null);
+
+        var check = StatusColumns.Certificate("photos.example.com", cert, Now);
+
+        Assert.Equal(state, check.State);
+        Assert.Equal(days, check.DaysLeft);
+    }
+
+    [Theory]
+    [InlineData("*.example.com", "photos.example.com", true)]
+    [InlineData("*.example.com", "a.b.example.com", false)]
+    [InlineData("*.example.com", "example.com", false)]
+    [InlineData("Photos.Example.com", "photos.example.com", true)]
+    [InlineData("other.example.com", "photos.example.com", false)]
+    public void Certificate_names_cover_a_host(string name, string host, bool covers) =>
+        Assert.Equal(covers, StatusColumns.NameCovers(name, host));
+
+    [Fact]
+    public void A_certificate_for_other_names_is_a_mismatch_and_a_missing_one_is_not_checked()
+    {
+        var cert = new CertificateStatus("photos.example.com", 443, true, "R11", ["*.other.com"], Now.AddDays(30), false, "name mismatch");
+
+        Assert.Equal(CertificateState.NameMismatch, StatusColumns.Certificate("photos.example.com", cert, Now).State);
+        Assert.Equal(CertificateState.NotChecked, StatusColumns.Certificate("photos.example.com", null, Now).State);
+    }
+
+    [Fact]
+    public void Dns_states()
+    {
+        IPAddress[] expected = [IPAddress.Parse("203.0.113.7")];
+
+        Assert.Equal(DnsState.NotChecked, StatusColumns.Dns("a.example.com", null, expected).State);
+        Assert.Equal(DnsState.DoesNotResolve, StatusColumns.Dns("a.example.com", [], expected).State);
+        Assert.Equal(DnsState.Resolves, StatusColumns.Dns("a.example.com", [IPAddress.Parse("203.0.113.7"), IPAddress.Parse("2001:db8::1")], expected).State);
+        Assert.Equal(DnsState.Resolves, StatusColumns.Dns("a.example.com", [IPAddress.Parse("198.51.100.1")], []).State);
+        var wrong = StatusColumns.Dns("a.example.com", [IPAddress.Parse("198.51.100.1")], expected);
+        Assert.Equal(DnsState.WrongIp, wrong.State);
+        Assert.Equal("a.example.com resolves to 198.51.100.1, expected 203.0.113.7", wrong.Text);
+    }
+
+    [Fact]
+    public void Health_from_containers_and_gate()
+    {
+        GateApp[] down = [Gate("a.example.com", "a:1", health: GateHealth.Unhealthy)];
+
+        Assert.Equal(ContainerHealth.AllHealthy, StatusColumns.Health([Container("a", health: HealthState.Healthy), Container("b")], []).Containers);
+        Assert.Equal(ContainerHealth.SomeUnhealthy, StatusColumns.Health([Container("a", health: HealthState.Healthy), Container("b", health: HealthState.Unhealthy)], []).Containers);
+        Assert.Equal(ContainerHealth.Starting, StatusColumns.Health([Container("a", health: HealthState.Starting)], []).Containers);
+        Assert.Equal(ContainerHealth.NotRunning, StatusColumns.Health([Container("a", state: ContainerState.Exited)], []).Containers);
+
+        var noCheck = StatusColumns.Health([Container("a"), Container("b", state: ContainerState.Exited)], down);
+        Assert.Equal(ContainerHealth.NoCheck, noCheck.Containers);
+        Assert.Equal(GateHealth.Unhealthy, noCheck.Gate);
+        Assert.Equal("No health check (1 of 2 running); gate: unhealthy", noCheck.Text);
+        Assert.Null(StatusColumns.Health([Container("a")], []).Gate);
+    }
+
+    [Fact]
+    public void Statuses_serialize_with_the_wire_settings()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", "linuxserver/sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), ["192.168.0.10"]);
+        var statuses = Compute(HomePort(Gate("sonarr.example.com", "192.168.0.10:8989")), host);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(statuses, RiggingJson.Options);
+
+        Assert.Contains("\"signIn\":\"gate-only\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"state\":\"known\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"kind\":\"publishedPort\"", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sign_in_shows_what_the_app_supports_and_never_claims_it_is_configured()
+    {
+        var index = KnownAppIndex.Default;
+        var immich = StatusColumns.SignIn([index.Match("ghcr.io/immich-app/immich-server")!]);
+        var mixed = StatusColumns.SignIn([index.Match("linuxserver/sonarr")!, index.Match("linuxserver/qbittorrent")!]);
+
+        Assert.Equal(SignInSupport.Oidc, immich.Supports);
+        Assert.Equal(SignInConfigured.Unknown, immich.Configured);
+        Assert.DoesNotContain("SSO", immich.Text, StringComparison.Ordinal);
+        Assert.Equal(SignInSupport.Unknown, mixed.Supports);
+        Assert.Equal(SignInSupport.Unknown, StatusColumns.SignIn([]).Supports);
+    }
+}

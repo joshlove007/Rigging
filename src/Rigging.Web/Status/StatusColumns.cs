@@ -1,0 +1,217 @@
+using System.Globalization;
+using System.Net;
+using Rigging.Contracts;
+using Rigging.Web.HomePort;
+using Rigging.Web.Status.Catalog;
+
+namespace Rigging.Web.Status;
+
+/// <summary>The columns of §6.2 that only need an app's own facts.</summary>
+internal static class StatusColumns
+{
+    private const int ExpiringWithinDays = 14;
+
+    public static DnsCheck Dns(string host, IReadOnlyList<IPAddress>? resolved, IReadOnlyList<IPAddress> expected)
+    {
+        if (resolved is null)
+        {
+            return new DnsCheck(host, DnsState.NotChecked, [], $"{host}: DNS not checked");
+        }
+
+        var addresses = resolved.Select(a => a.ToString()).ToList();
+        if (addresses.Count == 0)
+        {
+            return new DnsCheck(host, DnsState.DoesNotResolve, [], $"{host} doesn't resolve");
+        }
+
+        // Compared per address family, so an AAAA record isn't "wrong" when only an IPv4 address is expected.
+        var wrong = resolved.Where(a => expected.Any(e => e.AddressFamily == a.AddressFamily) && !expected.Contains(a)).ToList();
+        var list = string.Join(", ", addresses);
+        return wrong.Count > 0
+            ? new DnsCheck(host, DnsState.WrongIp, addresses, $"{host} resolves to {list}, expected {string.Join(", ", expected)}")
+            : new DnsCheck(host, DnsState.Resolves, addresses, $"{host} resolves to {list}");
+    }
+
+    public static CertificateCheck Certificate(string host, CertificateStatus? cert, DateTimeOffset now)
+    {
+        if (cert is null)
+        {
+            return new CertificateCheck(host, CertificateState.NotChecked, null, null, $"{host}: certificate not checked");
+        }
+
+        if (!cert.Reachable)
+        {
+            return new CertificateCheck(host, CertificateState.Unreachable, null, null, $"Couldn't reach {host} over TLS");
+        }
+
+        if (cert.NotAfter is not { } notAfter)
+        {
+            return new CertificateCheck(host, CertificateState.Invalid, null, cert.Issuer, $"The certificate for {host} has no expiry date");
+        }
+
+        var days = (int)Math.Floor((notAfter - now).TotalDays);
+        var date = notAfter.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (notAfter <= now)
+        {
+            return new CertificateCheck(host, CertificateState.Invalid, days, cert.Issuer, $"The certificate for {host} expired on {date}");
+        }
+
+        if (cert.Names.Count > 0 && !cert.Names.Any(n => NameCovers(n, host)))
+        {
+            return new CertificateCheck(host, CertificateState.NameMismatch, days, cert.Issuer, $"The certificate doesn't cover {host}");
+        }
+
+        if (!cert.ChainValid)
+        {
+            return new CertificateCheck(host, CertificateState.Invalid, days, cert.Issuer, $"The certificate for {host} isn't trusted");
+        }
+
+        var inDays = days == 1 ? "1 day" : $"{days} days";
+        return days < ExpiringWithinDays
+            ? new CertificateCheck(host, CertificateState.Expiring, days, cert.Issuer, $"The certificate for {host} expires in {inDays}")
+            : new CertificateCheck(host, CertificateState.Valid, days, cert.Issuer, $"Valid, expires in {inDays}");
+    }
+
+    /// <summary>A certificate name covers a host when it's the same name, or a wildcard for exactly one more label.</summary>
+    internal static bool NameCovers(string certName, string host)
+    {
+        var name = certName.Trim().TrimEnd('.').ToLowerInvariant();
+        host = host.TrimEnd('.').ToLowerInvariant();
+        if (!name.StartsWith("*.", StringComparison.Ordinal))
+        {
+            return name == host;
+        }
+
+        var suffix = name[1..];
+        return host.EndsWith(suffix, StringComparison.Ordinal)
+            && host.Length > suffix.Length
+            && !host[..^suffix.Length].Contains('.', StringComparison.Ordinal);
+    }
+
+    public static TabStatus Tab(HomePortSnapshot? homePort, IReadOnlyList<string> hosts)
+    {
+        if (homePort?.Tabs is not { } tabs)
+        {
+            return new TabStatus(TabState.Unknown, [], homePort is null ? "HomePort isn't connected" : "HomePort's tabs aren't available");
+        }
+
+        if (hosts.Count == 0)
+        {
+            return new TabStatus(TabState.Unknown, [], "No known address to match tabs against");
+        }
+
+        var found = tabs.Where(t => HomePortJson.NormalizeHost(t.Url) is { } h && hosts.Contains(h)).ToList();
+        return found.Count == 0
+            ? new TabStatus(TabState.None, [], "No tab")
+            : new TabStatus(TabState.Found, found,
+                string.Join(", ", found.Select(t => t.Category is null ? t.Name : $"{t.Name} ({t.Category})")));
+    }
+
+    public static SignInStatus SignIn(IReadOnlyList<KnownApp> recognized)
+    {
+        var supports = recognized.Select(r => r.SignIn).Distinct().ToList();
+        var support = supports.Count == 1 ? supports[0] : SignInSupport.Unknown;
+        var notes = recognized.Count == 1 ? recognized[0].OidcNotes : null;
+        var text = support switch
+        {
+            SignInSupport.Oidc => "Supports OIDC; configured: unknown",
+            SignInSupport.GateOnly => "Relies on the gate for sign-in; configured: unknown",
+            SignInSupport.Own => "Has its own sign-in; configured: unknown",
+            _ => "Sign-in support unknown",
+        };
+        return new SignInStatus(support, SignInConfigured.Unknown, notes, text);
+    }
+
+    public static HealthStatus Health(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes)
+    {
+        var total = containers.Count;
+        var running = containers.Count(c => c.State == ContainerState.Running);
+        var state =
+            containers.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
+            : running == 0 ? ContainerHealth.NotRunning
+            : containers.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
+            : containers.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
+            : ContainerHealth.NoCheck;
+
+        GateHealth? gate = routes.Count == 0 ? null
+            : routes.Any(r => r.Health == GateHealth.Unhealthy) ? GateHealth.Unhealthy
+            : routes.All(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
+            : GateHealth.Unknown;
+
+        var text = state switch
+        {
+            ContainerHealth.SomeUnhealthy => "Unhealthy",
+            ContainerHealth.NotRunning => "Not running",
+            ContainerHealth.Starting => "Starting",
+            ContainerHealth.AllHealthy => "Healthy",
+            _ => "No health check",
+        };
+        text += $" ({running} of {total} running)";
+        if (gate is { } g)
+        {
+            text += g switch
+            {
+                GateHealth.Healthy => "; gate: healthy",
+                GateHealth.Unhealthy => "; gate: unhealthy",
+                _ => "; gate: unknown",
+            };
+        }
+
+        return new HealthStatus(state, gate, running, total, text);
+    }
+
+    public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)
+    {
+        var name = AppGrouping.ContainerName(container);
+        foreach (var port in container.Ports.Where(p => !p.IsLoopback))
+        {
+            var ip = port.HostIp.Length == 0 ? "0.0.0.0" : port.HostIp;
+            var endpoint = EndpointMatcher.FormatEndpoint(ip, port.HostPort);
+            if (!string.Equals(port.Protocol, "tcp", StringComparison.OrdinalIgnoreCase))
+            {
+                endpoint += $"/{port.Protocol}";
+            }
+
+            var text = hasRoute ? $"{name} is reachable on {endpoint}, bypassing the gate" : $"{name} is published on {endpoint}";
+            yield return new ExposureWarning(ExposureKind.PublishedPort, name, text, ip, port.HostPort, hasRoute);
+        }
+
+        if (container.Networks.Any(n => n.IsDefaultBridge))
+        {
+            yield return new ExposureWarning(ExposureKind.DefaultBridge, name,
+                $"{name} is on Docker's default bridge network, which every container there can reach");
+        }
+
+        var risk = container.Risk;
+        if (risk.Privileged)
+        {
+            yield return new ExposureWarning(ExposureKind.Privileged, name, $"{name} runs privileged, with full access to the host");
+        }
+
+        if (risk.HostNetwork)
+        {
+            yield return new ExposureWarning(ExposureKind.HostNetwork, name,
+                $"{name} uses the host's network, so every port it listens on is exposed");
+        }
+
+        if (risk.HostPid)
+        {
+            yield return new ExposureWarning(ExposureKind.HostPid, name, $"{name} shares the host's processes");
+        }
+
+        if (risk.DockerSocketMounted)
+        {
+            yield return new ExposureWarning(ExposureKind.DockerSocket, name, $"{name} has the Docker socket, which is root on the host");
+        }
+
+        if (risk.Devices)
+        {
+            yield return new ExposureWarning(ExposureKind.Devices, name, $"{name} has host devices mapped in");
+        }
+
+        if (risk.CapAdd.Count > 0)
+        {
+            yield return new ExposureWarning(ExposureKind.CapAdd, name, $"{name} adds capabilities: {string.Join(", ", risk.CapAdd)}");
+        }
+    }
+}
