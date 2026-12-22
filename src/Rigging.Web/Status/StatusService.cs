@@ -57,9 +57,11 @@ public sealed partial class StatusService(
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _stop = new();
     private Task<StatusReport>? _running;
-    private StatusReport? _latest;
+    private long _runningChanges;
+    private Task<StatusReport>? _next;
+    private Computed? _latest;
     private StatusReport? _timerReport;
-    private bool _stale;
+    private long _changes;
     private long _lastAskedTicks;
 
     internal TimeSpan DnsTimeout { get; init; } = TimeSpan.FromSeconds(3);
@@ -70,7 +72,7 @@ public sealed partial class StatusService(
     internal TimeSpan IdleAfter { get; init; } = TimeSpan.FromMinutes(15);
 
     /// <summary>The last report, or null before the first one.</summary>
-    public StatusReport? Latest => Volatile.Read(ref _latest);
+    public StatusReport? Latest => Volatile.Read(ref _latest)?.Report;
 
     /// <summary>The cached report when it's fresh, otherwise a new one. Counts as someone looking.</summary>
     public async Task<StatusReport> GetAsync(CancellationToken ct)
@@ -80,7 +82,7 @@ public sealed partial class StatusService(
     }
 
     /// <summary>Something the status depends on changed (a host, its wiring, HomePort's settings): the next ask recomputes.</summary>
-    public void MarkStale() => Volatile.Write(ref _stale, true);
+    public void MarkStale() => Interlocked.Increment(ref _changes);
 
     /// <summary>A new report, sharing one that's already being worked out. Counts as someone looking.</summary>
     public Task<StatusReport> RefreshAsync(CancellationToken ct)
@@ -147,26 +149,63 @@ public sealed partial class StatusService(
 
     /// <summary>The latest report when it's younger than <paramref name="maxAge"/> and nothing it depends on changed.</summary>
     private StatusReport? IsFresh(TimeSpan maxAge) =>
-        !Volatile.Read(ref _stale) && Latest is { } latest && time.GetUtcNow() - latest.ComputedAt < maxAge ? latest : null;
+        Volatile.Read(ref _latest) is { } latest && latest.Changes == Interlocked.Read(ref _changes)
+            && time.GetUtcNow() - latest.Report.ComputedAt < maxAge
+            ? latest.Report
+            : null;
 
-    /// <summary>The report being worked out, or a new one started.</summary>
+    /// <summary>
+    /// The report being worked out when nothing changed since it started; otherwise one started after it, shared by
+    /// everyone who asks until it starts. A run reads the change counter when it starts, so a change made while it
+    /// works always gets a later run.
+    /// </summary>
     private Task<StatusReport> StartOrJoin()
     {
         lock (_lock)
         {
-            // Started on the pool, so its finally (which takes the lock) can't run before this assignment.
-            return _running ??= Task.Run(RunAsync, CancellationToken.None);
+            if (_next is not null)
+            {
+                return _next;
+            }
+
+            if (_running is null)
+            {
+                return StartLocked();
+            }
+
+            return _runningChanges == Interlocked.Read(ref _changes) ? _running : _next = RunAfterAsync(_running);
         }
     }
 
-    private async Task<StatusReport> RunAsync()
+    private Task<StatusReport> StartLocked()
+    {
+        var changes = Interlocked.Read(ref _changes);
+        _runningChanges = changes;
+        // Started on the pool, so its finally (which takes the lock) can't run before this assignment.
+        return _running = Task.Run(() => RunAsync(changes), CancellationToken.None);
+    }
+
+    private async Task<StatusReport> RunAfterAsync(Task previous)
+    {
+        // The previous run's failure belongs to its own callers.
+        await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        Task<StatusReport> run;
+        lock (_lock)
+        {
+            // Nothing else starts a run while _next is set, and the previous run has cleared _running.
+            _next = null;
+            run = StartLocked();
+        }
+
+        return await run;
+    }
+
+    private async Task<StatusReport> RunAsync(long changes)
     {
         try
         {
-            // Cleared before the work starts, so a change made meanwhile still counts.
-            Volatile.Write(ref _stale, false);
             var report = await ComputeAsync(_stop.Token);
-            Volatile.Write(ref _latest, report);
+            Volatile.Write(ref _latest, new Computed(report, changes));
             return report;
         }
         finally
@@ -337,4 +376,7 @@ public sealed partial class StatusService(
 
     [LoggerMessage(LogLevel.Warning, "Working out the app status failed: {Error}")]
     private partial void LogFailed(string error);
+
+    /// <summary>A report and the change count it was computed from.</summary>
+    private sealed record Computed(StatusReport Report, long Changes);
 }

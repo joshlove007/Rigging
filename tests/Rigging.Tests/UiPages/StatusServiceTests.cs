@@ -334,6 +334,39 @@ public sealed class StatusServiceTests
     }
 
     [Fact]
+    public async Task A_change_during_a_run_gets_the_next_asks_a_later_shared_run()
+    {
+        var dnsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.SetWiringAsync("h1", edge: true, container: null, addresses: "");
+        await harness.ConnectHomePortAsync();
+        harness.Dns = async (_, _) =>
+        {
+            dnsStarted.TrySetResult();
+            await release.Task;
+            return [];
+        };
+        var service = harness.CreateService();
+
+        // The run has read the hosts and waits on DNS when the second host is paired.
+        var during = service.GetAsync(Ct);
+        await dnsStarted.Task.WaitAsync(Ct);
+        await harness.AddHostAsync("h2", "pc");
+        service.MarkStale();
+        var after = service.GetAsync(Ct);
+        var alsoAfter = service.RefreshAsync(Ct);
+        release.SetResult();
+
+        Assert.Equal(1, (await during).HostCount);
+        var report = await after;
+        Assert.Equal(2, report.HostCount);
+        Assert.Same(report, await alsoAfter);
+        Assert.Same(report, await service.GetAsync(Ct));
+    }
+
+    [Fact]
     public async Task Reports_are_cached_until_something_changes()
     {
         await using var harness = await CreateAsync();
