@@ -29,8 +29,8 @@ internal static class AgentProgram
                 ["inventory"] => await WithOperations(ops => ReadCommands.InventoryAsync(ops, json: false, Console.Out, ct)),
                 ["inventory", "--json"] => await WithOperations(ops => ReadCommands.InventoryAsync(ops, json: true, Console.Out, ct)),
                 ["facts"] => await WithOperations(ops => ReadCommands.FactsAsync(ops, Console.Out, ct)),
-                ["cert", var host] => await WithOperations(ops => ReadCommands.CertAsync(ops, host, null, Console.Out, ct)),
-                ["cert", var host, var port] => await WithOperations(ops => ReadCommands.CertAsync(ops, host, port, Console.Out, ct)),
+                ["cert", var host] => await ReadCommands.CertAsync(host, null, Console.Out, ct),
+                ["cert", var host, var port] => await ReadCommands.CertAsync(host, port, Console.Out, ct),
                 ["--version"] => Print(AgentOperations.AgentVersion),
                 _ => await PrintUsageAsync(),
             };
