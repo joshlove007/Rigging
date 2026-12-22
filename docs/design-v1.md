@@ -569,7 +569,7 @@ networks:
   | Recreate | Image ID | Networks | Published ports |
   | --- | --- | --- | --- |
   | Wire (`stack.isolate`) | the plan's | the plan's list, all private bridges | none |
-  | Unwire (`stack.restore`) | the plan's | the original ones | exactly the original bindings the Unwire plan shows and approves (recorded at adoption, or from Josh's files if he changed them since) |
+  | Unwire (`stack.restore`) | the plan's | the ones the Unwire plan shows and approves (recorded at adoption, or from Josh's files if he changed them since) | exactly the bindings the Unwire plan shows and approves (recorded at adoption, or from Josh's files if he changed them since) |
   | Undo of Wire's isolate (compensation override) | the plan's | as the journal recorded before the step: every original network, shared ones included, plus `rigging-<app>` | as the journal recorded before the step (the original bindings) |
   | Undo of Unwire's restore | the journal's (the image it ran before the restore) | as the journal recorded before the step (the override it ran under, so `rigging-<app>` included) | as the journal recorded before the step (none if wired, the original bindings if parked) |
 
@@ -813,8 +813,8 @@ network changes around that restart are live, so no second recreate is needed.
 HomePort tab, category or gate app with its `ownerRef`, no `rigging-<app>` network, no override file, no
 `io.rigging.*` labels, the running image ID the Unwire plan named (the wired one, or the newer one the plan showed),
 the service's compose config hash equal to the one recorded at adoption (or, if Josh changed his files since, the
-plan says so), and the published ports as recorded. The journal and audit keep the history; that's a record, not a
-leftover.
+plan says so), and the published ports and networks the Unwire plan approved. The journal and audit keep the
+history; that's a record, not a leftover.
 
 **Leftovers:** Apps shows "Rigging items with no wiring" (tagged DNS records, `ownerRef` items, `rigging-*` networks,
 pending HomePort plans with no saga) and offers an Unwire plan for them.
