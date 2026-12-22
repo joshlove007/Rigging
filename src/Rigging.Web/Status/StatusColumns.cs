@@ -161,14 +161,16 @@ internal static class StatusColumns
         };
 
         // A container that isn't running decides the verdict; the gate's check is extra evidence for a running app,
-        // but "unknown" from the gate adds nothing: never invent up.
+        // but "unknown" from the gate adds nothing: never invent up. Nor does a healthy gate vouch for a container whose
+        // health couldn't be read.
         var overall =
             state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
             : state == ContainerHealth.PartlyRunning ? HealthVerdict.PartlyRunning
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
+            : state == ContainerHealth.Unknown ? HealthVerdict.Unknown
             : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
-            : gate == GateHealth.Unknown || state == ContainerHealth.Unknown ? HealthVerdict.Unknown
+            : gate == GateHealth.Unknown ? HealthVerdict.Unknown
             : HealthVerdict.NoCheck;
 
         var text = state switch

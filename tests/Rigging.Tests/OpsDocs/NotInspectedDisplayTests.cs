@@ -6,6 +6,7 @@ using Rigging.Agent.Inventory;
 using Rigging.Contracts;
 using Rigging.Tests.AgentInventory;
 using Rigging.Web.Data;
+using Rigging.Web.HomePort;
 using Rigging.Web.Status;
 using static Rigging.Tests.Status.Inv;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
@@ -37,6 +38,24 @@ public sealed class NotInspectedDisplayTests
             ListedOnly("broker", project: "paperless")))));
 
         Assert.Equal(HealthVerdict.Unknown, app.Health.Overall);
+    }
+
+    [Fact]
+    public void A_healthy_gate_does_not_vouch_for_a_container_whose_health_is_unknown()
+    {
+        var host = Host("h1", Snapshot(
+            Container("paperless-web", project: "paperless", service: "web", ports: [Port("0.0.0.0", 8000, 8000)]),
+            ListedOnly("broker", project: "paperless")), ["192.168.0.10"]);
+
+        var up = Compute(HomePort(Gate("docs.example.com", "http://192.168.0.10:8000", health: GateHealth.Healthy)), host)
+            .App("compose:paperless");
+        var down = Compute(HomePort(Gate("docs.example.com", "http://192.168.0.10:8000", health: GateHealth.Unhealthy)), host)
+            .App("compose:paperless");
+
+        Assert.Equal((GateHealth.Healthy, HealthVerdict.Unknown), (up.Health.Gate, up.Health.Overall));
+        Assert.Equal("unknown", StatusChips.Health(up.Health).Label);
+        // A gate that says the app is down still wins.
+        Assert.Equal(HealthVerdict.Unhealthy, down.Health.Overall);
     }
 
     [Fact]

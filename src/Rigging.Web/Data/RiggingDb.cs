@@ -32,6 +32,8 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         // Removed hosts keep their row for history, so only active hosts need unique names.
         modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique().HasFilter("\"Removed\" = 0");
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.CodeHash).IsUnique();
+        // The Audit page reads newest first, a page at a time.
+        modelBuilder.Entity<AuditEntry>().HasIndex(a => new { a.At, a.Id });
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
