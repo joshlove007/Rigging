@@ -155,6 +155,54 @@ public sealed class ThrottleBoundsTests
         Assert.Equal(SignInThrottle.AddressAndUserLimit, real.Count(allowed => allowed));
     }
 
+    [Fact]
+    public void A_late_success_gives_back_only_to_the_window_it_counted_in()
+    {
+        var time = new ManualTime();
+        var throttle = new SignInThrottle(time);
+        var early = throttle.StartPassword("203.0.113.9", "josh", true)!;
+        var earlyCode = throttle.StartCode("josh")!;
+
+        time.Now += TimeSpan.FromMinutes(16);
+        for (var i = 0; i < SignInThrottle.AddressAndUserLimit - 1; i++)
+        {
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh", true));
+        }
+
+        for (var i = 0; i < SignInThrottle.CodeLimit - 1; i++)
+        {
+            Assert.NotNull(throttle.StartCode("josh"));
+        }
+
+        early.Succeeded();
+        earlyCode.Succeeded();
+
+        // The new window still holds all its failures: one more each, then refused.
+        Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh", true));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "josh", true));
+        Assert.NotNull(throttle.StartCode("josh"));
+        Assert.Null(throttle.StartCode("josh"));
+    }
+
+    [Fact]
+    public void A_clean_address_still_gets_its_grace_try_when_the_tables_are_full()
+    {
+        var throttle = new SignInThrottle(new ManualTime(), capacity: SignInThrottle.UserLimit / SignInThrottle.AddressAndUserLimit);
+        for (var i = 0; i < SignInThrottle.UserLimit / SignInThrottle.AddressAndUserLimit; i++)
+        {
+            for (var j = 0; j < SignInThrottle.AddressAndUserLimit; j++)
+            {
+                Assert.NotNull(throttle.StartPassword("10.0.0." + i, "josh", true));
+            }
+        }
+
+        // The address and (address, name) tables are full: an ordinary attempt from a new address waits...
+        Assert.Null(throttle.StartPassword("198.51.100.4", "someone", true));
+
+        // ...but josh, whose name is at its limit, can still try from a clean address.
+        Assert.NotNull(throttle.StartPassword("198.51.100.5", "josh", true));
+    }
+
     private static string Key(string ip) => ClientAddress.Key(IPAddress.Parse(ip));
 
     private sealed class ManualTime : TimeProvider

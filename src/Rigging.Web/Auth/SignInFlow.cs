@@ -126,10 +126,13 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
         }
 
         var step = key is null ? null : Totp.Match(key, code, DateTimeOffset.UtcNow, admin.LastTotpStep);
-        // Claim the step in one statement, so the same code can't win twice even when two requests race.
-        if (step is null || await db.Admins
-                .Where(a => a.Id == admin.Id && (a.LastTotpStep == null || a.LastTotpStep < step))
-                .ExecuteUpdateAsync(s => s.SetProperty(a => a.LastTotpStep, step), http.RequestAborted) == 0)
+        var (passwordHash, totpSecret) = (admin.PasswordHash, admin.TotpSecretProtected);
+        // Claim the step in one statement, so the same code can't win twice even when two requests race, and only while
+        // the admin is enabled with the same password and authenticator the code was checked against.
+        if (step is null || !await CompleteAsync(http, pending, null, ct => db.Admins
+                .Where(a => a.Id == admin.Id && !a.Disabled && a.PasswordHash == passwordHash && a.TotpSecretProtected == totpSecret &&
+                            (a.LastTotpStep == null || a.LastTotpStep < step))
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.LastTotpStep, step), ct)))
         {
             AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"admin {admin.UserName}, wrong code");
             await db.SaveChangesAsync(http.RequestAborted);
@@ -137,7 +140,6 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
         }
 
         attempt.Succeeded();
-        await CompleteAsync(http, pending);
         return SignInResult.SignedIn;
     }
 
@@ -177,30 +179,56 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
         var secret = ReadSetupKey(admin, setupKey);
         var step = secret is null ? null : Totp.Match(secret, code, DateTimeOffset.UtcNow, null);
         var protectedSecret = secret is null ? null : TotpProtector.Protect(Totp.ToBase32(secret));
-        if (step is null || await db.Admins
-                .Where(a => a.Id == admin.Id && a.TotpSecretProtected == null)
+        var passwordHash = admin.PasswordHash;
+        // Only while the admin is enabled, has the same password, and still has no authenticator (a disable or a reset
+        // during setup wins).
+        if (step is null || !await CompleteAsync(http, pending, "admin.totp.setup", ct => db.Admins
+                .Where(a => a.Id == admin.Id && !a.Disabled && a.PasswordHash == passwordHash && a.TotpSecretProtected == null)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(a => a.TotpSecretProtected, protectedSecret)
-                    .SetProperty(a => a.LastTotpStep, step), http.RequestAborted) == 0)
+                    .SetProperty(a => a.LastTotpStep, step), ct)))
         {
             AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"admin {admin.UserName}, wrong code while setting up two-factor");
             await db.SaveChangesAsync(http.RequestAborted);
             return SignInResult.Failed;
         }
 
-        AuditLog.Add(db, http, $"admin {admin.UserName}", "admin.totp.setup");
         attempt.Succeeded();
-        await CompleteAsync(http, pending);
         return SignInResult.SignedIn;
     }
 
-    private async Task CompleteAsync(HttpContext http, Pending pending)
+    /// <summary>
+    /// In one transaction: <paramref name="claim"/> (a conditional update that re-checks the admin's state and returns how
+    /// many rows it changed), the audit entries and the new session. Nothing is kept, and no cookie is sent, when the
+    /// claim changes nothing. The cookie goes out only after the commit.
+    /// </summary>
+    private async Task<bool> CompleteAsync(HttpContext http, Pending pending, string? extraAction, Func<CancellationToken, Task<int>> claim)
     {
-        pending.Admin.LastSignInAt = DateTimeOffset.UtcNow;
-        AuditLog.Add(db, http, $"admin {pending.Admin.UserName}", "admin.signin");
-        await db.SaveChangesAsync(http.RequestAborted);
-        await AdminSessions.StartAsync(db, pending.Admin, http);
+        var ct = http.RequestAborted;
+        string token;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+        {
+            if (await claim(ct) == 0)
+            {
+                return false;
+            }
+
+            var actor = $"admin {pending.Admin.UserName}";
+            if (extraAction is not null)
+            {
+                AuditLog.Add(db, http, actor, extraAction);
+            }
+
+            pending.Admin.LastSignInAt = DateTimeOffset.UtcNow;
+            AuditLog.Add(db, http, actor, "admin.signin");
+            token = AdminSessions.Add(db, pending.Admin, http);
+            await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
+
+        AdminSessions.WriteCookie(http, token);
         AuthCookies.Delete(http, AuthCookies.Pending);
+        return true;
     }
 
     // Changes when the password or two-factor is reset, which voids a half-finished sign-in.

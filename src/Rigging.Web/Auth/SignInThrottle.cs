@@ -27,6 +27,10 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
     public const int AddressLimit = 50;
     public const int UserLimit = 200;
     public const int CodeLimit = 6;
+
+    /// <summary>Extra keys in the address and real-account tables that only grace attempts may use, so a clean address
+    /// can still try once every 30 seconds when a flood has filled them.</summary>
+    public const int GraceReserve = 1_000;
     private const int UnknownNameSlots = 16_384;
 
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
@@ -46,7 +50,8 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
 
     // Made-up names: (address, name) pairs in a small table that's dropped when full, and the per-name limit in slots.
     private readonly Counter _unknownPairs = new(UnknownPairCapacity);
-    private readonly (DateTimeOffset Start, int Count)[] _unknownNames = new (DateTimeOffset, int)[UnknownNameSlots];
+    private readonly (DateTimeOffset Start, int Count, long Generation)[] _unknownNames = new (DateTimeOffset, int, long)[UnknownNameSlots];
+    private long _unknownGeneration;
 
     private readonly Counter _code = new(capacity);
     private readonly Dictionary<string, DateTimeOffset> _graceUsed = new(StringComparer.Ordinal);
@@ -100,8 +105,9 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
                 }
             }
 
-            if (!_address.HasRoomFor(address) ||
-                (accountExists && (!_addressAndUser.HasRoomFor(pair) || !_user.HasRoomFor(user))))
+            var reserve = grace ? GraceReserve : 0;
+            if (!_address.HasRoomFor(address, reserve) ||
+                (accountExists && (!_addressAndUser.HasRoomFor(pair, reserve) || !_user.HasRoomFor(user, reserve))))
             {
                 return null;
             }
@@ -115,16 +121,10 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
                 }
             }
 
-            _address.Add(address, now);
-            pairs.Add(pair, now);
-            if (accountExists)
-            {
-                _user.Add(user, now);
-            }
-            else
-            {
-                AddUnknown(user, now);
-            }
+            // Each place remembers which window's bucket it took, so a late success can't give back to a newer one.
+            var addressBucket = _address.Add(address, now);
+            var pairBucket = pairs.Add(pair, now);
+            var nameBucket = accountExists ? _user.Add(user, now) : AddUnknown(user, now);
 
             if (grace)
             {
@@ -133,15 +133,15 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
 
             return new Attempt(this, () =>
             {
-                _address.Remove(address);
-                pairs.Remove(pair);
+                _address.Remove(address, addressBucket);
+                pairs.Remove(pair, pairBucket);
                 if (accountExists)
                 {
-                    _user.Remove(user);
+                    _user.Remove(user, nameBucket);
                 }
                 else
                 {
-                    RemoveUnknown(user);
+                    RemoveUnknown(user, nameBucket);
                 }
             });
         }
@@ -160,8 +160,8 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
                 return null;
             }
 
-            _code.Add(user, now);
-            return new Attempt(this, () => _code.Remove(user));
+            var bucket = _code.Add(user, now);
+            return new Attempt(this, () => _code.Remove(user, bucket));
         }
     }
 
@@ -176,21 +176,28 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
 
     private int UnknownFailures(string user, DateTimeOffset now)
     {
-        var (start, count) = _unknownNames[Slot(user)];
+        var (start, count, _) = _unknownNames[Slot(user)];
         return now - start < Window ? count : 0;
     }
 
-    private void AddUnknown(string user, DateTimeOffset now)
+    private long AddUnknown(string user, DateTimeOffset now)
     {
         var slot = Slot(user);
         var count = UnknownFailures(user, now);
-        _unknownNames[slot] = (count == 0 ? now : _unknownNames[slot].Start, count + 1);
+        _unknownNames[slot] = count == 0
+            ? (now, 1, ++_unknownGeneration)
+            : (_unknownNames[slot].Start, count + 1, _unknownNames[slot].Generation);
+        return _unknownNames[slot].Generation;
     }
 
-    private void RemoveUnknown(string user)
+    private void RemoveUnknown(string user, long generation)
     {
         var slot = Slot(user);
-        _unknownNames[slot] = (_unknownNames[slot].Start, Math.Max(0, _unknownNames[slot].Count - 1));
+        var (start, count, current) = _unknownNames[slot];
+        if (current == generation && count > 0)
+        {
+            _unknownNames[slot] = (start, count - 1, current);
+        }
     }
 
     private void GiveBack(Action giveBack)
@@ -246,27 +253,37 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
         }
     }
 
-    /// <summary>Failures per key in a fixed 15-minute window. Not thread-safe; the throttle's lock guards it.</summary>
+    /// <summary>
+    /// Failures per key in a fixed 15-minute window. Each new window's bucket gets its own generation, which
+    /// <see cref="Add"/> returns and <see cref="Remove"/> checks. Not thread-safe; the throttle's lock guards it.
+    /// </summary>
     private sealed class Counter(int capacity)
     {
-        private readonly Dictionary<string, (DateTimeOffset Start, int Count)> _buckets = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, (DateTimeOffset Start, int Count, long Generation)> _buckets = new(StringComparer.Ordinal);
+        private long _generation;
 
         public int Count => _buckets.Count;
 
         public int Failures(string key, DateTimeOffset now) =>
             _buckets.TryGetValue(key, out var bucket) && now - bucket.Start < Window ? bucket.Count : 0;
 
-        public bool HasRoomFor(string key) => _buckets.ContainsKey(key) || _buckets.Count < capacity;
+        /// <summary>Whether <paramref name="key"/> is there or fits, allowing <paramref name="reserve"/> keys past the capacity.</summary>
+        public bool HasRoomFor(string key, int reserve = 0) => _buckets.ContainsKey(key) || _buckets.Count < capacity + reserve;
 
-        public void Add(string key, DateTimeOffset now)
+        /// <summary>Counts one failure and returns the generation of the bucket it went into.</summary>
+        public long Add(string key, DateTimeOffset now)
         {
             var count = Failures(key, now);
-            _buckets[key] = (count == 0 ? now : _buckets[key].Start, count + 1);
+            (DateTimeOffset Start, int Count, long Generation) bucket =
+                count == 0 ? (now, 1, ++_generation) : (_buckets[key].Start, count + 1, _buckets[key].Generation);
+            _buckets[key] = bucket;
+            return bucket.Generation;
         }
 
-        public void Remove(string key)
+        /// <summary>Gives one back, but only to the bucket of <paramref name="generation"/>; a newer window is left alone.</summary>
+        public void Remove(string key, long generation)
         {
-            if (!_buckets.TryGetValue(key, out var bucket))
+            if (!_buckets.TryGetValue(key, out var bucket) || bucket.Generation != generation)
             {
                 return;
             }
@@ -277,7 +294,7 @@ internal sealed class SignInThrottle(TimeProvider? time = null, int capacity = S
             }
             else
             {
-                _buckets[key] = (bucket.Start, bucket.Count - 1);
+                _buckets[key] = (bucket.Start, bucket.Count - 1, bucket.Generation);
             }
         }
 

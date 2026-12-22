@@ -8,5 +8,6 @@
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="11.0.1" />
     <PackageVersion Include="MudBlazor" Version="9.16.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="ZXing.Net" Version="0.16.11" />
   </ItemGroup>
 </Project>

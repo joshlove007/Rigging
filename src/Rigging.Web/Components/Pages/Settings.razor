@@ -4,6 +4,7 @@
 @inject IServiceScopeFactory Scopes
 @inject IDataProtectionProvider Protection
 @inject ISnackbar Snackbar
+@inject NavigationManager Navigation
 
 <PageTitle>Settings · Rigging</PageTitle>
 
@@ -58,7 +59,17 @@
         _hasToken = await HomePortSettings.HasTokenAsync(db);
     }
 
-    private async Task<string> ActorAsync() => (await AuthenticationState).User.AuditActor();
+    // Every write checks the session in the database first, not just the sign-in this page started with.
+    private async Task<string?> ActorAsync(RiggingDb db)
+    {
+        if (await LiveSession.ActorAsync(db, (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+        return null;
+    }
 
     private async Task SaveUrlAsync()
     {
@@ -71,7 +82,12 @@
         _urlError = null;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        await HomePortSettings.SetUrlAsync(db, _url, await ActorAsync());
+        if (await ActorAsync(db) is not { } actor)
+        {
+            return;
+        }
+
+        await HomePortSettings.SetUrlAsync(db, _url, actor);
         _url = await HomePortSettings.GetUrlTextAsync(db);
         Snackbar.Add("Address saved.", Severity.Success);
     }
@@ -84,7 +100,12 @@
     {
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        await HomePortSettings.SetTokenAsync(db, Protection, token, await ActorAsync());
+        if (await ActorAsync(db) is not { } actor)
+        {
+            return;
+        }
+
+        await HomePortSettings.SetTokenAsync(db, Protection, token, actor);
         _newToken = null;
         _hasToken = await HomePortSettings.HasTokenAsync(db);
         Snackbar.Add(message, Severity.Success);
