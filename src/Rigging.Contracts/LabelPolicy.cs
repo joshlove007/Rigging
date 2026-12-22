@@ -12,7 +12,7 @@ public static partial class LabelPolicy
     private static readonly Dictionary<string, Func<string, bool>> Checks = new(StringComparer.Ordinal)
     {
         ["com.docker.compose.project"] = v => ComposeName().IsMatch(v),
-        ["com.docker.compose.service"] = v => ComposeName().IsMatch(v),
+        ["com.docker.compose.service"] = v => ComposeService().IsMatch(v),
         ["com.docker.compose.config-hash"] = v => Sha256Hex().IsMatch(v),
         ["com.docker.compose.project.working_dir"] = IsSafePathList,
         ["com.docker.compose.project.config_files"] = IsSafePathList,
@@ -65,6 +65,10 @@ public static partial class LabelPolicy
 
     [GeneratedRegex("^[a-z0-9][a-z0-9_.-]{0,127}\\z")]
     private static partial Regex ComposeName();
+
+    // Compose lowercases project names but keeps service names as written.
+    [GeneratedRegex("^[a-zA-Z0-9._-]{1,128}\\z")]
+    private static partial Regex ComposeService();
 
     [GeneratedRegex("^[0-9a-f]{64}\\z")]
     private static partial Regex Sha256Hex();

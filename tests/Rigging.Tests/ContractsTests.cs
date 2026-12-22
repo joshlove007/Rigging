@@ -85,6 +85,7 @@ public sealed class ContractsTests
         Assert.Equal(["/ok.yaml"], good.ConfigFiles);
         Assert.Null(good.ConfigHash);
         Assert.False(badName.IsValid);
+        Assert.True(new ComposeInfo("arr", "Sonarr_2.x", null, [], null).IsValid);
         Assert.False(LabelPolicy.Allows("io.rigging.plan", "sha256:" + new string('a', 64) + "\n"));
 
         var c = new ContainerInfo("id", "n", ContainerState.Running, HealthState.None, "no", DateTimeOffset.UnixEpoch,
