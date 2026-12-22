@@ -272,6 +272,39 @@ public sealed class StatusServiceTests
     }
 
     [Fact]
+    public async Task Timer_rounds_keep_any_report_younger_than_an_interval_but_their_own()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Nas);
+        var time = new Channel.ManualTime();
+        var service = harness.CreateService(time: time);
+
+        // Asked 40 seconds ago, past half an interval: still kept, so two computations are never under an interval apart.
+        var asked = await service.GetAsync(Ct);
+        time.Advance(TimeSpan.FromSeconds(40));
+        await service.TickAsync(Ct);
+        Assert.Same(asked, service.Latest);
+
+        time.Advance(TimeSpan.FromSeconds(25));
+        await service.TickAsync(Ct);
+        var byTimer = service.Latest;
+        Assert.NotSame(asked, byTimer);
+
+        // The round's own report doesn't hold the next round off, even when the timer fires a little early.
+        time.Advance(StatusService.Interval - TimeSpan.FromSeconds(1));
+        await service.TickAsync(Ct);
+        var nextByTimer = service.Latest;
+        Assert.NotSame(byTimer, nextByTimer);
+
+        // A refresh someone asked for in between does.
+        time.Advance(TimeSpan.FromSeconds(30));
+        var refreshed = await service.RefreshAsync(Ct);
+        time.Advance(TimeSpan.FromSeconds(30));
+        await service.TickAsync(Ct);
+        Assert.Same(refreshed, service.Latest);
+    }
+
+    [Fact]
     public async Task A_timer_round_shares_the_work_already_running()
     {
         var dnsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

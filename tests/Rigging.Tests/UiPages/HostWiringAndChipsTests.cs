@@ -100,6 +100,24 @@ public sealed class HostWiringAndChipsTests
 
         Assert.Equal(["- /var/run/docker.sock:/var/run/docker.sock:ro", "- /var/lib/rigging-agent:/state  # where the pair command saved the keys"], volumes);
         Assert.Contains("group_add:", compose, StringComparison.Ordinal);
+        Assert.Contains($"Find it on the host with: {Rigging.Web.Agents.AgentSetupText.SocketGroupCommand}", compose, StringComparison.Ordinal);
+        Assert.Contains("\"0\" is right on Docker Desktop", compose, StringComparison.Ordinal);
+        Assert.Equal("stat -c %g /var/run/docker.sock", Rigging.Web.Agents.AgentSetupText.SocketGroupCommand);
+    }
+
+    [Fact]
+    public void A_route_set_that_is_only_partly_served_is_a_warning_and_a_problem()
+    {
+        var app = Compute(null, Host("h1", Snapshot(Container("quiet", "traefik/whoami")))).App("container:quiet");
+        var served = Gate("a.example.com", "http://quiet:80", "Admins only");
+        var partly = new RouteStatus(RouteState.Routed, [served, Gate("b.example.com", "http://quiet:80") with { Served = false }],
+            "a.example.com: Admins only; b.example.com: set up in HomePort, but the gate isn't serving it");
+        var withTurnedOff = partly with { Routes = [served, Gate("b.example.com", "http://quiet:80") with { Enabled = false, Served = false }] };
+
+        Assert.Equal(("partly served", ChipTone.Warning), (StatusChips.Route(partly).Label, StatusChips.Route(partly).Tone));
+        Assert.Equal(partly.Text, StatusChips.Route(partly).Explanation);
+        Assert.True(StatusChips.HasProblem(app with { Route = partly }));
+        Assert.Equal(ChipTone.Good, StatusChips.Route(withTurnedOff).Tone);
     }
 
     [Fact]

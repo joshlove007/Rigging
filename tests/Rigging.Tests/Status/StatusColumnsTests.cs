@@ -255,8 +255,39 @@ public sealed class StatusColumnsTests
     [InlineData("https://h.example.com/", "/sonarr", false)]
     [InlineData("https://other.example.com/sonarr", "/sonarr", false)]
     [InlineData("https://h.example.com/anything", null, true)]
+    [InlineData("https://h.example.com/sonarr%2Fcalendar", "/sonarr", false)]
+    [InlineData("https://h.example.com/sonarr%2fcalendar", "/sonarr", false)]
+    [InlineData("https://h.example.com/son%61rr/calendar", "/sonarr", true)]
+    [InlineData("https://h.example.com/a%2Fb/c", "/a%2Fb", true)]
+    [InlineData("https://h.example.com/a/b/c", "/a%2Fb", false)]
     public void A_tab_url_matches_a_route_by_host_and_whole_prefix_segments(string url, string? prefix, bool matches) =>
         Assert.Equal(matches, StatusColumns.UrlMatches(url, "h.example.com", prefix));
+
+    [Fact]
+    public void An_unlinked_tab_goes_to_the_longest_prefix_across_every_route()
+    {
+        GateApp apps = Gate("homeport.example.com", "http://apps:80") with { Id = 1, PathPrefix = "/apps" };
+        GateApp appsX = Gate("homeport.example.com", "http://x:80") with { Id = 2, PathPrefix = "/apps/x" };
+        Tab underX = new("X", "https://homeport.example.com/apps/x/", null);
+        Tab underApps = new("Apps", "https://homeport.example.com/apps/y", null);
+        var homePort = new HomePortSnapshot([apps, appsX], [underX, underApps], Now, null);
+
+        // Each app's status only knows its own routes; the other app's longer prefix still wins the /apps/x tab.
+        Assert.Equal([underApps], StatusColumns.Tab(homePort, ["homeport.example.com"], [apps]).Tabs);
+        Assert.Equal([underX], StatusColumns.Tab(homePort, ["homeport.example.com"], [appsX]).Tabs);
+    }
+
+    [Fact]
+    public void An_ipv6_path_mode_route_does_not_add_a_host_only_fallback()
+    {
+        // The parser stores an IPv6 host without brackets, which NormalizeHost doesn't take as a host on its own.
+        GateApp wiki = Gate("fd00::10", "http://wiki:3000") with { Id = 1, PathPrefix = "/wiki" };
+        Tab wikiTab = new("Wiki", "http://[fd00::10]/wiki/start", null);
+        Tab other = new("Other", "http://[fd00::10]/sonarr", null);
+        var homePort = new HomePortSnapshot([wiki], [wikiTab, other], Now, null);
+
+        Assert.Equal([wikiTab], StatusColumns.Tab(homePort, ["fd00::10"], [wiki]).Tabs);
+    }
 
     [Fact]
     public void Without_a_link_the_url_host_is_the_fallback()
