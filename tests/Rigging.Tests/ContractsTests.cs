@@ -128,6 +128,9 @@ public sealed class ContractsTests
     [InlineData("com.docker.compose.project.working_dir", "/srv/AKIAABCDEFGHIJKLMNOP/app")]
     [InlineData("com.docker.compose.project.config_files", "/ok/compose.yaml,/srv/glpat-0123456789abcdefghij/c.yaml")]
     [InlineData("com.docker.compose.project.working_dir", "/srv/0123456789abcdef0123456789abcdef01/app")]
+    [InlineData("com.docker.compose.project", "glpat-0123456789abcdefghij")]
+    [InlineData("com.docker.compose.service", "glpat-0123456789abcdefghij")]
+    [InlineData("io.rigging.app", "glpat-0123456789abcdefghij")]
     public void Credential_shaped_values_are_dropped(string key, string value) =>
         Assert.False(LabelPolicy.Allows(key, value));
 

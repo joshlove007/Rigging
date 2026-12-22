@@ -29,7 +29,7 @@ public static partial class LabelPolicy
 
     /// <summary>True when <paramref name="key"/> is allow-listed and <paramref name="value"/> passes its check.</summary>
     public static bool Allows(string key, string? value) =>
-        value is not null && Checks.TryGetValue(key, out var check) && check(value);
+        value is not null && Checks.TryGetValue(key, out var check) && check(value) && !LooksLikeCredential(value);
 
     /// <summary>The allowed keys whose values pass their check; everything else is dropped.</summary>
     public static IReadOnlyDictionary<string, string> Filter(IReadOnlyDictionary<string, string>? labels)
