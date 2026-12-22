@@ -193,7 +193,14 @@ public sealed class ContainerMappingTests
     [InlineData("/var", true)]
     [InlineData("/", true)]
     [InlineData("/var/run/docker.sock", true)]
+    [InlineData("/var/run/.", true)]
+    [InlineData("/var//run", true)]
+    [InlineData("/var/run/../run", true)]
+    [InlineData("/var/./run/docker.sock", true)]
+    [InlineData("/srv/../var/run", true)]
+    [InlineData("/../../var/run", true)]
     [InlineData("/var/running", false)]
+    [InlineData("/var/run/../running", false)]
     [InlineData("/var/run/docker", false)]
     [InlineData("/run/user/1000", false)]
     [InlineData("/srv/data", false)]
@@ -216,12 +223,39 @@ public sealed class ContainerMappingTests
         Assert.Equal(ContainerMapper.DefaultDaemonSockets, ContainerMapper.DaemonSockets("tcp://10.0.0.1:2375"));
     }
 
+    [Fact]
+    public void The_DOCKER_HOST_socket_is_normalised_too()
+    {
+        var sockets = ContainerMapper.DaemonSockets("unix:///home/josh/./.docker//run/../run/docker.sock");
+
+        Assert.Contains("/home/josh/.docker/run/docker.sock", sockets);
+        Assert.True(ContainerMapper.Map(BindOf("/home/josh/.docker", "/mnt/x"), SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
+    }
+
+    [Theory]
+    [InlineData("/var/run/.", "/var/run")]
+    [InlineData("/var//run/", "/var/run")]
+    [InlineData("/var/run/../run", "/var/run")]
+    [InlineData("/var/./run/docker.sock", "/var/run/docker.sock")]
+    [InlineData("/..", "/")]
+    [InlineData("/../../a/..", "/")]
+    [InlineData("//", "/")]
+    [InlineData(@"C:\Labs\.\x", @"C:\Labs\.\x")]
+    [InlineData("relative/./x", "relative/./x")]
+    public void Paths_are_normalised_lexically(string path, string expected) =>
+        Assert.Equal(expected, ContainerMapper.NormalizePath(path));
+
     [Theory]
     [InlineData("bind", "/var/run", true)]
     [InlineData("rbind,ro", "/run", true)]
     [InlineData("ro, bind", "/", true)]
     [InlineData("bind", "/var/run/docker.sock", true)]
+    [InlineData("bind", "/var/run/.", true)]
+    [InlineData("bind", "/var//run", true)]
+    [InlineData("bind", "/var/run/../run", true)]
+    [InlineData("bind", "/var/./run/docker.sock", true)]
     [InlineData("bind", "/srv/api", false)]
+    [InlineData("bind", "/var/run/../../srv/api", false)]
     [InlineData("addr=10.0.0.5,nfsvers=4", "/var/run", false)]
     [InlineData(null, "/var/run", false)]
     public void A_local_volume_bound_to_a_socket_folder_counts_as_mounting_the_socket(string? mountOptions, string device, bool flagged)

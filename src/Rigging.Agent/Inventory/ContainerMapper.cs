@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Rigging.Agent.Docker;
 using Rigging.Contracts;
@@ -214,7 +215,7 @@ internal static class ContainerMapper
     /// <summary>The default socket paths, plus the socket <c>DOCKER_HOST</c> names when it's a <c>unix://</c> one.</summary>
     public static IReadOnlyList<string> DaemonSockets(string? dockerHost) =>
         dockerHost is not null && dockerHost.StartsWith("unix:///", StringComparison.Ordinal)
-            ? [.. DefaultDaemonSockets.Append(dockerHost["unix://".Length..]).Distinct(StringComparer.Ordinal)]
+            ? [.. DefaultDaemonSockets.Append(NormalizePath(dockerHost["unix://".Length..])).Distinct(StringComparer.Ordinal)]
             : DefaultDaemonSockets;
 
     private static RiskFlags MapRisk(
@@ -223,8 +224,9 @@ internal static class ContainerMapper
         host?.Privileged ?? false,
         host?.NetworkMode == "host",
         host?.PidMode == "host",
-        mounts.Any(m => IsDockerSocket(m.Source) || IsDockerSocket(m.Destination)
-            || (HostPath(m, volumes) is { } path && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))),
+        mounts.Any(m => IsDockerSocket(NormalizePath(m.Source)) || IsDockerSocket(NormalizePath(m.Destination))
+            || (NormalizePath(HostPath(m, volumes)) is { } path
+                && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))),
         host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
         host?.CapAdd ?? []);
 
@@ -238,14 +240,38 @@ internal static class ContainerMapper
         _ => null,
     };
 
-    // Whether the bind source is the socket or a folder above it, compared by whole path components, so "/var/run"
-    // and "/" contain "/var/run/docker.sock" but "/var/running" doesn't.
-    private static bool ContainsPath(string? source, string socket)
+    // Whether the (normalised) host path is the socket or a folder above it, compared by whole path components, so
+    // "/var/run" and "/" contain "/var/run/docker.sock" but "/var/running" doesn't.
+    private static bool ContainsPath(string path, string socket) =>
+        path.StartsWith('/')
+        && (path == "/" || socket == path || socket.StartsWith(path + "/", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Lexically normalises an absolute Unix path (without following symlinks): repeated separators collapse,
+    /// <c>.</c> components go, and <c>..</c> removes the component before it (never going above <c>/</c>). Anything
+    /// that isn't an absolute Unix path (a Windows path, say) comes back unchanged.
+    /// </summary>
+    [return: NotNullIfNotNull(nameof(path))]
+    internal static string? NormalizePath(string? path)
     {
-        if (string.IsNullOrEmpty(source) || source[0] != '/')
-            return false;
-        var folder = source.TrimEnd('/');
-        return folder.Length == 0 || socket == folder || socket.StartsWith(folder + "/", StringComparison.Ordinal);
+        if (path is null || !path.StartsWith('/'))
+            return path;
+
+        var parts = new List<string>();
+        foreach (var part in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == "..")
+            {
+                if (parts.Count > 0)
+                    parts.RemoveAt(parts.Count - 1);
+            }
+            else if (part != ".")
+            {
+                parts.Add(part);
+            }
+        }
+
+        return "/" + string.Join('/', parts);
     }
 
     private static bool IsDockerSocket(string? path) =>
