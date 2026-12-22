@@ -5,13 +5,24 @@ no token can approve.
 
 ## Tokens
 
-Make a token in **Settings → Manage API tokens** (`/settings/tokens`, a page that never opens inside a frame, so a host showing Rigging can't cover it): a name ("Claude Code on josh-laptop") and a lifetime (7 days by default, at
-most 90). The token, `rg_` plus 43 characters, is shown once. Rigging keeps only its SHA-256 and its first 8
-characters, which the Settings page shows so you can tell tokens apart. A token:
+Make a token in **Settings → Manage API tokens** (`/settings/tokens`, a page that never opens inside a frame, so a
+host showing Rigging can't cover it): a name ("Claude Code on josh-laptop"), a lifetime (7 days by default, at most
+90) and, optionally, the addresses it may be used from. The token, `rg_` plus 43 characters, is shown once. Rigging
+keeps only its SHA-256 and its first 8 characters, which the token page shows so you can tell tokens apart. A token:
 
 - has the `read` scope (the only one in v0);
 - acts for the admin who made it, and stops when it expires, is revoked, or that admin is disabled;
-- works on `/api/v1`, `/openapi/v1.json` and `/mcp` only, never on the web UI.
+- works on `/api/v1`, `/openapi/v1.json` and `/mcp` only, never on the web UI;
+- with an address limit, works only from those addresses.
+
+**Address limit.** "Only from" takes up to 16 addresses or CIDR ranges, separated by commas or spaces:
+`192.168.1.0/24, 2001:db8:1:2::/64, 10.0.0.5`. A bare address means just that address, host bits after the prefix
+are cleared (`192.168.1.5/24` is stored as `192.168.1.0/24`), and an IPv4-mapped IPv6 address counts as its IPv4
+address. Each request is checked against the real client address: behind a proxy listed in `Rigging:TrustedProxies`
+that's the address the proxy forwards, otherwise the connection's. Leave it empty to allow any address. The token
+list shows each token's limit. A token used from elsewhere is refused like any other (401 `auth.required`), audited
+as `apitoken.refused` with the reason `address-not-allowed` and the client's address, and counted toward the limit
+below.
 
 Send it as `Authorization: Bearer rg_...`, never in a URL. After 10 refused tokens in 15 minutes, every token from
 that address (an IPv4 address or IPv6 /64) is refused until the window passes. Creating, revoking and refused
