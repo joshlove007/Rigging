@@ -1,0 +1,49 @@
+name: Owner approval
+
+# Copilot approvals count toward the required review, but that should only be enough for pull
+# requests from the repository owner (and Dependabot). Anyone else's pull request also needs the
+# owner's own approval on its latest commit before this check passes.
+#
+# Nothing from the pull request is checked out or executed. pull_request_target runs this file from the default
+# branch, but pull_request_review runs the pull request's own copy, so this check alone can't stop a pull request
+# that edits it. That's why the ruleset also requires a code owner's review for .github/ (see CODEOWNERS).
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  pull-requests: read
+
+# No concurrency group: each run takes seconds, and cancelling an older run (for example when a review event fires
+# right after a push) leaves a cancelled required check that blocks merging.
+
+jobs:
+  owner-approval:
+    name: Owner approval
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check whether the owner needs to approve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          case "$AUTHOR" in
+            "$OWNER" | "dependabot[bot]")
+              echo "Opened by $AUTHOR, so a Copilot approval is enough."
+              exit 0
+              ;;
+          esac
+          state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" \
+            --jq ".[] | select(.user.login == \"$OWNER\" and .state != \"COMMENTED\") | \"\(.state) \(.commit_id)\"" | tail -n 1)
+          if [ "$state" = "APPROVED $HEAD_SHA" ]; then
+            echo "$OWNER approved the latest commit."
+            exit 0
+          fi
+          echo "::error::Pull requests from $AUTHOR need an approval from $OWNER on the latest commit (a Copilot approval isn't enough)."
+          exit 1

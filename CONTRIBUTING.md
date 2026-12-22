@@ -1,0 +1,42 @@
+# Contributing to Rigging
+
+Thanks for helping. Rigging is licensed under Apache-2.0 and is part of a suite with
+[HomePort](https://github.com/joshlove007/HomePort) (the portal) and [SHIP](https://github.com/joshlove007/SHIP)
+(identity). Each one works on its own; every integration is optional.
+
+## Clean room
+
+Rigging borrows **ideas** from other self-hosting tools, never their code, recipes, text or artwork.
+
+- **Source-available tools** (for example Cosmos Cloud, which is Apache-2.0 with the Commons Clause and an
+  anti-tampering clause): don't read their source while writing Rigging code, and never copy their code, app recipes,
+  templates, icons or UI text. Notes about what they do, written in our own words from using them, are fine.
+- **GPL, AGPL, LGPL and unlicensed catalogs** (Runtipi, YunoHost, Umbrel, TrueNAS and others): Rigging may read them at
+  run time from a copy the user points at. They are never bundled or copied into this repo.
+- **Apache-2.0 and MIT catalogs** (for example the CasaOS store, Coolify and Dokploy templates) may be imported, with
+  their notices kept.
+- If you've read another tool's source for a feature, describe the behavior in an issue or in `docs/` and let someone
+  else write that code.
+
+## Code style
+
+- "Civil C#": plain ASP.NET Core minimal APIs, clearly named projects, short files.
+- No mediator, CQRS or repository layers, and no interfaces or generics without a real second implementation.
+  Adapters (runtime, DNS, certificates, proxy) are the exception: they're the extension point.
+- Comments only where something isn't obvious.
+- Tests use xunit. Add tests for behavior you introduce or fix.
+
+## Security rules for code
+
+- The agent offers narrow, named operations. Never add a raw Docker API pass-through.
+- The control plane holds no host rights and no infrastructure credentials. It proposes plans; it never applies them.
+- No secret values in tool results, API responses, plans, logs, events or exports. Secrets are written once and
+  referenced by name.
+- Anything that changes a host, DNS, a certificate, a route or a sign-in client runs only from a plan a person
+  approved, bound to the plan's hash.
+
+## Pull requests
+
+All changes go through pull requests to `main`. CI must pass and the PR needs an approving review. Pull requests that
+only change documentation (`*.md`, `docs/`, `LICENSE`, `NOTICE`) skip the build and image jobs, and those checks
+still count as passed. Never commit secrets, tokens or real data from anyone's setup.

@@ -1,0 +1,14 @@
+# Build output and local state never belong in the image context
+**/bin/
+**/obj/
+**/artifacts/
+**/TestResults/
+**/App_Data/
+.git/
+.github/
+.vs/
+.vscode/
+docs/
+tests/
+*.md
+!README.md

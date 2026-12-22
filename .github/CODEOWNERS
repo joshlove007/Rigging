@@ -1,0 +1,3 @@
+# The ruleset requires a code owner's review for these paths. Workflow files decide which checks pass, so a pull
+# request must not be able to change them without the owner's approval.
+/.github/ @joshlove007

@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Rigging.Agent/Rigging.Agent.csproj" />
+    <Project Path="src/Rigging.Web/Rigging.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Rigging.Tests/Rigging.Tests.csproj" />
+  </Folder>
+</Solution>

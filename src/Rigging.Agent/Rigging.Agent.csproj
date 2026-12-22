@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Rigging.Agent</RootNamespace>
+    <AssemblyName>rigging-agent</AssemblyName>
+  </PropertyGroup>
+
+</Project>
