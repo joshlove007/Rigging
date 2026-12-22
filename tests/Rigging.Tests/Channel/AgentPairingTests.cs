@@ -119,6 +119,116 @@ public sealed class AgentPairingTests : IDisposable
         Assert.Equal(1, await ChannelCommands.RunAsync(["--state", "/tmp"]));
     }
 
+    [Theory]
+    [InlineData("pairing.json")]
+    [InlineData("agent.key")]
+    [InlineData("agent-sealing.key")]
+    [InlineData("journal/pairing.log")]
+    public async Task A_link_planted_in_the_state_folder_stops_pair_and_run(string entry)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix links and permissions.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        Directory.CreateDirectory(Path.GetDirectoryName(state.PairingJournalPath)!);
+        var target = Path.Combine(_root, "attacker.json");
+        await File.WriteAllTextAsync(target, "attacker", TestContext.Current.CancellationToken);
+        File.CreateSymbolicLink(Path.Combine(state.Directory, entry), target);
+
+        var (exit, output, controlPlane) = await PairAsync(state);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains("a symbolic link", output, StringComparison.Ordinal);
+        Assert.Contains("sudo chown -R", output, StringComparison.Ordinal);
+        Assert.Equal(1, await ChannelCommands.RunAsync(["--state", state.Directory]));
+        Assert.Equal("attacker", await File.ReadAllTextAsync(target, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task A_linked_journal_folder_is_refused_and_not_followed()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix links and permissions.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_root, "elsewhere")).FullName;
+        var open = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | GroupAndOther;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(elsewhere, open);
+        }
+
+        Directory.CreateSymbolicLink(Path.GetDirectoryName(state.PairingJournalPath)!, elsewhere);
+
+        var (exit, output, controlPlane) = await PairAsync(state);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains("a symbolic link", output, StringComparison.Ordinal);
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(open, File.GetUnixFileMode(elsewhere));
+        }
+    }
+
+    [Fact]
+    public async Task A_key_writable_by_others_stops_pair_and_run()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix permissions.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.SigningKeyPath, "key", TestContext.Current.CancellationToken);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(state.SigningKeyPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupWrite);
+        }
+
+        var (exit, output, controlPlane) = await PairAsync(state);
+
+        Assert.Equal(1, exit);
+        Assert.Equal(0, controlPlane.Calls);
+        Assert.Contains("writable by group or others", output, StringComparison.Ordinal);
+        Assert.Equal(1, await ChannelCommands.RunAsync(["--state", state.Directory]));
+    }
+
+    [Fact]
+    public async Task An_entry_owned_by_another_user_is_refused()
+    {
+        // Only root can give a file to another user, so this runs where the tests run as root.
+        Assert.SkipUnless(OperatingSystem.IsLinux() && AgentState.CurrentUid() == "0", "Needs Linux as root.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        state.Create();
+        await File.WriteAllTextAsync(state.PairingPath, "{}", TestContext.Current.CancellationToken);
+        Assert.Equal(0, chown(state.PairingPath, 4321, 4321));
+
+        Assert.Contains("owned by uid 4321, not this agent (uid 0)", state.CheckEntries(), StringComparison.Ordinal);
+        Assert.Equal(1, await ChannelCommands.RunAsync(["--state", state.Directory]));
+    }
+
+    [Fact]
+    public void The_journal_is_never_appended_through_a_link()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Needs Linux.");
+        var state = new AgentState(Path.Combine(_root, "state"));
+        Directory.CreateDirectory(Path.GetDirectoryName(state.PairingJournalPath)!);
+        var target = Path.Combine(_root, "target.log");
+        File.WriteAllText(target, "");
+        File.CreateSymbolicLink(state.PairingJournalPath, target);
+
+        Assert.Throws<IOException>(() => state.AppendJournal("entry"));
+        Assert.Throws<IOException>(() => UnixFiles.AppendNoFollow(state.PairingJournalPath).Dispose());
+        Assert.Equal("", File.ReadAllText(target));
+
+        // A real journal file is appended to as before.
+        File.Delete(state.PairingJournalPath);
+        state.AppendJournal("one");
+        state.AppendJournal("two");
+        Assert.Equal("one\ntwo\n", File.ReadAllText(state.PairingJournalPath));
+    }
+
+    [System.Runtime.InteropServices.DllImport("libc", SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.SafeDirectories)]
+    private static extern int chown(
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string path, uint owner, uint group);
+
     private const UnixFileMode GroupAndOther =
         UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
         | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
@@ -130,10 +240,11 @@ public sealed class AgentPairingTests : IDisposable
         state.Create();
         await File.WriteAllTextAsync(state.SigningKeyPath, "old key", TestContext.Current.CancellationToken);
         await File.WriteAllTextAsync(state.SealingKeyPath, "old sealing key", TestContext.Current.CancellationToken);
-        // pairing.json is the last file replaced; a folder in its place makes that step fail.
-        Directory.CreateDirectory(state.PairingPath);
 
-        var (exit, output, controlPlane) = await PairAsync(state);
+        // pairing.json is the last file replaced; a folder appearing in its place once the code is on its way (after
+        // the checks, which would refuse it) makes that step fail.
+        var (exit, output, controlPlane) = await PairAsync(
+            state, new FakeControlPlane { OnRequest = () => Directory.CreateDirectory(state.PairingPath) });
 
         Assert.Equal(1, exit);
         Assert.Equal(1, controlPlane.Calls);

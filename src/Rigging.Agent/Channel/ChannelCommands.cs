@@ -28,7 +28,7 @@ internal static class ChannelCommands
     public static async Task<int> RunAsync(string[] args)
     {
         var state = AgentState.Resolve(Option(args, "--state"));
-        if (state.Tighten() is { } problem)
+        if ((state.Tighten() ?? state.CheckEntries()) is { } problem)
         {
             await Console.Error.WriteLineAsync(problem + "\nThe agent won't run until then.");
             return 1;

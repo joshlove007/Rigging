@@ -65,6 +65,11 @@ internal sealed class AgentState(string directory)
                 return journalProblem + "\nThe code wasn't sent, so it's still valid.";
             }
 
+            if (CheckEntries() is { } untrusted)
+            {
+                return untrusted + "\nThe code wasn't sent, so it's still valid.";
+            }
+
             Probe(journal);
             return null;
         }
@@ -96,7 +101,8 @@ internal sealed class AgentState(string directory)
 
         foreach (var folder in new[] { Directory, Path.GetDirectoryName(PairingJournalPath)! })
         {
-            if (!System.IO.Directory.Exists(folder))
+            // A linked journal/ isn't followed (chmod would change its target); CheckEntries refuses it.
+            if (!System.IO.Directory.Exists(folder) || new DirectoryInfo(folder).LinkTarget is not null && folder != Directory)
             {
                 continue;
             }
@@ -178,21 +184,105 @@ internal sealed class AgentState(string directory)
 
     public SigningKey LoadSigningKey() => SigningKey.FromPem(File.ReadAllText(SigningKeyPath));
 
-    /// <summary>Appends a line to the pairing journal, which is only ever added to.</summary>
+    /// <summary>
+    /// Appends a line to the pairing journal, which is only ever added to. On Linux it re-checks the journal entries
+    /// and opens the file without following a link.
+    /// </summary>
     public void AppendJournal(string line)
     {
         var path = PairingJournalPath;
         System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var text = new System.Text.UTF8Encoding(false).GetBytes(line.ReplaceLineEndings(" ") + "\n");
+        if (OperatingSystem.IsLinux())
+        {
+            if ((Untrusted(Path.GetDirectoryName(path)!, folder: true) ?? Untrusted(path, folder: false)) is { } reason)
+            {
+                throw new IOException($"{path} can't be trusted: it's {reason}.");
+            }
+
+            using var stream = UnixFiles.AppendNoFollow(path);
+            stream.Write(text);
+            return;
+        }
+
         var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows())
         {
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         }
 
-        using var writer = new StreamWriter(path, new System.Text.UTF8Encoding(false), options);
-        writer.Write(line.ReplaceLineEndings(" ") + "\n");
+        using var file = new FileStream(path, options);
+        file.Write(text);
     }
 
+    /// <summary>
+    /// After <see cref="Tighten"/>, checks the entries the agent trusts (<c>pairing.json</c>, its keys, <c>journal/</c>
+    /// and the pairing journal), since any of them could have been planted while the folder was open. Each that exists
+    /// must be a regular file or folder (not a link), owned by this user, and not writable by group or others. Null
+    /// when they are, otherwise what's wrong and how to fix it.
+    /// </summary>
+    public string? CheckEntries()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var journal = Path.GetDirectoryName(PairingJournalPath)!;
+        (string Path, bool Folder)[] entries =
+            [(PairingPath, false), (SigningKeyPath, false), (SealingKeyPath, false), (journal, true), (PairingJournalPath, false)];
+        foreach (var (path, folder) in entries)
+        {
+            if (Untrusted(path, folder) is { } reason)
+            {
+                var uid = CurrentUid();
+                return $"""
+                    {path} can't be trusted: it's {reason}. It may have been put there while the folder was open to other users.
+                    Check it, then on the host give the folder you mount at {Directory} back to this agent:
+
+                        sudo chown -R {uid} <host folder> && sudo chmod -R go-w <host folder>
+
+                    or remove it and pair again.
+                    """;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>Why an existing entry can't be trusted, or null when it can (or doesn't exist).</summary>
+    private static string? Untrusted(string path, bool folder)
+    {
+        FileSystemInfo info = folder ? new DirectoryInfo(path) : new FileInfo(path);
+        if (info.LinkTarget is not null)
+        {
+            return "a symbolic link";
+        }
+
+        if (!OperatingSystem.IsLinux())
+        {
+            // Other Unix systems: no owner check, but type and permissions still count.
+            var present = folder ? System.IO.Directory.Exists(path) : File.Exists(path);
+            return present && !OperatingSystem.IsWindows()
+                && (File.GetUnixFileMode(path) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0
+                    ? "writable by group or others"
+                    : null;
+        }
+
+        var entry = UnixFiles.Lstat(path);
+        var euid = UnixFiles.EffectiveUid();
+        return entry.Kind switch
+        {
+            UnixFiles.Kind.Missing => null,
+            UnixFiles.Kind.Link => "a symbolic link",
+            UnixFiles.Kind.File when folder => "a file where a folder belongs",
+            UnixFiles.Kind.Directory when !folder => "a folder where a file belongs",
+            UnixFiles.Kind.Other => "not a regular file or folder",
+            _ when entry.Uid != euid => $"owned by uid {entry.Uid}, not this agent (uid {euid})",
+            _ when (entry.Mode & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0 => "writable by group or others",
+            _ => null,
+        };
+    }
     /// <summary>The effective uid from /proc/self/status (what file access is checked against), else the user name.</summary>
     internal static string CurrentUid()
     {
