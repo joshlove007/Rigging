@@ -88,7 +88,7 @@ internal static class HomePortJson
             var category = Text(item, "category", "categoryName", "group")
                 ?? (Property(item, "category") is { ValueKind: JsonValueKind.Object } c ? Text(c, "name", "title") : null)
                 ?? CategoryById(item, categories);
-            tabs.Add(new Tab(name, url, category));
+            tabs.Add(new Tab(name, url, category, Enabled: Flag(item, "enabled") ?? !(Flag(item, "disabled") ?? false)));
         }
 
         return skipped == 0
@@ -212,10 +212,12 @@ internal static class HomePortJson
         return list is { } array ? [.. array.EnumerateArray()] : null;
     }
 
-    private static bool? Flag(JsonElement item, string name) => Property(item, name)?.ValueKind switch
+    /// <summary>A boolean written as true/false or, as HomePort's rows do, as the number 0 or 1.</summary>
+    private static bool? Flag(JsonElement item, string name) => Property(item, name) switch
     {
-        JsonValueKind.True => true,
-        JsonValueKind.False => false,
+        { ValueKind: JsonValueKind.True } => true,
+        { ValueKind: JsonValueKind.False } => false,
+        { ValueKind: JsonValueKind.Number } n when n.TryGetInt32(out var i) && i is 0 or 1 => i == 1,
         _ => null,
     };
 

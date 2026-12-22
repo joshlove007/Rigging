@@ -95,8 +95,8 @@ public sealed class HomePortClientTests
             : Json("""
                 { "result": "success", "data": {
                   "tabs": [
-                    { "name": "Photos", "url": "https://photos.example.com/", "url_local": null, "category_id": 2 },
-                    { "name": "Local only", "url": "", "url_local": "http://192.168.0.10:8096/web?token=lan-secret", "category_id": 9 },
+                    { "name": "Photos", "url": "https://photos.example.com/", "url_local": null, "category_id": 2, "enabled": 1 },
+                    { "name": "Local only", "url": "", "url_local": "http://192.168.0.10:8096/web?token=lan-secret", "category_id": 9, "enabled": 0 },
                     { "name": "Templated", "url": "https://{domain}/wiki", "category_id": 0 },
                     { "name": "Share", "url": "smb://nas/share" },
                     { "name": "Game", "url": "steam://run/440", "url_local": "" },
@@ -111,7 +111,7 @@ public sealed class HomePortClientTests
 
         Assert.Null(snapshot.Problem);
         Assert.Equal(
-            [new Tab("Photos", "https://photos.example.com", "Media"), new Tab("Local only", "http://192.168.0.10:8096/web", null)],
+            [new Tab("Photos", "https://photos.example.com", "Media"), new Tab("Local only", "http://192.168.0.10:8096/web", null, Enabled: false)],
             snapshot.Tabs);
     }
 

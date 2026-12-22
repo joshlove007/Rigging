@@ -20,9 +20,9 @@ public enum GateHealth { Unknown, Healthy, Unhealthy }
 
 /// <summary>
 /// A HomePort tab. <see cref="Url"/> is reduced to scheme, host, port and path (or just a path), never with user info,
-/// query or fragment.
+/// query or fragment. A tab that isn't <see cref="Enabled"/> is hidden from everyone in HomePort.
 /// </summary>
-public sealed record Tab(string Name, string Url, string? Category);
+public sealed record Tab(string Name, string Url, string? Category, bool Enabled = true);
 
 /// <summary>
 /// What Rigging read from HomePort at one moment. <see cref="GateApps"/> is null when they couldn't be read fully (an

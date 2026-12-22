@@ -101,10 +101,14 @@ internal static class StatusColumns
         }
 
         var found = tabs.Where(t => HomePortJson.NormalizeHost(t.Url) is { } h && hosts.Contains(h)).ToList();
-        return found.Count == 0
-            ? new TabStatus(TabState.None, [], "No tab")
-            : new TabStatus(TabState.Found, found,
-                string.Join(", ", found.Select(t => t.Category is null ? t.Name : $"{t.Name} ({t.Category})")));
+        if (found.Count == 0)
+        {
+            return new TabStatus(TabState.None, [], "No tab");
+        }
+
+        var text = string.Join(", ", found.Select(t =>
+            (t.Category is null ? t.Name : $"{t.Name} ({t.Category})") + (t.Enabled ? "" : ": turned off in HomePort")));
+        return new TabStatus(found.Any(t => t.Enabled) ? TabState.Found : TabState.Disabled, found, text);
     }
 
     public static SignInStatus SignIn(IReadOnlyList<KnownApp> recognized)

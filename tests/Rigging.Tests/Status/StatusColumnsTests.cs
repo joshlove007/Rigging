@@ -116,6 +116,20 @@ public sealed class StatusColumnsTests
     }
 
     [Fact]
+    public void A_tab_turned_off_in_HomePort_is_not_found()
+    {
+        Tab[] tabs = [new("Photos", "https://photos.example.com", "Media", Enabled: false)];
+        var homePort = new HomePortSnapshot([], tabs, Now, null);
+
+        var off = StatusColumns.Tab(homePort, ["photos.example.com"]);
+        var mixed = StatusColumns.Tab(homePort with { Tabs = [.. tabs, new("Pics", "https://photos.example.com/pics", null)] }, ["photos.example.com"]);
+
+        Assert.Equal(TabState.Disabled, off.State);
+        Assert.Equal("Photos (Media): turned off in HomePort", off.Text);
+        Assert.Equal(TabState.Found, mixed.State);
+    }
+
+    [Fact]
     public void Statuses_serialize_with_the_wire_settings()
     {
         var host = Host("h1", Snapshot(Container("sonarr", "linuxserver/sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), ["192.168.0.10"]);
