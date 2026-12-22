@@ -100,31 +100,33 @@ internal static class RiggingTheme
     /// The dark colours under <c>prefers-color-scheme: dark</c>. While a page is prerendered the server can't know the
     /// system setting, so this keeps the first paint right until the live connection has asked.
     /// </summary>
-    public static string SystemDarkCss { get; } = BuildSystemDarkCss(Theme.PaletteDark);
+    public static string SystemDarkCss { get; } =
+        "@media (prefers-color-scheme: dark) { :root { color-scheme: dark; " + PaletteVariables(Theme.PaletteDark) + "} }";
 
-    private static string BuildSystemDarkCss(Palette dark)
+    /// <summary>The palette's main colours as <c>--mud-palette-*</c> CSS declarations.</summary>
+    public static string PaletteVariables(Palette palette)
     {
+        ArgumentNullException.ThrowIfNull(palette);
         (string Name, MudColor Value)[] colors =
         [
-            ("primary", dark.Primary), ("primary-text", dark.PrimaryContrastText), ("secondary", dark.Secondary),
-            ("tertiary", dark.Tertiary), ("background", dark.Background), ("background-gray", dark.BackgroundGray),
-            ("surface", dark.Surface), ("appbar-background", dark.AppbarBackground), ("appbar-text", dark.AppbarText),
-            ("drawer-background", dark.DrawerBackground), ("drawer-text", dark.DrawerText), ("drawer-icon", dark.DrawerIcon),
-            ("text-primary", dark.TextPrimary), ("text-secondary", dark.TextSecondary), ("text-disabled", dark.TextDisabled),
-            ("action-default", dark.ActionDefault), ("action-disabled", dark.ActionDisabled),
-            ("lines-default", dark.LinesDefault), ("lines-inputs", dark.LinesInputs), ("divider", dark.Divider),
-            ("table-lines", dark.TableLines), ("success", dark.Success), ("warning", dark.Warning), ("error", dark.Error),
-            ("info", dark.Info),
+            ("primary", palette.Primary), ("primary-text", palette.PrimaryContrastText), ("secondary", palette.Secondary),
+            ("tertiary", palette.Tertiary), ("background", palette.Background), ("background-gray", palette.BackgroundGray),
+            ("surface", palette.Surface), ("appbar-background", palette.AppbarBackground), ("appbar-text", palette.AppbarText),
+            ("drawer-background", palette.DrawerBackground), ("drawer-text", palette.DrawerText), ("drawer-icon", palette.DrawerIcon),
+            ("text-primary", palette.TextPrimary), ("text-secondary", palette.TextSecondary), ("text-disabled", palette.TextDisabled),
+            ("action-default", palette.ActionDefault), ("action-disabled", palette.ActionDisabled),
+            ("lines-default", palette.LinesDefault), ("lines-inputs", palette.LinesInputs), ("divider", palette.Divider),
+            ("table-lines", palette.TableLines), ("success", palette.Success), ("warning", palette.Warning), ("error", palette.Error),
+            ("info", palette.Info),
         ];
 
-        var css = new StringBuilder("@media (prefers-color-scheme: dark) { :root { color-scheme: dark; ");
+        var css = new StringBuilder();
         foreach (var (name, value) in colors)
         {
             css.Append(CultureInfo.InvariantCulture, $"--mud-palette-{name}: {value}; ");
         }
 
-        css.Append(CultureInfo.InvariantCulture,
-            $"--mud-palette-primary-rgb: {dark.Primary.ToString(MudColorOutputFormats.ColorElements)}; ");
-        return css.Append("} }").ToString();
+        return css.Append(CultureInfo.InvariantCulture,
+            $"--mud-palette-primary-rgb: {palette.Primary.ToString(MudColorOutputFormats.ColorElements)}; ").ToString();
     }
 }

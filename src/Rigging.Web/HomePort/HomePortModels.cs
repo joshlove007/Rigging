@@ -71,7 +71,11 @@ public sealed record Tab(
     int? Id = null,
     int? Group = null,
     int? GroupMax = null,
-    bool AddToAdmin = false);
+    bool AddToAdmin = false)
+{
+    /// <summary>Who sees the tab, in Rigging's words ("seen by Admins and Co-Admins"); null when HomePort didn't say. Sent in the API and MCP.</summary>
+    public string? WhoSees => Status.StatusColumns.WhoSees(this);
+}
 
 /// <summary>
 /// What Rigging read from HomePort at one moment. <see cref="GateApps"/> is null when they couldn't be read fully (an
