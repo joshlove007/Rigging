@@ -258,12 +258,18 @@ public static partial class StatusChips
     }
 
     /// <summary>
-    /// A container's state for the row's details: "running, healthy", "exited". Docker keeps a stopped container's
-    /// last health status, which is stale, so health is only added while it runs.
+    /// A container's state for the row's details: "running, healthy", "exited", or "finished" for a one-shot step the
+    /// app's <paramref name="health"/> counts as done (<see cref="HealthStatus.Finished"/>). Docker keeps a stopped
+    /// container's last health status, which is stale, so health is only added while it runs.
     /// </summary>
-    public static string ContainerState(ContainerInfo container)
+    public static string ContainerState(ContainerInfo container, HealthStatus? health = null)
     {
         ArgumentNullException.ThrowIfNull(container);
+        if (health?.Finished?.Contains(AppGrouping.ContainerName(container)) == true)
+        {
+            return "finished";
+        }
+
         var state = container.State.ToString().ToLowerInvariant();
         if (container.State != Rigging.Contracts.ContainerState.Running)
         {

@@ -60,7 +60,8 @@ public sealed class ContainerMappingTests
         Assert.Contains("org.opencontainers.image.source", sonarr.LabelKeys);
         Assert.Equal(
         [
-            "com.docker.compose.config-hash", "com.docker.compose.project", "com.docker.compose.project.config_files",
+            "com.docker.compose.config-hash", "com.docker.compose.depends_on", "com.docker.compose.oneoff", "com.docker.compose.project",
+            "com.docker.compose.project.config_files",
             "com.docker.compose.project.working_dir", "com.docker.compose.service", "io.rigging.app", "io.rigging.managed",
             "io.rigging.plan", "org.opencontainers.image.title", "org.opencontainers.image.version",
         ], sonarr.AllowedLabels.Keys.Order(StringComparer.Ordinal));

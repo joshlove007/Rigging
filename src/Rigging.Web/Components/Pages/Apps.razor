@@ -318,7 +318,7 @@ else
                         <tr>
                             <td>@container.Name.TrimStart('/')</td>
                             <td><code>@container.Image.Reference</code></td>
-                            <td class="rg-nowrap">@StatusChips.ContainerState(container)</td>
+                            <td class="rg-nowrap">@StatusChips.ContainerState(container, row.Status.Health)</td>
                             <td>
                                 @if (StatusChips.NoPortsText(container) is { } noPorts)
                                 {

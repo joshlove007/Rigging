@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <RootNamespace>Rigging.Web</RootNamespace>
+    <!-- The SDK only restores Blazor's own script (_framework/blazor.web.js) when it sees .razor files, and the image
+         restores with just this file copied in (docker/Dockerfile). Say so here, or the image ships without it. -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
 
   <ItemGroup>
