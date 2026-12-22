@@ -1,8 +1,11 @@
 # Rigging v1 design: "Wire this app"
 
-**Status: proposal for Josh's review, 2026-12-22 (revision 3, after two critiques).** It builds on the agreed v0 design
-([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into design.md; "v1 §3"
-points here. Each open question in v1 §10 has a recommended default, so work can start before every answer is in.
+**Status: proposal for Josh's review, 2026-12-22 (revision 4, after three critiques).** It builds on the agreed v0
+design ([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into design.md; "v1
+§3" points here. Each open question in v1 §10 has a recommended default, so work can start before every answer is in.
+
+**Sequencing:** Josh has made **sign-in** (LDAP, plus SSO with Entra ID and SHIP) the priority before v1. It gets its
+own design, `docs/design-signin.md`, written separately, and v1's work packages (v1 §11) start after it.
 
 **The milestone in one sentence:** Josh picks an Immich that's already running on the NAS, answers up to three
 questions, approves once on the host and once in HomePort, and within five minutes `https://photos.josh-nas.com`
@@ -19,7 +22,7 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
 | D4 | v1 approval mode is **host CLI only**. TOTP plus check code and SHIP stay designed (§5.3) but ship later | Smallest thing that meets "a compromised UI can't apply"; still well under five minutes |
 | D5 | DNS: on `josh-nas.com` the agent holds **no DNS write credential**. The zone's `*` record already points at the edge, so the DNS step is a check. Rigging writes records only in an **isolated automation subzone** that is its own Azure zone | Azure can't limit a role to record names, so a zone-wide CNAME right includes `_acme-challenge` delegation. Only a separate zone bounds what a stolen credential can do |
 | D6 | Certificates: **check only**. The DSM wildcard is probed through the edge with the app's name as SNI. No ACME in v1 | The wildcard already covers every `*.josh-nas.com` name |
-| D7 | **v1 always isolates**, and only wires projects whose compose files are on the host. Isolation uses a **compose override kept in the agent's protected state**, applied with a pinned, bundled `docker compose`. It **replaces** the service's networks (`!override`), **pins the image digest** from the approved plan, never builds or pulls, and is checked against the real container afterwards | "No file edited"; what was approved is exactly what runs. A wiring that keeps the side door open is a different plan shape, so it waits (v1 §4.4) |
+| D7 | **v1 always isolates**, and only wires projects whose compose files are on the host. Isolation uses a **compose override kept in the agent's protected state**, applied with a pinned, bundled `docker compose`. It **replaces** the service's networks (`!override`) and keeps only private bridge networks, **pins the image digest** from the approved plan, never builds or pulls, and **creates every container without starting it**, inspects it, then starts that exact container | "No file edited"; what was approved is exactly what runs, and nothing unapproved ever starts. A wiring that keeps the side door open is a different plan shape, so it waits (v1 §4.4) |
 | D8 | Recipes in v1 are **only the built-in index**, in the `x-rigging` schema with nine fields | v1 wires existing apps; nothing else is needed |
 | D9 | v1 **depends on HomePort** for a `gate.app.delete` plan op (HP-1) and a returned, searchable `clientRef` on plans (HP-2), both owned by HomePort and contract-tested against the real HomePort release before the NAS pilot | Without HP-1, Unwire leaves a disabled gate app behind; without HP-2, a lost answer can't be recovered |
 | D10 | Rigging calls HomePort's API at `http://homeport:8080` on the `homeport` network, and uses HomePort's public address only for links. Rigging's UI stays **behind HomePort's gate** and opens as a new-window tab, not docked (question 4) | HomePort refuses to dock an app on a host its gate serves (Dock §2.3); the gate is the second sign-in layer §13.3 asked for |
@@ -43,7 +46,8 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
    address". **Health check** (on) is the one option under the plan.
 3. Rigging renders the plan (v1 §3.6 shows the text). The form checks first, so most mistakes never reach a plan: the
    name isn't protected, isn't already a gate app, resolves to the edge, and isn't claimed by a DSM rule (v1 §2.3); the
-   project's compose files are on the host and its image has a registry digest (otherwise `wire.not-adoptable`).
+   project's compose files are on the host, its image has a registry digest, and every network it keeps is a private
+   bridge (otherwise `wire.not-adoptable` or `wire.lan-network`).
 4. **Approvals panel** (v1 §6.2), two numbered cards:
    1. *On josh-NAS:* `sudo docker exec -it rigging-agent rigging-agent plans approve rp_4F7K` with the plan's short
       code `9C1E-77AB`. The CLI prints the whole plan from the agent's own copy, Josh types `approve`, and phase A runs
@@ -121,7 +125,8 @@ the exact image and Compose version it will run with:
     "compose": "2.x.y (bundled, sha256 ...)",
     "containers": [ { "name": "immich_server", "id": "3f2a...", "configHash": "8d1c...",
                       "imageId": "sha256:9a0f...", "imageDigest": "ghcr.io/immich-app/immich-server@sha256:4b1d...",
-                      "networks": [ "immich_default", "proxy" ] } ],
+                      "networks": [ { "name": "immich_default", "driver": "bridge", "options": "sha256:..." },
+                                    { "name": "proxy", "driver": "bridge", "options": "sha256:..." } ] } ],
     "files": [ { "path": "/volume1/docker/immich/docker-compose.yml", "hmac": "..." },
                { "path": "/volume1/docker/immich/.env", "hmac": "..." } ],
     "dns": [ { "zone": "josh-nas.com", "name": "photos", "mode": "wildcard" } ] },
@@ -251,7 +256,7 @@ Other failures:
 | --- | --- |
 | A phase A step fails | Phase A undone by the agent; `failed`, with the reason in words. No HomePort plan was made |
 | The readiness check never passes after HomePort applied (for example a DSM rule wins) | Rigging shows the diagnosis while the agent holds; when phase B's permission lapses, `parked` (Finish or Undo, as above) |
-| Phase B fails, or the agent's own checks right after it fail (wrong image, wrong networks, ports still bound, health down) | The agent undoes phase B back to the state after phase A, with the pinned image: the port is back **and** the network attach stays, so the gate route still works. `parked`, "isolation incomplete: the side door is still open", with **Finish** (retry phase B, host approval) or **Undo**. HomePort's rule never gets identity headers for it |
+| Phase B fails, or the agent's checks on it fail (before start: wrong image, wrong or LAN-addressable networks, ports still bound; after start: health down) | The agent undoes phase B back to the state after phase A, with the pinned image: the port is back **and** the network attach stays, so the gate route still works. `parked`, "isolation incomplete: the side door is still open", with **Finish** (retry phase B, host approval) or **Undo**. HomePort's rule never gets identity headers for it |
 | Agent offline mid-phase | On restart it reads its journal, checks each step's postcondition and finishes or undoes that phase |
 
 ### 3.6 What "applied" means
@@ -260,8 +265,9 @@ A wiring is **applied** only when all of these hold, and the app row shows which
 
 1. the agent's plan is applied (both phases), with its journal entries;
 2. HomePort's plan was read as `applied`, with `planOnly: true`;
-3. the agent's checks passed: the running container uses the pinned image ID, is on exactly the planned networks and
-   binds no host port; the old port is closed from the host's LAN address; the readiness check answers;
+3. the agent's checks passed: the running container uses the pinned image ID, is on exactly the planned networks (all
+   private bridges) and binds no host port; the old port is closed from the host's LAN address; the readiness check
+   answers;
 4. the other checks passed: the name resolves publicly to the edge (and, where Rigging writes records, `dns.list`
    shows the tagged record); the certificate covers the name for at least 14 more days; HomePort's `GET /gate/health`
    says `up` and `served`; `GET /gate/apps` and `/tabs` read back the items with Rigging's `ownerRef` and the expected
@@ -286,8 +292,8 @@ In HomePort (you approve in HomePort)
   6 + tab       Immich in Photos, new window, seen by Users and above, ping http://rg-immich:2283/api/server/ping
 Then on josh-NAS, once https://photos.josh-nas.com/api/server/ping answers through the gate (readiness only)
   7 ~ recreate  immich_server: image ghcr.io/immich-app/immich-server@sha256:4b1d (unchanged, no pull, no build)
-                drop 0.0.0.0:2283->2283/tcp; networks exactly immich_default + rigging-immich (leaves proxy)
-                (about 30 s)
+                drop 0.0.0.0:2283->2283/tcp; networks exactly immich_default + rigging-immich, both private
+                bridges (leaves proxy); created, inspected, then started (about 30 s)
   8 ? verify    image, networks, ports, port 2283 closed, DNS, certificate, gate health, HomePort read-back
 ```
 
@@ -329,11 +335,11 @@ plane at any time, as in v0.
 | `probe.port` | Read | `port` | Only this host's own LAN addresses (from policy) | Returns open or closed |
 | `stack.adopt`, `stack.release` | Write (Change) | `project` | Compose files on the host, inside an allowed root; every service passes the §5.4 mount and risk checks on the fully resolved config | Records or forgets the project, its file HMACs and each service's image ID and digest |
 | `network.attach`, `network.detach` | Write (Wire) | `app`, `service`, `alias` | Creates or removes `rigging-<app>` (labelled, `internal`: edge-to-app traffic only); connects only the policy's **edge container** and the named service of an adopted project | Already in place: no change. Undo is the other op |
-| `stack.isolate`, `stack.restore` | Write (Change) | `project`, `service`, `networks` (the exact list) | Adopted projects only; the image must have a registry digest that is present locally and matches the plan's image ID; no `network_mode`; the rendered result passes policy; refuses if the basis moved. `restore` recreates from the user's own files only if the tag still resolves locally to the plan's image ID | Same override hash and container state: no recreate. Undo is the other op, with the same pinned image |
+| `stack.isolate`, `stack.restore` | Write (Change) | `project`, `service`, `networks` (the exact list) | Adopted projects only; the image must have a registry digest that is present locally and matches the plan's image ID; no `network_mode`; every kept network a private bridge (below); the rendered result passes policy; refuses if the basis moved. `restore` recreates from the user's own files only if the tag still resolves locally to the plan's image ID | Same override hash and container state: no recreate. Undo is the other op, with the same pinned image. Every recreate is create, inspect, start (below) |
 
-`stack.isolate` writes `/state/overrides/<project>.yaml` (protected, owner-only) and runs the bundled Compose:
-`docker compose -p <project> -f <the project's files> -f <override> up -d --no-deps --pull never --no-build
-<service>`. For Immich:
+`stack.isolate` writes `/state/overrides/<project>.yaml` (protected, owner-only) and recreates the service in three
+moves (see "Create, inspect, start" below), the first being the bundled Compose's `docker compose -p <project> -f
+<the project's files> -f <override> up --no-start --no-deps --pull never --no-build <service>`. For Immich:
 
 ```yaml
 services:
@@ -354,6 +360,12 @@ networks:
   `!override` replaces the whole mapping with the plan's exact list: the project's own networks plus
   `rigging-<app>`. Networks the service shares with containers of other projects are listed in the plan as "leaves",
   as §8's isolation rule says.
+- **Only private bridges are kept.** Being on the planned networks isn't enough: a project's own `macvlan` or `ipvlan`
+  network gives the service its own LAN address, a side door with no published port. So every network the service
+  keeps is checked by its driver and settings, at adoption (recorded in the basis), at render and on the created
+  container. v1 accepts only driver `bridge` with the default `nat` gateway mode and IPv6 off; it refuses `macvlan`,
+  `ipvlan`, `host`, `overlay`, other drivers, `routed` or `nat-unprotected` gateway modes and IPv6-enabled networks.
+  A refused network means the app can't be wired (`wire.lan-network`); Rigging never claims isolation for it.
 - **Compose version.** `!override` and `!reset` need Compose 2.24.4 or later. The agent image bundles one pinned
   release (checksum verified at build), reports it in `host.facts`, puts it in the plan's basis, and never uses the
   host's Compose.
@@ -361,8 +373,11 @@ networks:
   so a tag that moves between approval and execution changes nothing. With no pull and no build, a pruned image makes
   the step fail (and undo) rather than fetch something new. An image with no registry digest (built locally) can't be
   wired in v1 (`wire.not-adoptable`).
-- **Checked afterwards.** The agent inspects the new container: image ID equal to the plan's, network membership
-  exactly the planned set, no host port bindings, health passing. Any difference undoes the step.
+- **Create, inspect, start.** Every recreate the agent does (Wire, Unwire and every undo) is `up --no-start`, then an
+  inspection of the created, never-started container: image ID equal to the plan's, network membership exactly the
+  planned set with every network passing the bridge rule above, no host port bindings, and the §5.4 mount and risk
+  checks. Only then does the agent start **that container by its id**. Any difference removes the created container
+  unstarted and undoes the step, so no unapproved image's entrypoint ever runs. Health is checked after start.
 
 ### 4.2 DNS rights, credentials and audit
 
@@ -505,7 +520,8 @@ New token scopes: `plan` (make and read plans) and `apply` (queue a plan for app
 | `POST /api/v1/plans/{id}/cancel` | `plan` | Withdraws it, including HomePort's part if pending (and reads that back) |
 
 New error codes: `plan.stale`, `plan.expired`, `plan.not-draft`, `wire.name-protected`, `wire.name-taken`,
-`wire.name-claimed` (the edge probe), `wire.zone-not-allowed`, `wire.not-adoptable`, `homeport.refused`.
+`wire.name-claimed` (the edge probe), `wire.zone-not-allowed`, `wire.not-adoptable`, `wire.lan-network`,
+`homeport.refused`.
 
 ### 6.4 MCP
 
@@ -526,15 +542,19 @@ network changes around that restart are live, so no second recreate is needed.
 
 | Phase | Steps | Restart |
 | --- | --- | --- |
-| A (agent) | `stack.restore`: recreate from the user's own files, `--pull never --no-build`, only if the tag still resolves locally to the plan's image ID (otherwise `stale`); the published ports come back. Then `network.attach` live, so the gate path keeps working until HomePort's part is gone | **One**, about 30 s, shown in the plan |
+| A (agent) | `stack.restore`: recreate from the user's own files with create, inspect, start (v1 §4.1), `--pull never --no-build`, refused early if the tag no longer resolves locally to the plan's image ID (`stale`); the published ports come back. Then `network.attach` live, so the gate path keeps working until HomePort's part is gone | **One**, about 30 s, shown in the plan |
 | HomePort | `gate.app.delete` and `tab.delete` for items with this `ownerRef`; `category.delete` if Rigging owns it and it would be empty | None |
 | B (agent, after its readiness check sees HomePort's unknown-host 404 for the name) | `network.detach` (edge and app, live) and remove the network; `dns.delete` where Rigging wrote a record; `stack.release`; delete the override file | None |
 
 - The live attach in phase A isn't durable (a recreate by someone else drops it, and the agent's reattach of v1 §4.3
   is off during Unwire). That only matters until HomePort's part is gone, and the plan says so.
-- **If the one recreate fails**, or its checks fail (image ID, ports, health), the agent undoes it with the pinned
-  override: the app is back exactly as wired, and the Unwire is `failed` with nothing else changed. A retag in the
-  seconds between the check and the recreate is caught by the image ID check the same way.
+- **The image can't change under Unwire.** The user's files name a mutable tag, and someone could retag between the
+  early check and the create. The created container is inspected **before it starts**: if its image ID isn't the
+  plan's, it's removed unstarted, so the unapproved image's entrypoint never runs. (Restoring by digest would also
+  work, but it needs an override that stays behind, and Unwire must leave nothing.)
+- **If the one recreate fails**, or a check fails (before start: image ID, networks, ports; after: health), the agent
+  undoes it with the pinned override, again by create, inspect, start: the app is back exactly as wired, and the
+  Unwire is `failed` with nothing else changed.
 - Phase B has no restart, and each of its steps is idempotent, so a failure there is retried, not undone.
 
 **Nothing left behind**, checked by the verify step and by a test (v1 §8): no DNS record with this app's tag, no
@@ -558,7 +578,7 @@ v0's agent couldn't write. v1 adds writes, so each guarantee below needs a test 
 | **HomePort token stolen** | Plan-only writes; with `gate:write`, direct Normal-risk changes to Rigging-owned gate apps | Approve, touch items it doesn't own, or anything High risk | Rigging refuses a token whose plans come back `planOnly: false`. v1 §9 asks HomePort to remove the residual |
 | **Agent host** | A DNS credential only for `records`-mode subzones | Through the agent: change protected names or untagged records. With the stolen credential: anything outside its subzone | Guard unit tests (protected names, other zones, types, untagged or foreign-tagged records); `dns selftest` on the NAS |
 | **App container** | | Change the override or reach the agent's state | Overrides live in the protected state folder; the §5.4 mount tests cover it |
-| **Registry or someone with Docker access** | Move a tag between approval and execution | Change the image phase B or a compensation runs | Retag between approval and execution: the container still runs the pinned image ID; Unwire's plan goes `stale` |
+| **Registry or someone with Docker access** | Move a tag between approval and execution | Change the image phase B, Unwire or a compensation runs, or get an unapproved image's entrypoint to run at all | Retag before the create: the created container is removed unstarted and the canary never fires; the pinned image runs |
 | **Network path** | Sees plan text and HomePort steps (no secrets) | Forge or replay | v0 channel tests, plus plan messages |
 
 Cosmos lessons, re-checked for v1: no deterministic security values (plan ids, approval nonces and short codes come
@@ -571,7 +591,9 @@ by probing the old port.
 Other tests:
 
 - **Isolation:** start with the service on its project network **and** an external network shared with another
-  project; after phase B it's on exactly the planned networks. A pruned image fails without a pull and is undone.
+  project; after phase B it's on exactly the planned networks. A pruned image fails without a pull and is undone. A
+  project-owned **`macvlan` network with no published ports**: wiring refuses (`wire.lan-network`) and never claims
+  isolation; the same for `ipvlan`, a `routed` bridge and an IPv6-enabled bridge.
 - **Saga:** HomePort unreachable at the 60-minute deadline (`homeport-unknown`, phase A stays, no rollback); an orphan
   pending attempt swept by `clientRef`; HomePort approved after a failed cancel (settles as applied, then Finish or
   Undo); each row of v1 §3.5 with fakes.
@@ -580,7 +602,10 @@ Other tests:
   with the plan applied meanwhile and once with it expired (settled by the `clientRef` lookup, no re-POST); the lookup
   unavailable (stays `homeport-unknown`; a refused or failed replacement never settles it); and, in the contract stage,
   finding an attempt by `clientRef` after **more than 50 newer plans**.
-- **Unwire:** its one recreate fails, and its checks fail after a retag: each time the app is back exactly as wired.
+- **Unwire:** its one recreate fails, and a retag lands between the early check and the create. The retagged image's
+  entrypoint writes a canary file and calls a canary endpoint: the test passes only if **neither ever happens** (the
+  created container is removed unstarted) and the app is back exactly as wired. The same canary guards Wire's
+  recreate and every undo.
 - **Write path:** a host whose Docker path refuses writes (the GET-only proxy) shows "writes not available" and never
   starts a plan halfway.
 - **Basics:** stale basis at offer, at print and before a step; agent killed mid-phase; every op run twice; **Wire
@@ -624,16 +649,16 @@ the NAS pilot, and again whenever the pin moves.
 
 ## 11. Work packages
 
-Seven Rigging packages plus two HomePort dependencies. WP1 goes first, and its **saga contract** (the states and
-outcome rules of v1 §3.5, the messages, and a test table of transitions) is reviewed and merged before WP2 and WP5
-start, so the agent and the control plane agree on every state.
+Seven Rigging packages plus two HomePort dependencies, **starting after the sign-in design** (see the top). WP1 goes
+first, and its **saga contract** (the states and outcome rules of v1 §3.5, the messages, and a test table of
+transitions) is reviewed and merged before WP2 and WP5 start, so the agent and the control plane agree on every state.
 
 | WP | Scope | Depends on | Size |
 | --- | --- | --- | --- |
 | **WP1 Plan and saga contract** | `Rigging.Contracts`: plan model with phases, basis (image ID and digest, Compose version), canonical JSON and hash, the text renderer with escaping and refusal; the saga states, outcomes and transitions; plan channel messages (`plan.offer`, `plan.event`, `plan.outcome`); the policy summary in `host.facts` | none | M |
 | **WP2 Agent plan runtime** | Pending-plan store (max 5), `plans list/show/approve/reject/undo` over the local socket, approval binding, journal and `/state/plans`, phase runner with holds and the "never roll back on own clock" rule, restart recovery, basis and precondition checks, policy v1 and the new mounts | WP1 (saga contract merged) | L |
 | **WP3 DNS** | `dns.resolve`; the Azure client (certificate or secret), `dns.list/upsert/delete` with tags, ETags and every guard; `dns selftest`; a fake Azure DNS server; the subzone and role setup doc | WP1 | M |
-| **WP4 Docker writes and probes** | Bundled pinned Compose (2.24.4 or later, checksum checked), `stack.adopt/release`, `network.attach/detach`, `stack.isolate/restore` with `!override` networks, digest pinning, no pull or build, post-recreate checks and undo, Unwire's single recreate; event-driven reattach; reporting which write calls the Docker path allows; `cert.status` with SNI, `probe.http`, `probe.port` | WP1, WP2 | L |
+| **WP4 Docker writes and probes** | Bundled pinned Compose (2.24.4 or later, checksum checked), `stack.adopt/release`, `network.attach/detach`, `stack.isolate/restore` with `!override` networks and the private-bridge rule, digest pinning, no pull or build, create-inspect-start for every recreate and undo, Unwire's single recreate; event-driven reattach; reporting which write calls the Docker path allows; `cert.status` with SNI, `probe.http`, `probe.port` | WP1, WP2 | L |
 | **WP5 HomePort client and saga** | HomePort client at the API address (create with `clientRef`, poll, cancel, idempotency, `planOnly` check, error words); `wiring_sagas` with write-ahead records, restart recovery by `clientRef` (re-POST only inside the 24-hour window) and the orphan sweep; mapping answers to HomePort steps and `ownerRef`; read-back verify | WP1 (saga contract merged); HP-2 for the contract stage | M |
 | **WP6 UI, API and MCP** | Wire form, plan page with approvals panel and saga state, Plans page, Apps buttons and columns, Settings (both HomePort addresses), `/api/v1` plan routes and scopes, the three MCP tools, recipe index v1 and the Immich entry, docs (`api.md`, `security-model.md`, `configuration.md`) | WP1, WP5 | L |
 | **WP7 End-to-end, hostile and contract tests** | Docker-in-Docker test host with a small fake Immich, fake HomePort and fake Azure DNS; the hostile control plane and hostile HomePort; the canary; the `:8443` run; the isolation, image, saga, lost-answer and Unwire tests of v1 §8; Wire then Unwire leaves nothing; then the **contract stage** against the pinned real HomePort | WP1 now; the rest as they land; the contract stage needs HP-1 and HP-2 | M |
