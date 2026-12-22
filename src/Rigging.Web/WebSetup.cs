@@ -54,6 +54,7 @@ internal static class WebSetup
         app.UseSecurityHeaders(frameAncestors);
         app.UseFramedSignInNotice(frameAncestors);
         app.UseRelativeRedirects();
+        app.UseNotFoundPage();
         app.UseAuthentication();
         app.UseAuthorization();
         app.UseAntiforgery();
