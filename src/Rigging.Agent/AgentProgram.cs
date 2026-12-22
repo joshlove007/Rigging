@@ -15,6 +15,8 @@ internal static class AgentProgram
           rigging-agent inventory [--json]   List the containers on this host (redacted)
           rigging-agent facts                Show facts about this host
           rigging-agent cert <host> [port]   Check the TLS certificate at host:port (default 443)
+          rigging-agent pair --url <url> --code <code> [--state <dir>]   Pair this host with a Rigging control plane
+          rigging-agent run [--state <dir>]  Connect to the paired control plane and answer its read requests
         """;
 
     public static async Task<int> Main(string[] args)
@@ -31,6 +33,8 @@ internal static class AgentProgram
                 ["facts"] => await WithOperations(ops => ReadCommands.FactsAsync(ops, Console.Out, ct)),
                 ["cert", var host] => await WithOperations(ops => ReadCommands.CertAsync(ops, host, null, Console.Out, ct)),
                 ["cert", var host, var port] => await WithOperations(ops => ReadCommands.CertAsync(ops, host, port, Console.Out, ct)),
+                ["pair", .. var rest] => await Channel.ChannelCommands.PairAsync(rest),
+                ["run", .. var rest] => await Channel.ChannelCommands.RunAsync(rest),
                 ["--version"] => Print(AgentOperations.AgentVersion),
                 _ => await PrintUsageAsync(),
             };

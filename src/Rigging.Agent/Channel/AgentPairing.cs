@@ -1,0 +1,136 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
+
+namespace Rigging.Agent.Channel;
+
+/// <summary>
+/// <c>rigging-agent pair</c> (docs/design.md §4.1): makes new keys, trades them and the one-time code for a host id and
+/// the control plane's key, saves them, and prints the 6-word fingerprint for the admin to compare with the UI. Keys are
+/// only written once the control plane accepted them, so a failed re-pair leaves the old pairing working.
+/// </summary>
+internal static partial class AgentPairing
+{
+    public static async Task<int> PairAsync(
+        HttpClient http, Uri controlPlane, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct)
+    {
+        if (!controlPlane.IsAbsoluteUri || controlPlane.Scheme is not ("http" or "https"))
+        {
+            output.WriteLine("--url must be the http or https address of Rigging.");
+            return 2;
+        }
+
+        using var signing = SigningKey.Create();
+        using var sealing = X25519DiffieHellman.IsSupported ? X25519DiffieHellman.GenerateKey() : null;
+        var sealingPublic = sealing is null ? null : Convert.ToBase64String(sealing.ExportSubjectPublicKeyInfo());
+        var request = new PairRequest(code, signing.PublicKey, sealingPublic, AgentVersion.Current);
+
+        HttpResponseMessage response;
+        try
+        {
+            response = await http.PostAsJsonAsync(Endpoint(controlPlane, ChannelPaths.Pair), request, RiggingJson.Options, ct);
+        }
+        catch (HttpRequestException ex)
+        {
+            output.WriteLine($"Couldn't reach {controlPlane}: {ex.Message}");
+            return 1;
+        }
+
+        using (response)
+        {
+            if (!response.IsSuccessStatusCode)
+            {
+                output.WriteLine(await RefusalAsync(response, ct));
+                return 1;
+            }
+
+            PairResponse? paired;
+            try
+            {
+                paired = await response.Content.ReadFromJsonAsync<PairResponse>(RiggingJson.Options, ct);
+            }
+            catch (JsonException)
+            {
+                paired = null;
+            }
+
+            if (paired?.HostId is not { } hostId || !HostIdPattern().IsMatch(hostId) || !PeerKey.IsValid(paired.ControlPlaneKey))
+            {
+                output.WriteLine("Rigging sent an answer this agent doesn't understand. Nothing was saved.");
+                return 1;
+            }
+
+            var fingerprint = Fingerprint.Compute(paired.ControlPlaneKey, signing.PublicKey, sealingPublic, hostId);
+            if (fingerprint != paired.Fingerprint)
+            {
+                output.WriteLine("The fingerprint Rigging sent doesn't match the keys. Nothing was saved.");
+                return 1;
+            }
+
+            var previous = state.ReadPairing();
+            state.Create();
+            KeyFiles.WriteOwnerOnly(state.SigningKeyPath, signing.ExportPkcs8Pem());
+            if (sealing is not null)
+            {
+                KeyFiles.WriteOwnerOnly(state.SealingKeyPath, sealing.ExportPkcs8PrivateKeyPem());
+            }
+
+            var url = controlPlane.GetLeftPart(UriPartial.Path).TrimEnd('/');
+            var now = time.GetUtcNow();
+            state.WritePairing(new PairingInfo(hostId, paired.ControlPlaneKey, url, fingerprint, now));
+            var at = now.ToString("O", CultureInfo.InvariantCulture);
+            state.AppendJournal(previous is null
+                ? $"{at} paired: host {hostId}, control plane {url}, fingerprint {fingerprint}"
+                : $"{at} re-paired: host {previous.HostId} -> {hostId}, control plane {url}, fingerprint {fingerprint}, old keys replaced");
+
+            output.WriteLine($"Paired with {url} as host {hostId}.");
+            output.WriteLine();
+            output.WriteLine($"    Fingerprint: {fingerprint}");
+            output.WriteLine();
+            output.WriteLine("Check that Rigging shows the same six words for this host. If they differ, remove the host in Rigging.");
+            return 0;
+        }
+    }
+
+    /// <summary>The control plane's address plus an agent path, keeping any path base (https://x/rigging).</summary>
+    internal static Uri Endpoint(Uri controlPlane, string path) =>
+        new(controlPlane.GetLeftPart(UriPartial.Path).TrimEnd('/') + path, UriKind.Absolute);
+
+    private static async Task<string> RefusalAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            return "Too many pairing attempts from this address. Wait a minute and try again.";
+        }
+
+        string? error = null;
+        try
+        {
+            error = (await response.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("error").GetString();
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+        }
+
+        return error switch
+        {
+            "invalid-code" => "Rigging doesn't know that code. Check it, or make a new one in Rigging.",
+            "code-not-usable" => "That code has expired or was already used. Make a new one in Rigging.",
+            "invalid-request" => "Rigging refused the request. Is this agent version supported?",
+            _ => $"Pairing failed ({(int)response.StatusCode}).",
+        };
+    }
+
+    [GeneratedRegex("^[0-9A-Za-z_-]{1,64}$")]
+    private static partial Regex HostIdPattern();
+}
+
+internal static class AgentVersion
+{
+    public static string Current { get; } = typeof(AgentVersion).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+}

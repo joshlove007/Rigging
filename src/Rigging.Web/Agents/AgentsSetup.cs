@@ -1,0 +1,54 @@
+using System.Threading.RateLimiting;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using Rigging.Contracts.Channel;
+using Rigging.Web.Agents;
+using Rigging.Web.Hosting;
+
+namespace Rigging.Web;
+
+/// <summary>Pairing and the agent channel: <c>builder.AddAgents()</c> and <c>app.MapAgents()</c> in Program.cs.</summary>
+public static class AgentsSetup
+{
+    internal const string PairPolicy = "agent-pair";
+    internal const string ConnectPolicy = "agent-connect";
+
+    public static void AddAgents(this WebApplicationBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Services.AddOptions<AgentOptions>()
+            .Bind(builder.Configuration.GetSection("Rigging:Agents"))
+            .PostConfigure<IConfiguration>((o, config) => o.PublicUrl ??= config["Rigging:PublicUrl"]);
+        builder.Services.TryAddSingleton(TimeProvider.System);
+        builder.Services.AddSingleton<ControlPlaneKey>();
+        builder.Services.AddSingleton<AgentConnections>();
+        builder.Services.AddSingleton<PairingCodes>();
+        builder.Services.AddSingleton<Hosts>();
+        builder.Services.AddHostedService<InventoryRefresh>();
+
+        builder.Services.AddRateLimiter(limiter =>
+        {
+            limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            limiter.AddPolicy(PairPolicy, http => PerAddress(http, o => o.PairPermitsPerMinute));
+            limiter.AddPolicy(ConnectPolicy, http => PerAddress(http, o => o.ConnectPermitsPerMinute));
+        });
+    }
+
+    public static void MapAgents(this WebApplication app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        app.UseTrustedProxies();
+        app.UseWebSockets();
+        app.UseRateLimiter();
+        app.MapPost(ChannelPaths.Pair, PairEndpoint.HandleAsync).RequireRateLimiting(PairPolicy);
+        app.Map(ChannelPaths.Socket, AgentSocketEndpoint.HandleAsync).RequireRateLimiting(ConnectPolicy);
+    }
+
+    private static RateLimitPartition<string> PerAddress(HttpContext http, Func<AgentOptions, int> permits)
+    {
+        var limit = permits(http.RequestServices.GetRequiredService<IOptions<AgentOptions>>().Value);
+        return RateLimitPartition.GetFixedWindowLimiter(
+            ClientAddress.Key(http.Connection.RemoteIpAddress),
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = limit, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 });
+    }
+}
