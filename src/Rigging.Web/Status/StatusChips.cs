@@ -142,6 +142,7 @@ public static partial class StatusChips
             HealthVerdict.Unhealthy when gateOnly => ("gate can't reach it", ChipTone.Bad),
             HealthVerdict.Unhealthy => ("unhealthy", ChipTone.Bad),
             HealthVerdict.NotRunning => ("not running", ChipTone.Bad),
+            HealthVerdict.PartlyRunning => ("partly running", ChipTone.Bad),
             HealthVerdict.Unknown => ("not checked yet", ChipTone.Neutral),
             _ => ("no check", ChipTone.Neutral),
         };
