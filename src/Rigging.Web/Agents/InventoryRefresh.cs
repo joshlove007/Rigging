@@ -14,6 +14,7 @@ namespace Rigging.Web.Agents;
 /// </summary>
 public sealed partial class InventoryRefresh(
     AgentConnections connections,
+    HostLocks locks,
     IServiceScopeFactory scopes,
     IOptions<AgentOptions> options,
     TimeProvider time,
@@ -90,31 +91,12 @@ public sealed partial class InventoryRefresh(
         {
             var facts = await connections.CallAsync<HostFacts>(hostId, AgentOps.HostFacts, null, ct);
             var snapshot = await connections.CallAsync<InventorySnapshot>(hostId, AgentOps.InventoryList, null, ct);
-            if (facts is null || snapshot is null)
+            if (facts is null || snapshot is null || !Status.SnapshotCheck.IsComplete(snapshot))
             {
                 throw new AgentCallException(Contracts.Channel.ChannelErrors.BadResult);
             }
 
-            await using var scope = scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId && !h.Removed, ct);
-            if (host is null)
-            {
-                return;
-            }
-
-            var record = await db.Inventories.FindAsync([hostId], ct);
-            if (record is null)
-            {
-                record = new InventoryRecord { HostId = hostId, SnapshotJson = "" };
-                db.Inventories.Add(record);
-            }
-
-            record.TakenAt = snapshot.At;
-            record.SnapshotJson = JsonSerializer.Serialize(snapshot, RiggingJson.Options);
-            record.HostFactsJson = JsonSerializer.Serialize(facts, RiggingJson.Options);
-            host.LastSeenAt = time.GetUtcNow();
-            await db.SaveChangesAsync(ct);
+            await SaveAsync(hostId, facts, snapshot, ct);
         }
         catch (AgentCallException ex)
         {
@@ -124,6 +106,36 @@ public sealed partial class InventoryRefresh(
         {
             LogFailed(hostId, "db-update");
         }
+    }
+
+    /// <summary>
+    /// Stores the host's inventory, under the host's lock so it can't interleave with removal: the host is checked
+    /// and the record written while removal waits. False when the host is gone or removed.
+    /// </summary>
+    internal async Task<bool> SaveAsync(string hostId, HostFacts facts, InventorySnapshot snapshot, CancellationToken ct)
+    {
+        using var hostLock = await locks.AcquireAsync(hostId, ct);
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId && !h.Removed, ct);
+        if (host is null)
+        {
+            return false;
+        }
+
+        var record = await db.Inventories.FindAsync([hostId], ct);
+        if (record is null)
+        {
+            record = new InventoryRecord { HostId = hostId, SnapshotJson = "" };
+            db.Inventories.Add(record);
+        }
+
+        record.TakenAt = snapshot.At;
+        record.SnapshotJson = JsonSerializer.Serialize(snapshot, RiggingJson.Options);
+        record.HostFactsJson = JsonSerializer.Serialize(facts, RiggingJson.Options);
+        host.LastSeenAt = time.GetUtcNow();
+        await db.SaveChangesAsync(ct);
+        return true;
     }
 
     [LoggerMessage(LogLevel.Warning, "Inventory refresh for host {HostId} failed: {Code}")]

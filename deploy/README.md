@@ -33,18 +33,19 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
    printf '%s\n' "$PASSWORD" | docker exec -i rigging dotnet Rigging.Web.dll admin create josh
    ```
 
-   Other admin commands: `admin list`, `admin reset-totp <name>`, `admin disable <name>` and `admin enable <name>`.
+   Other admin commands: `admin list`, `admin reset-password <name>`, `admin reset-totp <name>`, `admin disable <name>`
+   and `admin enable <name>`.
 
 3. **Sign in and set up two-factor sign-in.** Open the public URL and sign in. The first time, Rigging shows a QR code:
    scan it with an authenticator app and enter the 6-digit code.
 
-4. **Add a host.** Go to **Hosts > Add host** and give the host a name. Rigging shows a `docker run ... pair` command
-   with a one-time code. The code works once, for 10 minutes.
+4. **Add a host.** Go to **Hosts > Add host** and give the host a name. Rigging shows a pair command with a one-time
+   code like `7KQ2-K7QX-M2PD`: a public id, then the secret. The code works once, for 10 minutes.
 
 5. **Pair the host.** Run the command from step 4 on the host. It has two parts:
 
    ```sh
-   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url ... --code ...
+   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code 7KQ2-K7QX-M2PD
    ```
 
    The first part creates the agent's state folder, owned by uid 1654 and private to it. The agent runs as that user,
@@ -54,24 +55,28 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
    The command prints 6 words. **Check they're the same 6 words Rigging shows for the host.** They cover both sides'
    keys, so if they differ, something swapped a key: remove the host in Rigging and don't start the agent.
 
-6. **Start the agent.** Give it the Docker socket's group, so it can read the socket without being root:
+6. **Start the agent.** In `agent.compose.yaml` (or the same snippet the Hosts page shows), set `group_add` to the
+   Docker socket's group, so the agent can read the socket without being root. `"0"` is right on Docker Desktop; on
+   Linux, use the number from `stat -c %g /var/run/docker.sock` (see below). Then:
 
    ```sh
-   DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f agent.compose.yaml up -d
+   docker compose -f agent.compose.yaml up -d
    ```
 
    The host shows as connected in Rigging, and its apps appear under **Apps** within a minute.
 
-7. **Optional: connect HomePort.** In **Settings**, enter HomePort's address and a read-only API token. Rigging then
-   shows each app's address, gate route and tab. Without it, those columns say "unknown".
+7. **Optional: connect HomePort.** In **Settings**, enter HomePort's address and a service token with only the `read`
+   and `gate:read` scopes ([how to make one](../docs/configuration.md#homeport-connection)), then use **Test
+   connection**. Rigging then shows each app's address, gate route and health from the gate. Without it, those
+   columns say "unknown".
 
 ## Docker Desktop
 
 Docker Desktop runs Docker in a small Linux VM, which changes a few things:
 
 - **Public URL:** use `http://host.docker.internal:8080`. Both your browser and the agent container can reach it.
-- **Socket group:** the socket belongs to root's group, so use group `0`: `$env:DOCKER_GID = "0"` in PowerShell, or
-  `group_add: ["0"]` in the compose file. With `docker run`, that's `--group-add 0`.
+- **Socket group:** the socket belongs to root's group, so `group_add: ["0"]` (as `agent.compose.yaml` already has).
+  With `docker run`, that's `--group-add 0`.
 - **Socket path:** from PowerShell or Git Bash, write the socket as `//var/run/docker.sock`, for example
   `-v //var/run/docker.sock:/var/run/docker.sock:ro`. Compose usually accepts the plain path too.
 - **State folder:** `/var/lib/rigging-agent` in the pair command is a folder inside the VM, not on Windows, and there's
@@ -88,7 +93,7 @@ Docker Desktop runs Docker in a small Linux VM, which changes a few things:
 stat -c %g /var/run/docker.sock
 ```
 
-This prints a number such as `999` or `998`. That's what `DOCKER_GID` (or `--group-add`) needs. Don't run the agent
+This prints a number such as `999` or `998`. That's what `group_add` (or `--group-add`) needs. Don't run the agent
 as root instead: the group gives it the socket and nothing else.
 
 ## Checking the agent by hand

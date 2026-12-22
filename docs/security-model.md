@@ -32,8 +32,10 @@ finds and shows; it can't change a container, a DNS record or a route. Plans and
 
 Pairing works like SSH's first connection, with a check you do by eye:
 
-1. **Hosts > Add host** makes a one-time code: random, valid 10 minutes, single use, stored only as a hash. Wrong
-   guesses count against every live code, a code is burned after 5, and pairing is rate-limited per address.
+1. **Hosts > Add host** makes a one-time code, valid 10 minutes and single use. It's a public id and a secret, shown as
+   `<id>-<secret>` (for example `7KQ2-K7QX-M2PD`), both random. Rigging keeps only the id and a hash of the secret. A
+   wrong secret counts against that one code, which is burned after 5; a code with an unknown id burns nothing, so
+   junk can't use up live codes. Pairing is also rate-limited per address.
 2. On the host, `rigging-agent pair` makes the agent's keys and trades its public keys and the code for the control
    plane's public key and a host id.
 3. Both sides show the same **6 words**. They're a fingerprint of the control plane's key, the agent's signing key, the
@@ -58,33 +60,52 @@ which is acceptable because the channel never carries secret values.
 
 Admins are created on the server with `admin create`, never over the web. Signing in needs the password and a TOTP
 code, and a code can't be used twice. Sessions are kept on the server. They end after 12 hours idle or 7 days at most,
-on sign-out and "sign out everywhere", and when an admin is disabled or their two-factor sign-in is reset. Rigging never
-trusts identity headers from a proxy, and only believes `X-Forwarded-*` headers from proxies listed in
-`Rigging:TrustedProxies`.
+on sign-out and "sign out everywhere", and when an admin's password or two-factor sign-in is reset or the admin is
+disabled. Rigging never trusts identity headers from a proxy, and only believes `X-Forwarded-*` headers from proxies
+listed in `Rigging:TrustedProxies`.
 
-Guessing is throttled. Only failed attempts count, in any 15 minutes, and an "address" is an IPv4 address or an IPv6 /64:
+### Guessing is throttled
 
-| What | Limit |
+Only failed attempts count. An "address" is an IPv4 address or an IPv6 /64.
+
+| What | Limit per window |
 | --- | --- |
 | Wrong passwords from one address for one user name | 5 |
-| Wrong passwords from one address, all names | 50 |
+| Wrong passwords from one address, all names together | 50 |
 | Wrong passwords for one user name, from everywhere | 200 |
 | Wrong codes for one user name (only someone with the password gets this far) | 6 |
 
-One address (or one IPv6 /64), or a guesser going after one user name, can't lock an admin out. Once a name hits its
-limit, an address with no recent failures for that name may still try once every 30 seconds.
+- **Fixed windows.** Each count's window lasts 15 minutes from its first failure, then starts again. So in the worst
+  case a limit allows about twice its number in any 15 minutes (a few at the start of one window, the rest just after
+  the next one starts).
+- **Real and made-up names look the same.** Both hit the same limits at the same point with the same answer, so the
+  limits don't tell an attacker which accounts exist. They're counted apart, though. Real accounts are in tables that
+  hold up to 50,000 keys and refuse new keys when full, never dropping ones they have. Made-up names are in a small
+  table of 10,000 entries that makes room by dropping expired, then oldest entries still under the limit, plus a fixed
+  set of hashed slots for the per-name limit. So a flood of made-up names can't grow memory, reset a count that's
+  already throttled, or push out the real admin.
+- **No lockout from one place.** One address, or a guesser going after one user name, can't lock an admin out. Once a
+  name hits its limit, an address with no recent failures for that name may still try once every 30 seconds.
+- **A reserve for the real admin.** The address and real-account tables keep 1,000 extra keys that only two kinds of
+  attempt may use: the 30-second attempts above, and a real account signing in from an address with no failures for
+  it. So even when a flood has filled the tables, the admin can still sign in from a new address.
 
-The throttle's memory is capped at 50,000 keys per table. When a table is full, attempts that need a new key are
-refused until old keys expire, and an admin signing in from an address with no recent history needs a new key. So a
-flood of failed sign-ins from more than 50,000 different addresses or /64s within 15 minutes could make sign-ins from
-new addresses wait up to 15 minutes. Each of those failures costs the attacker a full password check on the server, so
-such a flood is a denial of service in its own right. Putting Rigging behind HomePort's gate or a VPN avoids it.
+What it can't stop: the reserve is bounded too. An attacker who knows the admin's user name and fails from more than
+about 51,000 different addresses or /64s within one window could use it up, and a sign-in from a new address would
+then wait until the window ends, up to 15 minutes. Each of those failures costs the attacker a full password check on
+the server, so such a flood is a denial of service in its own right. Putting Rigging behind HomePort's gate or a VPN
+avoids it.
+
+Known limit ([#15](https://github.com/joshlove007/Rigging/issues/15)): because made-up names can be dropped from their
+table and real accounts can't, an attacker who spends about 10,000 failed sign-ins (from about 200 addresses within
+15 minutes) can tell whether one guessed name is a real account. That reveals only the user name; the password and the
+code are still needed.
 
 ## Limits on agent connections
 
-From one address: 10 pairing attempts and 30 agent connections a minute, and at
-most 4 connections that haven't said hello yet (256 from everyone together). A new connection has 3 seconds to send
-its signed hello, or it's closed. The defaults can be changed (see [configuration.md](configuration.md)).
+From one address: 10 pairing attempts and 30 agent connections a minute, and at most 4 connections that haven't said
+hello yet (256 from everyone together). A new connection has 3 seconds to send its signed hello, or it's closed. The
+defaults can be changed (see [configuration.md](configuration.md)).
 
 ## If a part is compromised
 

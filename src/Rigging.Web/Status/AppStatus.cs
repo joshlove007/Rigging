@@ -77,10 +77,12 @@ public enum CertificateState { NotChecked, Valid, Expiring, Invalid, NameMismatc
 public sealed record CertificateCheck(string Host, CertificateState State, int? DaysLeft, string? Issuer, string Text);
 
 /// <summary>
-/// <see cref="Routed"/>: at least one enabled route serves the app. <see cref="Maintenance"/>: its enabled routes all
-/// show HomePort's maintenance page. <see cref="Disabled"/>: HomePort has routes for it, but all are turned off.
+/// <see cref="Routed"/>: at least one enabled route is served by the running gate. <see cref="Maintenance"/>: its served
+/// routes all show HomePort's maintenance page. <see cref="NotServed"/>: routes are set up and enabled in HomePort, but
+/// the running gate doesn't serve them (the gate proxy is off, there's no public URL, or they aren't loaded yet).
+/// <see cref="Disabled"/>: HomePort has routes for it, but all are turned off.
 /// </summary>
-public enum RouteState { None, Routed, Maintenance, Disabled, Unknown }
+public enum RouteState { None, Routed, Maintenance, NotServed, Disabled, Unknown }
 
 /// <summary>The gate routes that point at exactly this app, with HomePort's mode and rule summary.</summary>
 public sealed record RouteStatus(RouteState State, IReadOnlyList<GateApp> Routes, string Text);
@@ -98,10 +100,35 @@ public enum SignInConfigured { Unknown }
 
 public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Configured, string? Notes, string Text);
 
-public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning }
+/// <summary>
+/// What Docker says about the app's containers. <see cref="NotRunning"/>: none is running. <see cref="PartlyRunning"/>:
+/// some are and some aren't. Docker's health checks only count for running containers: a stopped container keeps its
+/// last health status, which is stale, so the other values all mean every container is running.
+/// </summary>
+public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning }
 
-/// <param name="Gate">HomePort's health for the app's routes, or null when it has none.</param>
-public sealed record HealthStatus(ContainerHealth Containers, GateHealth? Gate, int Running, int Total, string Text);
+/// <summary>
+/// The app's health from all the evidence: Docker's health checks of its running containers and, for an app behind the
+/// gate, the gate's check of its upstream. An app with a container that isn't running is <see cref="NotRunning"/> or
+/// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: the gate has routes but hasn't
+/// checked yet, and Docker has no check either.
+/// </summary>
+public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning }
+
+/// <param name="Overall">The verdict from containers and gate together.</param>
+/// <param name="Gate">HomePort's health for the app's routes the gate serves, or null when it serves none.</param>
+/// <param name="GateStatusCode">
+/// The HTTP status the app answered the gate's check with (a 5xx makes <paramref name="Gate"/> unhealthy); null when
+/// the gate couldn't reach it or hasn't checked.
+/// </param>
+public sealed record HealthStatus(
+    HealthVerdict Overall,
+    ContainerHealth Containers,
+    GateHealth? Gate,
+    int? GateStatusCode,
+    int Running,
+    int Total,
+    string Text);
 
 /// <summary>Backups aren't known in v0; it says "unknown", never "not set up".</summary>
 public enum BackupState { Unknown }

@@ -1,10 +1,9 @@
 # The Rigging agent for one host (docs/design.md §4.1). It holds this host's Docker socket and makes only outbound
 # connections to the control plane. v0 is read-only: its Docker client can only send GET requests.
 #
-# Pair first (deploy/README.md; the pair command creates /var/lib/rigging-agent for the agent's user, uid 1654),
-# then start it with the Docker socket's group id:
-#   Linux:          DOCKER_GID=$(stat -c %g /var/run/docker.sock) docker compose -f agent.compose.yaml up -d
-#   Docker Desktop: DOCKER_GID=0 (PowerShell: $env:DOCKER_GID = "0"), then the same command
+# Pair first (deploy/README.md; the pair command creates /var/lib/rigging-agent for the agent's user, uid 1654).
+# Set group_add below to the Docker socket's group, then: docker compose -f agent.compose.yaml up -d
+# This is the same service the Hosts page shows, with comments.
 
 # Its own project name, so it never treats the control plane's containers as its own orphans.
 name: rigging-agent
@@ -13,12 +12,13 @@ services:
   rigging-agent:
     image: joshlove007/rigging-agent:latest
     container_name: rigging-agent
+    command: ["run"]
     restart: unless-stopped
-    command: run
     # The agent runs as the image's non-root user (uid 1654), so it gets the socket's group instead of root.
-    # On Docker Desktop the socket belongs to root's group, which is "0".
+    # "0" is right on Docker Desktop, where the socket belongs to root's group. On Linux, use the number from
+    # stat -c %g /var/run/docker.sock (often 999 or 998).
     group_add:
-      - "${DOCKER_GID:?Set DOCKER_GID to the group id of the Docker socket (see the top of this file)}"
+      - "0"  # the Docker socket's group, from: stat -c %g /var/run/docker.sock
     volumes:
       # The Docker socket. ":ro" only stops the agent replacing the socket file. It can still talk to Docker through
       # it, and anything that can talk to Docker is root on this host. That's why the agent is small and v0 only reads.
@@ -29,7 +29,7 @@ services:
       # v0 doesn't use it yet (only "disk free" looks at it), so leave it commented out.
       # - /:/host:ro
 
-      # The agent's state: its keys and pairing.json, written by the pair command. It's the folder the pair command
-      # creates first (sudo install -d -o 1654 -m 700 /var/lib/rigging-agent), owned by the agent's user and private.
+      # The agent's state: its keys and pairing.json. It's the folder the pair command creates first
+      # (sudo install -d -o 1654 -m 700 /var/lib/rigging-agent) and saves the keys in.
       # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
-      - /var/lib/rigging-agent:/state
+      - /var/lib/rigging-agent:/state  # where the pair command saved the keys

@@ -3,7 +3,8 @@ namespace Rigging.Web.Hosting;
 /// <summary>
 /// The one address Rigging is reached at, <c>Rigging:PublicUrl</c> (for example <c>https://rigging.example.com:8443</c>).
 /// Every absolute URL Rigging builds (pairing commands, links in the Dock manifest, MCP answers) comes from here,
-/// port and path included, never from the request's Host header (design §8). Inject it and call <see cref="For"/>.
+/// port included, never from the request's Host header (design §8). Inject it and call <see cref="For"/>.
+/// In v0 the UI is served at the root of its host name, so the setting can't have a path (like /rigging).
 /// </summary>
 public sealed class PublicUrl
 {
@@ -25,10 +26,17 @@ public sealed class PublicUrl
                 $"{Setting} must be an http(s) address like https://rigging.example.com:8443, without a query or user name.");
         }
 
-        Base = uri.AbsolutePath.EndsWith('/') ? uri : new Uri(uri.AbsoluteUri + "/");
+        if (uri.AbsolutePath != "/")
+        {
+            throw new InvalidOperationException(
+                $"{Setting} has a path ({uri.AbsolutePath}). Rigging's web UI must be served at the root of its own host name, " +
+                "like https://rigging.example.com:8443; serving it under a path isn't supported yet.");
+        }
+
+        Base = uri;
     }
 
-    /// <summary>The configured base URL, always ending in <c>/</c>; null when it isn't set.</summary>
+    /// <summary>The configured base URL (scheme, host and port, path <c>/</c>); null when it isn't set.</summary>
     public Uri? Base { get; }
 
     public bool IsConfigured => Base is not null;

@@ -115,6 +115,25 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         Assert.NotNull(admin.LastTotpStep);
     }
 
+    [Fact]
+    public async Task A_setup_page_from_an_earlier_sign_in_is_refused()
+    {
+        await CreateAdminAsync(factory, "staletab", withTotp: false);
+        using var client = Client(factory);
+
+        using var first = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "staletab", ["Password"] = Password });
+        var oldTab = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
+        var oldSecret = Totp.FromBase32(SecretKey().Match(oldTab).Groups[1].Value);
+
+        // A fresh sign-in in the same browser; then the old tab is submitted with a valid code for its own secret.
+        using var second = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "staletab", ["Password"] = Password });
+        using var stale = await PostFormAsync(client, SignInPaths.Setup, "signin-setup", new() { ["Code"] = CodeNow(oldSecret) }, oldTab);
+
+        Assert.Equal(HttpStatusCode.OK, stale.StatusCode);
+        Assert.Contains("That didn&#x27;t work.", await stale.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Null(await WithDbAsync(factory, db => db.Admins.Where(a => a.UserName == "staletab").Select(a => a.TotpSecretProtected).SingleAsync(Ct)));
+    }
+
     [GeneratedRegex("<code class=\"rg-secret\">([A-Z2-7 ]+)</code>")]
     private static partial Regex SecretKey();
 }
@@ -135,5 +154,31 @@ public sealed class SignInThrottleTests(RiggingFactory factory) : IClassFixture<
 
         Assert.Equal(HttpStatusCode.OK, right.StatusCode);
         Assert.Contains("Too many attempts", await right.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_made_up_name_gets_the_same_answers_as_a_real_one()
+    {
+        await CreateAdminAsync(factory, "realname");
+        using var client = Client(factory);
+
+        async Task<List<string>> AnswersAsync(string name)
+        {
+            var answers = new List<string>();
+            for (var i = 0; i < 6; i++)
+            {
+                using var response = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = name, ["Password"] = "wrong password " + i });
+                var page = await response.Content.ReadAsStringAsync(Ct);
+                answers.Add($"{(int)response.StatusCode} {(page.Contains("Too many attempts", StringComparison.Ordinal) ? "too many" : page.Contains("That didn&#x27;t work.", StringComparison.Ordinal) ? "didn't work" : "other")}");
+            }
+
+            return answers;
+        }
+
+        var real = await AnswersAsync("realname");
+        var madeUp = await AnswersAsync("madeupname");
+
+        Assert.Equal(real, madeUp);
+        Assert.Equal(["200 didn't work", "200 didn't work", "200 didn't work", "200 didn't work", "200 didn't work", "200 too many"], real);
     }
 }

@@ -15,6 +15,7 @@ var builder = WebApplication.CreateBuilder(args);
 if (!await StartupErrors.TryAsync(builder.AddRiggingData)) return 1;
 builder.Services.AddHomePortClient();
 builder.AddAgents();
+builder.AddStatus();
 builder.AddRiggingWeb();
 
 var app = builder.Build();

@@ -67,6 +67,8 @@ public sealed class NotInspectedTests
         var warning = Assert.Single(paperless.Exposure);
         Assert.Equal(ExposureKind.NotInspected, warning.Kind);
         Assert.Equal("Couldn't inspect paperless-broker; its ports, mounts and risk aren't known", warning.Text);
+        Assert.Equal(new StatusChip("not inspected", ChipTone.Warning, warning.Text), Assert.Single(StatusChips.Exposure(paperless)));
+        Assert.True(StatusChips.HasProblem(paperless));
     }
 
     [Fact]

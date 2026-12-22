@@ -21,8 +21,11 @@ internal static class AdminSessions
 
     public static string HashToken(string token) => Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 
-    /// <summary>Starts a session for <paramref name="admin"/> and sets the cookie.</summary>
-    public static async Task StartAsync(RiggingDb db, Admin admin, HttpContext http)
+    /// <summary>
+    /// Adds a session for <paramref name="admin"/> to <paramref name="db"/> (the caller saves it, in its transaction) and
+    /// returns the token for <see cref="WriteCookie"/>, which goes out only once the session is committed.
+    /// </summary>
+    public static string Add(RiggingDb db, Admin admin, HttpContext http)
     {
         var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         var now = DateTimeOffset.UtcNow;
@@ -36,9 +39,11 @@ internal static class AdminSessions
             UserAgent = http.Request.Headers.UserAgent.ToString() is { Length: > 0 } agent ? agent[..Math.Min(agent.Length, 256)] : null,
             Address = http.Connection.RemoteIpAddress?.ToString(),
         });
-        await db.SaveChangesAsync(http.RequestAborted);
-        AuthCookies.Write(http, AuthCookies.Session, token, now + MaxLifetime);
+        return token;
     }
+
+    public static void WriteCookie(HttpContext http, string token) =>
+        AuthCookies.Write(http, AuthCookies.Session, token, DateTimeOffset.UtcNow + MaxLifetime);
 
     public static bool IsValid(AdminSession session, Admin admin, DateTimeOffset now) =>
         session.RevokedAt is null && session.ExpiresAt > now && session.CreatedAt + MaxLifetime > now && !admin.Disabled;

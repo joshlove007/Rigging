@@ -71,11 +71,15 @@ check, unwire and (later) quarantine all work from it.
 
 Pairing works like SHIP pairing its broker: a one-time code, no shared long-term secret.
 
-1. In Rigging: **Hosts > Add host** shows a command with a one-time code (10 minutes, single use).
+1. In Rigging: **Hosts > Add host** shows a command with a one-time code (10 minutes, single use). The code is a public
+   id and a secret, like `7KQ2-K7QX-M2PD`: Rigging stores the id and a hash of the secret, finds a submitted code by
+   its id and compares the secret in constant time. A wrong secret counts only against the code its id names, which
+   is burned after five; a submission with an unknown id burns nothing, so junk sent to the pair endpoint can't use up
+   live codes (the endpoint is also rate-limited per address).
 2. On the host the admin runs the agent once with that code. The command first creates the state folder owned by the
    agent image's user (uid 1654), because Docker would otherwise create a missing folder owned by root and the agent
    couldn't write its keys:
-   `sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code K7QX-M2PD`
+   `sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code 7KQ2-K7QX-M2PD`
    `pair` checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
 3. The agent creates its keys and sends its public keys and the code. The control plane answers with its public key and
    the host id.
@@ -265,7 +269,7 @@ apply and again at every container start:
 | Mounts: type, destination, named volume (with its driver and, for `local` volumes with options, the `type` and device path), bind source path, read-only | Secrets, Docker secret contents |
 | Label **keys**, and values only for named keys, each with its own check: `com.docker.compose.project`, `.service`, `.config-hash`, `.project.working_dir` and `.project.config_files` (paths), `org.opencontainers.image.title` and `.version`, and Rigging's own `io.rigging.managed`, `.app` and `.plan` (fixed formats). A value that fails its check is dropped | Anything from inside a container; URLs with credentials (for example in `org.opencontainers.image.source`) |
 | Risk flags: privileged, host network, socket mounted, devices, `cap_add` | |
-| A container Docker lists but can't inspect: only its id, name, state, created time and image, marked **not inspected**, so its unknown ports, mounts and risk never read as safe | |
+| A container Docker lists but can't inspect, or one with a local volume Docker can't inspect: only its id, name, state, created time, image and labels (as above), marked **not inspected**, so its unknown ports, mounts and risk never read as safe | |
 
 Names and labels are written by whoever made the container, so they're **untrusted text**: shown as text only, and
 fenced in MCP results (§10).
@@ -279,7 +283,7 @@ An **app** is a compose project, or a standalone container. For each, the contro
 | Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. A container Docker couldn't inspect could be behind any route, so its app's address is "unknown" and so is every route it could be. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
 | DNS | Public resolve of the address (v1 adds an Azure DNS read through the agent, `dns.list`) | ✅ / ⚠️ wrong IP / ❌ |
 | Certificate | TLS probe of the address: issuer, names, expiry | ✅ expires in 61 days / ⚠️ < 14 days / ❌ |
-| Route and gate | HomePort `GET /api/admin/v1/gate/apps`, then `GET /api/v2/gate/apps` if the first answers 404 | Gate rule summary ("Admins, and anyone on the LAN") |
+| Route and gate | HomePort `GET /api/admin/v1/gate/apps` | Gate rule summary ("Admins, and anyone on the LAN") |
 | Tab | HomePort `GET /api/admin/v1/tabs` | Tab name and category |
 | Sign-in | Two separate things: what the app **supports** (built-in index: OIDC, gate only, its own) and what's **configured**, which v0 can't see inside the app and shows as "unknown" (v1 learns it from Rigging's own wiring record) | "Supports OIDC; configured: unknown", "Sign-in: HomePort gate". Never "SSO" unless it's verified |
 | Health | Docker health check, plus HomePort's gate health | ✅ / ❌ / "no check" |

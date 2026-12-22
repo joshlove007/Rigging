@@ -17,17 +17,19 @@ public sealed class PairingTests
         var code = await AgentTestHost.NewCodeAsync(app);
         var http = app.CreateClient();
 
-        Assert.Matches("^[0-9A-Z]{4}-[0-9A-Z]{4}$", code.Code);
+        Assert.Matches("^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$", code.Code);
         Assert.Equal(
             "sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && " +
             $"docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code {code.Code}",
             code.Command);
         var stored = await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.SingleAsync());
         var bare = code.Code.Replace("-", "", StringComparison.Ordinal);
-        Assert.Equal(PairingCodes.Hash(bare), stored.CodeHash);
-        Assert.DoesNotContain(bare, stored.CodeHash, StringComparison.OrdinalIgnoreCase);
+        var (id, secret) = (bare[..4], bare[4..]);
+        Assert.Equal(PairingCodes.Stored(id, secret), stored.CodeHash);
+        Assert.StartsWith(id + ":", stored.CodeHash, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, stored.CodeHash, StringComparison.OrdinalIgnoreCase);
         var audit = await AgentTestHost.WithDbAsync(app, db => db.Audit.ToListAsync());
-        Assert.DoesNotContain(audit, a => (a.Details ?? "").Contains(bare, StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(audit, a => (a.Details ?? "").Contains(secret, StringComparison.OrdinalIgnoreCase));
 
         // Lower case and without the dash still works; the same code a second time doesn't.
         using var first = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(bare.ToLowerInvariant()));
@@ -62,26 +64,55 @@ public sealed class PairingTests
     }
 
     [Fact]
-    public async Task Wrong_codes_are_refused_and_burn_live_codes_after_five()
+    public async Task Junk_with_unknown_ids_burns_no_codes()
     {
         await using var factory = new RiggingFactory();
         var app = AgentTestHost.Create(factory);
         var code = await AgentTestHost.NewCodeAsync(app);
         var http = app.CreateClient();
+        var unknownId = code.Code.StartsWith("ZZZZ", StringComparison.Ordinal) ? "YYYY" : "ZZZZ";
+
+        foreach (var junk in new[] { $"{unknownId}-ZZZZ-ZZZZ", "ZZZZ-ZZZZ", "not a code", "" })
+        {
+            for (var i = 0; i < PairingCodes.MaxFailedAttempts * 2; i++)
+            {
+                using var wrong = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(junk));
+                Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
+            }
+        }
+
+        Assert.Equal(0, (await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.SingleAsync())).FailedAttempts);
+        using var right = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(code.Code));
+        Assert.Equal(HttpStatusCode.OK, right.StatusCode);
+    }
+
+    [Fact]
+    public async Task Wrong_secrets_burn_only_the_code_their_id_names()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        var target = await AgentTestHost.NewCodeAsync(app, "nas");
+        var other = await AgentTestHost.NewCodeAsync(app, "pi");
+        var http = app.CreateClient();
+        var id = target.Code[..4];
+        var wrongSecret = target.Code[5..] == "ZZZZ-ZZZZ" ? "YYYY-YYYY" : "ZZZZ-ZZZZ";
 
         for (var i = 0; i < PairingCodes.MaxFailedAttempts; i++)
         {
-            using var wrong = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest("ZZZZ-ZZZZ"));
+            using var wrong = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest($"{id}-{wrongSecret}"));
             Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
             Assert.Contains("invalid-code", await wrong.Content.ReadAsStringAsync(TestContext.Current.CancellationToken), StringComparison.Ordinal);
         }
 
-        using var right = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(code.Code));
+        using var burned = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(target.Code));
+        using var untouched = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest(other.Code));
 
-        Assert.Equal(HttpStatusCode.BadRequest, right.StatusCode);
-        Assert.Empty(await AgentTestHost.WithDbAsync(app, db => db.Hosts.ToListAsync()));
+        Assert.Equal(HttpStatusCode.BadRequest, burned.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, untouched.StatusCode);
+        Assert.Equal("pi", (await AgentTestHost.WithDbAsync(app, db => db.Hosts.SingleAsync())).Name);
         var refusals = await AgentTestHost.WithDbAsync(app, db => db.Audit.Where(a => a.Action == "pairing.refused").OrderBy(a => a.Id).ToListAsync());
         Assert.Equal(PairingCodes.MaxFailedAttempts + 1, refusals.Count);
+        Assert.All(refusals.SkipLast(1), r => Assert.StartsWith("wrong-secret (host nas)", r.Details, StringComparison.Ordinal));
         Assert.StartsWith("burned", refusals[^1].Details, StringComparison.Ordinal);
     }
 
@@ -123,11 +154,11 @@ public sealed class PairingTests
 
         for (var i = 0; i < 2; i++)
         {
-            using var allowed = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest("ZZZZ-ZZZZ"));
+            using var allowed = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest("ZZZZ-ZZZZ-ZZZZ"));
             Assert.Equal(HttpStatusCode.BadRequest, allowed.StatusCode);
         }
 
-        using var limited = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest("ZZZZ-ZZZZ"));
+        using var limited = await AgentTestHost.PairAsync(http, AgentTestHost.NewRequest("ZZZZ-ZZZZ-ZZZZ"));
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
     }
 
@@ -152,8 +183,18 @@ public sealed class PairingTests
     }
 
     [Theory]
-    [InlineData("k7qx-m2pd", "K7QX M2PD")]
-    [InlineData("O1IL-0000", "0111-0000")]
-    public void Codes_are_read_case_insensitively_with_lookalikes_mapped(string typed, string canonical) =>
-        Assert.Equal(PairingCodes.Normalize(canonical), PairingCodes.Normalize(typed));
+    [InlineData("7kq2-k7qx-m2pd", "7KQ2 K7QX M2PD")]
+    [InlineData("7KQ2K7QXM2PD", "7KQ2-K7QX-M2PD")]
+    [InlineData("O1IL-0000-0000", "0111-0000-0000")]
+    public void Codes_are_read_case_insensitively_with_lookalikes_mapped(string typed, string canonical)
+    {
+        Assert.NotNull(PairingCodes.Split(typed));
+        Assert.Equal(PairingCodes.Split(canonical), PairingCodes.Split(typed));
+    }
+
+    [Theory]
+    [InlineData("K7QX-M2PD")]
+    [InlineData("7KQ2-K7QX-M2PD-0")]
+    [InlineData("7KQ2-K7QX-M2PU")]
+    public void Malformed_codes_are_not_read(string typed) => Assert.Null(PairingCodes.Split(typed));
 }

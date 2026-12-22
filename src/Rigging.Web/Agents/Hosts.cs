@@ -14,7 +14,7 @@ public sealed record HostSummary(
     bool Connected);
 
 /// <summary>The paired hosts: list and remove. Pairing itself is <see cref="PairingCodes"/>.</summary>
-public sealed class Hosts(AgentConnections connections, TimeProvider time)
+public sealed class Hosts(AgentConnections connections, HostLocks locks, TimeProvider time)
 {
     /// <summary>Active (not removed) hosts by name.</summary>
     public async Task<IReadOnlyList<HostSummary>> ListAsync(RiggingDb db, CancellationToken ct)
@@ -35,11 +35,14 @@ public sealed class Hosts(AgentConnections connections, TimeProvider time)
     /// <summary>
     /// Marks the host removed (its row stays for history, its inventory goes), audits <c>host.removed</c> and closes
     /// its connection. Its key is no longer accepted; pairing it again needs a new code. False when there's no such
-    /// active host.
+    /// active host. Runs under the host's lock, so an inventory save in flight finishes first and one after it sees
+    /// the host removed; either way no inventory is left behind.
     /// </summary>
     public async Task<bool> RemoveAsync(RiggingDb db, int adminId, string hostId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        using var hostLock = await locks.AcquireAsync(hostId, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var host = await db.Hosts.FirstOrDefaultAsync(h => h.Id == hostId && !h.Removed, ct);
         if (host is null)
         {
@@ -52,6 +55,7 @@ public sealed class Hosts(AgentConnections connections, TimeProvider time)
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
             "host.removed", AgentAudit.Agent(host.Name, host.Id), null);
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         connections.Revoke(hostId);
         return true;
     }

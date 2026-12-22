@@ -22,6 +22,7 @@ public static class AgentsSetup
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ControlPlaneKey>();
         builder.Services.AddSingleton<AgentConnections>();
+        builder.Services.AddSingleton<HostLocks>();
         builder.Services.AddSingleton<PairingCodes>();
         builder.Services.AddSingleton<Hosts>();
         builder.Services.AddHostedService<InventoryRefresh>();

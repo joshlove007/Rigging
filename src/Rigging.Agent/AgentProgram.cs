@@ -33,7 +33,7 @@ internal static class AgentProgram
                 ["facts"] => await WithOperations(ops => ReadCommands.FactsAsync(ops, Console.Out, ct)),
                 ["cert", var host] => await ReadCommands.CertAsync(host, null, Console.Out, ct),
                 ["cert", var host, var port] => await ReadCommands.CertAsync(host, port, Console.Out, ct),
-                ["pair", .. var rest] => await Channel.ChannelCommands.PairAsync(rest),
+                ["pair", .. var rest] => await Channel.ChannelCommands.PairAsync(rest, ct),
                 ["run", .. var rest] => await Channel.ChannelCommands.RunAsync(rest),
                 ["--version"] => Print(AgentOperations.AgentVersion),
                 _ => await PrintUsageAsync(),

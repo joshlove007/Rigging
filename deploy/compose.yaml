@@ -16,7 +16,8 @@ services:
       # image's non-root user (uid 1654). To use a host folder instead, chown it to 1654 first.
       - rigging-data:/data
     environment:
-      # Required for pairing: the address people and agents use to reach Rigging, with its port and any path.
+      # Required for pairing: the address people and agents use to reach Rigging, with its port. No path: in v0
+      # Rigging must be the root of its host name (docs/configuration.md, "Public address").
       # Every absolute URL Rigging builds comes from here, never from the request's Host header.
       # Not "localhost": the agent runs in its own container, where localhost is the agent itself. Use this host's
       # name or LAN address. On Docker Desktop, http://host.docker.internal:8080 works for the browser and the agent.

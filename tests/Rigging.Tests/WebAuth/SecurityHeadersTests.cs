@@ -65,15 +65,51 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
     public void Public_url_keeps_its_port_and_path()
     {
         var url = new PublicUrl(Config(PublicUrl.Setting, "https://rigging.example.com:8443"));
-        var under = new PublicUrl(Config(PublicUrl.Setting, "https://example.com:8443/rigging"));
+        var slash = new PublicUrl(Config(PublicUrl.Setting, "https://rigging.example.com:8443/"));
 
         Assert.Equal("https://rigging.example.com:8443/agent/v1", url.For("/agent/v1").AbsoluteUri);
+        Assert.Equal("https://rigging.example.com:8443/agent/v1", slash.For("agent/v1").AbsoluteUri);
         Assert.Equal("https://rigging.example.com:8443/signin?returnUrl=%2Fapps", url.For("signin?returnUrl=%2Fapps").AbsoluteUri);
-        Assert.Equal("https://example.com:8443/rigging/agent/v1", under.For("/agent/v1").AbsoluteUri);
         Assert.Equal("https://rigging.example.com:8443/evil.example/x", url.For("//evil.example/x").AbsoluteUri);
-        Assert.Throws<ArgumentException>(() => under.For("../other"));
+        Assert.Equal("https://rigging.example.com:8443/other", url.For("../other").AbsoluteUri);
         Assert.Throws<InvalidOperationException>(() => new PublicUrl(Config(PublicUrl.Setting, null)).For("/x"));
         Assert.Throws<InvalidOperationException>(() => new PublicUrl(Config(PublicUrl.Setting, "rigging.example.com")));
+    }
+
+    [Theory]
+    [InlineData("https://example.com:8443/rigging")]
+    [InlineData("https://example.com/rigging/")]
+    public void Public_url_with_a_path_stops_the_start(string value)
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => new PublicUrl(Config(PublicUrl.Setting, value)));
+
+        Assert.Contains("root of its own host name", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Framed_sign_in_shows_a_link_to_sign_in_in_a_new_tab()
+    {
+        using var framed = factory.WithWebHostBuilder(b => b.UseSetting(SecurityHeaders.FrameAncestorsSetting, "https://homeport.example.com"));
+        using var client = framed.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/signin?returnUrl=%2Fapps");
+        request.Headers.Add("Sec-Fetch-Dest", "iframe");
+
+        using var response = await client.SendAsync(request, Ct);
+        var page = await response.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(FramedSignIn.LinkText, page, StringComparison.Ordinal);
+        Assert.Contains("href=\"/signin?returnUrl=%2Fapps\" target=\"_blank\"", page, StringComparison.Ordinal);
+        Assert.DoesNotContain("type=\"password\"", page, StringComparison.Ordinal);
+        Assert.EndsWith("frame-ancestors https://homeport.example.com", Header(response, "Content-Security-Policy"), StringComparison.Ordinal);
+        Assert.False(response.Headers.Contains("X-Frame-Options"));
+        using var css = await client.GetAsync(new Uri("/app.css", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.OK, css.StatusCode);
+
+        // At the top level the same address is the real sign-in page, never framed.
+        using var topLevel = await client.GetAsync(new Uri("/signin?returnUrl=%2Fapps", UriKind.Relative), Ct);
+        Assert.Contains("type=\"password\"", await topLevel.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.EndsWith("frame-ancestors 'none'", Header(topLevel, "Content-Security-Policy"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -100,6 +136,19 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
         }
 
         Assert.Throws<InvalidOperationException>(() => TrustedProxies.Options(Config(TrustedProxies.Setting, "not-an-address")));
+    }
+
+    [Fact]
+    public void Aspnet_forwarded_headers_switch_stops_the_start()
+    {
+        using var switched = factory.WithWebHostBuilder(b => b.UseSetting(TrustedProxies.BuiltInSwitch, "true"));
+
+        var error = Assert.Throws<InvalidOperationException>(() => switched.CreateClient());
+
+        Assert.Contains("use Rigging:TrustedProxies instead", error.Message, StringComparison.Ordinal);
+        TrustedProxies.RefuseBuiltInSwitch(Config(TrustedProxies.BuiltInSwitch, "false"));
+        TrustedProxies.RefuseBuiltInSwitch(Config(TrustedProxies.BuiltInSwitch, null));
+        Assert.Throws<InvalidOperationException>(() => TrustedProxies.RefuseBuiltInSwitch(Config(TrustedProxies.BuiltInSwitch, "True")));
     }
 
     private static string Header(HttpResponseMessage response, string name) =>
