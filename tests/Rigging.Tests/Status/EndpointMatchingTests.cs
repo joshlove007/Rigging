@@ -26,6 +26,27 @@ public sealed class EndpointMatchingTests
         Assert.Equal(RouteState.None, statuses.App("container:radarr").Route.State);
     }
 
+    [Theory]
+    [InlineData(GateOwner.Rigging, null, "sonarr.example.com: Admins only (managed by Rigging)")]
+    [InlineData(GateOwner.HomePort, null, "sonarr.example.com: Admins only (managed in HomePort)")]
+    [InlineData(GateOwner.External, "/sonarr", "sonarr.example.com/sonarr: Admins only (managed by another tool)")]
+    [InlineData(GateOwner.Unknown, null, "sonarr.example.com: Admins only")]
+    public void The_route_says_who_manages_it(GateOwner owner, string? pathPrefix, string text)
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var gate = Gate("sonarr.example.com", "http://192.168.0.10:8989", "Admins only") with
+        {
+            Owner = owner,
+            OwnerRef = owner == GateOwner.Rigging ? "container:sonarr" : null,
+            PathPrefix = pathPrefix,
+        };
+
+        var route = Compute(HomePort(gate), host).App("container:sonarr").Route;
+
+        Assert.Equal(text, route.Text);
+        Assert.Equal(owner, Assert.Single(route.Routes).Owner);
+    }
+
     [Fact]
     public void A_port_bound_to_another_address_of_the_host_does_not_match()
     {
@@ -291,6 +312,36 @@ public sealed class EndpointMatchingTests
         var json = System.Text.Json.JsonSerializer.Serialize(sonarr, Rigging.Contracts.RiggingJson.Options);
         Assert.DoesNotContain("hunter2", json, StringComparison.Ordinal);
         Assert.DoesNotContain("k3y", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_route_the_gate_isnt_serving_is_not_routed_and_not_a_gate()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var gate = Gate("sonarr.example.com", "192.168.0.10:8989", health: GateHealth.Healthy) with { Served = false, HealthStatusCode = 200 };
+
+        var sonarr = Compute(HomePort(gate), host).App("container:sonarr");
+
+        Assert.Equal(AddressState.Known, sonarr.Address.State);
+        Assert.Equal(RouteState.NotServed, sonarr.Route.State);
+        Assert.Equal("sonarr.example.com: set up in HomePort, but the gate isn't serving it", sonarr.Route.Text);
+        Assert.Null(sonarr.Health.Gate);
+        Assert.Equal(HealthVerdict.NoCheck, sonarr.Health.Overall);
+        Assert.Equal("sonarr is published on 0.0.0.0:8989", Assert.Single(sonarr.Exposure).Text);
+    }
+
+    [Fact]
+    public void A_served_route_wins_over_one_that_isnt()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var served = Gate("sonarr.example.com", "192.168.0.10:8989", "Admins only", GateHealth.Healthy);
+        var notServed = Gate("tv.example.com", "192.168.0.10:8989", "Admins only") with { Served = false };
+
+        var sonarr = Compute(HomePort(served, notServed), host).App("container:sonarr");
+
+        Assert.Equal(RouteState.Routed, sonarr.Route.State);
+        Assert.Equal(GateHealth.Healthy, sonarr.Health.Gate);
+        Assert.True(Assert.Single(sonarr.Exposure).BypassesGate);
     }
 
     [Fact]

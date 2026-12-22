@@ -142,6 +142,23 @@ internal static class StatusColumns
             : routes.All(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
             : GateHealth.Unknown;
 
+        // The status code of the route the text describes: the first unhealthy one, or the first that answered.
+        var gateStatusCode = gate switch
+        {
+            GateHealth.Unhealthy => routes.First(r => r.Health == GateHealth.Unhealthy).HealthStatusCode,
+            GateHealth.Healthy => routes.Select(r => r.HealthStatusCode).FirstOrDefault(c => c is not null),
+            _ => null,
+        };
+
+        // The gate's check of the upstream is evidence too, but "unknown" from the gate adds nothing: never invent up.
+        var overall =
+            state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
+            : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
+            : state == ContainerHealth.Starting ? HealthVerdict.Starting
+            : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
+            : gate == GateHealth.Unknown ? HealthVerdict.Unknown
+            : HealthVerdict.NoCheck;
+
         var text = state switch
         {
             ContainerHealth.SomeUnhealthy => "Unhealthy",
@@ -155,13 +172,15 @@ internal static class StatusColumns
         {
             text += g switch
             {
-                GateHealth.Healthy => "; gate: healthy",
-                GateHealth.Unhealthy => "; gate: unhealthy",
+                GateHealth.Healthy when gateStatusCode is { } code => $"; gate: up (HTTP {code})",
+                GateHealth.Healthy => "; gate: up",
+                GateHealth.Unhealthy when gateStatusCode is { } code => $"; gate: the app answers HTTP {code}",
+                GateHealth.Unhealthy => "; gate: can't reach the app",
                 _ => "; gate: unknown",
             };
         }
 
-        return new HealthStatus(state, gate, running, total, text);
+        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text);
     }
 
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)

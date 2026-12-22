@@ -23,8 +23,12 @@ public sealed class StatusServiceTests
     {
         "/api/admin/v1/gate/apps" => Json("""
             { "items": [
-              { "host": "sonarr.example.com", "upstream": "http://sonarr:8989", "mode": "signed-in", "summary": "Admins only" },
-              { "host": "radarr.example.com", "upstream": "http://radarr:7878", "mode": "signed-in", "summary": "Admins only" }
+              { "id": 1, "host": "sonarr.example.com", "upstream": "http://sonarr:8989", "mode": "admins", "owner": "homeport",
+                "enabled": true, "maintenance": false, "whoGetsIn": "Admins only",
+                "health": { "status": "up", "statusCode": 200, "served": true } },
+              { "id": 2, "host": "radarr.example.com", "upstream": "http://radarr:7878", "mode": "admins", "owner": "rigging",
+                "ownerRef": "compose:media2", "enabled": true, "maintenance": false, "whoGetsIn": "Admins only",
+                "health": { "status": "unknown", "statusCode": null, "served": false } }
             ] }
             """),
         "/api/admin/v1/tabs" => Json("""[ { "title": "Sonarr", "url": "https://sonarr.example.com", "category": { "name": "Media" } } ]"""),
@@ -60,6 +64,9 @@ public sealed class StatusServiceTests
         Assert.Equal(DnsState.Resolves, Assert.Single(sonarr.Status.Dns).State);
         Assert.Equal(CertificateState.Valid, Assert.Single(sonarr.Status.Certificates).State);
         Assert.Equal(RouteState.Routed, sonarr.Status.Route.State);
+        Assert.Equal("sonarr.example.com: Admins only (managed in HomePort)", sonarr.Status.Route.Text);
+        Assert.Equal((HealthVerdict.Healthy, 200), (sonarr.Status.Health.Overall, sonarr.Status.Health.GateStatusCode));
+        Assert.Equal(RouteState.NotServed, report.Apps.Single(r => r.Status.AppId == "compose:media2").Status.Route.State);
         Assert.Equal(TabState.Found, sonarr.Status.Tab.State);
         Assert.Contains(sonarr.Status.Exposure, w => w is { Kind: ExposureKind.PublishedPort, BypassesGate: true });
         Assert.Equal(AddressState.None, report.Apps.Single(r => r.Status.AppId == "container:whoami").Status.Address.State);

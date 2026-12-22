@@ -120,14 +120,50 @@ public sealed class HostWiringAndChipsTests
     }
 
     [Fact]
-    public void Homeport_test_connection_gives_counts_or_the_problem()
+    public void Homeport_test_connection_gives_counts_or_rigging_s_sentence_with_the_next_step()
     {
         var now = DateTimeOffset.UtcNow;
+        const string refused = "HomePort refused the token: it's unknown, ended or revoked, not allowed from Rigging's address, or its Admin can't sign in (HTTP 401).";
+
         Assert.Equal((true, "Connected: 1 gate app and 2 tabs."),
             HomePortCheck.Describe(new HomePortSnapshot([Gate("a.example.com", "a:80")], [new Tab("A", "https://a", null), new Tab("B", "https://b", null)], now, null)));
-        Assert.Equal((false, "Connected: 0 gate apps and tabs aren't available. Tabs: something"),
-            HomePortCheck.Describe(new HomePortSnapshot([], null, now, "Tabs: something")));
+        Assert.Equal((true, "Connected: 0 gate apps. HomePort doesn't offer tabs yet, so the Tab column shows unknown."),
+            HomePortCheck.Describe(new HomePortSnapshot([], null, now, null)));
+        Assert.Equal((false, refused + " Make a new service token for Rigging in HomePort (Admin > API tokens) and replace Rigging's token in Settings."),
+            HomePortCheck.Describe(new HomePortSnapshot(null, null, now, refused, "auth.token-refused")));
         Assert.Equal((false, "HomePort didn't accept the token (HTTP 401)."),
             HomePortCheck.Describe(new HomePortSnapshot(null, null, now, "HomePort didn't accept the token (HTTP 401).")));
+    }
+
+    [Fact]
+    public void Routes_the_gate_does_not_serve_are_a_problem_and_owners_read_as_one_line()
+    {
+        var app = Compute(null, Host("h1", Snapshot(Container("quiet", "traefik/whoami")))).App("container:quiet");
+        var notServed = new RouteStatus(RouteState.NotServed,
+            [Gate("a.example.com", "http://quiet:80") with { Served = false, Owner = GateOwner.HomePort }],
+            "a.example.com: set up in HomePort, but the gate isn't serving it (managed in HomePort)");
+        var mixed = notServed with { Routes = [.. notServed.Routes, Gate("b.example.com", "http://quiet:80") with { Owner = GateOwner.Rigging }] };
+
+        Assert.Equal(("not served", ChipTone.Warning), (StatusChips.Route(notServed).Label, StatusChips.Route(notServed).Tone));
+        Assert.Equal(notServed.Text, StatusChips.Route(notServed).Explanation);
+        Assert.True(StatusChips.HasProblem(app with { Route = notServed }));
+        Assert.Equal("managed in HomePort", StatusChips.RouteOwner(notServed));
+        Assert.Equal("managed by several", StatusChips.RouteOwner(mixed));
+        Assert.Null(StatusChips.RouteOwner(app.Route));
+    }
+
+    [Theory]
+    [InlineData(HealthVerdict.Unhealthy, ContainerHealth.NoCheck, GateHealth.Unhealthy, 503, "HTTP 503 at the gate", ChipTone.Bad)]
+    [InlineData(HealthVerdict.Unhealthy, ContainerHealth.NoCheck, GateHealth.Unhealthy, null, "gate can't reach it", ChipTone.Bad)]
+    [InlineData(HealthVerdict.Unhealthy, ContainerHealth.SomeUnhealthy, GateHealth.Unhealthy, 503, "unhealthy", ChipTone.Bad)]
+    [InlineData(HealthVerdict.Healthy, ContainerHealth.NoCheck, GateHealth.Healthy, 401, "healthy", ChipTone.Good)]
+    [InlineData(HealthVerdict.Unknown, ContainerHealth.NoCheck, GateHealth.Unknown, null, "not checked yet", ChipTone.Neutral)]
+    [InlineData(HealthVerdict.NotRunning, ContainerHealth.NotRunning, null, null, "not running", ChipTone.Bad)]
+    public void The_health_chip_follows_the_overall_verdict(
+        HealthVerdict overall, ContainerHealth containers, GateHealth? gate, int? code, string label, ChipTone tone)
+    {
+        var chip = StatusChips.Health(new HealthStatus(overall, containers, gate, code, 1, 1, "the sentence"));
+
+        Assert.Equal((label, tone, "the sentence"), (chip.Label, chip.Tone, chip.Explanation));
     }
 }

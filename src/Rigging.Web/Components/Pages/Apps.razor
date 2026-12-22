@@ -114,7 +114,13 @@ else
                 <MudTd>@Chip(StatusChips.Address(app.Address))</MudTd>
                 <MudTd>@Chips(StatusChips.Dns(app))</MudTd>
                 <MudTd>@Chips(StatusChips.Certificates(app))</MudTd>
-                <MudTd>@Chip(StatusChips.Route(app.Route))</MudTd>
+                <MudTd>
+                    @Chip(StatusChips.Route(app.Route))
+                    @if (StatusChips.RouteOwner(app.Route) is { } owner)
+                    {
+                        <div class="rg-muted rg-small rg-nowrap">@owner</div>
+                    }
+                </MudTd>
                 <MudTd Class="rg-optional">@Chip(StatusChips.Tab(app.Tab))</MudTd>
                 <MudTd Class="rg-optional">
                     @Chip(StatusChips.SignIn(app.SignIn))
