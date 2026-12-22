@@ -60,6 +60,8 @@ public sealed class KnownAppIndexTests
     [InlineData("""{ "version": 1, "apps": [ { "id": "a", "name": "A", "category": "x", "images": [], "icon": "a", "suggest": "a", "signIn": "own" } ] }""")]
     [InlineData("""{ "version": 1, "apps": [ { "id": "a", "name": "A", "category": "x", "images": ["a/a"], "icon": "a", "suggest": "a", "signIn": "own" }, { "id": "a", "name": "B", "category": "x", "images": ["b/b"], "icon": "b", "suggest": "b", "signIn": "own" } ] }""")]
     [InlineData("""{ "version": 2, "apps": [] }""")]
+    [InlineData("""{ "version": 1, "apps": [ { "id": "a", "name": "A", "category": "x", "images": [null], "icon": "a", "suggest": "a", "signIn": "own" } ] }""")]
+    [InlineData("""{ "version": 1, "apps": [ { "id": "a", "name": "A", "category": "x", "images": ["a/a", null], "icon": "a", "suggest": "a", "signIn": "own" } ] }""")]
     public void An_invalid_index_is_refused(string json) => Assert.Throws<InvalidDataException>(() => Load(json));
 
     [Fact]

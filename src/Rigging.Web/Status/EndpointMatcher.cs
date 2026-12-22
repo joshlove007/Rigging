@@ -154,7 +154,9 @@ internal static class EndpointMatcher
 
         if (isDockerHost)
         {
-            return coverage;
+            return edge is null
+                ? new Verdict($"Rigging doesn't know HomePort's edge container, so {upstreamHost} may not mean this host")
+                : coverage;
         }
 
         return edge switch
@@ -176,7 +178,7 @@ internal static class EndpointMatcher
         var bound = string.Join(", ", bindings.Select(b => BoundAddress(b.HostIp)).Distinct(StringComparer.Ordinal));
         var doubt = new Verdict($"this app's port is bound to {bound} only, which may not cover {upstreamHost}");
 
-        IPAddress[]? targets = upstreamHost == "localhost" ? [IPAddress.Loopback, IPAddress.IPv6Loopback]
+        IPAddress[]? targets = IsLocalhostName(upstreamHost) ? [IPAddress.Loopback, IPAddress.IPv6Loopback]
             : IPAddress.TryParse(upstreamHost, out var ip) ? [ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip]
             : null;
         if (targets is null)
@@ -211,6 +213,12 @@ internal static class EndpointMatcher
     /// <summary>Rule (b): the upstream is a name of this container on a network the edge container shares.</summary>
     private static Verdict? Name(Context context, HostInventory host, ContainerInfo container, Endpoint upstream)
     {
+        // Local names and IP literals mean an address, never a container, even if someone made one an alias.
+        if (IsReservedName(upstream.Host))
+        {
+            return null;
+        }
+
         var networks = container.Networks.Where(IsUserNetwork).ToList();
         if (!Names(container, networks).Contains(upstream.Host))
         {
@@ -247,7 +255,10 @@ internal static class EndpointMatcher
             : new Verdict("the name matches this app but Rigging can't confirm the port");
     }
 
-    /// <summary>The names other containers can use for this one on these networks: its name, service and aliases.</summary>
+    /// <summary>
+    /// The names other containers can use for this one on these networks: its name and the aliases Docker reports.
+    /// (A Compose service name is only an alias where Docker lists it, so it isn't added separately.)
+    /// </summary>
     private static HashSet<string> Names(ContainerInfo container, List<NetworkAttachment> networks)
     {
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -257,11 +268,6 @@ internal static class EndpointMatcher
         }
 
         names.Add(AppGrouping.ContainerName(container).ToLowerInvariant());
-        if (container.Compose?.Service is { Length: > 0 } service)
-        {
-            names.Add(service.ToLowerInvariant());
-        }
-
         foreach (var alias in networks.SelectMany(n => n.Aliases))
         {
             names.Add(alias.ToLowerInvariant());
@@ -297,7 +303,15 @@ internal static class EndpointMatcher
     private static bool IsUserNetwork(NetworkAttachment network) => network.Name is not ("bridge" or "host" or "none");
 
     private static bool IsLoopback(string host) =>
-        host == "localhost" || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
+        IsLocalhostName(host) || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
+
+    /// <summary><c>localhost</c> and every name under it are loopback by definition (RFC 6761).</summary>
+    private static bool IsLocalhostName(string host) =>
+        host == "localhost" || host.EndsWith(".localhost", StringComparison.Ordinal);
+
+    /// <summary>Names that always mean an address: localhost names, <c>host.docker.internal</c> and IP literals.</summary>
+    private static bool IsReservedName(string host) =>
+        IsLocalhostName(host) || host == DockerHost || IPAddress.TryParse(host, out _);
 
     internal readonly record struct Endpoint(string Host, int Port);
 
