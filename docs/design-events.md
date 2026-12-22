@@ -52,10 +52,11 @@ stay within 0 to 2,147,483,647. HomePort keeps its own small parser; it doesn't 
 
 | Step | Failure | Answer |
 | --- | --- | --- |
-| 0. `Content-Type` exactly `application/cloudevents+json`, no `Content-Encoding` (decompression is off on these routes) | otherwise | `415 unsupported-media-type` |
-| 1. Body at most 16,384 bytes | longer | `413 too-large` |
-| 2. Bearer token known and `logbook:write` (a revoked token still counts as known here) | unknown, or another scope | `401 token-unknown` |
-| 3. The token's registration is approved; a revoked token still names its (revoked) registration | pending / revoked | `403 source-pending` / `403 source-revoked` |
+| 0. Body at most 16,384 bytes (checked first) | longer | `413 too-large` |
+| 1. `Content-Type` exactly `application/cloudevents+json`, no `Content-Encoding` (decompression is off on these routes) | otherwise | `415 unsupported-media-type` |
+| 2. Bearer token valid, with `logbook:write` | unknown, expired, revoked or another scope (HomePort's bearer layer answers all alike) | `401` |
+| 2a. Per-token limit, cheap and before any verification (about 300 requests a minute) | over it | `429 rate-limited` |
+| 3. The token's registration is approved | pending / revoked (a valid token whose source was revoked) | `403 source-pending` / `403 source-revoked` |
 | 4. Header well formed, `keyid` is the registration's current or draining key, signature verifies on the raw bytes | otherwise | `400 bad-signature` |
 | 5. Strict parse | fails | `400 invalid-envelope` |
 | 6. Body `source` equals the registration's `source` | differs | `400 source-mismatch` |
@@ -65,7 +66,8 @@ stay within 0 to 2,147,483,647. HomePort keeps its own small parser; it doesn't 
 | 10. An acceptance record `(source, id)` exists | yes | `202 {"status": "duplicate"}` |
 | 11. Acceptance record cap for the source | at cap | `503 store-full` |
 
-A coarse per-token limit well above the source limit bounds the work of steps 1 to 5 for junk. Everything
+The per-token limit of step 2a bounds the work of steps 3 to 5 for junk; the per-source buckets of step 7 count
+only verified, parsed requests. Everything
 downstream (storage, display, email) uses the parsed, validated object. HomePort also stores the raw body, `keyid`
 and `sig` with the entry, so it can check the signature again later.
 
@@ -98,7 +100,7 @@ SourceRegistration { source, name (1-64 printable), publicKey (DER SPKI, standar
 
 GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
 200 SourceStatus { source, state: "pending", "approved" or "revoked", homeportId, keyId, generation,
-                   drainingKeyId?, oldKeyRetiresAt? }     (a revoked registration's token still reads its status)
+                   drainingKeyId?, oldKeyRetiresAt? }     (a valid token of a revoked source reads `revoked`)
 ```
 
 3. `riggingUrl` is canonical: `https://`, lowercase host, a port only if not 443, no path, no trailing slash. Both
@@ -143,7 +145,7 @@ RotationRequest { homeportId, source, oldKeyId, newPublicKey, generation, expire
 
 | Step | Failure | Answer |
 | --- | --- | --- |
-| 0-3. As for events (`Content-Type: application/json`), token, registration approved | as for events | `415`, `413`, `401`, `403` as for events |
+| 0-3. As for events, with 2a (`Content-Type: application/json`) | as for events | `413`, `415`, `401`, `429`, `403` as for events |
 | 4. A byte-identical retry of the last accepted rotation whose signature verifies with that rotation's old key | (a match) | that rotation's stored `200`, at any time |
 | 5. Header well formed, `keyid` is the current key, signature verifies | otherwise (a draining key can't start one) | `400 bad-signature` |
 | 6. Strict parse; `homeportId` is HomePort's | fails | `400 invalid-envelope` |
@@ -172,10 +174,11 @@ RotationRequest { homeportId, source, oldKeyId, newPublicKey, generation, expire
   cost it the key HomePort holds. Once settled, Rigging re-signs each queued event's same body bytes with the key the
   status names (a new header only) and resumes.
   HomePort logs each rotation as a `warning` of its own.
-- **Revocation** in HomePort: revoking the source disables its registration, every key it ever had and its token at
-  once, with no drain. Revoking only the token does the same to the registration. Either way intake answers
-  `403 source-revoked` and the status says `revoked`; Rigging keeps its outbox, asks the admin to pair again, and
-  needs a new token, a fresh key and a new ceremony (keys of an earlier registration never verify again). It keeps
+- **Revocation** in HomePort: revoking the source disables its registration and every key it ever had at once, with
+  no drain; while its token is still valid, intake answers `403 source-revoked` and the status says `revoked`.
+  Revoking the token (alone or as well) does the same to the registration, and then every request gets `401`.
+  Either way Rigging keeps its outbox, asks the admin to pair again, and needs a new token, a fresh key and a new
+  ceremony (keys of an earlier registration never verify again). It keeps
   the earlier registration's keys until the new one is approved, so a forged `revoked` costs nothing. After the new
   pairing it re-signs the queued events with the new key. In Rigging, "Disconnect" deletes the keys, the token
   and the outbox.
@@ -215,7 +218,8 @@ bytes. The age limit uses `enqueuedAt`, never the event's `time`. One sender dra
 | --- | --- |
 | `202` | removes the entry |
 | `400 invalid-envelope` or `too-old`, `413 too-large` | drops it, counts the loss, logs the code (the event itself can never succeed) |
-| `400 bad-signature` or `source-mismatch`, `401`, `403`, `415` | keeps it, pauses sending, shows the problem in Settings, and reads the status every minute; it resumes once the status shows `approved` and its current `keyId` is a key Rigging holds, re-signs the queued events with that key (a new header only) and signs new ones with it (these mean Rigging and HomePort disagree about the source or key, not that the event is bad) |
+| `401` (any) | keeps it, pauses all sending and shows a token problem in Settings: the events token is unknown, expired or revoked; sending resumes only with a new token, which means pairing again |
+| `400 bad-signature` or `source-mismatch`, `403`, `415` | keeps it, pauses sending, shows the problem in Settings, and reads the status every minute; it resumes once the status shows `approved` and its current `keyId` is a key Rigging holds, re-signs the queued events with that key (a new header only) and signs new ones with it (these mean Rigging and HomePort disagree about the source or key, not that the event is bad) |
 | `409 time-ahead` | keeps it, pauses sending for a minute, shows a clock-health warning |
 | `429` / `503` (with `Retry-After`) | keeps it and retries later |
 | no answer, `500`, `502`, `504` | keeps it and retries the same bytes with backoff |
@@ -332,9 +336,10 @@ email (plain text, or HTML-escaped in an HTML template).
     rotation isn't started while a key drains, and `rotation-in-progress` leads to a fresh request only after
     `expires` plus 5 minutes;
   - re-pairing after a revocation uses a fresh key, and the queued events are re-signed and delivered;
-  - each answer in the table leads to its action; `bad-signature`, `source-mismatch`, `401`, `403` and `415` pause
-    and keep everything (nothing is dropped) until a status read shows `approved` with a current key Rigging holds; a
-    forged status, then `bad-signature`, then an honest status names the new key: Rigging resumes with it; no answer, a
+  - each answer in the table leads to its action; any `401` pauses and shows a token problem; `bad-signature`,
+    `source-mismatch`, `403` and `415` pause and keep everything (nothing is dropped) until a status read shows
+    `approved` with a current key Rigging holds; a forged status, then `bad-signature`, then an honest status names
+    the new key: Rigging resumes with it; no answer, a
     timeout, `500`, `502`, `503` and `504` keep the event; `time-ahead` pauses and shows the clock warning;
   - a new pairing waits on `source-pending`, reads the status every minute and resumes once approved;
   - HomePort commits but the answer is lost: the retry comes back `duplicate` and HomePort holds one record;
@@ -352,12 +357,14 @@ email (plain text, or HTML-escaped in an HTML template).
   - the same `id` twice is one record; a resend just before `time + 7 days` is `duplicate`, one after is `too-old`;
   - acceptance and notification work commit together; a source at its cap answers `store-full` for new events,
     `duplicate` for recorded ones, and evicts nothing; a wrong `Content-Type` or any `Content-Encoding` is `415`;
-  - the rate limits count only verified requests, the per-token limit bounds junk, and a backlog at the limit
+  - the per-token limit (about 300 a minute) answers `429` before any verification, the 16 KB cap comes before
+    everything, the per-source buckets count only verified, parsed requests, and a backlog at the limit
     leaves heartbeats their own bucket;
   - registration: an exact repeat is idempotent (with the current state) before `key-reused` applies;
     `already-registered`, `source-taken`, `key-reused` for any key the source ever had; the status read, also with
-    a revoked registration's token; approval only from the top-level Admin page, never with a token; revoking the
-    source or only the token stops intake with `source-revoked`, and old keys never verify again;
+    the still-valid token of a revoked source; approval only from the top-level Admin page, never with a token;
+    revoking the source stops intake with `source-revoked` while its token is valid, revoking the token gives `401`
+    for every request, and old keys never verify again;
   - rotation: each step of its table in order, a byte-identical retry after `expires` and after the drain gets the
     stored `200`, the 15-minute drain, and a sender clock 4 minutes fast with an event in flight across a rotation
     still verifies;
