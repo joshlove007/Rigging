@@ -93,7 +93,9 @@ internal static class StatusColumns
     /// strongest evidence and matches whatever its URL says; a tab linked to another gate app never matches here. A
     /// tab without such a link is resolved as HomePort's gate routes requests: against every gate route HomePort has
     /// (not only this app's), by host and, on a host with path-mode routes, the longest path prefix that covers its
-    /// path. It matches when that route is one of the app's.
+    /// path. Only live routes (enabled and served) compete, so a turned-off <c>/apps/x</c> never takes a tab from a
+    /// live <c>/apps</c>; inactive routes are tried only when no live one covers the URL (with the gate proxy off,
+    /// none is served). It matches when the route it reaches is one of the app's.
     /// </summary>
     public static TabStatus Tab(HomePortSnapshot? homePort, IReadOnlyList<string> hosts, IReadOnlyList<GateApp> routes)
     {
@@ -114,14 +116,15 @@ internal static class StatusColumns
         }
 
         // The app's own addresses; a host with no route here (only in tests) falls back to matching by host.
-        var appKeys = routes.Select(KeyOf)
-            .Concat(hosts.Where(h => !routes.Any(r => KeyOf(r).Host == h)).Select(h => new RouteKey(h, null)))
-            .ToHashSet();
-        var allKeys = appKeys.Concat((homePort.GateApps ?? []).Select(KeyOf)).ToHashSet();
+        var fallback = hosts.Where(h => !routes.Any(r => KeyOf(r).Host == h)).Select(h => new RouteKey(h, null)).ToList();
+        var appKeys = routes.Select(KeyOf).Concat(fallback).ToHashSet();
+        var everyRoute = routes.Concat(homePort.GateApps ?? []).ToList();
+        var live = everyRoute.Where(IsLive).Select(KeyOf).Concat(fallback).ToHashSet();
+        var inactive = everyRoute.Where(r => !IsLive(r)).Select(KeyOf).ToHashSet();
 
         var found = tabs.Where(t => t.GatedAppId is { } gatedAppId
                 ? routeIds.Contains(gatedAppId)
-                : Resolve(t.Url, allKeys) is { } route && appKeys.Contains(route))
+                : (Resolve(t.Url, live) ?? Resolve(t.Url, inactive)) is { } route && appKeys.Contains(route))
             .ToList();
         if (found.Count == 0)
         {
@@ -136,6 +139,8 @@ internal static class StatusColumns
     private readonly record struct RouteKey(string Host, string? PathPrefix);
 
     private static RouteKey KeyOf(GateApp route) => new(HomePortJson.NormalizeHost(route.Host) ?? route.Host, route.PathPrefix);
+
+    private static bool IsLive(GateApp route) => route is { Enabled: true, Served: true };
 
     /// <summary>The route a URL reaches: same host, and of the prefixes covering its path the longest (no prefix covers any path).</summary>
     private static RouteKey? Resolve(string url, IEnumerable<RouteKey> routes) =>
@@ -180,10 +185,14 @@ internal static class StatusColumns
 
     /// <summary>
     /// A path's segments, each decoded on its own: split on real slashes first, so an encoded one (<c>%2F</c>) stays
-    /// inside its segment, as HomePort (ASP.NET Core) keeps it.
+    /// inside its segment, as HomePort (ASP.NET Core) keeps it. Only the leading slash and trailing slashes are
+    /// dropped: an empty segment inside (<c>/apps//x</c>) is a segment of its own, so that path isn't under <c>/apps/x</c>.
     /// </summary>
-    private static string[] Segments(string path) =>
-        [.. path.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(Uri.UnescapeDataString)];
+    private static string[] Segments(string path)
+    {
+        var trimmed = (path.StartsWith('/') ? path[1..] : path).TrimEnd('/');
+        return trimmed.Length == 0 ? [] : [.. trimmed.Split('/').Select(Uri.UnescapeDataString)];
+    }
 
     /// <summary>"Photos (Media): turned off in HomePort, docked, seen by Admins only (managed by Rigging)", in fixed words but the names.</summary>
     private static string TabText(Tab tab)
@@ -289,14 +298,26 @@ internal static class StatusColumns
         return new SignInStatus(support, SignInConfigured.Unknown, notes, text);
     }
 
+    /// <summary>
+    /// A one-shot container that ran to completion: it exited with code 0 and its restart policy (<c>no</c>,
+    /// <c>on-failure</c>) means Docker won't start it again, like an init or migration step. It isn't "not running".
+    /// </summary>
+    internal static bool IsFinished(ContainerInfo container) =>
+        container is { State: ContainerState.Exited, ExitCode: 0 }
+        && (container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal));
+
     public static HealthStatus Health(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes)
     {
-        var total = containers.Count;
+        // Finished one-shot containers are left out of the verdict and only named in the text.
+        var finished = containers.Where(IsFinished).ToList();
+        var counted = containers.Where(c => !IsFinished(c)).ToList();
+        var total = counted.Count;
         // Docker keeps a stopped container's last health status; only a running container's check means anything now.
-        var live = containers.Where(c => c.State == ContainerState.Running).ToList();
+        var live = counted.Where(c => c.State == ContainerState.Running).ToList();
         var running = live.Count;
         var state =
-            running == 0 ? ContainerHealth.NotRunning
+            total == 0 && finished.Count > 0 ? ContainerHealth.Finished
+            : running == 0 ? ContainerHealth.NotRunning
             : running < total ? ContainerHealth.PartlyRunning
             : live.Any(c => c.Health == HealthState.Unhealthy) ? ContainerHealth.SomeUnhealthy
             : live.Any(c => c.Health == HealthState.Starting) ? ContainerHealth.Starting
@@ -322,7 +343,8 @@ internal static class StatusColumns
         // but "unknown" from the gate adds nothing: never invent up. Nor does a healthy gate vouch for a container whose
         // health couldn't be read.
         var overall =
-            state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
+            state == ContainerHealth.Finished ? HealthVerdict.Finished
+            : state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
             : state == ContainerHealth.PartlyRunning ? HealthVerdict.PartlyRunning
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
@@ -340,9 +362,16 @@ internal static class StatusColumns
             ContainerHealth.AllHealthy => "Healthy",
             ContainerHealth.Unknown => "Health unknown: " + string.Join(", ", live.Where(c => c.Health == HealthState.Unknown)
                 .Select(AppGrouping.ContainerName)) + " couldn't be inspected",
+            ContainerHealth.Finished => "Finished",
             _ => "No health check",
         };
-        text += $" ({running} of {total} running)";
+        text += state == ContainerHealth.Finished
+            ? $" ({string.Join(", ", finished.Select(AppGrouping.ContainerName))} ran to completion)"
+            : $" ({running} of {total} running)";
+        if (state != ContainerHealth.Finished && finished.Count > 0)
+        {
+            text += $"; finished: {string.Join(", ", finished.Select(AppGrouping.ContainerName))}";
+        }
         // In a partly running app, a running container's failing check is still worth saying.
         if (state == ContainerHealth.PartlyRunning
             && live.Where(c => c.Health == HealthState.Unhealthy).Select(AppGrouping.ContainerName).ToList() is { Count: > 0 } sick)

@@ -178,6 +178,40 @@ public sealed class StatusColumnsTests
         Assert.Equal(statusCode, health.GateStatusCode);
     }
 
+    [Theory]
+    [InlineData("no", 0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: migrate")]
+    [InlineData("on-failure", 0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: migrate")]
+    [InlineData("on-failure:3", 0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: migrate")]
+    [InlineData("no", 1L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    [InlineData("unless-stopped", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    [InlineData("always", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    [InlineData("unknown", 0L, HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)")]
+    public void A_one_shot_container_that_exited_cleanly_is_finished_not_stopped(string restartPolicy, long exitCode, HealthVerdict overall, string text)
+    {
+        var web = Container("web", project: "app", health: HealthState.Healthy);
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: restartPolicy, exitCode: exitCode);
+
+        var health = StatusColumns.Health([web, migrate], []);
+
+        Assert.Equal(overall, health.Overall);
+        Assert.Equal(text, health.Text);
+        Assert.Equal(StatusColumns.IsFinished(migrate) ? "finished" : "exited", StatusChips.ContainerState(migrate));
+    }
+
+    [Fact]
+    public void An_app_of_only_finished_steps_is_finished()
+    {
+        var migrate = Container("migrate", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+        var dead = Container("dead", state: ContainerState.Dead, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([migrate], []);
+
+        Assert.Equal((HealthVerdict.Finished, ContainerHealth.Finished), (health.Overall, health.Containers));
+        Assert.Equal("Finished (migrate ran to completion)", health.Text);
+        Assert.Equal(("finished", ChipTone.Neutral), (StatusChips.Health(health).Label, StatusChips.Health(health).Tone));
+        Assert.Equal(HealthVerdict.NotRunning, StatusColumns.Health([dead], []).Overall);
+    }
+
     [Fact]
     public void Without_a_gate_route_no_check_stays_no_check() =>
         Assert.Equal(HealthVerdict.NoCheck, StatusColumns.Health([Container("a")], []).Overall);
@@ -260,8 +294,40 @@ public sealed class StatusColumnsTests
     [InlineData("https://h.example.com/son%61rr/calendar", "/sonarr", true)]
     [InlineData("https://h.example.com/a%2Fb/c", "/a%2Fb", true)]
     [InlineData("https://h.example.com/a/b/c", "/a%2Fb", false)]
+    [InlineData("https://h.example.com/apps//x/", "/apps/x", false)]
+    [InlineData("https://h.example.com/apps//x/", "/apps", true)]
+    [InlineData("https://h.example.com/apps/x///", "/apps/x", true)]
     public void A_tab_url_matches_a_route_by_host_and_whole_prefix_segments(string url, string? prefix, bool matches) =>
         Assert.Equal(matches, StatusColumns.UrlMatches(url, "h.example.com", prefix));
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void An_inactive_route_never_takes_a_tab_from_a_live_one(bool enabled, bool served)
+    {
+        GateApp apps = Gate("homeport.example.com", "http://apps:80") with { Id = 1, PathPrefix = "/apps" };
+        GateApp appsX = Gate("homeport.example.com", "http://x:80") with { Id = 2, PathPrefix = "/apps/x", Enabled = enabled, Served = served };
+        Tab underX = new("X", "https://homeport.example.com/apps/x/", null);
+        Tab linkedToX = new("Linked", "https://homeport.example.com/apps/", null, GatedAppId: 2);
+        var homePort = new HomePortSnapshot([apps, appsX], [underX, linkedToX], Now, null);
+
+        // The live /apps gets the URL; an explicit link still decides for the inactive /apps/x.
+        Assert.Equal([underX], StatusColumns.Tab(homePort, ["homeport.example.com"], [apps]).Tabs);
+        Assert.Equal([linkedToX], StatusColumns.Tab(homePort, ["homeport.example.com"], [appsX]).Tabs);
+    }
+
+    [Fact]
+    public void With_no_route_served_tabs_still_resolve_among_the_inactive_ones()
+    {
+        // The gate proxy is off: HomePort serves none of its routes, but its tabs still lead to the right apps.
+        GateApp apps = Gate("homeport.example.com", "http://apps:80") with { Id = 1, PathPrefix = "/apps", Served = false };
+        GateApp appsX = Gate("homeport.example.com", "http://x:80") with { Id = 2, PathPrefix = "/apps/x", Served = false };
+        Tab underX = new("X", "https://homeport.example.com/apps/x/", null);
+        var homePort = new HomePortSnapshot([apps, appsX], [underX], Now, null);
+
+        Assert.Empty(StatusColumns.Tab(homePort, ["homeport.example.com"], [apps]).Tabs);
+        Assert.Equal([underX], StatusColumns.Tab(homePort, ["homeport.example.com"], [appsX]).Tabs);
+    }
 
     [Fact]
     public void An_unlinked_tab_goes_to_the_longest_prefix_across_every_route()

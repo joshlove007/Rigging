@@ -104,19 +104,24 @@ public sealed record SignInStatus(SignInSupport Supports, SignInConfigured Confi
 /// What Docker says about the app's containers. <see cref="NotRunning"/>: none is running. <see cref="PartlyRunning"/>:
 /// some are and some aren't. Docker's health checks only count for running containers: a stopped container keeps its
 /// last health status, which is stale, so the other values all mean every container is running. <see cref="Unknown"/>:
-/// a running container couldn't be inspected, so whether it's healthy isn't known.
+/// a running container couldn't be inspected, so whether it's healthy isn't known. One-shot containers that ran to
+/// completion (exit code 0, restart policy <c>no</c> or <c>on-failure</c>) aren't counted at all; <see cref="Finished"/>:
+/// the app has only those.
 /// </summary>
-public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning, Unknown }
+public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotRunning, PartlyRunning, Unknown, Finished }
 
 /// <summary>
 /// The app's health from all the evidence: Docker's health checks of its running containers and, for an app behind the
 /// gate, the gate's check of its upstream. An app with a container that isn't running is <see cref="NotRunning"/> or
 /// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: nothing says how it is, because
-/// the gate has routes but hasn't checked yet, or a container's health is unknown.
+/// the gate has routes but hasn't checked yet, or a container's health is unknown. <see cref="Finished"/>: every
+/// container was a one-shot step that ran to completion.
 /// </summary>
-public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning }
+public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning, Finished }
 
 /// <param name="Overall">The verdict from containers and gate together.</param>
+/// <param name="Running">Containers running, out of <paramref name="Total"/>.</param>
+/// <param name="Total">Containers meant to keep running: one-shot containers that finished aren't counted.</param>
 /// <param name="Gate">HomePort's health for the app's routes the gate serves, or null when it serves none.</param>
 /// <param name="GateStatusCode">
 /// The HTTP status the app answered the gate's check with (a 5xx makes <paramref name="Gate"/> unhealthy); null when

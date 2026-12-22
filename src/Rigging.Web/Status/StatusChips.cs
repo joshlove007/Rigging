@@ -177,6 +177,7 @@ public static partial class StatusChips
             HealthVerdict.Unhealthy => ("unhealthy", ChipTone.Bad),
             HealthVerdict.NotRunning => ("not running", ChipTone.Bad),
             HealthVerdict.PartlyRunning => ("partly running", ChipTone.Bad),
+            HealthVerdict.Finished => ("finished", ChipTone.Neutral),
             HealthVerdict.Unknown when health.Containers == ContainerHealth.Unknown => ("unknown", ChipTone.Neutral),
             HealthVerdict.Unknown => ("not checked yet", ChipTone.Neutral),
             _ => ("no check", ChipTone.Neutral),
@@ -258,12 +259,18 @@ public static partial class StatusChips
     }
 
     /// <summary>
-    /// A container's state for the row's details: "running, healthy", "exited". Docker keeps a stopped container's
-    /// last health status, which is stale, so health is only added while it runs.
+    /// A container's state for the row's details: "running, healthy", "exited", or "finished" for a one-shot container
+    /// that ran to completion. Docker keeps a stopped container's last health status, which is stale, so health is only
+    /// added while it runs.
     /// </summary>
     public static string ContainerState(ContainerInfo container)
     {
         ArgumentNullException.ThrowIfNull(container);
+        if (StatusColumns.IsFinished(container))
+        {
+            return "finished";
+        }
+
         var state = container.State.ToString().ToLowerInvariant();
         if (container.State != Rigging.Contracts.ContainerState.Running)
         {

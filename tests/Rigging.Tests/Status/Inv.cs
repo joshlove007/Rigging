@@ -20,13 +20,15 @@ internal static class Inv
         NetworkAttachment[]? networks = null,
         HealthState health = HealthState.None,
         ContainerState state = ContainerState.Running,
-        RiskFlags? risk = null) =>
+        RiskFlags? risk = null,
+        string restartPolicy = "unless-stopped",
+        long? exitCode = null) =>
         new(
             $"id-{name}",
             name,
             state,
             health,
-            "unless-stopped",
+            restartPolicy,
             Now,
             new ImageInfo(image, null),
             project is null ? null : new ComposeInfo(project, service ?? name, null, [], null),
@@ -35,7 +37,8 @@ internal static class Inv
             [],
             [],
             new Dictionary<string, string>(),
-            risk ?? NoRisk);
+            risk ?? NoRisk,
+            exitCode);
 
     public static readonly RiskFlags NoRisk = new(false, false, false, false, false, []);
 
