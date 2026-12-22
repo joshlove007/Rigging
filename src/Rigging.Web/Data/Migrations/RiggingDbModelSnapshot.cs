@@ -14,7 +14,7 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222130300_ApiTokens";
+    public override string LastMigrationId => "20261222134633_PairingCodePublicIdLookup";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -277,6 +277,8 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                 b.HasIndex("PublicId")
                     .IsUnique()
                     .HasFilter("\"PublicId\" IS NOT NULL AND \"UsedAt\" IS NULL");
+
+                b.HasIndex(new[] { "PublicId" }, "IX_PairingCodes_PublicId_Lookup");
 
                 b.ToTable("PairingCodes");
             });
