@@ -16,7 +16,8 @@ internal static class DataSetup
     public static void AddRiggingData(this WebApplicationBuilder builder)
     {
         var dataPath = DataPath(builder.Configuration, builder.Environment);
-        Directory.CreateDirectory(dataPath);
+        // The database holds password hashes, so the whole data folder is private to the app's user, like the keys.
+        OwnerOnlyDirectory(dataPath);
         var keys = OwnerOnlyDirectory(Path.Combine(dataPath, "keys"));
 
         var connection = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(dataPath, "rigging.db") };
@@ -38,25 +39,44 @@ internal static class DataSetup
         }
 
         const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-        var dir = Directory.CreateDirectory(path, ownerOnly);
-        if (File.GetUnixFileMode(path) == ownerOnly)
-        {
-            return dir;
-        }
-
         try
         {
-            File.SetUnixFileMode(path, ownerOnly);
+            var dir = Directory.CreateDirectory(path, ownerOnly);
+            if (File.GetUnixFileMode(path) != ownerOnly)
+            {
+                File.SetUnixFileMode(path, ownerOnly);
+            }
+
+            // Prove we really own it: a folder already at 0700 but owned by someone else would fail later anyway.
+            // A fresh name and CreateNew, so the probe can never follow or overwrite something already there.
+            var probe = Path.Combine(path, $".rigging-write-check-{Guid.NewGuid():N}");
+            using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose))
+            {
+            }
+            return dir;
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
         {
-            // Starting anyway would leave the keys readable (or replaceable) by other users, so refuse with the fix.
+            // Starting anyway would leave the data readable (or replaceable) by other users, so refuse with the fix.
             throw new InvalidOperationException(
-                $"Rigging needs {path} to be owned by the user it runs as ({Environment.UserName}) so it can make it " +
-                "private. Fix the owner on the host, for example: chown -R <that user's uid> <your data folder>/keys", ex);
+                $"Rigging can't make {path} private. It must be owned by the user Rigging runs as (uid {CurrentUid()}). " +
+                $"On the host, run: chown -R {CurrentUid()} <the host folder mounted at {path}>", ex);
         }
+    }
 
-        return dir;
+    // The effective uid from /proc (no passwd entry is needed, which matters with --user or PUID setups).
+    private static string CurrentUid()
+    {
+        try
+        {
+            var line = File.ReadLines("/proc/self/status").FirstOrDefault(l => l.StartsWith("Uid:", StringComparison.Ordinal));
+            var fields = line?.Split((char[])['\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+            return fields is { Length: > 2 } ? fields[2] : "unknown";
+        }
+        catch (IOException)
+        {
+            return "unknown";
+        }
     }
 
     public static async Task MigrateAsync(this WebApplication app)
