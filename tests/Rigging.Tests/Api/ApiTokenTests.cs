@@ -75,12 +75,34 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         {
             using var client = Client(fixture.App, token);
             using var response = await client.GetAsync(new Uri("/api/v1/hosts", UriKind.Relative), Ct);
-            await AssertProblemAsync(response, HttpStatusCode.Unauthorized, "auth.required");
+            var body = await AssertProblemAsync(response, HttpStatusCode.Unauthorized, "auth.token-refused");
+            Assert.Contains("The API token was refused", body, StringComparison.Ordinal);
             Assert.Equal("Bearer", response.Headers.WwwAuthenticate.Single().Scheme);
 
             var actor = "token " + token[..8];
             await WithDbAsync(fixture.App, async db => Assert.True(await db.Audit.AnyAsync(
                 a => a.Action == "apitoken.refused" && a.Actor == actor && a.Details == reason, Ct)));
+        }
+    }
+
+    [Theory]
+    [InlineData("not-a-token")]
+    [InlineData("rg_tooshort")]
+    [InlineData("ghp_0123456789abcdefghijklmnopqrstuvwxyzABCD")]
+    public async Task Something_that_isnt_a_rigging_token_is_told_so_without_being_echoed(string bearer)
+    {
+        using var client = Client(fixture.App, bearer);
+
+        foreach (var path in new[] { "/api/v1/hosts", "/mcp" })
+        {
+            using var request = path == "/mcp"
+                ? new HttpRequestMessage(HttpMethod.Post, path) { Content = McpTests.ToolsList() }
+                : new HttpRequestMessage(HttpMethod.Get, path);
+            using var response = await client.SendAsync(request, Ct);
+
+            var body = await AssertProblemAsync(response, HttpStatusCode.Unauthorized, "auth.token-refused");
+            Assert.Contains("isn't a Rigging API token", body, StringComparison.Ordinal);
+            Assert.DoesNotContain(bearer, body, StringComparison.Ordinal);
         }
     }
 

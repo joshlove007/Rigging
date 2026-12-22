@@ -44,7 +44,8 @@ sent is echoed back.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| <a id="auth.required"></a>`auth.required` | 401 | No token, or the token was refused (unknown, expired, revoked, or its admin is disabled) |
+| <a id="auth.required"></a>`auth.required` | 401 | No token was sent |
+| <a id="auth.token-refused"></a>`auth.token-refused` | 401 | A token was sent but refused: it isn't a Rigging API token, or it's unknown, expired, revoked, or its admin is disabled |
 | <a id="auth.throttled"></a>`auth.throttled` | 429 | Too many refused tokens from this address; wait 15 minutes |
 | <a id="auth.scope"></a>`auth.scope` | 403 | The token's scopes don't allow the call |
 | <a id="api.not-found"></a>`api.not-found` | 404 | No such path |
