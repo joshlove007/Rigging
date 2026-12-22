@@ -54,13 +54,24 @@ public sealed partial class StatusService(
     private const int DnsParallelism = 8;
     private const int CertificateParallelism = 4;
 
+    /// <summary>
+    /// The least time between two timer rounds that compute. A little under <see cref="Interval"/>, so a round that fires
+    /// on time still runs after one that started a moment late.
+    /// </summary>
+    internal static readonly TimeSpan AutomaticSpacing = Interval - (Interval / 10);
+
+    /// <summary>A timer round never recomputes a report that finished less than this long ago, whoever asked for it.</summary>
+    internal static readonly TimeSpan AutomaticGap = Interval / 2;
+
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _stop = new();
     private Task<StatusReport>? _running;
+    private bool _runningRequested;
     private StatusReport? _latest;
-    private StatusReport? _timerReport;
+    private bool _latestRequested;
     private bool _stale;
     private long _lastAskedTicks;
+    private long _lastAutomaticStartTicks;
 
     internal TimeSpan DnsTimeout { get; init; } = TimeSpan.FromSeconds(3);
 
@@ -76,7 +87,7 @@ public sealed partial class StatusService(
     public async Task<StatusReport> GetAsync(CancellationToken ct)
     {
         MarkAsked();
-        return IsFresh(Interval) is { } latest ? latest : await StartOrJoin().WaitAsync(ct);
+        return IsFresh(Interval) is { } latest ? latest : await StartOrJoin(requested: true).WaitAsync(ct);
     }
 
     /// <summary>Something the status depends on changed (a host, its wiring, HomePort's settings): the next ask recomputes.</summary>
@@ -86,7 +97,7 @@ public sealed partial class StatusService(
     public Task<StatusReport> RefreshAsync(CancellationToken ct)
     {
         MarkAsked();
-        return StartOrJoin().WaitAsync(ct);
+        return StartOrJoin(requested: true).WaitAsync(ct);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -99,23 +110,40 @@ public sealed partial class StatusService(
     }
 
     /// <summary>
-    /// One timer round. It isn't someone looking: it does nothing once nobody has asked for <see cref="IdleAfter"/>,
-    /// and keeps a report younger than a whole interval unless it's the one the previous round made (which is about
-    /// an interval old by now). So a report someone asked for holds the timer off for a full interval, and two rounds
-    /// never compute less than an interval apart. It shares work already running. Whatever goes wrong is logged and
-    /// the next round tries again; only shutdown stops it.
+    /// One timer round. It isn't someone looking: it does nothing once nobody has asked for <see cref="IdleAfter"/>.
+    /// Otherwise it computes only when all of these hold, whoever made the latest report:
+    /// <list type="bullet">
+    /// <item>the last round that computed started at least <see cref="AutomaticSpacing"/> ago;</item>
+    /// <item>the latest report finished at least <see cref="AutomaticGap"/> ago, so a round that fires right after a slow
+    /// computation (the timer coalesces missed ticks) doesn't redo it, even when something changed meanwhile;</item>
+    /// <item>a report someone asked for (even if a round joined that work) is at least an <see cref="Interval"/> old,
+    /// unless something it depends on changed.</item>
+    /// </list>
+    /// It shares work already running. Whatever goes wrong is logged and the next round tries again; only shutdown
+    /// stops it.
     /// </summary>
     internal async Task TickAsync(CancellationToken stoppingToken)
     {
-        if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks
-            || (IsFresh(Interval) is { } fresh && !ReferenceEquals(fresh, Volatile.Read(ref _timerReport))))
+        var now = time.GetUtcNow();
+        if (now.UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks
+            || now.UtcTicks - Interlocked.Read(ref _lastAutomaticStartTicks) < AutomaticSpacing.Ticks)
         {
             return;
         }
 
+        // The completion gap holds even when something changed meanwhile: a change marked during a slow computation
+        // waits for the next round, not the very next tick. (Someone asking still recomputes at once.)
+        if (Latest is { } latest
+            && (now - latest.ComputedAt < AutomaticGap
+                || (!Volatile.Read(ref _stale) && Volatile.Read(ref _latestRequested) && now - latest.ComputedAt < Interval)))
+        {
+            return;
+        }
+
+        Interlocked.Exchange(ref _lastAutomaticStartTicks, now.UtcTicks);
         try
         {
-            Volatile.Write(ref _timerReport, await StartOrJoin().WaitAsync(stoppingToken));
+            await StartOrJoin(requested: false).WaitAsync(stoppingToken);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
         {
@@ -149,11 +177,16 @@ public sealed partial class StatusService(
     private StatusReport? IsFresh(TimeSpan maxAge) =>
         !Volatile.Read(ref _stale) && Latest is { } latest && time.GetUtcNow() - latest.ComputedAt < maxAge ? latest : null;
 
-    /// <summary>The report being worked out, or a new one started.</summary>
-    private Task<StatusReport> StartOrJoin()
+    /// <summary>
+    /// The report being worked out, or a new one started. <paramref name="requested"/>: someone asked for it, so the
+    /// report counts as requested even when a timer round started the work.
+    /// </summary>
+    private Task<StatusReport> StartOrJoin(bool requested)
     {
         lock (_lock)
         {
+            _runningRequested |= requested;
+
             // Started on the pool, so its finally (which takes the lock) can't run before this assignment.
             return _running ??= Task.Run(RunAsync, CancellationToken.None);
         }
@@ -161,19 +194,26 @@ public sealed partial class StatusService(
 
     private async Task<StatusReport> RunAsync()
     {
+        StatusReport? report = null;
         try
         {
             // Cleared before the work starts, so a change made meanwhile still counts.
             Volatile.Write(ref _stale, false);
-            var report = await ComputeAsync(_stop.Token);
-            Volatile.Write(ref _latest, report);
+            report = await ComputeAsync(_stop.Token);
             return report;
         }
         finally
         {
             lock (_lock)
             {
+                if (report is not null)
+                {
+                    Volatile.Write(ref _latestRequested, _runningRequested);
+                    Volatile.Write(ref _latest, report);
+                }
+
                 _running = null;
+                _runningRequested = false;
             }
         }
     }
