@@ -21,10 +21,15 @@ public sealed class HomePortClientTests
                     "summary": "Everyone signed in", "health": { "status": "up" }, "owner": "homeport", "extra": [1, 2] },
                   { "domain": "https://Sonarr.Example.com/", "target": { "host": "192.168.0.10", "port": 8989 }, "healthy": false,
                     "enabled": false },
-                  { "hosts": ["a.example.com", "b.example.com"], "upstream": "10.0.0.5:80", "maintenance": { "enabled": true } }
+                  { "hosts": ["a.example.com", "b.example.com"], "upstream": "10.0.0.5:80", "maintenance": { "enabled": true } },
+                  { "host": "c.example.com", "upstream": "http://admin:pw-upstream@backend:8080/app?api_key=q-secret#frag" }
                 ], "next": null }
                 """),
-            "/portal/api/admin/v1/tabs" => Json("""[ { "title": "Photos", "url": "https://photos.example.com", "category": { "name": "Media" } } ]"""),
+            "/portal/api/admin/v1/tabs" => Json("""
+                [ { "title": "Photos", "url": "https://user:pw-tab@photos.example.com/?access_token=t-secret#x", "category": { "name": "Media" } },
+                  { "name": "Local", "url": "/apps/local?token=r-secret" },
+                  { "name": "Odd port", "url": "http://wiki.example.com:8443/w/" } ]
+                """),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
 
@@ -36,11 +41,21 @@ public sealed class HomePortClientTests
             [
                 new GateApp("photos.example.com", "http://immich-server:2283", "signed-in", "Everyone signed in", GateHealth.Healthy),
                 new GateApp("sonarr.example.com", "http://192.168.0.10:8989", null, null, GateHealth.Unhealthy, Enabled: false),
-                new GateApp("a.example.com", "10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
-                new GateApp("b.example.com", "10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
+                new GateApp("a.example.com", "http://10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
+                new GateApp("b.example.com", "http://10.0.0.5:80", null, null, GateHealth.Unknown, Maintenance: true),
+                new GateApp("c.example.com", "http://backend:8080/app", null, null, GateHealth.Unknown),
             ],
             snapshot.GateApps);
-        Assert.Equal([new Tab("Photos", "https://photos.example.com", "Media")], snapshot.Tabs);
+        Assert.Equal(
+            [
+                new Tab("Photos", "https://photos.example.com", "Media"),
+                new Tab("Local", "/apps/local", null),
+                new Tab("Odd port", "http://wiki.example.com:8443/w/", null),
+            ],
+            snapshot.Tabs);
+        var json = System.Text.Json.JsonSerializer.Serialize(snapshot, Rigging.Contracts.RiggingJson.Options);
+        Assert.DoesNotContain("secret", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("pw-", json, StringComparison.Ordinal);
         Assert.Equal(2, handler.Requests.Count);
         Assert.All(handler.Requests, r =>
         {
@@ -55,6 +70,9 @@ public sealed class HomePortClientTests
     [InlineData("""{ "items": [ { "host": "a.example.com", "upstream": "a:80" }, { "hostname": "no-upstream.example.com" } ] }""", "couldn't read 1 of")]
     [InlineData("""[ { "upstream": "a:80" } ]""", "couldn't read 1 of")]
     [InlineData("""[ "not an object", { "host": "bad host name!", "upstream": "a:80" } ]""", "couldn't read 2 of")]
+    [InlineData("""[ { "host": "a.example.com", "upstream": "a:80" }, { "host": "b.example.com", "upstream": "http://backend:70000" } ]""", "couldn't read 1 of")]
+    [InlineData("""[ { "host": "a.example.com", "upstream": "not a url at all" } ]""", "couldn't read 1 of")]
+    [InlineData("""[ { "host": "a.example.com", "upstream": { "host": "backend", "port": 0 } } ]""", "couldn't read 1 of")]
     public async Task Gate_apps_that_cannot_all_be_read_are_not_shown_at_all(string json, string problem)
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
@@ -67,6 +85,20 @@ public sealed class HomePortClientTests
         Assert.Null(snapshot.Tabs);
         Assert.Contains(problem, snapshot.Problem, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Tabs: Rigging couldn't read 1 of HomePort's tabs", snapshot.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_tab_url_that_cannot_be_read_hides_all_tabs()
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
+            ? Json("[]")
+            : Json("""[ { "name": "Ok", "url": "https://ok.example.com" }, { "name": "Files", "url": "ftp://files.example.com/?pass=p" } ]"""));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Empty(snapshot.GateApps!);
+        Assert.Null(snapshot.Tabs);
+        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (missing or unreadable name or URL), so tabs aren't shown.", snapshot.Problem);
     }
 
     [Fact]

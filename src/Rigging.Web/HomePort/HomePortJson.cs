@@ -26,7 +26,7 @@ internal static class HomePortJson
         var skipped = 0;
         foreach (var item in items)
         {
-            var upstream = item.ValueKind == JsonValueKind.Object ? Upstream(item) : null;
+            var upstream = item.ValueKind == JsonValueKind.Object ? SafeUrl(Upstream(item), requirePort: true) : null;
             var hosts = upstream is null ? [] : Hosts(item).ToList();
             if (hosts.Count == 0)
             {
@@ -44,7 +44,7 @@ internal static class HomePortJson
 
         return skipped == 0
             ? new(apps, null)
-            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's gate apps")} (no host or upstream), so routes aren't shown.");
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's gate apps")} (missing or unreadable host or upstream), so routes aren't shown.");
     }
 
     public static Parsed<Tab> ParseTabs(JsonElement root)
@@ -59,7 +59,7 @@ internal static class HomePortJson
         foreach (var item in items)
         {
             var name = Text(item, "name", "title", "label");
-            var url = Text(item, "url", "href", "link");
+            var url = SafeUrl(Text(item, "url", "href", "link"), requirePort: false);
             if (name is null || url is null)
             {
                 skipped++;
@@ -73,10 +73,45 @@ internal static class HomePortJson
 
         return skipped == 0
             ? new(tabs, null)
-            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (no name or URL), so tabs aren't shown.");
+            : new(null, $"Rigging couldn't read {Count(skipped, "of HomePort's tabs")} (missing or unreadable name or URL), so tabs aren't shown.");
     }
 
     private static string Count(int n, string what) => n == 1 ? $"1 {what}" : $"{n} {what}";
+
+    /// <summary>
+    /// An http(s) URL with only scheme, host, port and path: user info, query and fragment are dropped, since they can
+    /// carry credentials (<c>user:pw@</c>, <c>?access_token=</c>) that must never reach a status or log. A bare
+    /// <c>host:port</c> means http. With <paramref name="requirePort"/> (upstreams) the port is always written out;
+    /// tabs keep it only when it isn't the default. A path-only tab URL keeps just its path. Null when unreadable.
+    /// </summary>
+    public static string? SafeUrl(string? value, bool requirePort)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var text = value.Trim();
+        if (!requirePort && text.StartsWith('/') && !text.StartsWith("//", StringComparison.Ordinal))
+        {
+            var end = text.IndexOfAny(['?', '#']);
+            return end < 0 ? text : text[..end];
+        }
+
+        if (!Uri.TryCreate(text.Contains("://", StringComparison.Ordinal) ? text : $"http://{text}", UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            || uri.HostNameType == UriHostNameType.Unknown
+            || uri.Port is <= 0 or > 65535)
+        {
+            return null;
+        }
+
+        var host = uri.IdnHost.Trim('[', ']').ToLowerInvariant();
+        host = host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host;
+        var port = requirePort || !uri.IsDefaultPort ? $":{uri.Port}" : "";
+        var path = uri.AbsolutePath == "/" ? "" : uri.AbsolutePath;
+        return $"{uri.Scheme}://{host}{port}{path}";
+    }
 
     /// <summary>A host name from a bare name or a URL: lower case, no port, no trailing dot; null if it isn't one.</summary>
     public static string? NormalizeHost(string? value)

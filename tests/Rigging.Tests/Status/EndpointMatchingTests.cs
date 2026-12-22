@@ -36,12 +36,27 @@ public sealed class EndpointMatchingTests
     }
 
     [Theory]
-    [InlineData("http://localhost:2283")]
-    [InlineData("http://127.0.0.1:2283")]
-    public void Loopback_upstreams_match_only_when_the_edge_uses_host_networking(string upstream)
+    [InlineData("http://127.0.0.1:2283", "127.0.0.1", AddressState.Known)]
+    [InlineData("http://127.0.0.2:2283", "0.0.0.0", AddressState.Known)]
+    [InlineData("http://127.0.0.2:2283", "127.0.0.1", AddressState.None)]
+    [InlineData("http://[::1]:2283", "::", AddressState.Known)]
+    [InlineData("http://[::1]:2283", "127.0.0.1", AddressState.None)]
+    [InlineData("http://127.0.0.1:2283", "::", AddressState.Unknown)]
+    [InlineData("http://localhost:2283", "127.0.0.1", AddressState.Unknown)]
+    [InlineData("http://localhost:2283", "127.0.0.1,::1", AddressState.Known)]
+    public void Loopback_upstreams_need_a_binding_that_covers_the_exact_address(string upstream, string bindings, AddressState expected)
+    {
+        var app = Container("immich", ports: [.. bindings.Split(',').Select(ip => Port(ip, 2283, 2283))]);
+        var host = Host("h1", Snapshot(app, EdgeOnHostNetwork()), Lan, edge: true);
+
+        Assert.Equal(expected, Compute(HomePort(Gate("photos.example.com", upstream)), host).App("container:immich").Address.State);
+    }
+
+    [Fact]
+    public void Loopback_upstreams_match_only_when_the_edge_uses_host_networking()
     {
         var app = Container("immich", ports: [Port("127.0.0.1", 2283, 2283)]);
-        var gate = HomePort(Gate("photos.example.com", upstream));
+        var gate = HomePort(Gate("photos.example.com", "http://127.0.0.1:2283"));
 
         var hostNetwork = Compute(gate, Host("h1", Snapshot(app, EdgeOnHostNetwork()), Lan, edge: true)).App("container:immich");
         var bridged = Compute(gate, Host("h1", Snapshot(app, Edge("edge")), Lan, edge: true)).App("container:immich");
@@ -56,24 +71,70 @@ public sealed class EndpointMatchingTests
     }
 
     [Theory]
-    [InlineData("0.0.0.0", AddressState.Known)]
-    [InlineData("::", AddressState.Known)]
+    [InlineData("0.0.0.0,::", AddressState.Known)]
+    [InlineData("0.0.0.0", AddressState.Unknown)]
+    [InlineData("::", AddressState.Unknown)]
     [InlineData("127.0.0.1", AddressState.Unknown)]
     [InlineData("192.168.0.10", AddressState.Unknown)]
-    public void Host_docker_internal_is_exact_only_for_ports_bound_to_every_address(string hostIp, AddressState expected)
+    public void Host_docker_internal_is_exact_only_for_ports_bound_to_every_address(string bindings, AddressState expected)
     {
-        var host = Host("h1", Snapshot(Container("immich", ports: [Port(hostIp, 2283, 2283)]), Edge("edge")), Lan, edge: true);
+        var app = Container("immich", ports: [.. bindings.Split(',').Select(ip => Port(ip, 2283, 2283))]);
+        var host = Host("h1", Snapshot(app, Edge("edge")), Lan, edge: true);
 
         var immich = Compute(HomePort(Gate("photos.example.com", "http://host.docker.internal:2283")), host).App("container:immich");
 
         Assert.Equal(expected, immich.Address.State);
     }
 
+    [Theory]
+    [InlineData("http://[fd00::10]:8080", "0.0.0.0", AddressState.Unknown)]
+    [InlineData("http://[fd00::10]:8080", "::", AddressState.Known)]
+    [InlineData("http://192.168.0.10:8080", "::", AddressState.Unknown)]
+    [InlineData("http://192.168.0.10:8080", "", AddressState.Known)]
+    [InlineData("http://nas.local:8080", "0.0.0.0", AddressState.Unknown)]
+    [InlineData("http://nas.local:8080", "0.0.0.0,::", AddressState.Known)]
+    public void A_wildcard_binding_covers_only_its_own_address_family(string upstream, string bindings, AddressState expected)
+    {
+        var app = Container("app", ports: [.. bindings.Split(',').Select(ip => Port(ip, 8080, 80))]);
+        var host = Host("h1", Snapshot(app), ["192.168.0.10", "fd00::10", "nas.local"]);
+
+        Assert.Equal(expected, Compute(HomePort(Gate("a.example.com", upstream)), host).App("container:app").Address.State);
+    }
+
+    [Fact]
+    public void Udp_publications_are_not_evidence_for_an_http_upstream()
+    {
+        var host = Host("h1", Snapshot(
+            Container("app", ports: [Port("0.0.0.0", 8080, 3000, "udp")], networks: [Net("edge")]),
+            Edge("edge")), Lan, edge: true);
+
+        var byAddress = Compute(HomePort(Gate("a.example.com", "192.168.0.10:8080")), host).App("container:app");
+        var byName = Compute(HomePort(Gate("a.example.com", "http://app:3000")), host).App("container:app");
+
+        Assert.Equal(AddressState.None, byAddress.Address.State);
+        Assert.Equal(AddressState.Unknown, byName.Address.State);
+        Assert.Contains("can't confirm the port", byName.Address.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void The_index_port_is_a_hint_not_a_match()
+    {
+        var host = Host("h1", Snapshot(
+            Container("immich_server", "ghcr.io/immich-app/immich-server:v2", networks: [Net("edge")]),
+            Edge("edge")), edge: true);
+
+        var immich = Compute(HomePort(Gate("photos.example.com", "http://immich_server:2283")), host).App("container:immich_server");
+
+        Assert.Equal(AddressState.Unknown, immich.Address.State);
+        Assert.Contains("port 2283 is its usual one, but the inventory doesn't confirm the port", immich.Address.Text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_container_name_or_alias_on_a_network_shared_with_the_edge_is_an_exact_match()
     {
         var host = Host("h1", Snapshot(
-            Container("immich_server", "ghcr.io/immich-app/immich-server:v2", "immich", "immich-server", networks: [Net("edge", "photos-backend")]),
+            Container("immich_server", "ghcr.io/immich-app/immich-server:v2", "immich", "immich-server",
+                ports: [Port("127.0.0.1", 2283, 2283)], networks: [Net("edge", "photos-backend")]),
             Container("immich_db", "postgres:16", "immich", "database", networks: [Net("immich_default")]),
             Edge("edge")), edge: true);
 
@@ -173,6 +234,20 @@ public sealed class EndpointMatchingTests
 
         Assert.Equal(AddressState.Unknown, wiki.Address.State);
         Assert.Contains("can't confirm the port", wiki.Address.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Route_upstreams_never_carry_credentials()
+    {
+        var host = Host("h1", Snapshot(Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)])), Lan);
+        var gate = Gate("sonarr.example.com", "http://admin:hunter2@192.168.0.10:8989/sonarr?apikey=k3y#top");
+
+        var sonarr = Compute(HomePort(gate), host).App("container:sonarr");
+
+        Assert.Equal("http://192.168.0.10:8989/sonarr", Assert.Single(sonarr.Route.Routes).Upstream);
+        var json = System.Text.Json.JsonSerializer.Serialize(sonarr, Rigging.Contracts.RiggingJson.Options);
+        Assert.DoesNotContain("hunter2", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("k3y", json, StringComparison.Ordinal);
     }
 
     [Fact]
