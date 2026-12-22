@@ -1,0 +1,193 @@
+// Rigging's side of the Dock protocol, version 1 (HomePort docs/dock/protocol.md). Written for Rigging from the spec
+// and served from Rigging's own origin; it loads nothing from the host. It speaks only to the host origins in
+// <meta name="rigging-dock-hosts"> (Rigging:FrameAncestors) and only while the page is framed.
+// Capabilities: theme, navigate, sections. It never turns strings into HTML or code, so it's CSP- and Trusted Types-safe.
+
+const WIRE_VERSION = 1;
+const CAPABILITIES = ['theme', 'navigate', 'sections'];
+const MAX_MESSAGE = 16 * 1024;
+const TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SECTIONS = [
+  { id: 'apps', label: 'Apps', path: '/apps' },
+  { id: 'hosts', label: 'Hosts', path: '/hosts' },
+  { id: 'settings', label: 'Settings', path: '/settings' },
+];
+// Pages the host may never send us to (protocol §8.1): passwords, sign-out, and actions in a query.
+const NO_NAVIGATE = ['/signin', '/signout'];
+
+const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
+const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
+
+let host = null;     // the host origin that welcomed us
+let granted = [];
+let lastLocation = '';
+let lastSectionsCurrent;
+
+if (window.top !== window.self && hosts.length > 0) {
+  window.addEventListener('message', onMessage);
+  sayHello();
+}
+
+function sayHello() {
+  const hello = {
+    dock: WIRE_VERSION,
+    type: 'dock:hello',
+    supportedVersions: [WIRE_VERSION],
+    app: { id: 'app.rigging', name: 'Rigging' },
+    capabilities: CAPABILITIES,
+  };
+  // At 0, 500 and 1,000 ms until a welcome arrives (§7). The browser delivers it only if the parent has that origin.
+  for (const delay of [0, 500, 1000]) {
+    setTimeout(() => {
+      if (host === null) {
+        for (const origin of hosts) window.parent.postMessage(hello, origin);
+      }
+    }, delay);
+  }
+}
+
+// Receiving rate: 20 a second overall, navigation 4 a second (§6). Over the limit is dropped silently.
+const buckets = { all: bucket(20, 40), navigate: bucket(4, 4) };
+
+function bucket(perSecond, burst) {
+  let tokens = burst;
+  let last = performance.now();
+  return () => {
+    const now = performance.now();
+    tokens = Math.min(burst, tokens + (now - last) / 1000 * perSecond);
+    last = now;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
+  };
+}
+
+function onMessage(event) {
+  if (event.source !== window.parent || !hosts.includes(event.origin)) return;
+  if (host !== null && event.origin !== host) return;
+  const message = event.data;
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return;
+  if (message.dock !== WIRE_VERSION || typeof message.type !== 'string' || !message.type.startsWith('dock:')) return;
+  let size;
+  try {
+    size = JSON.stringify(message).length;
+  } catch {
+    return;
+  }
+  if (size > MAX_MESSAGE || !buckets.all()) return;
+
+  if (message.type === 'dock:welcome') {
+    onWelcome(message, event.origin);
+  } else if (host === null) {
+    // Nothing but a welcome counts before the handshake.
+  } else if (message.type === 'dock:theme' && granted.includes('theme')) {
+    applyTheme(message.mode);
+  } else if (message.type === 'dock:navigate' && granted.includes('navigate') && buckets.navigate()) {
+    navigate(message.path);
+  }
+}
+
+function onWelcome(message, origin) {
+  if (host !== null) return; // a repeated welcome answers a repeated hello; the first one counts
+  if (message.version !== WIRE_VERSION || !Array.isArray(message.granted)) return;
+  const tokens = message.granted.filter(t => typeof t === 'string' && TOKEN.test(t) && CAPABILITIES.includes(t));
+  if (message.theme !== undefined && (message.theme === null || typeof message.theme !== 'object')) return;
+  host = origin;
+  granted = tokens;
+  if (granted.includes('theme') && message.theme) applyTheme(message.theme.mode);
+  if (granted.includes('sections')) document.documentElement.dataset.dockSections = '';
+  if (granted.includes('navigate') || granted.includes('sections')) watchLocation();
+  report();
+}
+
+function send(message) {
+  if (host !== null) window.parent.postMessage({ dock: WIRE_VERSION, ...message }, host);
+}
+
+function applyTheme(mode) {
+  if (mode === 'light' || mode === 'dark') document.documentElement.dataset.dockTheme = mode;
+}
+
+// §9: a path from the host must stay on this origin, with no control characters, backslashes or a second slash.
+function safePath(path) {
+  if (typeof path !== 'string' || path.length < 1 || path.length > 2048) return null;
+  if (path[0] !== '/' || path[1] === '/' || path[1] === '\\') return null;
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f || c === 0x5c) return null;
+  }
+  let url;
+  try {
+    url = new URL(path, location.origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== location.origin || url.pathname.startsWith('//')) return null;
+  return url;
+}
+
+function navigate(path) {
+  const url = safePath(path);
+  if (url === null) return;
+  const lower = url.pathname.toLowerCase();
+  if (NO_NAVIGATE.some(p => lower === p || lower.startsWith(p + '/'))) return;
+  if (url.searchParams.has('do')) return;
+  const target = url.pathname + url.search;
+  if (window.Blazor?.navigateTo) {
+    window.Blazor.navigateTo(target);
+  } else {
+    location.assign(target);
+  }
+}
+
+// Text the host shows: no control, bidi or zero-width characters, whitespace collapsed (§6).
+function cleanText(text, max) {
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u200b-\u200f\ufeff]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+let reportTimer = 0;
+
+// Blazor changes the address with history.pushState and the title a moment later, so report once both settle.
+function scheduleReport() {
+  clearTimeout(reportTimer);
+  reportTimer = setTimeout(report, 50);
+}
+
+function watchLocation() {
+  if (watchLocation.done) return;
+  watchLocation.done = true;
+  for (const name of ['pushState', 'replaceState']) {
+    const original = history[name];
+    history[name] = function (...args) {
+      const result = original.apply(this, args);
+      scheduleReport();
+      return result;
+    };
+  }
+  window.addEventListener('popstate', scheduleReport);
+  const title = document.querySelector('title');
+  if (title) new MutationObserver(scheduleReport).observe(title, { childList: true, characterData: true, subtree: true });
+}
+
+function report() {
+  const path = location.pathname + location.search;
+  if (granted.includes('navigate')) {
+    const title = cleanText(document.title, 120);
+    const key = path + '\n' + title;
+    if (key !== lastLocation) {
+      lastLocation = key;
+      send(title ? { type: 'dock:location', path, title } : { type: 'dock:location', path });
+    }
+  }
+  if (granted.includes('sections')) {
+    const current = SECTIONS.find(s => location.pathname === s.path || location.pathname.startsWith(s.path + '/'))?.id ?? null;
+    if (current !== lastSectionsCurrent) {
+      lastSectionsCurrent = current;
+      send({ type: 'dock:sections', items: SECTIONS, current });
+    }
+  }
+}

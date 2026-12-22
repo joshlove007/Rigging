@@ -14,7 +14,7 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222080347_Initial";
+    public override string LastMigrationId => "20261222090258_ApiTokens";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -130,6 +130,56 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                     .HasFilter("\"Removed\" = 0");
 
                 b.ToTable("Hosts");
+            });
+
+        modelBuilder.Entity("Rigging.Web.Data.ApiToken", b =>
+            {
+                b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("CreatedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("CreatedByAdminId")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("ExpiresAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Hash")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("LastUsedAddress")
+                    .HasColumnType("TEXT");
+
+                b.Property<long?>("LastUsedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Prefix")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.Property<long?>("RevokedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Scopes")
+                    .IsRequired()
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Hash")
+                    .IsUnique();
+
+                b.HasIndex("Prefix");
+
+                b.ToTable("ApiTokens");
             });
 
         modelBuilder.Entity("Rigging.Web.Data.AuditEntry", b =>

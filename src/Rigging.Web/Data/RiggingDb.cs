@@ -16,6 +16,7 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
     public DbSet<InventoryRecord> Inventories => Set<InventoryRecord>();
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<AuditEntry> Audit => Set<AuditEntry>();
+    public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
 
     // SQLite can't compare or order DateTimeOffset in SQL, so every one is stored as UTC ticks (an integer). Queries
     // like "sessions not yet expired" then run in the database, and ordering by time is correct.
@@ -32,6 +33,8 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         // Removed hosts keep their row for history, so only active hosts need unique names.
         modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique().HasFilter("\"Removed\" = 0");
         modelBuilder.Entity<PairingCode>().HasIndex(c => c.CodeHash).IsUnique();
+        modelBuilder.Entity<ApiToken>().HasIndex(t => t.Prefix);
+        modelBuilder.Entity<ApiToken>().HasIndex(t => t.Hash).IsUnique();
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
