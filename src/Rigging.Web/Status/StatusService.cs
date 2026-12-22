@@ -102,19 +102,23 @@ public sealed partial class StatusService(
         using var timer = new PeriodicTimer(Interval, time);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) > IdleAfter.Ticks)
+            if (time.GetUtcNow().UtcTicks - Interlocked.Read(ref _lastAskedTicks) <= IdleAfter.Ticks)
             {
-                continue;
+                await TickAsync(stoppingToken);
             }
+        }
+    }
 
-            try
-            {
-                await RefreshAsync(stoppingToken);
-            }
-            catch (Exception ex) when (ex is DbUpdateException or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
-            {
-                LogFailed(ex.GetType().Name);
-            }
+    /// <summary>One timer round. Whatever goes wrong is logged and the next round tries again; only shutdown stops it.</summary>
+    internal async Task TickAsync(CancellationToken stoppingToken)
+    {
+        try
+        {
+            await RefreshAsync(stoppingToken);
+        }
+        catch (Exception ex) when (!(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
+        {
+            LogFailed(ex.GetType().Name);
         }
     }
 
@@ -223,13 +227,17 @@ public sealed partial class StatusService(
         return new StatusReport(now, rows, hosts.Count, homePortState, notes);
     }
 
+    /// <summary>The stored snapshot, or null when it isn't JSON or lacks a field the status needs.</summary>
     private static InventorySnapshot? ReadSnapshot(string json)
     {
         try
         {
-            return JsonSerializer.Deserialize<InventorySnapshot>(json, RiggingJson.Options);
+            return JsonSerializer.Deserialize<InventorySnapshot>(json, RiggingJson.Options) is { } snapshot
+                && SnapshotCheck.IsComplete(snapshot)
+                ? snapshot
+                : null;
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
             return null;
         }
@@ -265,8 +273,7 @@ public sealed partial class StatusService(
                 {
                     result[name] = [];
                 }
-                catch (Exception e) when (e is SocketException or ArgumentException
-                    || (e is OperationCanceledException && !token.IsCancellationRequested))
+                catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
                 {
                     // Timed out or failed for another reason: "not checked" rather than a guess.
                 }
@@ -290,9 +297,9 @@ public sealed partial class StatusService(
                         result[name] = certificate;
                     }
                 }
-                catch (Exception e) when (e is AgentCallException || (e is OperationCanceledException && !token.IsCancellationRequested))
+                catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
                 {
-                    // The agent couldn't answer in time: "not checked".
+                    // The agent couldn't answer in time, or failed: "not checked".
                 }
             });
         return result;

@@ -90,7 +90,7 @@ public sealed partial class InventoryRefresh(
         {
             var facts = await connections.CallAsync<HostFacts>(hostId, AgentOps.HostFacts, null, ct);
             var snapshot = await connections.CallAsync<InventorySnapshot>(hostId, AgentOps.InventoryList, null, ct);
-            if (facts is null || snapshot is null)
+            if (facts is null || snapshot is null || !Status.SnapshotCheck.IsComplete(snapshot))
             {
                 throw new AgentCallException(Contracts.Channel.ChannelErrors.BadResult);
             }

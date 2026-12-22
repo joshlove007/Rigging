@@ -57,6 +57,9 @@ internal sealed class StatusHarness : IAsyncDisposable
 
     public HashSet<string> Connected { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>Replaces <see cref="Connected"/> when set, for example to fail.</summary>
+    public Func<string, bool>? ConnectedCheck { get; set; }
+
     public static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public static HttpResponseMessage Json(string json) =>
@@ -92,7 +95,7 @@ internal sealed class StatusHarness : IAsyncDisposable
 
                     return Certificate(name, ct);
                 },
-                IsConnected = Connected.Contains,
+                IsConnected = id => ConnectedCheck?.Invoke(id) ?? Connected.Contains(id),
             },
             TimeProvider.System,
             NullLogger<StatusService>.Instance)

@@ -1,9 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Rigging.Contracts;
-using Rigging.Contracts.Channel;
-using Rigging.Web.Agents;
 using Rigging.Web.Status;
 using static Rigging.Tests.Status.Inv;
 using static Rigging.Tests.UiPages.StatusHarness;
@@ -110,9 +109,10 @@ public sealed class StatusServiceTests
         };
         harness.Certificate = async (name, ct) =>
         {
-            if (name.StartsWith("sonarr", StringComparison.Ordinal))
+            if (name.StartsWith("radarr", StringComparison.Ordinal))
             {
-                throw new AgentCallException(ChannelErrors.OpFailed);
+                // Anything an agent call might throw, not only AgentCallException.
+                throw new InvalidOperationException("unexpected");
             }
 
             // Ignores the token: the service's own timeout must still end the wait.
@@ -157,6 +157,55 @@ public sealed class StatusServiceTests
         Assert.True(report.HomePort.Configured);
         Assert.StartsWith("HomePort didn't accept the token (HTTP 401).", report.HomePort.Problem, StringComparison.Ordinal);
         Assert.DoesNotContain(HomePortToken, JsonSerializer.Serialize(report, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Malformed_stored_snapshots_are_reported_as_unreadable_without_breaking_other_hosts()
+    {
+        var valid = JsonSerializer.SerializeToNode(Snapshot(Container("app")), RiggingJson.Options)!;
+        var noName = valid.DeepClone();
+        noName["containers"]![0]!.AsObject().Remove("name");
+        var nullPort = valid.DeepClone();
+        nullPort["containers"]![0]!["ports"] = new JsonArray((JsonNode?)null);
+        var nullImage = valid.DeepClone();
+        nullImage["containers"]![0]!["image"] = null;
+
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "no-containers", rawJson: """{ "at": "2026-12-22T08:00:00Z", "containers": null }""");
+        await harness.AddHostAsync("h2", "no-name", rawJson: noName.ToJsonString());
+        await harness.AddHostAsync("h3", "null-port", rawJson: nullPort.ToJsonString());
+        await harness.AddHostAsync("h4", "null-image", rawJson: nullImage.ToJsonString());
+        await harness.AddHostAsync("h5", "fine", Nas);
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.Equal(5, report.HostCount);
+        foreach (var name in new[] { "no-containers", "no-name", "null-port", "null-image" })
+        {
+            Assert.Contains($"Rigging couldn't read the containers {name} reported last.", report.Notes);
+        }
+
+        Assert.All(report.Apps, r => Assert.Equal("fine", r.HostName));
+        Assert.Contains(report.Apps, r => r.Status.AppId == "compose:media");
+        Assert.True(SnapshotCheck.IsComplete(JsonSerializer.Deserialize<InventorySnapshot>(valid, RiggingJson.Options)));
+        Assert.False(SnapshotCheck.IsComplete(JsonSerializer.Deserialize<InventorySnapshot>(noName, RiggingJson.Options)));
+    }
+
+    [Fact]
+    public async Task A_failing_timer_round_is_logged_and_the_next_one_works()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.ConnectHomePortAsync();
+        var calls = 0;
+        harness.ConnectedCheck = _ => ++calls == 1 ? throw new NotImplementedException("boom") : false;
+        var service = harness.CreateService();
+
+        await service.TickAsync(Ct);
+        Assert.Null(service.Latest);
+
+        await service.TickAsync(Ct);
+        Assert.NotNull(service.Latest);
     }
 
     [Fact]
