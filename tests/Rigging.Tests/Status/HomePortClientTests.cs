@@ -13,6 +13,42 @@ public sealed class HomePortClientTests
     private const string NoGateApps = """{ "items": [] }""";
 
     // GET /api/admin/v1/gate/apps as HomePort answers it (GateApiEndpoints.GateAppView), most settings included.
+    // GET /api/admin/v1/tabs as HomePort answers it (TabApiModels.TabView). Two tabs can't serve as web addresses: the
+    // HomePort page is left out, the gated one stays because its gatedAppId links it.
+    private const string RealTabs = """
+        { "items": [
+          { "id": 12, "name": "Photos", "url": "https://user:pw-tab@photos.example.com/?access_token=t-secret#x", "localUrl": null,
+            "image": "plugins/images/tabs/immich.png", "categoryId": 2, "opens": "portal", "group": 4, "groupMax": 0, "addToAdmin": false,
+            "enabled": true, "default": false, "order": 1, "ping": false, "pingUrl": null, "preload": false, "timeout": "none", "timeoutMs": 0,
+            "frameSecurity": "recommended", "sandbox": null, "allow": null, "referrerPolicy": null,
+            "owner": "rigging", "ownerRef": "compose:immich", "gatedAppId": null, "docked": false },
+          { "id": 13, "name": "Local", "url": "/apps/local?token=r-secret", "localUrl": null, "categoryId": 0, "opens": "new-window",
+            "group": 1, "groupMax": 0, "addToAdmin": false, "enabled": true, "default": false, "order": 2,
+            "owner": "homeport", "ownerRef": null, "gatedAppId": null, "docked": false },
+          { "id": 14, "name": "Odd port", "url": "", "localUrl": "http://wiki.example.com:8443/w/?k=local-secret", "categoryId": 99,
+            "opens": "portal", "group": 999, "groupMax": 0, "addToAdmin": true, "enabled": false, "default": false, "order": 3,
+            "owner": "external", "ownerRef": null, "gatedAppId": null, "docked": true },
+          { "id": 15, "name": "Sonarr", "url": "https://sonarr.example.com/", "localUrl": null, "categoryId": 2, "opens": "this-window",
+            "group": 0, "groupMax": 0, "addToAdmin": false, "enabled": true, "default": false, "order": 4,
+            "owner": "homeport", "ownerRef": null, "gatedAppId": 8, "docked": false },
+          { "id": 16, "name": "Homepage", "url": "api/v2/page/homepage", "localUrl": null, "categoryId": 0, "opens": "homeport-page",
+            "group": 999, "groupMax": 0, "addToAdmin": false, "enabled": true, "default": true, "order": 5,
+            "owner": "homeport", "ownerRef": null, "gatedAppId": null, "docked": false },
+          { "id": 17, "name": "Gated, no web address", "url": "https://{domain}/photos", "localUrl": null, "categoryId": 5,
+            "opens": "this-window", "group": 4, "groupMax": 1, "addToAdmin": false, "enabled": true, "default": false, "order": 6,
+            "owner": "homeport", "ownerRef": null, "gatedAppId": 7, "docked": false }
+        ] }
+        """;
+
+    // GET /api/admin/v1/categories (CategoriesApiEndpoints.CategoryView): tabs point at categoryId, not id.
+    private const string RealCategories = """
+        { "items": [
+          { "id": 1, "categoryId": 0, "name": "Unsorted", "image": null, "default": true, "order": 0, "owner": "homeport", "ownerRef": null },
+          { "id": 3, "categoryId": 2, "name": "Media", "image": "plugins/images/categories/media.png", "default": false, "order": 1,
+            "owner": "homeport", "ownerRef": null }
+        ] }
+        """;
+
     private const string RealGateApps = """
         { "items": [
           { "id": 7, "host": "photos.example.com", "pathPrefix": null, "tabId": 3, "owner": "rigging", "ownerRef": "compose:immich",
@@ -43,11 +79,8 @@ public sealed class HomePortClientTests
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
         {
             "/portal/api/admin/v1/gate/apps" => Json(RealGateApps),
-            "/portal/api/admin/v1/tabs" => Json("""
-                [ { "title": "Photos", "url": "https://user:pw-tab@photos.example.com/?access_token=t-secret#x", "category": { "name": "Media" } },
-                  { "name": "Local", "url": "/apps/local?token=r-secret" },
-                  { "name": "Odd port", "url": "http://wiki.example.com:8443/w/" } ]
-                """),
+            "/portal/api/admin/v1/tabs" => Json(RealTabs),
+            "/portal/api/admin/v1/categories" => Json(RealCategories),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound),
         });
 
@@ -58,20 +91,25 @@ public sealed class HomePortClientTests
         Assert.Equal(
             [
                 new GateApp("photos.example.com", "http://192.168.0.10:2283", "signed-in", "Everyone signed in", GateHealth.Healthy,
-                    Owner: GateOwner.Rigging, OwnerRef: "compose:immich", Id: 7, HealthStatusCode: 200),
+                    Owner: HomePortOwner.Rigging, OwnerRef: "compose:immich", Id: 7, HealthStatusCode: 200),
                 new GateApp("sonarr.example.com", "http://192.168.0.10:8989", "admins", "Admins only", GateHealth.Unhealthy, Enabled: false,
-                    Owner: GateOwner.HomePort, Id: 8, HealthStatusCode: 502, Served: false),
+                    Owner: HomePortOwner.HomePort, Id: 8, HealthStatusCode: 502, Served: false),
                 new GateApp("home.example.com", "http://wiki:3000", "open", "Anyone", GateHealth.Unknown, Maintenance: true,
-                    Owner: GateOwner.External, OwnerRef: "x-1", Id: 9, PathPrefix: "/wiki"),
+                    Owner: HomePortOwner.External, OwnerRef: "x-1", Id: 9, PathPrefix: "/wiki"),
                 new GateApp("c.example.com", "http://backend:8080/app", "signed-in", "Everyone signed in", GateHealth.Unhealthy,
-                    Owner: GateOwner.HomePort, Id: 10),
+                    Owner: HomePortOwner.HomePort, Id: 10),
             ],
             snapshot.GateApps);
         Assert.Equal(
             [
-                new Tab("Photos", "https://photos.example.com", "Media"),
-                new Tab("Local", "/apps/local", null),
-                new Tab("Odd port", "http://wiki.example.com:8443/w/", null),
+                new Tab("Photos", "https://photos.example.com", "Media", Owner: HomePortOwner.Rigging, OwnerRef: "compose:immich",
+                    Id: 12, Group: 4, GroupMax: 0),
+                new Tab("Local", "/apps/local", "Unsorted", Owner: HomePortOwner.HomePort, Id: 13, Group: 1, GroupMax: 0),
+                new Tab("Odd port", "http://wiki.example.com:8443/w/", null, Enabled: false, Owner: HomePortOwner.External,
+                    Docked: true, Id: 14, Group: 999, GroupMax: 0, AddToAdmin: true),
+                new Tab("Sonarr", "https://sonarr.example.com", "Media", Owner: HomePortOwner.HomePort, GatedAppId: 8, Id: 15,
+                    Group: 0, GroupMax: 0),
+                new Tab("Gated, no web address", "", null, Owner: HomePortOwner.HomePort, GatedAppId: 7, Id: 17, Group: 4, GroupMax: 1),
             ],
             snapshot.Tabs);
         var json = System.Text.Json.JsonSerializer.Serialize(snapshot, Rigging.Contracts.RiggingJson.Options);
@@ -79,7 +117,9 @@ public sealed class HomePortClientTests
         Assert.DoesNotContain("pw-", json, StringComparison.Ordinal);
         Assert.DoesNotContain("Connection refused", json, StringComparison.Ordinal);
         Assert.Contains("\"owner\":\"homeport\"", json, StringComparison.Ordinal);
-        Assert.Equal(["/portal/api/admin/v1/gate/apps", "/portal/api/admin/v1/tabs"], handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
+        Assert.Equal(
+            ["/portal/api/admin/v1/gate/apps", "/portal/api/admin/v1/tabs", "/portal/api/admin/v1/categories"],
+            handler.Requests.Select(r => r.RequestUri!.AbsolutePath));
         Assert.All(handler.Requests, r =>
         {
             Assert.Equal(HttpMethod.Get, r.Method);
@@ -127,7 +167,7 @@ public sealed class HomePortClientTests
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
             ? Json(json)
-            : Json("""[ { "name": "No URL" } ]"""));
+            : Json("""{ "items": [ { "name": "No id", "url": "https://a.example.com", "enabled": true } ] }"""));
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
@@ -189,36 +229,55 @@ public sealed class HomePortClientTests
     [Fact]
     public async Task Tabs_without_a_usable_web_url_are_left_out_without_hiding_the_others()
     {
-        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
-            ? Json(NoGateApps)
-            : Json("""
-                { "result": "success", "data": {
-                  "tabs": [
-                    { "name": "Photos", "url": "https://photos.example.com/", "url_local": null, "category_id": 2, "enabled": 1 },
-                    { "name": "Local only", "url": "", "url_local": "http://192.168.0.10:8096/web?token=lan-secret", "category_id": 9, "enabled": 0 },
-                    { "name": "Templated", "url": "https://{domain}/wiki", "category_id": 0 },
-                    { "name": "Share", "url": "smb://nas/share" },
-                    { "name": "Game", "url": "steam://run/440", "url_local": "" },
-                    { "name": "Homepage", "url": "api/v2/page/homepage", "category_id": 0 }
-                  ],
-                  "categories": [ { "category": "Unsorted", "category_id": 0 }, { "category": "Media", "category_id": 2 } ],
-                  "groups": []
-                } }
-                """));
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/admin/v1/gate/apps" => Json(NoGateApps),
+            "/api/admin/v1/categories" => Json(RealCategories),
+            _ => Json("""
+                { "items": [
+                  { "id": 1, "name": "Photos", "url": "https://photos.example.com/", "localUrl": null, "categoryId": 2, "enabled": true },
+                  { "id": 2, "name": "Local only", "url": "", "localUrl": "http://192.168.0.10:8096/web?token=lan-secret", "categoryId": 9, "enabled": false },
+                  { "id": 3, "name": "Templated", "url": "https://{domain}/wiki", "localUrl": null, "categoryId": 0, "enabled": true },
+                  { "id": 4, "name": "Share", "url": "smb://nas/share", "localUrl": null, "enabled": true },
+                  { "id": 5, "name": "Game", "url": "steam://run/440", "localUrl": "", "enabled": true },
+                  { "id": 6, "name": "Homepage", "url": "api/v2/page/homepage", "localUrl": null, "categoryId": 0, "enabled": true }
+                ] }
+                """),
+        });
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.Problem);
         Assert.Equal(
-            [new Tab("Photos", "https://photos.example.com", "Media"), new Tab("Local only", "http://192.168.0.10:8096/web", null, Enabled: false)],
+            [new Tab("Photos", "https://photos.example.com", "Media", Id: 1), new Tab("Local only", "http://192.168.0.10:8096/web", null, Enabled: false, Id: 2)],
             snapshot.Tabs);
     }
 
     [Theory]
-    [InlineData("""[ { "name": "Ok", "url": "https://ok.example.com" }, "not an object" ]""")]
-    [InlineData("""[ { "name": "Ok", "url": "https://ok.example.com" }, { "url": "https://nameless.example.com" } ]""")]
-    [InlineData("""[ { "name": "Ok", "url": "https://ok.example.com" }, { "name": "No URL at all", "url_local": null } ]""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, "not an object" ] }""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 2, "url": "https://nameless.example.com", "enabled": true } ] }""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "name": "No id", "url": "https://x.example.com", "enabled": true } ] }""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 3, "name": "No enabled", "url": "https://x.example.com" } ] }""")]
+    [InlineData("""{ "items": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true }, { "id": 4, "name": "Organizr's 0/1", "url": "https://x.example.com", "enabled": 1 } ] }""")]
     public async Task Structurally_broken_tabs_hide_the_list(string json)
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/admin/v1/gate/apps" => Json(NoGateApps),
+            "/api/admin/v1/categories" => Json(RealCategories),
+            _ => Json(json),
+        });
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.Tabs);
+        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (not an object, or no id, name or enabled), so tabs aren't shown.", snapshot.Problem);
+    }
+
+    [Theory]
+    [InlineData("""[ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true } ]""")]
+    [InlineData("""{ "result": "success", "data": { "tabs": [ { "id": 1, "name": "Ok", "url": "https://ok.example.com", "enabled": true } ] } }""")]
+    public async Task Tabs_outside_an_items_envelope_are_not_read(string json)
     {
         var handler = new StubHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/gate/apps", StringComparison.Ordinal)
             ? Json(NoGateApps)
@@ -227,7 +286,25 @@ public sealed class HomePortClientTests
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
         Assert.Null(snapshot.Tabs);
-        Assert.Equal("Tabs: Rigging couldn't read 1 of HomePort's tabs (not an object, or no name or URL), so tabs aren't shown.", snapshot.Problem);
+        Assert.Equal("Tabs: HomePort's tabs answer has no \"items\" list.", snapshot.Problem);
+    }
+
+    [Theory]
+    [InlineData(500)]
+    [InlineData(404)]
+    public async Task Tabs_without_their_categories_still_count_but_say_so(int categoriesStatus)
+    {
+        var handler = new StubHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/admin/v1/gate/apps" => Json(NoGateApps),
+            "/api/admin/v1/categories" => Problem(categoriesStatus, "server-error"),
+            _ => Json("""{ "items": [ { "id": 1, "name": "Photos", "url": "https://photos.example.com", "categoryId": 2, "enabled": true } ] }"""),
+        });
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.Equal([new Tab("Photos", "https://photos.example.com", null, Id: 1)], snapshot.Tabs);
+        Assert.Equal("Tabs: HomePort's tab categories couldn't be read, so tabs show no category.", snapshot.Problem);
     }
 
     [Theory]
@@ -305,7 +382,7 @@ public sealed class HomePortClientTests
             : Problem(status, status == 404 ? "not-found" : "server-error"));
 
         var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
-        var tab = Rigging.Web.Status.StatusColumns.Tab(snapshot, ["photos.example.com"]);
+        var tab = Rigging.Web.Status.StatusColumns.Tab(snapshot, ["photos.example.com"], []);
 
         Assert.Null(snapshot.Tabs);
         Assert.Equal(notOffered, snapshot.TabsNotOffered);

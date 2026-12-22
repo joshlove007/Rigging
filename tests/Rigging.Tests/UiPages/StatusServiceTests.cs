@@ -31,7 +31,14 @@ public sealed class StatusServiceTests
                 "health": { "status": "unknown", "statusCode": null, "served": false } }
             ] }
             """),
-        "/api/admin/v1/tabs" => Json("""[ { "title": "Sonarr", "url": "https://sonarr.example.com", "category": { "name": "Media" } } ]"""),
+        "/api/admin/v1/tabs" => Json("""
+            { "items": [
+              { "id": 5, "name": "Sonarr", "url": "https://tv.example.com/", "localUrl": null, "categoryId": 2, "opens": "this-window",
+                "group": 1, "groupMax": 0, "addToAdmin": false, "enabled": true, "default": false, "order": 1,
+                "owner": "homeport", "ownerRef": null, "gatedAppId": 1, "docked": false }
+            ] }
+            """),
+        "/api/admin/v1/categories" => Json("""{ "items": [ { "id": 3, "categoryId": 2, "name": "Media", "image": null, "default": false, "order": 1, "owner": "homeport", "ownerRef": null } ] }"""),
         _ => new HttpResponseMessage(HttpStatusCode.NotFound),
     };
 
@@ -68,6 +75,7 @@ public sealed class StatusServiceTests
         Assert.Equal((HealthVerdict.Healthy, 200), (sonarr.Status.Health.Overall, sonarr.Status.Health.GateStatusCode));
         Assert.Equal(RouteState.NotServed, report.Apps.Single(r => r.Status.AppId == "compose:media2").Status.Route.State);
         Assert.Equal(TabState.Found, sonarr.Status.Tab.State);
+        Assert.Equal("Sonarr (Media): seen by Admins and Co-Admins (managed in HomePort)", sonarr.Status.Tab.Text);
         Assert.Contains(sonarr.Status.Exposure, w => w is { Kind: ExposureKind.PublishedPort, BypassesGate: true });
         Assert.Equal(AddressState.None, report.Apps.Single(r => r.Status.AppId == "container:whoami").Status.Address.State);
         Assert.Equal("a-pi", report.Apps.Single(r => r.Status.AppId == "container:pihole").HostName);
@@ -288,7 +296,7 @@ public sealed class StatusServiceTests
         await tick;
 
         Assert.Same(report, service.Latest);
-        Assert.Equal(2, harness.HomePortRequests.Count); // gate apps and tabs, once
+        Assert.Equal(3, harness.HomePortRequests.Count); // gate apps, tabs and categories, once
         Assert.Equal(2, harness.Resolved.Count); // sonarr and radarr, once
     }
 

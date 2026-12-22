@@ -67,8 +67,8 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 
 7. **Optional: connect HomePort.** In **Settings**, enter HomePort's address and a service token with only the `read`
    and `gate:read` scopes ([how to make one](../docs/configuration.md#homeport-connection)), then use **Test
-   connection**. Rigging then shows each app's address, gate route and health from the gate. Without it, those
-   columns say "unknown".
+   connection**. Rigging then shows each app's address, gate route, health from the gate and HomePort tab. Without it,
+   those columns say "unknown".
 
 ## Docker Desktop
 

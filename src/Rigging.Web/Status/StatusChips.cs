@@ -79,15 +79,7 @@ public static partial class StatusChips
     public static string? RouteOwner(RouteStatus route)
     {
         ArgumentNullException.ThrowIfNull(route);
-        var owners = route.Routes.Select(r => r.Owner).Where(o => o != GateOwner.Unknown).Distinct().ToList();
-        return owners switch
-        {
-            [] => null,
-            [GateOwner.Rigging] => "managed by Rigging",
-            [GateOwner.HomePort] => "managed in HomePort",
-            [GateOwner.External] => "managed by another tool",
-            _ => "managed by several",
-        };
+        return OwnerLine(route.Routes.Select(r => r.Owner));
     }
 
     public static StatusChip Tab(TabStatus tab)
@@ -99,10 +91,48 @@ public static partial class StatusChips
                 string.Join(", ", tab.Tabs.Where(t => t.Enabled).Select(t => t.Name)), ChipTone.Good, $"HomePort tab: {tab.Text}"),
             TabState.Disabled => new StatusChip("turned off", ChipTone.Warning,
                 $"HomePort's tab for this app is turned off, so nobody sees it: {tab.Text}"),
-            TabState.None => new StatusChip("no tab", ChipTone.Neutral, "HomePort has no tab for this app's address"),
+            TabState.None => new StatusChip("no tab", ChipTone.Neutral, "HomePort has no tab for this app's address or gate route"),
             _ => new StatusChip("unknown", ChipTone.Neutral, tab.Text),
         };
     }
+
+    /// <summary>
+    /// A short line under the Tab chip, in fixed words: who manages the app's tabs, whether one is docked, and, for a
+    /// single tab, who sees it ("managed by Rigging, seen by Admins and Co-Admins"). Null when there's nothing to add.
+    /// </summary>
+    public static string? TabNote(TabStatus tab)
+    {
+        ArgumentNullException.ThrowIfNull(tab);
+        var shown = tab.Tabs.Where(t => t.Enabled).ToList() is { Count: > 0 } enabled ? enabled : [.. tab.Tabs];
+        var notes = new List<string>();
+        if (OwnerLine(shown.Select(t => t.Owner)) is { } owner)
+        {
+            notes.Add(owner);
+        }
+
+        if (shown.Any(t => t.Docked))
+        {
+            notes.Add("docked");
+        }
+
+        if (shown is [var single] && StatusColumns.WhoSees(single) is { } whoSees)
+        {
+            notes.Add(whoSees);
+        }
+
+        return notes.Count == 0 ? null : string.Join(", ", notes);
+    }
+
+    /// <summary>"managed by Rigging", "managed in HomePort", "managed by another tool" or "managed by several"; null when HomePort doesn't say.</summary>
+    private static string? OwnerLine(IEnumerable<HomePortOwner> owners) =>
+        owners.Where(o => o != HomePortOwner.Unknown).Distinct().ToList() switch
+        {
+            [] => null,
+            [HomePortOwner.Rigging] => "managed by Rigging",
+            [HomePortOwner.HomePort] => "managed in HomePort",
+            [HomePortOwner.External] => "managed by another tool",
+            _ => "managed by several",
+        };
 
     public static StatusChip SignIn(SignInStatus signIn)
     {

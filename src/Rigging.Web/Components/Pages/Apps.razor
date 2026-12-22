@@ -129,7 +129,13 @@ else
                         <div class="rg-muted rg-small rg-nowrap">@owner</div>
                     }
                 </MudTd>
-                <MudTd Class="rg-optional">@Chip(StatusChips.Tab(app.Tab))</MudTd>
+                <MudTd Class="rg-optional">
+                    @Chip(StatusChips.Tab(app.Tab))
+                    @if (StatusChips.TabNote(app.Tab) is { } tabNote)
+                    {
+                        <div class="rg-muted rg-small">@tabNote</div>
+                    }
+                </MudTd>
                 <MudTd Class="rg-optional">
                     @Chip(StatusChips.SignIn(app.SignIn))
                     <div class="rg-muted rg-small rg-nowrap">configured: unknown</div>
