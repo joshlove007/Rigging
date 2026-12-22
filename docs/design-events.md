@@ -38,7 +38,7 @@ Logbook-Signature: keyid="k7Vq2xN4pL8sR1tY6wZ0aA", sig="<86 base64url characters
 | `time` | when it happened, `yyyy-MM-ddTHH:mm:ss.fffZ` (UTC, milliseconds), by Rigging's clock |
 | `datacontenttype` | `"application/json"` |
 | `severity` | `"info"`, `"warning"` or `"alert"` (Rigging's suggestion) |
-| `data` | a JSON object, exactly the members its type lists (section 5) |
+| `data` | a JSON object, exactly the members its type lists (section 5); for a type the receiver doesn't know, see strict parsing |
 
 **What's signed: the exact body bytes.** ECDSA P-256 with SHA-256, IEEE P1363 (64 bytes), over the bytes
 `logbook/event/v1\n` followed by the request body exactly as sent. Nothing is re-serialised, so neither side depends
@@ -50,11 +50,14 @@ in that order, nothing else, one header. Keys are SubjectPublicKeyInfo in DER fo
 uncompressed point (91 bytes); any other form is refused at registration. `keyid` is the first 128 bits of SHA-256
 over those DER bytes, base64url.
 
-**Strict parsing** (both sides, on the verified bytes): one JSON object; member names are plain ASCII letters and
-digits with no escapes, and a name repeated anywhere, at the top level or inside `data`, is refused; any attribute
-or `data` member not listed, a missing required one, a value of the wrong JSON type or not in its exact form, or a
-string with a lone surrogate is refused. Integers are written with no sign, fraction, exponent or leading zero, and
-stay within 0 to 2,147,483,647. HomePort keeps its own small parser; it doesn't reference `Rigging.Contracts`.
+**Strict parsing** (both sides, on the verified bytes): one JSON object; member names are plain ASCII letters and digits
+with no escapes, and a name repeated anywhere, at the top level or inside `data`, is refused; any attribute or `data`
+member not listed, a missing required one, a value of the wrong JSON type or not in its exact form, or a string with a
+lone surrogate is refused. For a `type` the receiver doesn't know (a new type, or a newer version of a known one),
+`data` skips only the per-type member check: every other rule here still applies, with any member names (still plain
+ASCII letters and digits, no escapes) and at most 8 levels of nesting, and a number that isn't an integer in the form
+below is refused. Integers are written with no sign, fraction, exponent or leading zero, and stay within 0 to
+2,147,483,647. HomePort keeps its own small parser; it doesn't reference `Rigging.Contracts`.
 
 **Order of checks at HomePort**, with each failure's answer (errors are `application/problem+json` with a `code`):
 
@@ -66,13 +69,13 @@ stay within 0 to 2,147,483,647. HomePort keeps its own small parser; it doesn't 
 | 2a. Per-token limit, cheap and before any verification (about 300 requests a minute) | over it | `429 rate-limited` |
 | 3. The token's registration is approved | pending / revoked (a valid token whose source was revoked) | `403 source-pending` / `403 source-revoked` |
 | 4. Header well formed, `keyid` is the registration's current or draining key, signature verifies on the raw bytes | otherwise | `400 bad-signature` |
-| 5. Strict parse | fails | `400 invalid-envelope` |
+| 5. Strict parse (the per-type `data` check only for known types) | fails | `400 invalid-envelope` |
 | 6. Body `source` equals the registration's `source` | differs | `400 source-mismatch` |
 | 7. Per-source rate limit (counts only verified, parsed requests; heartbeats have their own bucket of 2 a minute) | over it | `429 rate-limited` |
 | 8. A draining key only for events with `time` up to its cutoff (section 3) | later | `400 bad-signature` |
 | 9. Time window (section 4) | too old / too far ahead | `400 too-old` / `409 time-ahead` |
-| 10. An acceptance record `(source, id)` exists | yes | `202 {"status": "duplicate"}` |
-| 11. Acceptance record cap for the source | at cap | `503 store-full` |
+| 10. An acceptance record `(source, id)` exists (heartbeats: a recent heartbeat id, section 4) | yes | `202 {"status": "duplicate"}` |
+| 11. Acceptance record cap for the source (never for heartbeats) | at cap | `503 store-full` |
 
 The per-token limit of step 2a bounds the work of steps 3 to 5 for junk; the per-source buckets of step 7 count
 only verified, parsed requests. Everything
@@ -80,16 +83,17 @@ downstream (storage, display, email) uses the parsed, validated object. HomePort
 and `sig` with the entry, so it can check the signature again later.
 
 **Test vectors:** a plain JSON file in the HomePort repo, `docs/vectors/events-v1.json`, which HomePort owns. It holds
-the keys (DER), their `keyid`s, the word list with its SHA-256, the six words for a
-sample registration, valid requests (body as a string, the exact bytes as base64, the header and the expected parse)
-and negative cases with their expected status and `code`: a tampered byte; another key; another source's key and
-token; a rotation-domain signature sent as an event; a channel message; header shapes (missing, extra or reordered
-parameter, two headers); a repeated name at each level, and one hidden by an escape (`"\u0069d"`); an unknown
-attribute; an extra `data` member; an uppercase `id`; a `time` with an offset; integers as `1.0`, `1e2`, `-0`, `01`
-and 2,147,483,648; invalid UTF-8; a lone surrogate; a byte order mark; bodies of exactly 16,384 and 16,385 bytes; and
-a `source` kind that isn't the token's owner; a `type` in another kind's namespace; and rotation requests
-(section 3). Rigging copies the file into its tests, and its CI fails if the copy drifts. HomePort
-may include Rigging's `io.rigging.*` types in it; if it doesn't, Rigging adds them in a follow-up PR to HomePort.
+the keys (DER), their `keyid`s, the word list with its SHA-256, the six words for a sample registration, valid requests
+(body as a string, the exact bytes as base64, the header and the expected parse) and negative cases with their expected
+status and `code`: a tampered byte; another key; another source's key and token; a rotation-domain signature sent as an
+event; a channel message; header shapes (missing, extra or reordered parameter, two headers); a repeated name at each
+level, and one hidden by an escape (`"\u0069d"`); an unknown attribute; an extra `data` member; an uppercase `id`; a
+`time` with an offset; integers as `1.0`, `1e2`, `-0`, `01` and 2,147,483,648; invalid UTF-8; a lone surrogate; a byte
+order mark; bodies of exactly 16,384 and 16,385 bytes; a `source` kind that isn't the token's owner; a `type` in
+another kind's namespace; an unknown type and a newer version of a known one with extra `data` members (accepted), and
+one with a repeated name, an escaped name or a fraction inside `data` (refused); and rotation requests (section 3).
+Rigging copies the file into its tests, and its CI fails if the copy drifts. HomePort may include Rigging's
+`io.rigging.*` types in it; if it doesn't, Rigging adds them in a follow-up PR to HomePort.
 
 ## 2. Pairing Rigging with HomePort
 
@@ -123,10 +127,11 @@ GET /api/admin/v1/logbook/sources/{installId}   (Bearer: the source's token)
    its settings; HomePort shows them on a top-level-only Admin page (`frame-ancestors 'none'`, like its plan
    approval page) with a plain confirmation. Only a signed-in HomePort Admin can approve; no token can. Approving is
    audited in HomePort, and revoking is one click on the same page.
-4. One token, one registration: the first registration binds the token. Repeating the same request is idempotent
-   (`200` with the registration's current state); the same token with another key or URL gets
-   `409 already-registered`. There is at most one live registration per `source`: another token claiming a live
-   `source` gets `409 source-taken`. The approved `sourceUrl` can't be changed by any token request.
+4. One token, one registration: the first registration binds the token. Repeating the same request is idempotent (`200`
+   with the registration's current state); the same token with another key or URL gets `409 already-registered`. There
+   is at most one live registration per `source` (pending or approved with a valid token; a revoked one, or one whose
+   token expired or was revoked, is never live, section 3): another token claiming a live `source` gets
+   `409 source-taken`. The approved `sourceUrl` can't be changed by any token request.
 5. HomePort then accepts events for that source only with its token and a signature by that registration's keys.
    While pending, intake answers `source-pending`; the events stay in Rigging's outbox and Rigging reads the status
    every minute, resuming once it says `approved` and its current `keyId` is a key Rigging holds, which it signs
@@ -191,14 +196,14 @@ RotationRequest { homeportId, source, oldKeyId, newPublicKey, generation, expire
   cost it the key HomePort holds. Once settled, Rigging re-signs each queued event's same body bytes with the key the
   status names (a new header only) and resumes.
   HomePort logs each rotation as a `warning` of its own.
-- **Revocation** in HomePort: revoking the source disables its registration and every key it ever had at once, with
-  no drain; while its token is still valid, intake answers `403 source-revoked` and the status says `revoked`.
-  Revoking the token (alone or as well) does the same to the registration, and then every request gets `401`.
+- **Revocation** in HomePort: revoking the source disables its registration and every key it ever had at once, with no
+  drain; while its token is still valid, intake answers `403 source-revoked` and the status says `revoked`. A
+  registration lives only as long as its token: revoking the token (alone or as well), or its expiry, does the same to
+  the registration, and then every request gets `401`. So pairing again with a new token never gets `source-taken`.
   Either way Rigging keeps its outbox, asks the admin to pair again, and needs a new token, a fresh key and a new
-  ceremony (keys of an earlier registration never verify again). It keeps
-  the earlier registration's keys until the new one is approved, so a forged `revoked` costs nothing. After the new
-  pairing it re-signs the queued events with the new key. In Rigging, "Disconnect" deletes the keys, the token
-  and the outbox.
+  ceremony (keys of an earlier registration never verify again). It keeps the earlier registration's keys until the new
+  one is approved, so a forged `revoked` costs nothing. After the new pairing it re-signs the queued events with the new
+  key. In Rigging, "Disconnect" deletes the keys, the token and the outbox.
 
 ## 4. Delivery
 
@@ -225,7 +230,8 @@ bytes. The age limit uses `enqueuedAt`, never the event's `time`. One sender dra
   report is itself lost, its counts go back into the counters. Reports are coalesced, never one per loss.
 - Delivery is **at least once, for retained events only**, with no ordering; HomePort sorts by `time`.
 
-**HomePort's intake.** Item 1 is the window of step 9 in section 1; items 2 and 3 come after step 11.
+**HomePort's intake.** Item 1 is the window of step 9 in section 1; items 2 and 3 come after step 11 and apply to
+every event except heartbeats (below).
 
 1. Time window, inclusive at both ends: `received - 7 days <= time <= received + 5 minutes`.
 2. In one transaction: insert the acceptance record `(source, id)` under a unique index, the Logbook entry (with the
@@ -241,7 +247,7 @@ bytes. The age limit uses `enqueuedAt`, never the event's `time`. One sender dra
 | `400 invalid-envelope` or `too-old`, `413 too-large` | drops it, counts the loss, logs the code (the event itself can never succeed) |
 | `401` (any) | keeps it, pauses all sending and shows a token problem in Settings: the events token is unknown, expired or revoked; sending resumes only with a new token, which means pairing again |
 | `400 bad-signature` or `source-mismatch`, `403`, `415` | keeps it, pauses sending, shows the problem in Settings, and reads the status every minute; it resumes once the status shows `approved` and its current `keyId` is a key Rigging holds, re-signs the queued events with that key (a new header only) and signs new ones with it (these mean Rigging and HomePort disagree about the source or key, not that the event is bad) |
-| `409 time-ahead` | keeps it but sets that entry aside (the others keep going), retries it with backoff capped at 5 minutes, and shows the clock-health warning |
+| `409 time-ahead` | keeps it but sets that entry aside (the others keep going) and shows the clock-health warning. All set-aside entries share one retry budget: one probe every 5 minutes, the set-aside entry with the earliest `time`, so at most 12 requests an hour however many wait, and ready events keep the rest of the per-source limit. When a probe comes back `202`, the set-aside entries go back to the normal queue in `time` order, earliest first; the first one that gets `time-ahead` again stops the release and becomes the next probe |
 | `429` / `503` (with `Retry-After`) | keeps it and retries later |
 | no answer, `500`, `502`, `504` | keeps it and retries the same bytes with backoff |
 | anything else | keeps it, retries with backoff, logs the status |
@@ -257,15 +263,17 @@ Rigging's clock-health warning shows how far its clock is from HomePort's (from 
 answers, for display only), how many events are waiting on `time-ahead`, and how many were lost as `too-old`; lost
 alerts are also shown locally (fallback, below).
 
-**Heartbeat.** Every 15 minutes Rigging sends `io.logbook.source.heartbeat.v1`, signed like any event but sent
-directly, never through the outbox and never counted as a loss; while sending is paused, the status reads take its
-place. When a heartbeat gets no answer, Rigging sends a fresh one (a new `id` and `time`) every minute until one is
-answered. Heartbeats have their own small rate-limit bucket at HomePort, so draining a backlog never starves them.
-HomePort refuses a heartbeat whose `time` is more than 5 minutes from its receipt (`too-old` or `time-ahead`; Rigging
-shows the clock-health warning for either), records its `id` like any event, keeps it out of the Logbook, and moves
-the source's "last heard" only for a **newly** accepted heartbeat (not a duplicate, and not other events), to the
-later of its current value and the receipt time. HomePort warns when a paired source has been silent for an hour
-(configurable).
+**Heartbeat.** Every 15 minutes Rigging sends `io.logbook.source.heartbeat.v1`, signed like any event but sent directly,
+never through the outbox and never counted as a loss; while sending is paused, the status reads take its place. When a
+heartbeat gets no answer, Rigging sends a fresh one (a new `id` and `time`) every minute until one is answered.
+Heartbeats have their own small rate-limit bucket at HomePort, so draining a backlog never starves them. HomePort
+refuses a heartbeat whose `time` is more than 5 minutes from its receipt (`too-old` or `time-ahead`; Rigging shows the
+clock-health warning for either) and keeps it out of the Logbook. Heartbeats don't use acceptance records or their cap,
+so `store-full` never blocks them: HomePort keeps each accepted heartbeat's id, per source and durably (it survives a
+restart), until the clock its window check uses passes that heartbeat's `time` plus 5 minutes, so for its whole window
+(a few dozen per source at most, given their bucket), and answers a repeat `duplicate`. It moves the source's "last
+heard" only for a **newly** accepted heartbeat (not a duplicate, and not other events), to the later of its current
+value and the receipt time. HomePort warns when a paired source has been silent for an hour (configurable).
 
 **Fallback.** Rigging's own delivery (today the alert banner in its own UI) steps back in on two signals:
 
@@ -328,10 +336,13 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
 
 - **Severities:** `alert` becomes a HomePort Security alert, emailed, behind a switch per sender kind named after the
   app ("Alerts from Rigging" here, on by default); `warning` goes to the Logbook with a badge; `info` to the Logbook
-  only. Email is deduplicated per `type` and `subject` per hour (later ones are counted).
+  only. Email is deduplicated per `source`, `type` and `subject` per hour (later ones are
+  counted), so one source can never silence another's alerts.
 - **Limits per source:** 60 events a minute, 600 an hour, 10 alert emails an hour, and 100,000 acceptance records.
-- **Unknown types** with a valid envelope are stored and shown generically, `data` as escaped text, capped for
-  display. A known `type` whose `data` breaks its schema is refused (`invalid-envelope`).
+- **Unknown types** (a new type, or a newer version of a known one) pass every envelope and strict JSON check but
+  skip the per-type `data` check (section 1), so they're never refused for their members: they're stored and shown
+  generically, `data` as escaped text, capped for display. A `data.link` on one is used only if it passes the rule
+  below. A known `type` whose `data` breaks its schema is refused (`invalid-envelope`).
 - **Links:** every known type's `data` has a required `link`, built only from the sender's own ids. HomePort links only
   to the registration's `sourceUrl` plus `data.link`, and only when `data.link` starts with a single `/`, has no `\`, no
   `//`, no scheme, no control characters, and is at most 256 characters. A value that fails shows the entry without a
@@ -357,8 +368,9 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
   a key, since Rigging keeps every key of the registration (section 3).
   HomePort's hour-of-silence warning is the backstop. Where the network isn't private to the two containers, put TLS
   on intake. Signed receipts from HomePort are an open question.
-- **Replay**: the signature covers the exact bytes, the window bounds age, acceptance records catch repeats, and only
-  a fresh, new heartbeat moves "last heard". A draining key works for 15 minutes and only for older events.
+- **Replay**: the signature covers the exact bytes, the window bounds age, acceptance records (and recent heartbeat ids)
+  catch repeats, and only a fresh, new heartbeat moves "last heard". A draining key works for 15 minutes and only for
+  older events.
 - **Untrusted content**: HomePort treats all of `data` as untrusted, uses only the parsed object, renders text as text
   in the UI and email, and links only by the rule in section 6.
 - **Privacy**: sign-in bursts carry a client address and, only for real admins, the name.
@@ -384,10 +396,11 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
     `source-mismatch`, `403` and `415` pause and keep everything (nothing is dropped) until a status read shows
     `approved` with a current key Rigging holds; a forged status, then `bad-signature`, then an honest status names
     the new key: Rigging resumes with it; no answer, a timeout, `500`, `502`, `503` and `504` keep the event;
-  - a `time-ahead` entry waits on its own without holding up the others, and its backoff (capped at 5 minutes)
-    keeps it from using up the per-source limit while Rigging's clock is still fast; after a clock fix, queued
-    events keep their signed `time` (they wait, age out or become `too-old` losses), and the clock warning shows
-    the offset and the waiting and lost counts;
+  - a `time-ahead` entry waits on its own without holding up the others; a backlog of 500 set-aside entries sends one
+    probe every 5 minutes (earliest `time` first) while ready events keep flowing with no `429`, and once a probe is
+    accepted the entries drain through the normal queue in `time` order until one gets `time-ahead` again; after a clock
+    fix, queued events keep their signed `time` (they wait, age out or become `too-old` losses), and the clock warning
+    shows the offset and the waiting and lost counts;
   - a new pairing waits on `source-pending`, reads the status every minute and resumes once approved;
   - HomePort commits but the answer is lost: the retry comes back `duplicate` and HomePort holds one record;
   - heartbeats every 15 minutes and every minute after a failure; on a quiet, healthy system the banner never shows,
@@ -412,14 +425,19 @@ as coming from a container, in the UI **and** in email (plain text, or HTML-esca
   - registration: an exact repeat is idempotent (with the current state) before `key-reused` applies;
     `already-registered`, `source-taken`, `key-reused` for any key the source ever had; the status read, also with
     the still-valid token of a revoked source; approval only from the top-level Admin page, never with a token;
-    revoking the source stops intake with `source-revoked` while its token is valid, revoking the token gives `401`
-    for every request, and old keys never verify again;
+    revoking the source stops intake with `source-revoked` while its token is valid, revoking the token or letting it
+    expire gives `401` for every request and ends the registration, so the same `source` pairs again with a new
+    token (no `source-taken`), and old keys never verify again;
   - rotation: each step of its table in order, a byte-identical retry after `expires` and after the drain gets the
     stored `200`, the 15-minute drain, and a sender clock 4 minutes fast with an event in flight across a rotation
     still verifies;
-  - heartbeats stay out of the Logbook; only a fresh, new one moves "last heard" (a duplicate doesn't); an hour of
-    silence raises the warning;
-  - the link rule (each failing shape shows no link and the event is kept); the email throttle and escaping.
+  - heartbeats stay out of the Logbook; only a fresh, new one moves "last heard" (a duplicate doesn't, including a
+    replay at the very end of its window and one after a HomePort restart); a source at its record cap still gets
+    heartbeats accepted (never `store-full`), so no false silence warning; an hour of silence raises the warning;
+  - an unknown type, and a newer version of a known one with extra members, are accepted and shown generically; one
+    with a repeated name, an escaped name or a fraction inside `data` is refused;
+  - the link rule (each failing shape shows no link and the event is kept); the email throttle and escaping, and
+    two sources' sign-in alerts with the same `type` and `subject` in one hour both send an email.
 - **End to end:** pair Rigging with a HomePort in Docker, compare the words, mount the Docker socket into a test
   container, and see one `alert` arrive and one email (to a test mailbox); stop HomePort and see the fallback.
 
