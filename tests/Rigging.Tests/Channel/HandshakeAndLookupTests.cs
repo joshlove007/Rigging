@@ -19,16 +19,9 @@ public sealed class HandshakeAndLookupTests
 
         // The lookup includes used codes, so the filtered unique index can't serve it; without its own index SQLite
         // would scan the table.
-        var sql = PairingCodes.ById(db, "AAAA").Take(1).ToQueryString();
-        await using var explain = connection.CreateCommand();
-        var lines = sql.Split('\n');
-        foreach (var line in lines.Where(l => l.StartsWith(".param set ", StringComparison.Ordinal)))
-        {
-            var parts = line[".param set ".Length..].Split(' ', 2);
-            explain.Parameters.AddWithValue(parts[0], parts[1].Trim().Trim('\''));
-        }
+        await using var explain = PairingCodes.ById(db, "AAAA").Take(1).CreateDbCommand();
+        explain.CommandText = "EXPLAIN QUERY PLAN " + explain.CommandText;
 
-        explain.CommandText = "EXPLAIN QUERY PLAN " + string.Join('\n', lines.Where(l => !l.StartsWith('.')));
         var plan = new List<string>();
         await using (var reader = await explain.ExecuteReaderAsync(ct))
         {
