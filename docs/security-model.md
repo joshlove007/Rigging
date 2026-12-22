@@ -71,8 +71,14 @@ Guessing is throttled. Only failed attempts count, in any 15 minutes, and an "ad
 | Wrong passwords for one user name, from everywhere | 200 |
 | Wrong codes for one user name (only someone with the password gets this far) | 6 |
 
-So an attacker can't lock an admin out: once a name hits its limit, an address with no recent failures for it may
-still try once every 30 seconds. The throttle's memory is capped, so a flood of addresses can't exhaust it.
+One address (or one IPv6 /64), or a guesser going after one user name, can't lock an admin out. Once a name hits its
+limit, an address with no recent failures for that name may still try once every 30 seconds.
+
+The throttle's memory is capped at 50,000 keys per table. When a table is full, attempts that need a new key are
+refused until old keys expire, and an admin signing in from an address with no recent history needs a new key. So a
+flood of failed sign-ins from more than 50,000 different addresses or /64s within 15 minutes could make sign-ins from
+new addresses wait up to 15 minutes. Each of those failures costs the attacker a full password check on the server, so
+such a flood is a denial of service in its own right. Putting Rigging behind HomePort's gate or a VPN avoids it.
 
 ## Limits on agent connections
 
