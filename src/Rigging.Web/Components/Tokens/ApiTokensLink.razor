@@ -1,0 +1,19 @@
+@using Rigging.Web.Api
+
+@* Settings links to token management, which has its own top-level page (ApiTokensPage). Inside a frame the link opens
+   a new tab, so the controls never show under a host that could cover them. *@
+<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+    <MudText Typo="Typo.h6" HtmlTag="h2">API tokens</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        Tokens let scripts and AI agents read Rigging through its API (/api/v1) and MCP (/mcp). They're made and revoked on
+        their own page, which never opens inside another site.
+    </MudText>
+    <TopLevelOnly>
+        <ChildContent>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@ApiTokensPage.Path">Manage API tokens</MudButton>
+        </ChildContent>
+        <Otherwise>
+            <a class="rg-button rg-button-link" href="@ApiTokensPage.Path" target="_blank" rel="noopener">@ApiTokensPage.NewTabText</a>
+        </Otherwise>
+    </TopLevelOnly>
+</MudPaper>

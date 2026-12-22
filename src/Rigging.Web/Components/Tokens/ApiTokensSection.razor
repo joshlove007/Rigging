@@ -7,8 +7,7 @@
 @inject NavigationManager Navigation
 
 @* API tokens for /api/v1 and /mcp. A new token is shown once, here, and never again: only its prefix is kept. *@
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">API tokens</MudText>
+<MudPaper Outlined="true" Class="pa-6 rg-settings">
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
         Tokens let scripts and AI agents read Rigging through its API (/api/v1) and MCP (/mcp). In this version they can only
         read. A token acts for you, and stops working when it expires, is revoked, or your account is disabled.
@@ -152,5 +151,5 @@
     }
 
     // The sign-in ended (signed out elsewhere, expired, or the admin was disabled): nothing was written.
-    private void SignInAgain() => Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+    private void SignInAgain() => Navigation.NavigateTo(SignInPaths.SignInFor(ApiTokensPage.Path), forceLoad: true);
 }
