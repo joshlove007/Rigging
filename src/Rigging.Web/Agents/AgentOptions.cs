@@ -9,6 +9,12 @@ public sealed class AgentOptions
     /// <summary>How long <see cref="AgentConnections.CallAsync{T}"/> waits for an answer.</summary>
     public TimeSpan CallTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// How long the whole handshake may take: the upgrade, the hello, and the host lookup and writes after it. It also
+    /// caps how long those writes wait for a busy database.
+    /// </summary>
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>How long a new connection has to send its hello. The agent sends it straight away.</summary>
     public TimeSpan HelloTimeout { get; set; } = TimeSpan.FromSeconds(3);
 

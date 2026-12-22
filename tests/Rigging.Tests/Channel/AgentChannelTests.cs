@@ -116,6 +116,162 @@ public sealed class AgentChannelTests
     }
 
     [Fact]
+    public async Task A_cancel_from_the_control_plane_stops_that_request_without_an_answer()
+    {
+        using var cts = new CancellationTokenSource(Patience);
+        var (agent, socket, slow, controlPlane, disposables) = ScriptedAgent(
+            frames: cp => [Request(cp, "r1"), Event(cp, "r1", ChannelEvents.Cancel)]);
+        using (disposables)
+        {
+            var session = agent.RunOnceAsync((_, _) => Task.FromResult<System.Net.WebSockets.WebSocket>(socket), cts.Token);
+
+            await slow.Cancelled.Task.WaitAsync(cts.Token);
+            socket.Hangup();
+            Assert.True(await session.WaitAsync(cts.Token));
+            Assert.Single(socket.Sent);
+        }
+    }
+
+    [Fact]
+    public async Task Requests_beyond_the_cap_are_answered_busy()
+    {
+        using var cts = new CancellationTokenSource(Patience);
+        var ids = Enumerable.Range(1, AgentChannel.MaxConcurrentRequests + 1).Select(i => $"r{i}").ToList();
+        var (agent, socket, _, _, disposables) = ScriptedAgent(frames: cp => [.. ids.Select(id => Request(cp, id))]);
+        using (disposables)
+        {
+            var session = agent.RunOnceAsync((_, _) => Task.FromResult<System.Net.WebSockets.WebSocket>(socket), cts.Token);
+            while (socket.Sent.Count < 2)
+            {
+                await Task.Delay(10, cts.Token);
+            }
+
+            var busy = ChannelMessages.TryParse(System.Text.Encoding.UTF8.GetBytes(socket.Sent[1]))!;
+            Assert.Equal(ids[^1], busy.Id);
+            Assert.Equal(ChannelErrors.Busy, ChannelMessages.ReadBody<ChannelResponse>(busy.Body)!.Error);
+            socket.Hangup();
+            Assert.True(await session.WaitAsync(cts.Token));
+        }
+    }
+
+    [Fact]
+    public async Task The_control_plane_cancels_a_request_it_gave_up_on()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b => b.UseSetting("Rigging:Agents:CallTimeout", "00:00:01"));
+        using var cts = new CancellationTokenSource(Patience);
+        var slow = new FakeOperations { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token, operations: slow);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var session = channel.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+
+        var timedOut = await Assert.ThrowsAsync<AgentCallException>(
+            () => connections.CallAsync<HostFacts>(pairing.HostId, AgentOps.HostFacts, null, cts.Token));
+
+        Assert.Equal(ChannelErrors.Timeout, timedOut.Code);
+        await slow.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
+        connections.Disconnect(pairing.HostId);
+        await session.WaitAsync(cts.Token);
+    }
+
+    [Fact]
+    public async Task A_connect_that_never_completes_times_out_and_is_retried()
+    {
+        using var cts = new CancellationTokenSource(Patience);
+        var (agent, _, _, _, disposables) = ScriptedAgent(frames: _ => [], connectTimeout: TimeSpan.FromMilliseconds(200));
+        using (disposables)
+        {
+            var attempts = 0;
+            async Task<System.Net.WebSockets.WebSocket> Stall(Uri uri, CancellationToken ct)
+            {
+                Interlocked.Increment(ref attempts);
+                await Task.Delay(Timeout.Infinite, ct);
+                throw new InvalidOperationException("unreachable");
+            }
+
+            await Assert.ThrowsAsync<TimeoutException>(() => agent.RunOnceAsync(Stall, cts.Token));
+
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            var running = agent.RunAsync(Stall, stop.Token);
+            await WaitUntilAsync(() => Volatile.Read(ref attempts) >= 3, cts.Token);
+            await stop.CancelAsync();
+            await running.WaitAsync(cts.Token);
+        }
+    }
+
+    [Fact]
+    public async Task A_busy_database_ends_the_handshake_and_frees_its_slot()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b => b.UseSetting("Rigging:Agents:HandshakeTimeout", "00:00:02"));
+        using var cts = new CancellationTokenSource(Patience);
+        var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+
+        // Another writer holds the database: the hello's writes can't go through.
+        await using (var writer = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(factory.DataPath, "rigging.db")}"))
+        {
+            await writer.OpenAsync(cts.Token);
+            await using (var begin = writer.CreateCommand())
+            {
+                begin.CommandText = "BEGIN IMMEDIATE";
+                await begin.ExecuteNonQueryAsync(cts.Token);
+            }
+
+            var started = System.Diagnostics.Stopwatch.StartNew();
+            Assert.False(await channel.RunOnceAsync(Connect(app), cts.Token));
+            Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), $"The handshake took {started.Elapsed}.");
+            Assert.Equal(0, connections.PendingHandshakes);
+            Assert.False(connections.IsConnected(pairing.HostId));
+        }
+
+        // Once the database is free again the agent gets in.
+        var session = channel.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+        connections.Disconnect(pairing.HostId);
+        await session.WaitAsync(cts.Token);
+    }
+
+    private static ChannelEnvelope Request(SigningKey controlPlane, string id) =>
+        ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, id, AgentOps.HostFacts,
+            new Dictionary<string, string>(), DateTimeOffset.UtcNow);
+
+    private static ChannelEnvelope Event(SigningKey controlPlane, string id, string op) =>
+        ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Event, id, op, new Dictionary<string, string>(), DateTimeOffset.UtcNow);
+
+    /// <summary>An agent for "host1" talking to a scripted control plane: its hello, then <paramref name="frames"/>.</summary>
+    private static (AgentChannel Agent, ScriptedWebSocket Socket, FakeOperations Operations, SigningKey ControlPlane, IDisposable Disposables)
+        ScriptedAgent(Func<SigningKey, ChannelEnvelope[]> frames, TimeSpan? connectTimeout = null)
+    {
+        var controlPlane = SigningKey.Create();
+        var agentKey = SigningKey.Create();
+        Assert.True(PeerKey.TryImport(controlPlane.PublicKey, out var peer));
+        var pairing = new PairingInfo("host1", controlPlane.PublicKey, "http://localhost", "", DateTimeOffset.UtcNow);
+        var operations = new FakeOperations { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var agent = new AgentChannel(pairing, agentKey, peer!, operations, TimeProvider.System, TextWriter.Null)
+        {
+            ConnectTimeout = connectTimeout ?? TimeSpan.FromSeconds(15),
+        };
+        var hello = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Hello, "h", null,
+            new Dictionary<string, string>(), DateTimeOffset.UtcNow);
+        var socket = new ScriptedWebSocket(
+            [.. new[] { hello }.Concat(frames(controlPlane)).Select(m => System.Text.Encoding.UTF8.GetString(ChannelMessages.Serialize(m)))]);
+        return (agent, socket, operations, controlPlane, new Disposables(controlPlane, agentKey, peer!));
+    }
+
+    private sealed class Disposables(params IDisposable[] items) : IDisposable
+    {
+        public void Dispose()
+        {
+            foreach (var item in items)
+            {
+                item.Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_removed_host_is_disconnected_and_cannot_connect_again()
     {
         await using var factory = new RiggingFactory();
@@ -400,13 +556,24 @@ public sealed class AgentChannelTests
 
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Set when a gated host.facts was cancelled.</summary>
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public async Task<HostFacts> HostFactsAsync(CancellationToken ct)
         {
             Calls++;
             Entered.TrySetResult();
             if (Gate is not null)
             {
-                await Gate.Task.WaitAsync(ct);
+                try
+                {
+                    await Gate.Task.WaitAsync(ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    Cancelled.TrySetResult();
+                    throw;
+                }
             }
 
             return new HostFacts("0.1.0", "Linux", "x64", "fake-docker 1.0", null, 1000, DateTimeOffset.UtcNow);

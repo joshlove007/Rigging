@@ -38,10 +38,15 @@ internal static partial class AgentSocketEndpoint
             return;
         }
 
-        WebSocket socket;
+        // The slot is held through the host lookup and the SQLite writes after the hello, so the whole handshake has
+        // a deadline and the database a bounded busy wait; past either, the socket is dropped and the slot freed.
+        WebSocket? socket = null;
         string? hostId, agentKey;
         PeerKey? peer;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(http.RequestAborted, lifetime.ApplicationStopping);
+        using var handshake = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        handshake.CancelAfter(options.Value.HandshakeTimeout);
+        db.Database.SetCommandTimeout(Math.Max(1, (int)options.Value.HandshakeTimeout.TotalSeconds));
         try
         {
             socket = await http.WebSockets.AcceptWebSocketAsync(new WebSocketAcceptContext
@@ -49,7 +54,16 @@ internal static partial class AgentSocketEndpoint
                 KeepAliveInterval = TimeSpan.FromSeconds(30),
                 KeepAliveTimeout = TimeSpan.FromSeconds(30),
             });
-            (hostId, agentKey, peer) = await HelloAsync(socket, db, connections, time, options.Value.HelloTimeout, log, stop.Token);
+            (hostId, agentKey, peer) = await HelloAsync(socket, db, connections, time, options.Value.HelloTimeout, log, handshake.Token);
+        }
+        catch (Exception ex) when (
+            (ex is OperationCanceledException && handshake.IsCancellationRequested && !stop.IsCancellationRequested)
+            || ex is System.Data.Common.DbException)
+        {
+            LogRefused(log, ex is System.Data.Common.DbException ? "database busy during the handshake" : "handshake took too long");
+            socket?.Abort();
+            socket?.Dispose();
+            return;
         }
         finally
         {
