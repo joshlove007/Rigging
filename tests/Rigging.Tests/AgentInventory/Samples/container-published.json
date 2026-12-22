@@ -1,0 +1,70 @@
+{
+  "Id": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+  "Created": "2026-10-02T09:15:00Z",
+  "State": {
+    "Status": "exited",
+    "Running": false,
+    "ExitCode": 0
+  },
+  "Image": "sha256:e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6",
+  "Name": "/gateway",
+  "HostConfig": {
+    "NetworkMode": "bridge",
+    "PortBindings": {
+      "80/tcp": [
+        {
+          "HostIp": "",
+          "HostPort": "8080"
+        }
+      ],
+      "443/tcp": [
+        {
+          "HostIp": "::",
+          "HostPort": "8443"
+        }
+      ],
+      "53/udp": [
+        {
+          "HostIp": "192.168.0.113",
+          "HostPort": "53"
+        }
+      ],
+      "9090/tcp": [
+        {
+          "HostIp": "127.0.0.1",
+          "HostPort": "9090"
+        },
+        {
+          "HostIp": "::1",
+          "HostPort": "9090"
+        }
+      ],
+      "9100/tcp": [
+        {
+          "HostIp": "",
+          "HostPort": ""
+        }
+      ],
+      "9200/tcp": null
+    },
+    "RestartPolicy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+    }
+  },
+  "Mounts": [],
+  "Config": {
+    "Image": "example/gateway:1",
+    "Labels": {}
+  },
+  "NetworkSettings": {
+    "Ports": {},
+    "Networks": {
+      "bridge": {
+        "IPAddress": "",
+        "Aliases": null,
+        "DNSNames": null
+      }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "Id": "a1a2a3a4a5a6a7a8a9a0b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9c0d1d2",
+  "Created": "2026-12-01T12:00:00Z",
+  "State": {
+    "Status": "running",
+    "Running": true
+  },
+  "Image": "sha256:dededededededededededededededededededededededededededededededede",
+  "Name": "/app..v2",
+  "HostConfig": {
+    "NetworkMode": "bridge",
+    "RestartPolicy": {
+      "Name": "always",
+      "MaximumRetryCount": 0
+    }
+  },
+  "Mounts": [
+    {
+      "Type": "volume",
+      "Name": "media..old",
+      "Source": "/var/lib/docker/volumes/media..old/_data",
+      "Destination": "/media",
+      "Driver": "local",
+      "RW": false
+    }
+  ],
+
+  "Config": {
+    "Image": "example/app:2",
+    "Env": [
+      "TOKEN=CANARY-ENV-appv2"
+    ],
+    "Labels": {}
+  },
+  "NetworkSettings": {
+    "Ports": {},
+    "Networks": {
+      "bridge": {
+        "IPAddress": "172.17.0.5",
+        "Aliases": null,
+        "DNSNames": null
+      }
+    }
+  }
+}

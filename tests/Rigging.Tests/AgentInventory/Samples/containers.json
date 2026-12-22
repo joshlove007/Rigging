@@ -1,0 +1,71 @@
+[
+  {
+    "Id": "4f1c2b9a8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928170f6e5d4c",
+    "Names": [
+      "/sonarr"
+    ],
+    "Image": "lscr.io/linuxserver/sonarr:latest",
+    "Command": "/init --password CANARY-LIST-CMD-1c1c",
+    "Labels": {
+      "maintainer": "CANARY-LIST-LABEL-2d2d"
+    },
+    "State": "running",
+    "Status": "Up 2 hours (healthy)"
+  },
+  {
+    "Id": "b7e6d5c4b3a291807f6e5d4c3b2a19087f6e5d4c3b2a19087f6e5d4c3b2a1908",
+    "Names": [
+      "/monitor"
+    ],
+    "Image": "ghcr.io/example/monitor@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "Command": "sh -c 'run --token CANARY-LIST-CMD-3e3e'",
+    "Labels": {},
+    "State": "exited",
+    "Status": "Exited (137) 1 day ago"
+  },
+  {
+    "Id": "0000000000000000000000000000000000000000000000000000000000000000",
+    "Names": [
+      "/gone"
+    ],
+    "Image": "busybox",
+    "Command": "sleep 1",
+    "State": "exited",
+    "Status": "Exited (0) 1 second ago"
+  },
+  {
+    "Id": "a1a2a3a4a5a6a7a8a9a0b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9c0d1d2",
+    "Names": [
+      "/app..v2"
+    ],
+    "Image": "example/app:2",
+    "Command": "/app --secret CANARY-LIST-CMD-4f4f",
+    "Created": 1764590400,
+    "State": "running",
+    "Status": "Up 3 weeks"
+  },
+  {
+    "Id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+    "Names": [
+      "/half-broken"
+    ],
+    "Image": "example/broken@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "Command": "/broken --key CANARY-LIST-CMD-5a5a",
+    "Created": 1764590400,
+    "Labels": {
+      "secret": "CANARY-LIST-LABEL-6b6b"
+    },
+    "State": "running",
+    "Status": "Up 3 weeks"
+  },
+  {
+    "Id": "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+    "Names": [
+      "/uses-flaky"
+    ],
+    "Image": "example/uses-flaky:1",
+    "Created": 1764676800,
+    "State": "running",
+    "Status": "Up 3 weeks"
+  }
+]

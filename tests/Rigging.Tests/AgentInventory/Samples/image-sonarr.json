@@ -1,0 +1,21 @@
+{
+  "Id": "sha256:a3b1c5d7e9f00112233445566778899aabbccddeeff001122334455667788990",
+  "RepoTags": [
+    "lscr.io/linuxserver/sonarr:latest"
+  ],
+  "RepoDigests": [
+    "lscr.io/linuxserver/sonarr@sha256:5c7e1f0a9b8d7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e"
+  ],
+  "Created": "2026-11-29T04:00:00Z",
+  "Config": {
+    "Env": [
+      "BUILD_SECRET=CANARY-IMGENV-6f6f"
+    ],
+    "Cmd": null,
+    "Labels": {
+      "org.opencontainers.image.source": "https://user:tok3n@github.com/x"
+    }
+  },
+  "Architecture": "amd64",
+  "Os": "linux"
+}
