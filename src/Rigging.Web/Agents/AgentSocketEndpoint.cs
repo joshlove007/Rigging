@@ -143,6 +143,9 @@ internal static partial class AgentSocketEndpoint
                     .ExecuteUpdateAsync(s => s.SetProperty(h => h.AgentVersion, version), ct);
             }
 
+            // The last write can finish after the deadline (its timeout is rounded up, and SQLite's busy wait ignores
+            // cancellation), so check once more while the key is still ours to dispose.
+            deadline.ThrowIfExpired();
             return (host.Id, key);
         });
     }
@@ -188,13 +191,17 @@ internal static partial class AgentSocketEndpoint
         /// <exception cref="TimeoutException">The handshake is out of time.</exception>
         public void Apply(RiggingDb db)
         {
-            var left = Left;
-            if (left <= TimeSpan.Zero)
+            ThrowIfExpired();
+            db.Database.SetCommandTimeout(Math.Max(1, (int)Math.Ceiling(Left.TotalSeconds)));
+        }
+
+        /// <exception cref="TimeoutException">The handshake is out of time.</exception>
+        public void ThrowIfExpired()
+        {
+            if (Left <= TimeSpan.Zero)
             {
                 throw new TimeoutException("The agent handshake took too long.");
             }
-
-            db.Database.SetCommandTimeout(Math.Max(1, (int)Math.Ceiling(left.TotalSeconds)));
         }
     }
 
