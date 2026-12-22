@@ -43,6 +43,27 @@ internal static class ContainerMapper
             MapRisk(container.HostConfig, mounts));
     }
 
+    /// <summary>
+    /// What the container list alone says about a container that couldn't be inspected: id, name, state and image.
+    /// Everything that needs the inspect (ports, mounts, labels, risk) is left empty, and the restart policy is "unknown".
+    /// </summary>
+    public static ContainerInfo FromSummary(DockerContainerSummary summary)
+    {
+        ArgumentNullException.ThrowIfNull(summary);
+        var reference = summary.Image ?? "";
+        var created = summary.Created is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(summary.Created) : DateTimeOffset.UnixEpoch;
+        return new ContainerInfo(
+            summary.Id,
+            summary.Names is [var first, ..] ? first.TrimStart('/') : summary.Id[..Math.Min(12, summary.Id.Length)],
+            MapState(summary.State),
+            HealthState.None,
+            "unknown",
+            created,
+            new ImageInfo(reference, ImageDigests.FromReference(reference)),
+            null, [], [], [], [], new Dictionary<string, string>(),
+            new RiskFlags(false, false, false, false, false, []));
+    }
+
     private static ContainerState MapState(string? status) => status switch
     {
         "created" => ContainerState.Created,

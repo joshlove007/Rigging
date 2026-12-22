@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Docker;
@@ -39,11 +40,19 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         var summaries = await docker.GetJsonAsync("/containers/json?all=1", DockerJson.Default.IReadOnlyListDockerContainerSummary, ct) ?? [];
         var lookups = new Lookups(docker);
         var containers = new List<ContainerInfo>();
-        foreach (var summary in summaries)
+        foreach (var summary in summaries.Where(s => ContainerId().IsMatch(s.Id)))
         {
-            // A container removed between the list and the inspect is just left out.
-            if (ContainerId().IsMatch(summary.Id) && await InspectAsync(summary.Id, lookups, ct) is { } container)
-                containers.Add(container);
+            // One odd container never fails the list: if it can't be inspected it's reported from the list entry
+            // alone. A container removed between the list and the inspect is just left out.
+            try
+            {
+                if (await InspectAsync(summary.Id, lookups, ct) is { } container)
+                    containers.Add(container);
+            }
+            catch (Exception e) when (IsItemFailure(e))
+            {
+                containers.Add(ContainerMapper.FromSummary(summary));
+            }
         }
 
         return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)]);
@@ -81,6 +90,11 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         return ContainerMapper.Map(container, volumes, digest);
     }
 
+    // Docker answered, but not usefully for this one item (an error status, a hang, an oversized or malformed body).
+    // Connection failures and the caller's cancellation still end the whole operation.
+    private static bool IsItemFailure(Exception e) =>
+        e is JsonException or InvalidDataException or TimeoutException or HttpRequestException { StatusCode: not null };
+
     // The root of the host when it's mounted at /host (as the agent's compose file does), else the agent's own root.
     private static long? DiskFreeBytes()
     {
@@ -105,18 +119,36 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
 
         public async Task<DockerVolume?> VolumeAsync(string name, CancellationToken ct)
         {
-            if (!volumes.TryGetValue(name, out var volume))
-                volumes[name] = volume = await docker.GetJsonAsync($"/volumes/{Uri.EscapeDataString(name)}", DockerJson.Default.DockerVolume, ct);
-            return volume;
+            if (volumes.TryGetValue(name, out var volume))
+                return volume;
+            try
+            {
+                volume = await docker.GetJsonAsync($"/volumes/{Uri.EscapeDataString(name)}", DockerJson.Default.DockerVolume, ct);
+            }
+            catch (Exception e) when (IsItemFailure(e))
+            {
+                volume = null; // reported without its type and device
+            }
+
+            return volumes[name] = volume;
         }
 
         public async Task<IReadOnlyList<string>?> RepoDigestsAsync(string imageId, CancellationToken ct)
         {
             if (!ImageId().IsMatch(imageId))
                 return null;
-            if (!images.TryGetValue(imageId, out var digests))
-                images[imageId] = digests = (await docker.GetJsonAsync($"/images/{imageId}/json", DockerJson.Default.DockerImage, ct))?.RepoDigests;
-            return digests;
+            if (images.TryGetValue(imageId, out var digests))
+                return digests;
+            try
+            {
+                digests = (await docker.GetJsonAsync($"/images/{imageId}/json", DockerJson.Default.DockerImage, ct))?.RepoDigests;
+            }
+            catch (Exception e) when (IsItemFailure(e))
+            {
+                digests = null; // reported without a digest
+            }
+
+            return images[imageId] = digests;
         }
     }
 

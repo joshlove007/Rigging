@@ -32,6 +32,26 @@ public sealed class CertificateProbeTests
     }
 
     [Fact]
+    public async Task A_corrupt_subjectAltName_is_reported_instead_of_crashing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        // A SEQUENCE that claims 5 bytes and holds a dNSName that claims 16 but has one.
+        using var certificate = SelfSigned(new X509Extension("2.5.29.17", [0x30, 0x05, 0x82, 0x10, 0x41], critical: false), "broken.test");
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var server = ServeOnceAsync(listener, certificate, ct);
+
+        var status = await CertificateProbe.ProbeAsync("127.0.0.1", port, ct);
+        await server;
+
+        Assert.True(status.Reachable);
+        Assert.False(status.ChainValid);
+        Assert.Empty(status.Names);
+        Assert.Contains("unreadable subjectAltName", status.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_closed_port_is_reported_unreachable()
     {
         int port;
@@ -84,12 +104,17 @@ public sealed class CertificateProbeTests
 
     private static X509Certificate2 SelfSigned(params string[] names)
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest($"CN={names[0]}", key, HashAlgorithmName.SHA256);
         var san = new SubjectAlternativeNameBuilder();
         foreach (var name in names)
             san.AddDnsName(name);
-        request.CertificateExtensions.Add(san.Build());
+        return SelfSigned(san.Build(), names[0]);
+    }
+
+    private static X509Certificate2 SelfSigned(X509Extension subjectAltName, string commonName)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest($"CN={commonName}", key, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(subjectAltName);
         var now = DateTimeOffset.UtcNow;
         using var created = request.CreateSelfSigned(now.AddDays(-1), now.AddDays(30));
         // Windows' TLS stack needs a key it can find again, which an exported and re-imported PFX gives it.

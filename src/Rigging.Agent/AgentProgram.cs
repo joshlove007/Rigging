@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Text.Json;
 using Rigging.Agent.Inventory;
 
 namespace Rigging.Agent;
@@ -54,19 +55,23 @@ internal static class AgentProgram
         }
 
         using (operations)
+            return await RunAsync(operations, command, Console.Error);
+    }
+
+    /// <summary>Runs a command, turning Docker being unreachable, slow or answering garbage into one clean error.</summary>
+    internal static async Task<int> RunAsync(AgentOperations operations, Func<AgentOperations, Task<int>> command, TextWriter error)
+    {
+        try
         {
-            try
-            {
-                return await command(operations);
-            }
-            catch (HttpRequestException e)
-            {
-                var hint = e.InnerException is SocketException { SocketErrorCode: SocketError.AccessDenied }
-                    ? " Give the agent the socket's group (docker run --group-add <gid>)."
-                    : "";
-                await Console.Error.WriteLineAsync($"rigging-agent: can't read from Docker at {operations.DockerEndpoint}: {e.Message}{hint}");
-                return 1;
-            }
+            return await command(operations);
+        }
+        catch (Exception e) when (e is HttpRequestException or TimeoutException or InvalidDataException or JsonException)
+        {
+            var hint = e.InnerException is SocketException { SocketErrorCode: SocketError.AccessDenied }
+                ? " Give the agent the socket's group (docker run --group-add <gid>)."
+                : "";
+            await error.WriteLineAsync($"rigging-agent: can't read from Docker at {operations.DockerEndpoint}: {e.Message}{hint}");
+            return 1;
         }
     }
 

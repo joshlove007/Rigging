@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Rigging.Contracts;
 
@@ -58,7 +59,7 @@ internal static class CertificateProbe
         {
             return Unreachable(host, port, Describe(e.SocketErrorCode));
         }
-        catch (Exception e) when (e is AuthenticationException or IOException)
+        catch (Exception e) when (e is AuthenticationException or IOException or CryptographicException)
         {
             return presented?.ToStatus(host, port, "the TLS handshake failed")
                 ?? new CertificateStatus(host, port, true, null, [], null, false, "the TLS handshake failed");
@@ -82,7 +83,7 @@ internal static class CertificateProbe
 
     // What the server presented, copied inside the validation callback (the certificate and chain don't outlive it).
     private sealed record Presented(
-        string Issuer, IReadOnlyList<string> Names, DateTimeOffset NotAfter, SslPolicyErrors Errors, IReadOnlyList<string> ChainProblems)
+        string Issuer, IReadOnlyList<string>? Names, DateTimeOffset NotAfter, SslPolicyErrors Errors, IReadOnlyList<string> ChainProblems)
     {
         public static Presented? From(X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
         {
@@ -91,11 +92,7 @@ internal static class CertificateProbe
 
             using var owned = certificate is X509Certificate2 ? null : X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
             var leaf = owned ?? (X509Certificate2)certificate;
-            var names = leaf.Extensions
-                .Where(e => e.Oid?.Value == "2.5.29.17")
-                .SelectMany(e => (e as X509SubjectAlternativeNameExtension ?? new X509SubjectAlternativeNameExtension(e.RawData, e.Critical)).EnumerateDnsNames())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var names = DnsNames(leaf);
             var chainProblems = (chain?.ChainStatus ?? [])
                 .Select(s => s.Status)
                 .Where(s => s != X509ChainStatusFlags.NoError)
@@ -105,11 +102,29 @@ internal static class CertificateProbe
             return new Presented(leaf.Issuer, names, new DateTimeOffset(leaf.NotAfter.ToUniversalTime(), TimeSpan.Zero), errors, chainProblems);
         }
 
+        // The subjectAltName DNS names, or null when the extension can't be decoded (the server sent garbage).
+        private static List<string>? DnsNames(X509Certificate2 leaf)
+        {
+            try
+            {
+                return [.. leaf.Extensions
+                    .Where(e => e.Oid?.Value == "2.5.29.17")
+                    .SelectMany(e => (e as X509SubjectAlternativeNameExtension ?? new X509SubjectAlternativeNameExtension(e.RawData, e.Critical)).EnumerateDnsNames())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)];
+            }
+            catch (CryptographicException)
+            {
+                return null;
+            }
+        }
+
         public CertificateStatus ToStatus(string host, int port, string? failure)
         {
             var problems = new List<string>();
             if (failure is not null)
                 problems.Add(failure);
+            if (Names is null)
+                problems.Add("unreadable subjectAltName");
             if (NotAfter < DateTimeOffset.UtcNow)
                 problems.Add("expired");
             if (Errors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
@@ -118,7 +133,8 @@ internal static class CertificateProbe
                 problems.Add(ChainProblems.Count > 0 ? $"untrusted chain ({string.Join(", ", ChainProblems)})" : "untrusted chain");
 
             var valid = Errors == SslPolicyErrors.None && failure is null;
-            return new CertificateStatus(host, port, true, Issuer, Names, NotAfter, valid, problems.Count > 0 ? string.Join("; ", problems) : null);
+            return new CertificateStatus(host, port, true, Issuer, Names ?? [], NotAfter, valid && Names is not null,
+                problems.Count > 0 ? string.Join("; ", problems) : null);
         }
     }
 }

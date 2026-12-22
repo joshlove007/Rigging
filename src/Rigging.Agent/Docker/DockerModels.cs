@@ -15,6 +15,10 @@ internal sealed class DockerVersionInfo
 internal sealed class DockerContainerSummary
 {
     public string Id { get; init; } = "";
+    public IReadOnlyList<string>? Names { get; init; }
+    public string? Image { get; init; }
+    public string? State { get; init; }
+    public long Created { get; init; }
 }
 
 internal sealed class DockerContainer

@@ -32,5 +32,30 @@
     "Command": "sleep 1",
     "State": "exited",
     "Status": "Exited (0) 1 second ago"
+  },
+  {
+    "Id": "a1a2a3a4a5a6a7a8a9a0b1b2b3b4b5b6b7b8b9b0c1c2c3c4c5c6c7c8c9c0d1d2",
+    "Names": [
+      "/app..v2"
+    ],
+    "Image": "example/app:2",
+    "Command": "/app --secret CANARY-LIST-CMD-4f4f",
+    "Created": 1764590400,
+    "State": "running",
+    "Status": "Up 3 weeks"
+  },
+  {
+    "Id": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+    "Names": [
+      "/half-broken"
+    ],
+    "Image": "example/broken@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "Command": "/broken --key CANARY-LIST-CMD-5a5a",
+    "Created": 1764590400,
+    "Labels": {
+      "secret": "CANARY-LIST-LABEL-6b6b"
+    },
+    "State": "running",
+    "Status": "Up 3 weeks"
   }
 ]

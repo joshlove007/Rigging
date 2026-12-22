@@ -33,7 +33,7 @@ public sealed class RedactionCanaryTests
             var sonarr = await operations.InventoryGetAsync("sonarr", ct);
             var monitor = await operations.InventoryGetAsync(Samples.MonitorId, ct);
 
-            Assert.Equal(2, snapshot.Containers.Count);
+            Assert.Equal(4, snapshot.Containers.Count);
             Assert.NotNull(sonarr);
             Assert.NotNull(monitor);
             Assert.Equal("sha256:5c7e1f0a9b8d7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e", sonarr.Image.Digest);

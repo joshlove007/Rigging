@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using Rigging.Agent.Docker;
@@ -59,12 +60,73 @@ public sealed class DockerClientTests
     [InlineData("version")]
     [InlineData("//evil/version")]
     [InlineData("/containers/../images/json")]
+    [InlineData("/volumes/..")]
+    [InlineData("/volumes/%2E%2E")]
+    [InlineData("/volumes/./x")]
+    [InlineData("/volumes//x")]
+    [InlineData(@"/volumes/a\..\b")]
     public async Task Rejects_paths_that_arent_plain_api_paths(string path)
     {
         using var client = new DockerClient(new FakeDocker("1.47"), "fake");
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             client.GetJsonAsync(path, DockerJson.Default.DockerVersionInfo, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task Names_with_double_dots_inside_are_plain_names()
+    {
+        var fake = new FakeDocker("1.47");
+        using var client = new DockerClient(fake, "fake");
+
+        var volume = await client.GetJsonAsync("/volumes/media..old", DockerJson.Default.DockerVolume, TestContext.Current.CancellationToken);
+
+        Assert.Equal("none", volume?.Options?.Type);
+        Assert.Equal("/v1.47/volumes/media..old", fake.Requests[^1].PathAndQuery);
+    }
+
+    [Fact]
+    public async Task A_daemon_that_never_answers_times_out()
+    {
+        using var client = new DockerClient(new StubHandler(async (_, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }), "fake", TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task A_body_that_stalls_times_out()
+    {
+        using var client = new DockerClient(StubHandler.Answering(() => new StreamContent(new EndlessStream(stall: true))), "fake", TimeSpan.FromMilliseconds(200));
+
+        await Assert.ThrowsAsync<TimeoutException>(() =>
+            client.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task The_callers_cancellation_is_not_reported_as_a_timeout()
+    {
+        using var client = new DockerClient(StubHandler.Answering(() => new StreamContent(new EndlessStream(stall: true))), "fake");
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+
+        var e = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, cancel.Token));
+        Assert.IsNotType<TimeoutException>(e);
+    }
+
+    [Fact]
+    public async Task Oversized_bodies_are_refused_with_or_without_a_length()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var announced = new DockerClient(StubHandler.Answering(() => new ByteArrayContent(new byte[2048])), "fake", maxBodyBytes: 1024);
+        using var streamed = new DockerClient(StubHandler.Answering(() => new StreamContent(new EndlessStream(stall: false))), "fake", maxBodyBytes: 1024);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => announced.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, ct));
+        await Assert.ThrowsAsync<InvalidDataException>(() => streamed.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, ct));
     }
 
     [Theory]
@@ -82,4 +144,40 @@ public sealed class DockerClientTests
     [InlineData("npipe://docker_engine")]
     public void Refuses_remote_or_malformed_DOCKER_HOST_values(string dockerHost) =>
         Assert.Throws<NotSupportedException>(() => DockerEndpoint.Parse(dockerHost));
+}
+
+/// <summary>A Docker stand-in: /_ping answers normally, everything else comes from the given function.</summary>
+internal sealed class StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> answer) : HttpMessageHandler
+{
+    public static StubHandler Answering(Func<HttpContent> content) =>
+        new((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content() }));
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        request.RequestUri!.AbsolutePath == "/_ping"
+            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("OK") })
+            : answer(request, cancellationToken);
+}
+
+/// <summary>A response body with no length that either never ends or never sends anything.</summary>
+internal sealed class EndlessStream(bool stall) : Stream
+{
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (stall)
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        buffer.Span.Fill((byte)' ');
+        return buffer.Length;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }
