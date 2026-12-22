@@ -22,6 +22,7 @@ internal static class PairEndpoint
         ControlPlaneKey key,
         AgentConnections connections,
         HostLocks locks,
+        HostChanges changes,
         TimeProvider time,
         CancellationToken ct)
     {
@@ -92,6 +93,7 @@ internal static class PairEndpoint
         await transaction.CommitAsync(ct);
 
         connections.Repin(host.Id, host.AgentSigningKey);
+        changes.Notify();
 
         return Results.Ok(new PairResponse(host.Id, key.PublicKey, host.Fingerprint));
     }

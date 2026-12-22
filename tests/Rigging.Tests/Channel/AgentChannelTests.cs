@@ -6,6 +6,7 @@ using Rigging.Agent.Channel;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Status;
 
 namespace Rigging.Tests.Channel;
 
@@ -49,6 +50,33 @@ public sealed class AgentChannelTests
         Assert.Contains("\"name\":\"sonarr\"", record.SnapshotJson, StringComparison.Ordinal);
 
         connections.Disconnect(pairing.HostId);
+        Assert.True(await session.WaitAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task Pairing_the_first_inventory_and_removal_show_in_the_status_report_at_once()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        // Well under StatusService.Interval: without the changes marking the report stale, it would still be cached.
+        using var cts = new CancellationTokenSource(Patience);
+        var status = app.Services.GetRequiredService<StatusService>();
+        Assert.Equal(0, (await status.GetAsync(cts.Token)).HostCount);
+
+        var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var paired = await status.GetAsync(cts.Token);
+        Assert.Equal(1, paired.HostCount);
+        Assert.Empty(paired.Apps);
+
+        // Connecting makes one report (no inventory yet, perhaps); the first stored inventory makes the next.
+        var session = channel.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(async () => (await status.GetAsync(cts.Token)).Apps.Any(a => a.HostName == "nas"), cts.Token);
+
+        Assert.True(await AgentTestHost.WithDbAsync(app,
+            db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, pairing.HostId, null, cts.Token)));
+        var removed = await status.GetAsync(cts.Token);
+        Assert.Equal(0, removed.HostCount);
+        Assert.Empty(removed.Apps);
         Assert.True(await session.WaitAsync(cts.Token));
     }
 

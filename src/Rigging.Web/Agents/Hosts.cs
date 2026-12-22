@@ -14,7 +14,7 @@ public sealed record HostSummary(
     bool Connected);
 
 /// <summary>The paired hosts: list and remove. Pairing itself is <see cref="PairingCodes"/>.</summary>
-public sealed class Hosts(AgentConnections connections, HostLocks locks, TimeProvider time)
+public sealed class Hosts(AgentConnections connections, HostLocks locks, HostChanges changes, TimeProvider time)
 {
     /// <summary>Active (not removed) hosts by name.</summary>
     public async Task<IReadOnlyList<HostSummary>> ListAsync(RiggingDb db, CancellationToken ct)
@@ -57,6 +57,7 @@ public sealed class Hosts(AgentConnections connections, HostLocks locks, TimePro
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         connections.Revoke(hostId);
+        changes.Notify();
         return true;
     }
 

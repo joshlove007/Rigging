@@ -21,6 +21,7 @@ public static class AgentsSetup
             .PostConfigure<IConfiguration>((o, config) => o.PublicUrl ??= config["Rigging:PublicUrl"]);
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ControlPlaneKey>();
+        builder.Services.AddSingleton<HostChanges>();
         builder.Services.AddSingleton<AgentConnections>();
         builder.Services.AddSingleton<HostLocks>();
         builder.Services.AddSingleton<PairingCodes>();

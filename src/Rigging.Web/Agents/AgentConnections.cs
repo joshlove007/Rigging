@@ -27,7 +27,7 @@ public sealed class AgentCallException : Exception
 /// read operations (<see cref="AgentOps.ReadOnly"/>) can be called in v0.
 /// </summary>
 public sealed partial class AgentConnections(
-    ControlPlaneKey key, TimeProvider time, IOptions<AgentOptions> options, ILogger<AgentConnections> log)
+    ControlPlaneKey key, HostChanges changes, TimeProvider time, IOptions<AgentOptions> options, ILogger<AgentConnections> log)
 {
     /// <summary>The largest message accepted from an agent; a big inventory is a few hundred KB.</summary>
     internal const int MaxMessageBytes = 16 * 1024 * 1024;
@@ -224,6 +224,7 @@ public sealed partial class AgentConnections(
         }
 
         LogConnected(hostId);
+        changes.Notify();
         try
         {
             var problem = await connection.RunAsync(ct);
