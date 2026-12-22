@@ -12,19 +12,19 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle();
         for (var i = 1; i <= SignInThrottle.AddressAndUserLimit; i++)
         {
-            Assert.NotNull(throttle.StartPassword(Key($"2001:db8:1:2::{i:x}"), "josh"));
+            Assert.NotNull(throttle.StartPassword(Key($"2001:db8:1:2::{i:x}"), "josh", true));
         }
 
-        Assert.Null(throttle.StartPassword(Key("2001:db8:1:2:ffff:ffff:ffff:ffff"), "josh"));
-        Assert.NotNull(throttle.StartPassword(Key("2001:db8:1:3::1"), "josh"));
+        Assert.Null(throttle.StartPassword(Key("2001:db8:1:2:ffff:ffff:ffff:ffff"), "josh", true));
+        Assert.NotNull(throttle.StartPassword(Key("2001:db8:1:3::1"), "josh", true));
 
         // And across names: the per-address limit holds for the whole /64.
         for (var i = 0; i < SignInThrottle.AddressLimit; i++)
         {
-            throttle.StartPassword(Key($"2001:db8:9:9::{i + 1:x}"), "name" + i);
+            throttle.StartPassword(Key($"2001:db8:9:9::{i + 1:x}"), "name" + i, true);
         }
 
-        Assert.Null(throttle.StartPassword(Key("2001:db8:9:9::beef"), "fresh-name"));
+        Assert.Null(throttle.StartPassword(Key("2001:db8:9:9::beef"), "fresh-name", true));
     }
 
     [Fact]
@@ -33,13 +33,13 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle();
         for (var i = 0; i < SignInThrottle.AddressLimit; i++)
         {
-            Assert.NotNull(throttle.StartPassword("203.0.113.9", "name" + i));
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "name" + i, true));
         }
 
         var afterFailures = throttle.KeyCount;
         for (var i = 0; i < 1000; i++)
         {
-            Assert.Null(throttle.StartPassword("203.0.113.9", "another" + i));
+            Assert.Null(throttle.StartPassword("203.0.113.9", "another" + i, true));
         }
 
         Assert.Equal(afterFailures, throttle.KeyCount);
@@ -47,7 +47,7 @@ public sealed class ThrottleBoundsTests
         var clean = new SignInThrottle();
         for (var i = 0; i < 1000; i++)
         {
-            clean.StartPassword("198.51.100." + (i % 250), "josh" + i)!.Succeeded();
+            clean.StartPassword("198.51.100." + (i % 250), "josh" + i, true)!.Succeeded();
             clean.StartCode("josh" + i)!.Succeeded();
         }
 
@@ -61,13 +61,13 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle(time);
         for (var i = 0; i < 100; i++)
         {
-            throttle.StartPassword("198.51.100." + i, "josh");
+            throttle.StartPassword("198.51.100." + i, "josh", true);
         }
 
         Assert.Equal(201, throttle.KeyCount);
 
         time.Now += TimeSpan.FromMinutes(16);
-        throttle.StartPassword("203.0.113.1", "other");
+        throttle.StartPassword("203.0.113.1", "other", true);
 
         Assert.Equal(3, throttle.KeyCount);
     }
@@ -78,11 +78,11 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle(capacity: 10);
         for (var i = 0; i < 10; i++)
         {
-            Assert.NotNull(throttle.StartPassword("198.51.100." + i, "user" + i));
+            Assert.NotNull(throttle.StartPassword("198.51.100." + i, "user" + i, true));
         }
 
-        Assert.Null(throttle.StartPassword("203.0.113.1", "newcomer"));
-        Assert.NotNull(throttle.StartPassword("198.51.100.3", "user3"));
+        Assert.Null(throttle.StartPassword("203.0.113.1", "newcomer", true));
+        Assert.NotNull(throttle.StartPassword("198.51.100.3", "user3", true));
         Assert.True(throttle.KeyCount <= 30);
     }
 
@@ -95,22 +95,64 @@ public sealed class ThrottleBoundsTests
         {
             for (var j = 0; j < SignInThrottle.AddressAndUserLimit; j++)
             {
-                Assert.NotNull(throttle.StartPassword("10.0.0." + i, "josh"));
+                Assert.NotNull(throttle.StartPassword("10.0.0." + i, "josh", true));
             }
         }
 
         // An attacker's address with failures gets nothing more; the owner's clean one gets one try per 30 s.
-        Assert.Null(throttle.StartPassword("10.0.0.1", "josh"));
+        Assert.Null(throttle.StartPassword("10.0.0.1", "josh", true));
         var owner = "198.51.100.4";
-        throttle.StartPassword(owner, "josh")!.Succeeded();
-        Assert.Null(throttle.StartPassword(owner, "josh"));
+        throttle.StartPassword(owner, "josh", true)!.Succeeded();
+        Assert.Null(throttle.StartPassword(owner, "josh", true));
 
         time.Now += TimeSpan.FromSeconds(31);
-        Assert.NotNull(throttle.StartPassword(owner, "josh"));
+        Assert.NotNull(throttle.StartPassword(owner, "josh", true));
 
         // That try failed, so this address now has a failure for the name and waits like the others.
         time.Now += TimeSpan.FromSeconds(31);
-        Assert.Null(throttle.StartPassword(owner, "josh"));
+        Assert.Null(throttle.StartPassword(owner, "josh", true));
+    }
+
+    [Fact]
+    public void A_flood_of_made_up_names_stays_bounded_and_lets_the_admin_in()
+    {
+        var throttle = new SignInThrottle();
+        for (var a = 0; a < 2000; a++)
+        {
+            var address = $"10.{a / 250}.{a % 250}.1";
+            for (var n = 0; n < SignInThrottle.AddressLimit; n++)
+            {
+                throttle.StartPassword(address, Guid.NewGuid().ToString("N"), accountExists: false);
+            }
+        }
+
+        Assert.True(throttle.KeyCount <= 2000 + SignInThrottle.UnknownPairCapacity, $"{throttle.KeyCount} keys");
+        Assert.NotNull(throttle.StartPassword("198.51.100.4", "josh", accountExists: true));
+    }
+
+    [Fact]
+    public void Made_up_names_count_against_the_address()
+    {
+        var throttle = new SignInThrottle();
+        for (var n = 0; n < SignInThrottle.AddressLimit; n++)
+        {
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "ghost" + n, accountExists: false));
+        }
+
+        Assert.Null(throttle.StartPassword("203.0.113.9", "ghost-more", accountExists: false));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "josh", accountExists: true));
+    }
+
+    [Fact]
+    public void Made_up_and_real_names_get_the_same_answers()
+    {
+        var throttle = new SignInThrottle();
+
+        var real = Enumerable.Range(0, 8).Select(_ => throttle.StartPassword("203.0.113.9", "josh", accountExists: true) is not null).ToList();
+        var madeUp = Enumerable.Range(0, 8).Select(_ => throttle.StartPassword("203.0.113.10", "ghost", accountExists: false) is not null).ToList();
+
+        Assert.Equal(real, madeUp);
+        Assert.Equal(SignInThrottle.AddressAndUserLimit, real.Count(allowed => allowed));
     }
 
     private static string Key(string ip) => ClientAddress.Key(IPAddress.Parse(ip));

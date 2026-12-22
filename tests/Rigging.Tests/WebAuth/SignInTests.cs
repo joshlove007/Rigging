@@ -136,4 +136,30 @@ public sealed class SignInThrottleTests(RiggingFactory factory) : IClassFixture<
         Assert.Equal(HttpStatusCode.OK, right.StatusCode);
         Assert.Contains("Too many attempts", await right.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task A_made_up_name_gets_the_same_answers_as_a_real_one()
+    {
+        await CreateAdminAsync(factory, "realname");
+        using var client = Client(factory);
+
+        async Task<List<string>> AnswersAsync(string name)
+        {
+            var answers = new List<string>();
+            for (var i = 0; i < 6; i++)
+            {
+                using var response = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = name, ["Password"] = "wrong password " + i });
+                var page = await response.Content.ReadAsStringAsync(Ct);
+                answers.Add($"{(int)response.StatusCode} {(page.Contains("Too many attempts", StringComparison.Ordinal) ? "too many" : page.Contains("That didn&#x27;t work.", StringComparison.Ordinal) ? "didn't work" : "other")}");
+            }
+
+            return answers;
+        }
+
+        var real = await AnswersAsync("realname");
+        var madeUp = await AnswersAsync("madeupname");
+
+        Assert.Equal(real, madeUp);
+        Assert.Equal(["200 didn't work", "200 didn't work", "200 didn't work", "200 didn't work", "200 didn't work", "200 too many"], real);
+    }
 }

@@ -52,14 +52,15 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
 
     public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl)
     {
+        // Look the account up before the throttle decides, for every name, so neither the answer nor the time taken says
+        // whether it exists; a name that isn't an account still pays for a full (decoy) password check below.
         var name = AdminNames.Normalize(userName);
-        var throttleKey = name ?? userName ?? string.Empty;
-        if (throttle.StartPassword(http, throttleKey) is not { } attempt)
+        var admin = name is null ? null : await db.Admins.FirstOrDefaultAsync(a => a.UserName == name, http.RequestAborted);
+        if (throttle.StartPassword(http, name ?? userName ?? string.Empty, accountExists: admin is not null) is not { } attempt)
         {
             return SignInResult.Limited;
         }
 
-        var admin = name is null ? null : await db.Admins.FirstOrDefaultAsync(a => a.UserName == name, http.RequestAborted);
         var passwordOk = admin is null ? AdminPasswords.VerifyDecoy(password) : AdminPasswords.Verify(password, admin.PasswordHash);
         if (admin is null || !passwordOk || admin.Disabled)
         {
