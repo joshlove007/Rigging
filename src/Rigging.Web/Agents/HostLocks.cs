@@ -9,6 +9,15 @@ public sealed class HostLocks
     private readonly Dictionary<string, (SemaphoreSlim Gate, int Users)> _gates = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
 
+    /// <summary>Hosts whose lock is held or waited for right now. For tests and diagnostics.</summary>
+    internal IReadOnlyList<string> Busy()
+    {
+        lock (_lock)
+        {
+            return [.. _gates.Keys];
+        }
+    }
+
     /// <summary>Waits for the host's lock; dispose the result to release it.</summary>
     public async Task<IDisposable> AcquireAsync(string hostId, CancellationToken ct)
     {

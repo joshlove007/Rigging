@@ -38,7 +38,12 @@ internal static class PairEndpoint
         // removal, can't interleave and leave the database and the pinned key disagreeing.
         var newHostId = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(10));
         var lockId = await PairingCodes.TargetHostIdAsync(db, request.Code, ct) ?? newHostId;
-        using var hostLock = await locks.AcquireAsync(lockId, ct);
+
+        // A new host, or the replacement made when the code's host was removed meanwhile, gets newHostId; its lock is
+        // held too, so a removal of that host can't revoke it between the commit and the pin. Nobody else knows the
+        // id yet, so taking its lock first can't wait on anyone.
+        using var newHostLock = await locks.AcquireAsync(newHostId, ct);
+        using var hostLock = lockId == newHostId ? null : await locks.AcquireAsync(lockId, ct);
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var (code, refusal) = await codes.RedeemAsync(db, request.Code, address, ct);

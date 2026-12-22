@@ -80,6 +80,48 @@ public sealed class HostLockTests
         Assert.Equal(host.AgentSigningKey, connections.PinnedKey(hostId));
     }
 
+    [Fact]
+    public async Task A_replacement_for_a_removed_host_stays_locked_until_its_key_is_pinned()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        var ct = TestContext.Current.CancellationToken;
+        var hosts = app.Services.GetRequiredService<Hosts>();
+        var locks = app.Services.GetRequiredService<HostLocks>();
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+
+        // A re-pair code for a host that's removed before the code is used: pairing makes a replacement host.
+        var oldId = await PairNewHostAsync(app);
+        var code = await AgentTestHost.NewCodeAsync(app);
+        Assert.Equal(oldId, code.RePairsHostId);
+        Assert.True(await AgentTestHost.WithDbAsync(app, db => hosts.RemoveAsync(db, 1, oldId, ct)));
+
+        // Hold the old host's lock, so the pairing waits there having already taken the replacement's lock.
+        var held = await locks.AcquireAsync(oldId, ct);
+        var pairing = AgentTestHost.PairAsync(app.CreateClient(), AgentTestHost.NewRequest(code.Code));
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        patience.CancelAfter(TimeSpan.FromSeconds(30));
+        string? newId;
+        while ((newId = locks.Busy().FirstOrDefault(id => id != oldId)) is null)
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        // Removing the replacement now has to wait until its pairing has committed and pinned its key.
+        var removal = AgentTestHost.WithDbAsync(app, db => hosts.RemoveAsync(db, 1, newId, ct));
+        await Task.Delay(Settle, ct);
+        Assert.False(removal.IsCompleted);
+
+        held.Dispose();
+        using var response = await pairing;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var paired = await response.Content.ReadFromJsonAsync<PairResponse>(RiggingJson.Options, ct);
+        Assert.Equal(newId, paired!.HostId);
+        Assert.True(await removal);
+        Assert.Null(connections.PinnedKey(newId));
+        Assert.True((await AgentTestHost.WithDbAsync(app, db => db.Hosts.AsNoTracking().SingleAsync(h => h.Id == newId, ct))).Removed);
+    }
+
     private static async Task<string> PairNewHostAsync(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> app)
     {
         var code = await AgentTestHost.NewCodeAsync(app);
