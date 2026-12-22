@@ -9,9 +9,11 @@ if (args.Contains("--healthcheck"))
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddRiggingData();
+builder.AddAgents();
 
 var app = builder.Build();
 await app.MigrateAsync();
+app.MapAgents();
 
 app.MapGet("/healthz", () => Results.Text("ok"));
 app.MapGet("/", () => Results.Text(

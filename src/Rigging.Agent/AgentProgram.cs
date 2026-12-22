@@ -6,8 +6,14 @@ namespace Rigging.Agent;
 /// </summary>
 internal static class AgentProgram
 {
-    public static int Main()
+    public static async Task<int> Main(string[] args)
     {
+        switch (args.FirstOrDefault())
+        {
+            case "pair": return await Channel.ChannelCommands.PairAsync(args[1..]);
+            case "run": return await Channel.ChannelCommands.RunAsync(args[1..]);
+        }
+
         var version = typeof(AgentProgram).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
         Console.WriteLine($"rigging-agent {version}: not implemented yet. See docs/design.md.");
         return 0;

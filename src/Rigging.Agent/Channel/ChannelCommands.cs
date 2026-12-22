@@ -1,0 +1,85 @@
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using Rigging.Contracts.Channel;
+
+namespace Rigging.Agent.Channel;
+
+/// <summary>The <c>pair</c> and <c>run</c> commands.</summary>
+internal static class ChannelCommands
+{
+    /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
+    public static async Task<int> PairAsync(string[] args)
+    {
+        var url = Option(args, "--url");
+        var code = Option(args, "--code");
+        if (url is null || code is null || !Uri.TryCreate(url, UriKind.Absolute, out var controlPlane))
+        {
+            await Console.Error.WriteLineAsync("Usage: rigging-agent pair --url <Rigging address> --code <code> [--state <folder>]");
+            return 2;
+        }
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        return await AgentPairing.PairAsync(
+            http, controlPlane, code, AgentState.Resolve(Option(args, "--state")), TimeProvider.System, Console.Out, CancellationToken.None);
+    }
+
+    /// <summary><c>run [--state &lt;folder&gt;]</c></summary>
+    public static async Task<int> RunAsync(string[] args)
+    {
+        var state = AgentState.Resolve(Option(args, "--state"));
+        var pairing = state.ReadPairing();
+        if (pairing is null || !File.Exists(state.SigningKeyPath))
+        {
+            await Console.Error.WriteLineAsync($"Not paired yet: no pairing in {state.Directory}. Run rigging-agent pair first.");
+            return 2;
+        }
+
+        if (!PeerKey.TryImport(pairing.ControlPlaneKey, out var controlPlane))
+        {
+            await Console.Error.WriteLineAsync($"{state.PairingPath} is damaged. Pair again.");
+            return 2;
+        }
+
+        using var stop = new CancellationTokenSource();
+        void Stop(PosixSignalContext context)
+        {
+            context.Cancel = true;
+            stop.Cancel();
+        }
+
+        using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+        using (controlPlane)
+        using (var key = state.LoadSigningKey())
+        {
+            var channel = new AgentChannel(
+                pairing, key, controlPlane!, AgentComposition.CreateOperations(), TimeProvider.System, Console.Out);
+            await channel.RunAsync(ConnectAsync, stop.Token);
+        }
+
+        return 0;
+    }
+
+    private static async Task<WebSocket> ConnectAsync(Uri uri, CancellationToken ct)
+    {
+        var socket = new ClientWebSocket();
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(30);
+        try
+        {
+            await socket.ConnectAsync(uri, ct);
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+
+    private static string? Option(string[] args, string name)
+    {
+        var index = Array.IndexOf(args, name);
+        return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+    }
+}
