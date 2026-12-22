@@ -10,7 +10,7 @@ Josh's goal: "sign-ins figured out. It needs to do both LDAP and SSO with at lea
 | Topic | Decision |
 | --- | --- |
 | Main path | OIDC with ASP.NET Core's OpenIdConnect handler: authorization code, PKCE S256, `state`, `nonce` |
-| Providers | From configuration, one to three, each with its own callback path. Entra ID now (a preset); SHIP as a generic OIDC issuer once its provider ships (SHIP 1.2+). No code change to add SHIP |
+| Providers | From configuration, one to three, each with its own callback path. Entra ID now (a preset), and the only real SSO for a while. SHIP's provider comes after SHIP 1.2; once SHIP says its discovery URL is live, it's added as a generic OIDC issuer with configuration only |
 | Break-glass | Today's local admin stays: password + TOTP, LAN-only by default, every use audited |
 | LDAP | Optional, off by default, a transitional choice for standalone installs. LDAPS with a pinned CA, search with a read-only account, bind as the user, link by `objectGUID`. Always followed by Rigging's TOTP |
 | Who becomes an admin | Just-in-time on first sign-in, but only for people in a mapped group (or app role). No mapping, no new admins. Never linked to an existing account by name or email |
@@ -23,7 +23,7 @@ Josh's goal: "sign-ins figured out. It needs to do both LDAP and SSO with at lea
 
 | Method | Proves | Second factor | Where it works | Default |
 | --- | --- | --- | --- | --- |
-| SHIP (OIDC) | AD account via SHIP's broker | Required from SHIP (`acr=mfa`) | Anywhere | Off until SHIP's provider is live |
+| SHIP (OIDC) | AD account via SHIP's broker | Required from SHIP (`acr=mfa`) | Anywhere | Off until SHIP announces its discovery URL (after SHIP 1.2) |
 | Entra ID (OIDC) | Entra account in the tenant | From Entra if `amr` proves it, else Rigging's TOTP | Anywhere | Off until configured |
 | LDAP (AD) | AD password, checked by a bind | Always Rigging's TOTP | Anywhere | Off |
 | Local break-glass | Rigging password | Always Rigging's TOTP | Trusted networks only (LAN by default) | On (as today) |
@@ -120,7 +120,8 @@ verified).
 - **API tokens** act for an admin, so they stop working when that admin loses the role, is disabled or has no way in
   left; the token handler checks the admin row on every call.
 - **Dependency:** SHIP's "Suite sign-in profile" (the shared OIDC, group, LDAP, break-glass and logout rules with
-  test vectors) is being written in SHIP's `docs/`; this design follows it and its tests run the vectors (section 9).
+  test vectors) is being drafted by SHIP; its path follows when it's merged. This design follows it, and its tests run
+  the vectors (section 9).
 - **Back-channel logout (later work package):** `POST /signin/oidc/<provider>/backchannel`, validating the logout token
   like HomePort's `OidcLogoutToken` and ending sessions by `sid` (or `sub`). SHIP sends it when it disables or pauses an
   account, so it's worth doing as soon as SHIP's provider ships.
