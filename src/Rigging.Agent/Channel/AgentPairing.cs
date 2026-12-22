@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Rigging.Agent.Inventory;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -35,7 +36,7 @@ internal static partial class AgentPairing
         using var signing = SigningKey.Create();
         using var sealing = X25519DiffieHellman.IsSupported ? X25519DiffieHellman.GenerateKey() : null;
         var sealingPublic = sealing is null ? null : Convert.ToBase64String(sealing.ExportSubjectPublicKeyInfo());
-        var request = new PairRequest(code, signing.PublicKey, sealingPublic, AgentVersion.Current);
+        var request = new PairRequest(code, signing.PublicKey, sealingPublic, AgentOperations.AgentVersion);
 
         HttpResponseMessage response;
         try
@@ -151,9 +152,4 @@ internal static partial class AgentPairing
 
     [GeneratedRegex("^[0-9A-Za-z_-]{1,64}$")]
     private static partial Regex HostIdPattern();
-}
-
-internal static class AgentVersion
-{
-    public static string Current { get; } = typeof(AgentVersion).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 }
