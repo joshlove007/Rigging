@@ -63,6 +63,26 @@ public sealed class RiggingAgentExposureTests
     }
 
     [Fact]
+    public void Only_a_single_writable_mount_at_state_is_allowed_next_to_the_socket()
+    {
+        static bool Note(params MountInfo[] mounts) =>
+            Exposure(Agent(mounts: mounts)).Any(w => w.Kind == ExposureKind.RiggingAgentSocket);
+        var custom = new MountInfo(MountKind.Bind, "/x", "/custom", null, null, null, false);
+        var cache = new MountInfo(MountKind.Volume, "/cache", null, "agent-cache", "local", null, false);
+        var rootAsState = State with { Source = "/" };
+        var scratch = new MountInfo(MountKind.Tmpfs, "/tmp", null, null, null, null, false);
+
+        Assert.True(Note(SocketReadOnly, State));
+        Assert.True(Note(SocketReadOnly));
+        Assert.True(Note(SocketReadOnly, State, scratch, custom with { ReadOnly = true }));
+        Assert.False(Note(SocketReadOnly, custom));
+        Assert.False(Note(SocketReadOnly, State, cache));
+        Assert.False(Note(SocketReadOnly, State, State with { Source = "/srv/other-state" }));
+        Assert.False(Note(SocketReadOnly, rootAsState));
+        Assert.Contains(Exposure(Agent(mounts: [SocketReadOnly, custom])), w => w.Kind == ExposureKind.DockerSocket);
+    }
+
+    [Fact]
     public void The_index_knows_both_rigging_images_apart()
     {
         Assert.Equal("rigging-agent", KnownAppIndex.Default.Match("joshlove007/rigging-agent:latest")?.Id);

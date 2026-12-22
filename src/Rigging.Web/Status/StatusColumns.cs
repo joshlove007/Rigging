@@ -490,8 +490,10 @@ internal static class StatusColumns
     private static readonly string[] DaemonSockets = ["/var/run/docker.sock", "/run/docker.sock"];
 
     /// <summary>
-    /// Rigging's own agent set up as documented: its image, the socket bind-mounted read-only, no writable mount that
-    /// reaches the socket (or a folder above it), and nothing else elevated. Anything less keeps the red warning.
+    /// Rigging's own agent exactly as documented: its image, nothing elevated, the default socket bind-mounted
+    /// read-only, and every other mount that touches the host read-only except a single writable one at
+    /// <c>/state</c> (which mustn't reach a socket itself). Anything else keeps the red warning: with a custom
+    /// <c>DOCKER_HOST</c> the server can't tell which host folder holds the socket, so it doesn't try.
     /// </summary>
     internal static bool IsRiggingAgentReadingDocker(ContainerInfo container, KnownAppIndex index)
     {
@@ -502,13 +504,16 @@ internal static class StatusColumns
             return false;
         }
 
-        var reachesSocket = container.Mounts.Where(m => ReachesSocket(m)).ToList();
-        return reachesSocket.Count > 0
-            && reachesSocket.All(m => m.ReadOnly)
-            && reachesSocket.Any(m => m.Kind == MountKind.Bind && DaemonSockets.Contains(NormalizePath(m.Source)));
+        // A tmpfs lives in memory only; every other kind can reach the host.
+        var writable = container.Mounts.Where(m => m.Kind != MountKind.Tmpfs && !m.ReadOnly).ToList();
+        return container.Mounts.Any(m => m is { Kind: MountKind.Bind, ReadOnly: true } && DaemonSockets.Contains(NormalizePath(m.Source)))
+            && writable.Count <= 1
+            && writable.All(m => NormalizePath(m.Destination) == StateFolder && !ReachesSocket(m));
     }
 
     internal const string RiggingAgentId = "rigging-agent";
+
+    private const string StateFolder = "/state";
 
     // A mount that can reach the socket, counted as widely as the agent's check: a source or destination that ends in
     // docker.sock or docker_engine (wherever it lives), or a host folder above one of the usual socket paths.
