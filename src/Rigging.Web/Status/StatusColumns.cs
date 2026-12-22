@@ -92,7 +92,12 @@ internal static class StatusColumns
     {
         if (homePort?.Tabs is not { } tabs)
         {
-            return new TabStatus(TabState.Unknown, [], homePort is null ? "HomePort isn't connected" : "HomePort's tabs aren't available");
+            return new TabStatus(TabState.Unknown, [], homePort switch
+            {
+                null => "HomePort isn't connected",
+                { TabsNotOffered: true } => "HomePort doesn't offer tabs yet",
+                _ => "HomePort's tabs couldn't be read",
+            });
         }
 
         if (hosts.Count == 0)
@@ -137,10 +142,28 @@ internal static class StatusColumns
             : containers.Any(c => c.Health == HealthState.Healthy) ? ContainerHealth.AllHealthy
             : ContainerHealth.NoCheck;
 
+        // Any unhealthy route wins; otherwise any healthy one is evidence, and routes not checked yet add nothing.
         GateHealth? gate = routes.Count == 0 ? null
             : routes.Any(r => r.Health == GateHealth.Unhealthy) ? GateHealth.Unhealthy
-            : routes.All(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
+            : routes.Any(r => r.Health == GateHealth.Healthy) ? GateHealth.Healthy
             : GateHealth.Unknown;
+
+        // The status code of the route the text describes: the first unhealthy one, or the first healthy one.
+        var gateStatusCode = gate switch
+        {
+            GateHealth.Unhealthy => routes.First(r => r.Health == GateHealth.Unhealthy).HealthStatusCode,
+            GateHealth.Healthy => routes.Where(r => r.Health == GateHealth.Healthy).Select(r => r.HealthStatusCode).FirstOrDefault(c => c is not null),
+            _ => null,
+        };
+
+        // The gate's check of the upstream is evidence too, but "unknown" from the gate adds nothing: never invent up.
+        var overall =
+            state == ContainerHealth.NotRunning ? HealthVerdict.NotRunning
+            : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
+            : state == ContainerHealth.Starting ? HealthVerdict.Starting
+            : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
+            : gate == GateHealth.Unknown ? HealthVerdict.Unknown
+            : HealthVerdict.NoCheck;
 
         var text = state switch
         {
@@ -155,13 +178,15 @@ internal static class StatusColumns
         {
             text += g switch
             {
-                GateHealth.Healthy => "; gate: healthy",
-                GateHealth.Unhealthy => "; gate: unhealthy",
+                GateHealth.Healthy when gateStatusCode is { } code => $"; gate: up (HTTP {code})",
+                GateHealth.Healthy => "; gate: up",
+                GateHealth.Unhealthy when gateStatusCode is { } code => $"; gate: the app answers HTTP {code}",
+                GateHealth.Unhealthy => "; gate: can't reach the app",
                 _ => "; gate: unknown",
             };
         }
 
-        return new HealthStatus(state, gate, running, total, text);
+        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text);
     }
 
     public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute)
