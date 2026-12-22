@@ -106,6 +106,20 @@ public sealed class NotInspectedTests
         Assert.Equal(AddressState.Unknown, statuses.App("container:mystery", "h2").Address.State);
     }
 
+    [Fact]
+    public void A_localhost_route_on_the_edge_host_is_not_doubted_by_a_container_on_another_host()
+    {
+        var edgeHost = Host("h1", Snapshot(Container("immich", ports: [Port("127.0.0.1", 2283, 2283)]), EdgeOnHostNetwork()), ["10.0.0.5"], edge: true);
+        var other = Host("h2", Snapshot(Uninspected("mystery")), ["10.0.0.6"]);
+
+        var statuses = Compute(HomePort(Gate("photos.example.com", "http://localhost:2283")), edgeHost, other);
+
+        var immich = statuses.App("container:immich", "h1");
+        Assert.Equal(AddressState.Known, immich.Address.State);
+        Assert.Equal(["photos.example.com"], immich.Address.Hosts);
+        Assert.Equal(AddressState.Unknown, statuses.App("container:mystery", "h2").Address.State);
+    }
+
     /// <summary>A container as the agent reports it when Docker lists it but won't inspect it.</summary>
     private static ContainerInfo Uninspected(string name, string? project = null, string? service = null)
     {

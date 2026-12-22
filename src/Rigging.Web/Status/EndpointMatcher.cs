@@ -154,6 +154,12 @@ internal static class EndpointMatcher
             return null;
         }
 
+        // Loopback and host.docker.internal mean the edge's host; a container elsewhere can't be behind them.
+        if ((IsLoopback(upstream.Host) || upstream.Host == DockerHost) && context.Edges.Count > 0 && !context.Edges.ContainsKey(host))
+        {
+            return null;
+        }
+
         return new Verdict($"Rigging couldn't inspect {AppGrouping.ContainerName(container)}, so it can't tell whether this route points at it");
     }
 
