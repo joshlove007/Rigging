@@ -18,6 +18,7 @@ updates:
       other:
         patterns: ['*']
 
+  # Both images' base images: Dependabot reads every Dockerfile in this folder (Dockerfile and agent.Dockerfile).
   - package-ecosystem: docker
     directory: /docker
     schedule:
