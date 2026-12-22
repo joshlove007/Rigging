@@ -6,4 +6,12 @@
     <AssemblyName>rigging-agent</AssemblyName>
   </PropertyGroup>
 
+  <ItemGroup>
+    <ProjectReference Include="..\Rigging.Contracts\Rigging.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rigging.Tests" />
+  </ItemGroup>
+
 </Project>

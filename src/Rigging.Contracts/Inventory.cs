@@ -1,0 +1,99 @@
+namespace Rigging.Contracts;
+
+// What the agent reports about a host and its containers (docs/design.md §6.1). Everything here is redacted by
+// construction: there is no field for environment variables, commands, file contents or arbitrary label values, so
+// nothing secret can be serialized by accident. Names and labels are untrusted text written by whoever made the
+// container; show them as text only.
+
+/// <summary>Facts about the host the agent runs on (<c>host.facts</c>).</summary>
+public sealed record HostFacts(
+    string AgentVersion,
+    string OperatingSystem,
+    string Architecture,
+    string DockerVersion,
+    string? ComposeVersion,
+    long? DiskFreeBytes,
+    DateTimeOffset At);
+
+/// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
+public sealed record InventorySnapshot(DateTimeOffset At, IReadOnlyList<ContainerInfo> Containers);
+
+public sealed record ContainerInfo(
+    string Id,
+    string Name,
+    ContainerState State,
+    HealthState Health,
+    string RestartPolicy,
+    DateTimeOffset Created,
+    ImageInfo Image,
+    ComposeInfo? Compose,
+    IReadOnlyList<PortBinding> Ports,
+    IReadOnlyList<NetworkAttachment> Networks,
+    IReadOnlyList<MountInfo> Mounts,
+    IReadOnlyList<string> LabelKeys,
+    IReadOnlyDictionary<string, string> AllowedLabels,
+    RiskFlags Risk);
+
+public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
+
+public enum HealthState { None, Starting, Healthy, Unhealthy }
+
+/// <summary>The image reference as configured, and its digest when Docker knows it.</summary>
+public sealed record ImageInfo(string Reference, string? Digest);
+
+/// <summary>Compose metadata, from the allow-listed <c>com.docker.compose.*</c> labels.</summary>
+public sealed record ComposeInfo(
+    string Project,
+    string Service,
+    string? WorkingDir,
+    IReadOnlyList<string> ConfigFiles,
+    string? ConfigHash);
+
+/// <summary>
+/// A published port. <see cref="HostIp"/> is the address it's bound to on the host ("0.0.0.0", "::", "127.0.0.1", or a
+/// specific address). Anything not loopback is reachable from outside the host.
+/// </summary>
+public sealed record PortBinding(string HostIp, int HostPort, int ContainerPort, string Protocol)
+{
+    public bool IsLoopback => HostIp is "127.0.0.1" or "::1" || HostIp.StartsWith("127.", StringComparison.Ordinal);
+}
+
+public sealed record NetworkAttachment(string Name, string? IpAddress, IReadOnlyList<string> Aliases)
+{
+    public bool IsDefaultBridge => Name == "bridge";
+}
+
+public enum MountKind { Bind, Volume, Tmpfs, Other }
+
+/// <summary>
+/// A mount. For volumes, <see cref="VolumeName"/> and <see cref="VolumeDriver"/> are set, and for <c>local</c> volumes
+/// with options <see cref="VolumeType"/> and <see cref="Source"/> (the device path) too. For binds, <see cref="Source"/>
+/// is the host path.
+/// </summary>
+public sealed record MountInfo(
+    MountKind Kind,
+    string Destination,
+    string? Source,
+    string? VolumeName,
+    string? VolumeDriver,
+    string? VolumeType,
+    bool ReadOnly);
+
+public sealed record RiskFlags(
+    bool Privileged,
+    bool HostNetwork,
+    bool HostPid,
+    bool DockerSocketMounted,
+    bool Devices,
+    IReadOnlyList<string> CapAdd);
+
+/// <summary>What <c>cert.status</c> found when it opened a TLS connection to an address.</summary>
+public sealed record CertificateStatus(
+    string Host,
+    int Port,
+    bool Reachable,
+    string? Issuer,
+    IReadOnlyList<string> Names,
+    DateTimeOffset? NotAfter,
+    bool ChainValid,
+    string? Problem);

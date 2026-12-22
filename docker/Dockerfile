@@ -9,6 +9,7 @@ WORKDIR /src
 
 # Project files first, so the restore layer is cached until a dependency changes.
 COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
+COPY src/Rigging.Contracts/Rigging.Contracts.csproj src/Rigging.Contracts/
 COPY src/Rigging.Web/Rigging.Web.csproj src/Rigging.Web/
 RUN dotnet restore src/Rigging.Web/Rigging.Web.csproj -a "$TARGETARCH"
 
@@ -24,6 +25,7 @@ COPY --from=build /app ./
 COPY --from=build --chown=$APP_UID:$APP_UID /data /data
 
 ENV ASPNETCORE_HTTP_PORTS=8080 \
+    Rigging__DataPath=/data \
     DOTNET_gcServer=0
 EXPOSE 8080
 VOLUME ["/data"]

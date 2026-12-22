@@ -1,0 +1,34 @@
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+
+namespace Rigging.Web.Data;
+
+/// <summary>Where Rigging keeps its state, and how the database and Data Protection keys are set up.</summary>
+internal static class DataSetup
+{
+    /// <summary>
+    /// <c>Rigging:DataPath</c> (env <c>Rigging__DataPath</c>), default <c>/data</c> in the image and <c>App_Data</c>
+    /// next to the app when run from source.
+    /// </summary>
+    public static string DataPath(IConfiguration config, IHostEnvironment env) =>
+        config["Rigging:DataPath"] is { Length: > 0 } path ? path : Path.Combine(env.ContentRootPath, "App_Data");
+
+    public static void AddRiggingData(this WebApplicationBuilder builder)
+    {
+        var dataPath = DataPath(builder.Configuration, builder.Environment);
+        Directory.CreateDirectory(dataPath);
+        var keys = Directory.CreateDirectory(Path.Combine(dataPath, "keys"));
+
+        builder.Services.AddDbContext<RiggingDb>(o => o.UseSqlite($"Data Source={Path.Combine(dataPath, "rigging.db")}"));
+        builder.Services.AddDataProtection()
+            .SetApplicationName("Rigging")
+            .PersistKeysToFileSystem(keys);
+    }
+
+    public static async Task MigrateAsync(this WebApplication app)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await db.Database.MigrateAsync();
+    }
+}

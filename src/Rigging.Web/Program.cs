@@ -1,6 +1,6 @@
-// Rigging's control plane. For now it only proves the build, the image and the health check work; the design is in
-// docs/design.md and features land after it's agreed.
+// Rigging's control plane: the web UI, API and Dock app. It holds no host rights; see docs/design.md.
 using Rigging.Web;
+using Rigging.Web.Data;
 
 if (args.Contains("--healthcheck"))
 {
@@ -8,7 +8,10 @@ if (args.Contains("--healthcheck"))
 }
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddRiggingData();
+
 var app = builder.Build();
+await app.MigrateAsync();
 
 app.MapGet("/healthz", () => Results.Text("ok"));
 app.MapGet("/", () => Results.Text(

@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Rigging.Web\Rigging.Web.csproj" />
+    <ProjectReference Include="..\..\src\Rigging.Agent\Rigging.Agent.csproj" />
   </ItemGroup>
 
 </Project>

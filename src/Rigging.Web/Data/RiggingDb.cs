@@ -1,0 +1,131 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace Rigging.Web.Data;
+
+/// <summary>
+/// The control plane's database (docs/design.md §3). It never holds infrastructure credentials or app secrets. The
+/// HomePort token and TOTP secrets are stored encrypted with ASP.NET Data Protection, whose keys live in
+/// <c>&lt;data&gt;/keys</c>, outside the database.
+/// </summary>
+public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(options)
+{
+    public DbSet<Admin> Admins => Set<Admin>();
+    public DbSet<AdminSession> AdminSessions => Set<AdminSession>();
+    public DbSet<AgentHost> Hosts => Set<AgentHost>();
+    public DbSet<PairingCode> PairingCodes => Set<PairingCode>();
+    public DbSet<InventoryRecord> Inventories => Set<InventoryRecord>();
+    public DbSet<Setting> Settings => Set<Setting>();
+    public DbSet<AuditEntry> Audit => Set<AuditEntry>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<Admin>().HasIndex(a => a.UserName).IsUnique();
+        modelBuilder.Entity<AdminSession>().HasIndex(s => s.AdminId);
+        modelBuilder.Entity<AgentHost>().HasIndex(h => h.Name).IsUnique();
+        modelBuilder.Entity<PairingCode>().HasIndex(c => c.CodeHash).IsUnique();
+        modelBuilder.Entity<AuditEntry>().HasIndex(a => a.At);
+    }
+}
+
+/// <summary>A person who can sign in to Rigging. v0 has local admins only (design §10).</summary>
+public sealed class Admin
+{
+    public int Id { get; set; }
+    public required string UserName { get; set; }
+    /// <summary>A password hash (never the password), in the format the auth code chooses.</summary>
+    public required string PasswordHash { get; set; }
+    /// <summary>The TOTP secret, encrypted with Data Protection. Null until two-factor is set up.</summary>
+    public string? TotpSecretProtected { get; set; }
+    /// <summary>The last TOTP time step accepted, so a code can't be used twice.</summary>
+    public long? LastTotpStep { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? LastSignInAt { get; set; }
+    public bool Disabled { get; set; }
+}
+
+/// <summary>
+/// A server-side sign-in session. The cookie carries a random token; only its SHA-256 is stored here, so a copy of the
+/// database can't be used to sign in. Sign-out, password changes and "sign out everywhere" set <see cref="RevokedAt"/>.
+/// </summary>
+public sealed class AdminSession
+{
+    /// <summary>Base64url SHA-256 of the session token.</summary>
+    public required string Id { get; set; }
+    public int AdminId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset LastSeenAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public string? UserAgent { get; set; }
+    public string? Address { get; set; }
+}
+
+/// <summary>A paired host, identified by its agent's pinned public key (design §4.1).</summary>
+public sealed class AgentHost
+{
+    /// <summary>A random id the control plane gives the host at pairing.</summary>
+    public required string Id { get; set; }
+    public required string Name { get; set; }
+    /// <summary>The agent's public signing key (SubjectPublicKeyInfo, base64), pinned at pairing.</summary>
+    public required string AgentSigningKey { get; set; }
+    /// <summary>The agent's public sealing key, for secrets delivered to it later. Null until it has one.</summary>
+    public string? AgentSealingKey { get; set; }
+    /// <summary>The words both sides showed at pairing.</summary>
+    public required string Fingerprint { get; set; }
+    public DateTimeOffset PairedAt { get; set; }
+    public DateTimeOffset? LastSeenAt { get; set; }
+    public string? AgentVersion { get; set; }
+    public bool Removed { get; set; }
+}
+
+/// <summary>A one-time pairing code (design §4.1): 10 minutes, single use. Only its hash is stored.</summary>
+public sealed class PairingCode
+{
+    public int Id { get; set; }
+    /// <summary>Base64url SHA-256 of the normalized code.</summary>
+    public required string CodeHash { get; set; }
+    /// <summary>The name the admin chose for the host.</summary>
+    public required string HostName { get; set; }
+    public int CreatedByAdminId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? UsedAt { get; set; }
+    /// <summary>Failed attempts against this code; it's burned after a few.</summary>
+    public int FailedAttempts { get; set; }
+}
+
+/// <summary>The latest inventory a host reported, as the redacted JSON of a <c>Rigging.Contracts.InventorySnapshot</c>.</summary>
+public sealed class InventoryRecord
+{
+    [System.ComponentModel.DataAnnotations.Key]
+    public required string HostId { get; set; }
+    public DateTimeOffset TakenAt { get; set; }
+    public required string SnapshotJson { get; set; }
+    public string? HostFactsJson { get; set; }
+}
+
+/// <summary>
+/// A setting by key. Secret values (the HomePort API token) go in <see cref="ProtectedValue"/>, encrypted with Data
+/// Protection, and are never returned by any API.
+/// </summary>
+public sealed class Setting
+{
+    [System.ComponentModel.DataAnnotations.Key]
+    public required string Key { get; set; }
+    public string? Value { get; set; }
+    public string? ProtectedValue { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+/// <summary>Who did what. Details never contain secret values.</summary>
+public sealed class AuditEntry
+{
+    public long Id { get; set; }
+    public DateTimeOffset At { get; set; }
+    /// <summary>"admin josh", "agent nas (host id)", "system".</summary>
+    public required string Actor { get; set; }
+    /// <summary>A stable action name, for example "host.paired", "admin.signin", "pairing.refused".</summary>
+    public required string Action { get; set; }
+    public string? Details { get; set; }
+    public string? Address { get; set; }
+}
