@@ -19,9 +19,14 @@ services:
     # stat -c %g /var/run/docker.sock (often 999 or 998).
     group_add:
       - "0"  # the Docker socket's group, from: stat -c %g /var/run/docker.sock
+    # Library installs through Arcane (docs/configuration.md). Save the API key as
+    # /var/lib/rigging-agent/arcane-api-key (owner 1654, mode 400), then uncomment:
+    # environment:
+    #   RIGGING_ARCANE_URL: http://192.168.1.10:3552
+    #   RIGGING_ARCANE_API_KEY_FILE: /state/arcane-api-key
     volumes:
       # The Docker socket. ":ro" only stops the agent replacing the socket file. It can still talk to Docker through
-      # it, and anything that can talk to Docker is root on this host. That's why the agent is small and v0 only reads.
+      # it, and anything that can talk to Docker is root on this host. That's why the agent is small and only reads it.
       # On Docker Desktop for Windows, write the source as //var/run/docker.sock if the plain path isn't found.
       - /var/run/docker.sock:/var/run/docker.sock:ro
 

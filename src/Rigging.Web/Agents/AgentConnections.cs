@@ -24,7 +24,8 @@ public sealed class AgentCallException : Exception
 
 /// <summary>
 /// The agents connected right now, one connection per host, and the way to call them (docs/design.md §4.2). Only
-/// read operations (<see cref="AgentOps.ReadOnly"/>) can be called in v0.
+/// read operations (<see cref="AgentOps.ReadOnly"/>) and <see cref="AgentOps.LibraryDeploy"/>, which changes nothing
+/// without the host's approval, can be called.
 /// </summary>
 public sealed partial class AgentConnections(
     ControlPlaneKey key, HostChanges changes, TimeProvider time, IOptions<AgentOptions> options, ILogger<AgentConnections> log)
@@ -63,7 +64,7 @@ public sealed partial class AgentConnections(
     /// </exception>
     public async Task<T> CallAsync<T>(string hostId, string op, object? args, CancellationToken ct)
     {
-        if (!AgentOps.ReadOnly.Contains(op))
+        if (!AgentOps.ReadOnly.Contains(op) && op != AgentOps.LibraryDeploy)
         {
             throw new AgentCallException(ChannelErrors.OpNotAllowed);
         }

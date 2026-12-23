@@ -14,9 +14,10 @@ backup policy. One plan, approved by a person, and every step can be undone.
 Rigging doesn't run your apps and isn't a container manager. Keep using the tool you like for that (Arcane, Komodo,
 Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
 
-> **Status: v0, a read-only discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
-> to and what's missing. It can't change anything yet: wiring an app comes in v1. The design is in
-> [docs/design.md](docs/design.md).
+> **Status: v0, a discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
+> to and what's missing. It can't wire anything yet: that comes in v1. The one change it can make is installing Uptime
+> Kuma or whoami [through Arcane](docs/configuration.md#library-installs-through-arcane), after you approve it on the
+> host. The design is in [docs/design.md](docs/design.md).
 
 ## Quick start
 

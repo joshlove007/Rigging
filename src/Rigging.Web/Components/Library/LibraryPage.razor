@@ -1,0 +1,320 @@
+@page "/library"
+@attribute [Authorize]
+@using System.Text.Json
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Contracts
+@using Rigging.Contracts.Channel
+@using Rigging.Web.Agents
+@using Rigging.Web.Library
+@implements IDisposable
+@inject IServiceScopeFactory Scopes
+@inject AgentConnections Agents
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject TimeProvider Time
+
+<PageTitle>Library · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Library</MudText>
+
+@if (!_loaded)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else if (_hostId is null)
+{
+    <MudPaper Outlined="true" Class="pa-6 rg-settings">
+        <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Connect Arcane to install apps</MudText>
+        @foreach (var note in _notes)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@note</MudAlert>
+        }
+        <MudText Typo="Typo.body2" Class="mb-2">
+            Rigging installs through Arcane 3, from the agent on the Docker host Arcane deploys to. The API key stays on
+            that host; Rigging never sees it.
+        </MudText>
+        <ol class="rg-reasons">
+            <li>In Arcane, make an API key that can list, read, create and deploy projects on that environment, and nothing else.</li>
+            <li>On the host, save it in a file the agent can read: <code>/var/lib/rigging-agent/arcane-api-key</code>, owner uid 1654, mode 400.</li>
+            <li>
+                Give the agent <code>RIGGING_ARCANE_URL</code> (for example <code>http://192.168.1.10:3552</code>),
+                <code>RIGGING_ARCANE_API_KEY_FILE=/state/arcane-api-key</code> and, unless it's the local environment 0,
+                <code>RIGGING_ARCANE_ENVIRONMENT</code>. Then recreate its container and reload this page.
+            </li>
+        </ol>
+    </MudPaper>
+}
+else
+{
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        Installs on <strong>@_hostName</strong> through its Arcane. You approve each one on that host.
+    </MudText>
+
+    <div class="rg-field-row mb-4">
+        @foreach (var recipe in Recipe.All)
+        {
+            <MudPaper Outlined="true" Class="pa-4">
+                <MudText Typo="Typo.h6" HtmlTag="h2">@recipe.Name</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">@recipe.Summary</MudText>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => Choose(recipe)">Install @recipe.Name</MudButton>
+            </MudPaper>
+        }
+    </div>
+
+    @if (_recipe is not null)
+    {
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Install @_recipe.Name</MudText>
+            <MudTextField T="string" Value="_project" ValueChanged="v => { _project = v; ClearPlan(); }" Immediate="true"
+                          Label="Project name" Variant="Variant.Outlined" Disabled="_code is not null" autocomplete="off"
+                          HelperText="Lowercase letters, digits, - and _, starting with a letter." />
+            <MudNumericField T="int" Value="_port" ValueChanged="v => { _port = v; ClearPlan(); }" Min="1" Max="65535"
+                             Label="Published port" Variant="Variant.Outlined" Disabled="_code is not null" HideSpinButtons="true" />
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_error</MudAlert>
+            }
+            @if (_compose is null)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4" OnClick="ShowPlan">Show plan</MudButton>
+            }
+            else
+            {
+                <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">Arcane will run this as a new project</MudText>
+                <div class="rg-command"><pre><code>@_compose</code></pre></div>
+                <MudText Typo="Typo.body2" Class="rg-muted">@LibraryRules.Hash(_compose)</MudText>
+                @if (_code is null)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4" Disabled="_busy" OnClick="RequestAsync">
+                        Send to the host for approval
+                    </MudButton>
+                }
+                else if (_state == LibraryStates.Pending)
+                {
+                    <MudAlert Severity="Severity.Info" Class="mt-4">
+                        Waiting for approval. On @_hostName, run
+                        <code>sudo docker exec -it rigging-agent dotnet rigging-agent.dll plans approve @_code</code>,
+                        check the compose text it shows and answer y.
+                    </MudAlert>
+                }
+                else if (_state == LibraryStates.Deploying)
+                {
+                    <div class="rg-waiting mt-4">
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                        <span>Deploying…</span>
+                    </div>
+                }
+                else if (_state == LibraryStates.Running)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-4">
+                        Running. It shows up in <MudLink Href="/apps">Apps</MudLink> within a minute or so.
+                    </MudAlert>
+                }
+                else if (_state == LibraryStates.Failed)
+                {
+                    <MudAlert Severity="Severity.Error" Class="mt-4">Failed: @_message</MudAlert>
+                }
+                else
+                {
+                    <MudAlert Severity="Severity.Warning" Class="mt-4">The plan expired before it was approved.</MudAlert>
+                }
+            }
+        </MudPaper>
+    }
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource? _watch;
+    private readonly List<string> _notes = [];
+    private bool _loaded;
+    private bool _busy;
+    private string? _hostId;
+    private string? _hostName;
+    private InventorySnapshot? _inventory;
+
+    private Recipe? _recipe;
+    private string? _project;
+    private int _port;
+    private string? _compose;
+    private string? _code;
+    private string? _state;
+    private string? _message;
+    private string? _error;
+
+    // Only once the page is live: asking the agents would hold up prerendering.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await FindHostAsync();
+            _loaded = true;
+            StateHasChanged();
+        }
+    }
+
+    // The first connected host, by name, whose agent has Arcane configured.
+    private async Task FindHostAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var hosts = await db.Hosts.AsNoTracking().Where(h => !h.Removed).OrderBy(h => h.Name)
+            .Select(h => new { h.Id, h.Name }).ToListAsync(_cts.Token);
+        foreach (var host in hosts.Where(h => Agents.IsConnected(h.Id)))
+        {
+            try
+            {
+                var probe = await CallAsync(host.Id, new LibraryDeployArgs());
+                if (probe.Configured)
+                {
+                    (_hostId, _hostName) = (host.Id, host.Name);
+                    var record = await db.Inventories.FindAsync([host.Id], _cts.Token);
+                    _inventory = record is null
+                        ? null
+                        : JsonSerializer.Deserialize<InventorySnapshot>(record.SnapshotJson, RiggingJson.Options);
+                    return;
+                }
+
+                _notes.Add($"{host.Name}: {probe.Message}");
+            }
+            catch (AgentCallException e)
+            {
+                _notes.Add(e.Code == ChannelErrors.OpNotAllowed
+                    ? $"{host.Name}: its agent is too old for the Library. Update it."
+                    : $"{host.Name}: the agent didn't answer ({e.Code}).");
+            }
+        }
+
+        if (!hosts.Any(h => Agents.IsConnected(h.Id)))
+        {
+            _notes.Add("No agent is connected. Add or start one on Hosts.");
+        }
+    }
+
+    private async Task<LibraryDeployResult> CallAsync(string hostId, LibraryDeployArgs args) =>
+        await Agents.CallAsync<LibraryDeployResult>(hostId, AgentOps.LibraryDeploy, args, _cts.Token)
+        ?? throw new AgentCallException(ChannelErrors.BadResult);
+
+    private void Choose(Recipe recipe)
+    {
+        _recipe = recipe;
+        _project = recipe.Id;
+        _port = recipe.FreePort(_inventory);
+        ClearPlan();
+    }
+
+    private void ClearPlan()
+    {
+        _watch?.Cancel();
+        _compose = _code = _state = _message = _error = null;
+    }
+
+    private void ShowPlan()
+    {
+        _error = null;
+        if (!LibraryRules.IsProjectName(_project))
+        {
+            _error = "Use lowercase letters, digits, - and _ for the name, starting with a letter (40 at most).";
+        }
+        else if (_port is < 1 or > 65535)
+        {
+            _error = "Pick a port from 1 to 65535.";
+        }
+        else if (_inventory?.Containers.Any(c => c.Compose?.Project == _project) == true)
+        {
+            _error = $"{_hostName} already has a compose project called {_project}.";
+        }
+        else
+        {
+            _compose = _recipe!.Compose(_project!, _port);
+        }
+    }
+
+    private async Task RequestAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            if (await LiveSession.ActorAsync(db, (await AuthenticationState).User, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/library"), forceLoad: true);
+                return;
+            }
+
+            var (project, compose) = (_project!, _compose!);
+            var hash = LibraryRules.Hash(compose);
+            var result = await CallAsync(_hostId!, new LibraryDeployArgs(project, compose, hash));
+            if (result.Code is null)
+            {
+                _error = result.Message ?? "The agent didn't take the plan.";
+                return;
+            }
+
+            AgentAudit.Add(db, Time, actor, "library.plan",
+                $"{result.Code}: {project} on {AgentAudit.Agent(_hostName!, _hostId!)}, {hash}", Client.Address);
+            await db.SaveChangesAsync(_cts.Token);
+            (_code, _state) = (result.Code, result.State);
+            _watch?.Cancel();
+            _watch = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            _ = WatchAsync(_hostId!, result.Code, _watch.Token);
+        }
+        catch (AgentCallException e)
+        {
+            _error = $"The agent didn't answer ({e.Code}).";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task WatchAsync(string hostId, string code, CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+            while (_state is LibraryStates.Pending or LibraryStates.Deploying && await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    var result = await Agents.CallAsync<LibraryDeployResult>(
+                        hostId, AgentOps.LibraryDeploy, new LibraryDeployArgs(Code: code), ct);
+                    if (result?.State is null)
+                    {
+                        continue;
+                    }
+
+                    await InvokeAsync(() =>
+                    {
+                        if (!ct.IsCancellationRequested)
+                        {
+                            (_state, _message) = (result.State, result.Message);
+                            StateHasChanged();
+                        }
+                    });
+                }
+                catch (AgentCallException)
+                {
+                    // The agent dropped for a moment; the next round asks again.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Another plan, or the page closed.
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _watch?.Dispose();
+        _cts.Dispose();
+    }
+}

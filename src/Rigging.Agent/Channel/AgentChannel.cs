@@ -12,11 +12,12 @@ namespace Rigging.Agent.Channel;
 
 /// <summary>
 /// <c>rigging-agent run</c>'s connection to the control plane (docs/design.md §4.2): outbound only, a signed hello,
-/// then signed answers to signed requests. Only <see cref="AgentOps.ReadOnly"/> operations are ever run. When the
-/// connection drops it reconnects with backoff (1 s doubling to 60 s, with jitter).
+/// then signed answers to signed requests. Only <see cref="AgentOps.ReadOnly"/> operations are ever run, plus
+/// <see cref="AgentOps.LibraryDeploy"/>, which only records a plan for the host to approve. When the connection drops it reconnects with backoff (1 s doubling to 60 s, with jitter).
 /// </summary>
 internal sealed class AgentChannel(
-    PairingInfo pairing, SigningKey key, PeerKey controlPlane, IAgentOperations operations, TimeProvider time, TextWriter log)
+    PairingInfo pairing, SigningKey key, PeerKey controlPlane, IAgentOperations operations, TimeProvider time, TextWriter log,
+    Library.LibraryDeploy? library = null)
 {
     private const int MaxMessageBytes = 1024 * 1024;
 
@@ -192,7 +193,7 @@ internal sealed class AgentChannel(
         }
     }
 
-    /// <summary>Runs one request and builds its signed response. Never runs an op outside the read-only set.</summary>
+    /// <summary>Runs one request and builds its signed response. Never runs an op outside the allowed ones.</summary>
     internal async Task<ChannelEnvelope> HandleAsync(ChannelEnvelope request, CancellationToken ct)
     {
         ChannelResponse response;
@@ -211,6 +212,13 @@ internal sealed class AgentChannel(
 
     private async Task<ChannelResponse> DispatchAsync(string? op, JsonElement args, CancellationToken ct)
     {
+        if (op == AgentOps.LibraryDeploy && library is not null)
+        {
+            return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy
+                ? library.Handle(deploy)
+                : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+        }
+
         if (op is null || !AgentOps.ReadOnly.Contains(op))
         {
             return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

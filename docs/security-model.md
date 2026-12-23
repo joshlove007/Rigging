@@ -1,7 +1,9 @@
 # Security model (v0)
 
-This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built in v0. **v0 is read-only.** It
-finds and shows; it can't change a container, a DNS record or a route. Plans and approvals (design §5) come in v1.
+This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built in v0. **v0 reads, with one
+exception:** a [Library install through Arcane](configuration.md#library-installs-through-arcane), which only happens
+after you approve it on the host. It can't change a DNS record or a route. The rest of plans and approvals (design §5)
+comes in v1.
 
 ## The parts
 
@@ -14,10 +16,13 @@ finds and shows; it can't change a container, a DNS record or a route. Plans and
 
 ## The rules v0 follows
 
-1. **The agent only reads.** Its Docker client can only send `GET` requests. There's no code for anything else in the
-   v0 binary, so even if every other part is taken over, v0 can't change a host through Rigging.
-2. **Named operations only.** The agent answers four questions: `host.facts`, `inventory.list`, `inventory.get` and
-   `cert.status`. It never passes Docker's API through.
+1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. The one change it can make is
+   a Library install: `plans approve`, typed on the host, shows the compose text and deploys exactly that text through
+   Arcane, if you gave the agent an Arcane key. Without the key, v0 can't change a host through Rigging.
+2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
+   `library.deploy`. The last only records a plan, bound to the hash of its compose text, and reports how it's doing:
+   the control plane can't approve or deploy it. It never passes Docker's or Arcane's API through, and the Arcane key
+   never leaves the host.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).

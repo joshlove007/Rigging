@@ -72,11 +72,23 @@ internal static class ChannelCommands
         using (controlPlane)
         using (var key = state.LoadSigningKey())
         {
-            var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out);
+            var library = new Library.LibraryDeploy(
+                new Library.LibraryPlans(state.Directory, TimeProvider.System), Library.ArcaneSettings.FromEnvironment());
+            var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out, library);
             await channel.RunAsync(ConnectAsync, stop.Token);
         }
 
         return 0;
+    }
+
+    /// <summary><c>plans approve &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
+    public static async Task<int> ApproveAsync(
+        string code, string[] args, Func<Func<IAgentOperations, Task<int>>, Task<int>> withOperations, CancellationToken ct)
+    {
+        var plans = new Library.LibraryPlans(AgentState.Resolve(Option(args, "--state")).Directory, TimeProvider.System);
+        using var handler = Library.ArcaneClient.CreateHandler();
+        return await withOperations(operations => new Library.PlanApproval(
+            plans, Library.ArcaneSettings.FromEnvironment(), operations, handler, Console.In, Console.Out).RunAsync(code, ct));
     }
 
     private static async Task<WebSocket> ConnectAsync(Uri uri, CancellationToken ct)

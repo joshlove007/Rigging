@@ -1,8 +1,8 @@
 namespace Rigging.Contracts;
 
 /// <summary>
-/// The agent's named operations (docs/design.md §4.3). v0 has read operations only; the agent's Docker client can't
-/// send anything but GET requests.
+/// The agent's named operations (docs/design.md §4.3). The agent's Docker client can't send anything but GET requests.
+/// The one op that leads to a change, <see cref="LibraryDeploy"/>, only records a plan for the host to approve.
 /// </summary>
 public static class AgentOps
 {
@@ -10,6 +10,12 @@ public static class AgentOps
     public const string InventoryList = "inventory.list";
     public const string InventoryGet = "inventory.get";
     public const string CertStatus = "cert.status";
+
+    /// <summary>
+    /// Asks the agent for a Library install plan, or how one is doing. It changes nothing on the host by itself: only
+    /// the host's <c>plans approve</c> deploys.
+    /// </summary>
+    public const string LibraryDeploy = "library.deploy";
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
