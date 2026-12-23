@@ -18,10 +18,11 @@ public partial class _20261223050923_NormalizeEntraSubjects : Migration
         // settings, an object id on the command line), and would never match. Only object-id rows (GUID-shaped subjects
         // under an Entra issuer) change: a provider that matches Entra's case-sensitive `sub` instead keeps its rows.
 
-        // A revocation older than a link to the same identity in another case: that relink would have cleared it.
+        // A revocation older than a link made by hand (admin link, the one way back) to the same identity in another
+        // spelling: that relink would have cleared it. A link sign-in made never clears one.
         migrationBuilder.Sql(
             $"DELETE FROM \"RevokedIdentities\" WHERE {ObjectId("\"RevokedIdentities\"")} AND EXISTS (SELECT 1 FROM \"AdminLinks\" AS o " +
-            $"WHERE {Same("o", "\"RevokedIdentities\"")} AND o.\"CreatedAt\" >= \"RevokedIdentities\".\"RevokedAt\");");
+            $"WHERE {Same("o", "\"RevokedIdentities\"")} AND o.\"Grant\" = 'cli' AND o.\"CreatedAt\" >= \"RevokedIdentities\".\"RevokedAt\");");
 
         // One row per identity: a link already in sign-in's form, else the oldest; a revocation's deprovisioning over a
         // logout, then the latest, so no revocation is weakened.

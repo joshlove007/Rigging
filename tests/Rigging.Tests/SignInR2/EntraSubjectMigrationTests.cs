@@ -40,7 +40,10 @@ public sealed class EntraSubjectMigrationTests
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'bbbbbbbb-0000-4000-8000-00000000000b', 'deprovisioned', 5);" +
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'CCCCCCCC-0000-4000-8000-00000000000C', 'logout', 10);" +
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'cccccccc-0000-4000-8000-00000000000c', 'logout', 20);" +
-            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'DDDDDDDD-0000-4000-8000-00000000000D', 'deprovisioned', 10);",
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'DDDDDDDD-0000-4000-8000-00000000000D', 'deprovisioned', 10);" +
+            // An account sign-in made later (the spellings didn't match) never clears a deprovisioning.
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', '99999999-0000-4000-8000-00000000009F', 'deprovisioned', 10);" +
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (1, 'entra', '{Entra}', '99999999-0000-4000-8000-00000000009f', 'jit', 20);",
             Ct);
         await db.Database.MigrateAsync(Ct);
 
@@ -49,13 +52,16 @@ public sealed class EntraSubjectMigrationTests
             [
                 new { AdminId = 2, Subject = "0f4e2a77-0000-4000-8000-000000000001" }, new { AdminId = 1, Subject = "aaaaaaaa-0000-4000-8000-00000000000a" },
                 new { AdminId = 2, Subject = "CaseMatters" }, new { AdminId = 1, Subject = "AAAAAAAAAAAAAAAAAAAAAIkzqFVrSaSaFHy782bbtaQ" },
-                new { AdminId = 2, Subject = "dddddddd-0000-4000-8000-00000000000d" },
+                new { AdminId = 2, Subject = "dddddddd-0000-4000-8000-00000000000d" }, new { AdminId = 1, Subject = "99999999-0000-4000-8000-00000000009f" },
             ],
             links);
         // The deprovisioning (row 2) over the later logout, the later of two logouts (row 4), and none for the relinked one.
         var revoked = await db.RevokedIdentities.OrderBy(r => r.Id).Select(r => new { r.Id, r.Subject, r.Kind }).ToListAsync(Ct);
         Assert.Equal(
-            [new { Id = 2, Subject = "bbbbbbbb-0000-4000-8000-00000000000b", Kind = RevocationKinds.Deprovisioned }, new { Id = 4, Subject = "cccccccc-0000-4000-8000-00000000000c", Kind = RevocationKinds.Logout }],
+            [
+                new { Id = 2, Subject = "bbbbbbbb-0000-4000-8000-00000000000b", Kind = RevocationKinds.Deprovisioned }, new { Id = 4, Subject = "cccccccc-0000-4000-8000-00000000000c", Kind = RevocationKinds.Logout },
+                new { Id = 6, Subject = "99999999-0000-4000-8000-00000000009f", Kind = RevocationKinds.Deprovisioned },
+            ],
             revoked);
     }
 
@@ -109,6 +115,7 @@ public sealed class EntraSubjectMigrationTests
         var shared = Guid.NewGuid();
         var revoked = Guid.NewGuid();
         var relinked = Guid.NewGuid();
+        var signedInSince = Guid.NewGuid();
         db.Admins.AddRange(
             new Admin { UserName = "kept", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch },
             new Admin { UserName = "lost", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch });
@@ -120,6 +127,9 @@ public sealed class EntraSubjectMigrationTests
         // Deprovisioned in sign-in's form, then linked again later in the X form: the relink wins.
         db.RevokedIdentities.Add(new RevokedIdentity { Provider = "entra", Issuer = Entra, Subject = relinked.ToString("D"), Kind = RevocationKinds.Deprovisioned, RevokedAt = DateTimeOffset.UnixEpoch });
         db.AdminLinks.Add(new AdminLink { AdminId = 1, Provider = "entra", Issuer = Entra, Subject = relinked.ToString("X"), Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch.AddDays(1) });
+        // Deprovisioned in the X form, then an account made at sign-in for it (the spellings didn't match): the block stays.
+        db.RevokedIdentities.Add(new RevokedIdentity { Provider = "entra", Issuer = Entra, Subject = signedInSince.ToString("X"), Kind = RevocationKinds.Deprovisioned, RevokedAt = DateTimeOffset.UnixEpoch });
+        db.AdminLinks.Add(new AdminLink { AdminId = 1, Provider = "entra", Issuer = Entra, Subject = signedInSince.ToString("D"), Grant = LinkGrants.Jit, CreatedAt = DateTimeOffset.UnixEpoch.AddDays(1) });
         await db.SaveChangesAsync(Ct);
         db.ChangeTracker.Clear();
 
@@ -127,10 +137,10 @@ public sealed class EntraSubjectMigrationTests
 
         db.ChangeTracker.Clear();
         Assert.Equal(
-            [(1, shared.ToString("D")), (1, relinked.ToString("D"))],
+            [(1, shared.ToString("D")), (1, relinked.ToString("D")), (1, signedInSince.ToString("D"))],
             (await db.AdminLinks.OrderBy(l => l.Id).Select(l => new { l.AdminId, l.Subject }).ToListAsync(Ct)).Select(l => (l.AdminId, l.Subject)));
         Assert.True((await db.Admins.SingleAsync(a => a.UserName == "lost", Ct)).Disabled);
-        Assert.Equal(revoked.ToString("D"), (await db.RevokedIdentities.SingleAsync(Ct)).Subject);
+        Assert.Equal([revoked.ToString("D"), signedInSince.ToString("D")], await db.RevokedIdentities.OrderBy(r => r.Id).Select(r => r.Subject).ToListAsync(Ct));
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

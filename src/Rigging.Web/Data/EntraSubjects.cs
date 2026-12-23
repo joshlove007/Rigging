@@ -19,10 +19,11 @@ internal static class EntraSubjects
         var revocations = (await db.RevokedIdentities.ToListAsync(ct)).Where(r => IsEntra(r.Issuer)).ToList();
         var unlinked = new HashSet<int>();
 
-        // First, with every link still in its original spelling: a revocation older than a link to the same identity in
-        // another spelling goes, as that relink would have cleared it had the spellings matched.
+        // First, with every link still in its original spelling: a revocation older than a link made by hand (admin link,
+        // the one way back) to the same identity in another spelling goes, as that relink would have cleared it had the
+        // spellings matched. A link sign-in made never clears one.
         foreach (var revocation in revocations.Where(r => Canonical(r.Issuer, r.Subject) is { } c &&
-                     links.Any(l => l.Provider == r.Provider && Canonical(l.Issuer, l.Subject) == c &&
+                     links.Any(l => l.Provider == r.Provider && l.Grant == LinkGrants.Cli && Canonical(l.Issuer, l.Subject) == c &&
                                     (l.Issuer, l.Subject) != (r.Issuer, r.Subject) && l.CreatedAt >= r.RevokedAt)).ToList())
         {
             db.RevokedIdentities.Remove(revocation);
