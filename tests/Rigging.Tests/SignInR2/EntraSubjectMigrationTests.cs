@@ -143,5 +143,41 @@ public sealed class EntraSubjectMigrationTests
         Assert.Equal([revoked.ToString("D"), signedInSince.ToString("D")], await db.RevokedIdentities.OrderBy(r => r.Id).Select(r => r.Subject).ToListAsync(Ct));
     }
 
+    [Fact]
+    public async Task A_tenant_typed_without_dashes_or_in_braces_is_canonicalised_on_upgrade()
+    {
+        const string dashless = "https://login.microsoftonline.com/7A3C1E2B00004000800000000000ABCD/v2.0";
+        const string braced = "https://login.microsoftonline.com/{7a3c1e2b-0000-4000-8000-00000000abcd}/v2.0";
+        const string oid = "11111111-0000-4000-8000-0000000000aa";
+        const string gone = "22222222-0000-4000-8000-0000000000bb";
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Ct);
+        await using var db = new RiggingDb(new DbContextOptionsBuilder<RiggingDb>().UseSqlite(connection).Options);
+        var migrations = db.Database.GetMigrations().ToList();
+        await db.GetService<IMigrator>().MigrateAsync(migrations[migrations.FindIndex(m => m.EndsWith("_NormalizeEntraSubjects", StringComparison.Ordinal)) - 1], cancellationToken: Ct);
+        db.Admins.AddRange(
+            new Admin { UserName = "kept", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch },
+            new Admin { UserName = "lost", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch });
+        await db.SaveChangesAsync(Ct);
+        db.AdminLinks.AddRange(
+            new AdminLink { AdminId = 1, Provider = "entra", Issuer = dashless, Subject = oid, Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch },
+            new AdminLink { AdminId = 2, Provider = "entra", Issuer = braced, Subject = oid, Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch });
+        db.RevokedIdentities.AddRange(
+            new RevokedIdentity { Provider = "entra", Issuer = Entra, Subject = gone, Kind = RevocationKinds.Logout, RevokedAt = DateTimeOffset.UnixEpoch.AddDays(1) },
+            new RevokedIdentity { Provider = "entra", Issuer = dashless, Subject = gone, Kind = RevocationKinds.Deprovisioned, RevokedAt = DateTimeOffset.UnixEpoch });
+        await db.SaveChangesAsync(Ct);
+        await db.Database.MigrateAsync(Ct);
+        db.ChangeTracker.Clear();
+
+        await EntraSubjects.FinishAsync(db, DateTimeOffset.UtcNow, Ct);
+
+        db.ChangeTracker.Clear();
+        var link = await db.AdminLinks.SingleAsync(Ct);
+        Assert.Equal((1, Entra, oid), (link.AdminId, link.Issuer, link.Subject));
+        Assert.True((await db.Admins.SingleAsync(a => a.UserName == "lost", Ct)).Disabled);
+        var revocation = await db.RevokedIdentities.SingleAsync(Ct);
+        Assert.Equal((Entra, gone, RevocationKinds.Deprovisioned), (revocation.Issuer, revocation.Subject, revocation.Kind));
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 }
