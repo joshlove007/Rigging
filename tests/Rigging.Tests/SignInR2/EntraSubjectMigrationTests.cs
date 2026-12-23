@@ -99,5 +99,33 @@ public sealed class EntraSubjectMigrationTests
             revoked);
     }
 
+    [Fact]
+    public async Task Spellings_only_dotnet_reads_are_finished_at_startup()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Ct);
+        await using var db = new RiggingDb(new DbContextOptionsBuilder<RiggingDb>().UseSqlite(connection).Options);
+        await db.Database.MigrateAsync(Ct);
+        var shared = Guid.NewGuid();
+        var revoked = Guid.NewGuid();
+        db.Admins.AddRange(
+            new Admin { UserName = "kept", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch },
+            new Admin { UserName = "lost", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch });
+        await db.SaveChangesAsync(Ct);
+        db.AdminLinks.AddRange(
+            new AdminLink { AdminId = 1, Provider = "entra", Issuer = Entra, Subject = shared.ToString("D"), Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch },
+            new AdminLink { AdminId = 2, Provider = "entra", Issuer = Entra, Subject = shared.ToString("X"), Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch });
+        db.RevokedIdentities.Add(new RevokedIdentity { Provider = "entra", Issuer = Entra, Subject = revoked.ToString("X"), Kind = RevocationKinds.Deprovisioned, RevokedAt = DateTimeOffset.UnixEpoch });
+        await db.SaveChangesAsync(Ct);
+        db.ChangeTracker.Clear();
+
+        await EntraSubjects.FinishAsync(db, DateTimeOffset.UtcNow, Ct);
+
+        db.ChangeTracker.Clear();
+        Assert.Equal((1, shared.ToString("D")), await db.AdminLinks.Select(l => ValueTuple.Create(l.AdminId, l.Subject)).SingleAsync(Ct));
+        Assert.True((await db.Admins.SingleAsync(a => a.UserName == "lost", Ct)).Disabled);
+        Assert.Equal(revoked.ToString("D"), (await db.RevokedIdentities.SingleAsync(Ct)).Subject);
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 }

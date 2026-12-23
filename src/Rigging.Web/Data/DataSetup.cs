@@ -101,5 +101,6 @@ internal static class DataSetup
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         await db.Database.MigrateAsync();
+        await EntraSubjects.FinishAsync(db, scope.ServiceProvider.GetRequiredService<TimeProvider>().GetUtcNow());
     }
 }
