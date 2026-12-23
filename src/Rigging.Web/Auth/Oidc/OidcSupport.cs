@@ -30,17 +30,24 @@ internal sealed class ConsumedStates(TimeProvider time)
         lock (_gate)
         {
             // Every entry lives as long, so the queue's order is also the order they run out in.
-            while (_order.TryPeek(out var oldest) && (_seen[oldest] <= now || _order.Count >= Capacity))
+            while (_order.TryPeek(out var oldest) && _seen[oldest] <= now)
             {
                 _order.Dequeue();
                 _seen.Remove(oldest);
             }
 
-            if (!_seen.TryAdd(attempt, now + Lifetime))
+            // A known attempt is refused before anything is forgotten to make room, so a full store can't let it through.
+            if (_seen.ContainsKey(attempt))
             {
                 return false;
             }
 
+            while (_order.Count >= Capacity && _order.TryDequeue(out var oldest))
+            {
+                _seen.Remove(oldest);
+            }
+
+            _seen[attempt] = now + Lifetime;
             _order.Enqueue(attempt);
             return true;
         }

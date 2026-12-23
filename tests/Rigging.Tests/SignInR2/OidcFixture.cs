@@ -41,7 +41,8 @@ public sealed partial class OidcFixture : IAsyncDisposable
         // Its JWKS also announces the next key from the start, so whenever Rigging reads (and caches) it, it's there.
         Pinned.JwksKeys = [Pinned.SigningKey, PinnedNext];
         PlainToken = new FakeOidcProvider("https://plain-token.test", "rigging") { ExpectedSecret = Secret, TokenEndpoint = "http://plain-token.test/token" };
-        Backchannel = new FakeOidcProviders(Ship, Entra, Pinned, PlainToken);
+        Rotating = new FakeOidcProvider("https://rotating.test", "rigging") { ExpectedSecret = Secret };
+        Backchannel = new FakeOidcProviders(Ship, Entra, Pinned, PlainToken, Rotating);
         var backchannel = new OidcBackchannel { Handler = Backchannel };
 
         App = Root.WithWebHostBuilder(builder =>
@@ -70,6 +71,9 @@ public sealed partial class OidcFixture : IAsyncDisposable
     public FakeOidcProvider Pinned { get; }
 
     public FakeOidcProviders Backchannel { get; }
+
+    /// <summary>A pinned provider whose JWKS a test changes after Rigging has read it.</summary>
+    public FakeOidcProvider Rotating { get; }
 
     /// <summary>A provider whose discovery names a plain http token endpoint.</summary>
     public FakeOidcProvider PlainToken { get; }
@@ -180,6 +184,12 @@ public sealed partial class OidcFixture : IAsyncDisposable
         yield return (p + "pinned:ClientSecretFile", Path.Combine(_files, "ship-secret"));
         yield return (p + "pinned:GroupMappings:Admins", "admin");
         yield return (p + "pinned:PinnedKeys:0", PinnedThumbprint);
+
+        yield return (p + "rotating:Enabled", "true");
+        yield return (p + "rotating:Issuer", "https://rotating.test");
+        yield return (p + "rotating:ClientId", "rigging");
+        yield return (p + "rotating:ClientSecretFile", Path.Combine(_files, "ship-secret"));
+        yield return (p + "rotating:PinnedKeys:0", KeyPins.Thumbprint(Rotating.SigningKey)!);
 
         yield return (p + "plaintoken:Enabled", "true");
         yield return (p + "plaintoken:Issuer", "https://plain-token.test");

@@ -102,6 +102,9 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
             Assert.True(store.TryConsume("attempt-" + i));
         }
 
+        // Full, and the oldest attempt sent again: still refused, not forgotten to make room for itself.
+        Assert.False(store.TryConsume("first"));
+
         // Full: a new attempt still signs in, and the oldest is the one forgotten.
         Assert.True(store.TryConsume("one more"));
         Assert.False(store.TryConsume("attempt-2"));
@@ -305,6 +308,34 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         Assert.Null(fixture.Entra.LastTokenRequestAuthorization);
     }
 
+    [Fact]
+    public async Task An_entra_admin_linked_with_the_cli_in_upper_case_signs_in_to_that_account()
+    {
+        var oid = Guid.NewGuid();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
+        var linked = await AdminCli.RunAsync(
+            ["admin", "link", "prelinked", "entra", oid.ToString("D").ToUpperInvariant(), $"--Rigging:DataPath={fixture.Root.DataPath}",
+             "--Rigging:SignIn:Providers:entra:Preset=entra", $"--Rigging:SignIn:Providers:entra:TenantId={Tenant}"],
+            TextReader.Null, output, error);
+        Assert.True(linked == 0, error.ToString());
+        fixture.Entra.Claims = c =>
+        {
+            c["tid"] = Tenant;
+            c["oid"] = oid.ToString("D");
+            c["roles"] = new[] { "Rigging.Admin" };
+            c["amr"] = new[] { "pwd", "mfa" };
+            c["preferred_username"] = "someone.else@josh-nas.com";
+        };
+
+        using var callback = await SignInAsync(fixture.Client(), "entra", fixture.Entra, "pairwise-prelinked");
+
+        Assert.Equal("/settings", await NavigationTargetAsync(callback));
+        var admin = await DbAsync(db => db.Admins.SingleAsync(a => a.UserName == "prelinked", Ct));
+        Assert.True(await DbAsync(db => db.AdminSessions.AnyAsync(s => s.AdminId == admin.Id, Ct)));
+        Assert.False(await DbAsync(db => db.Admins.AnyAsync(a => a.UserName == "someone.else", Ct)));
+    }
+
     [Theory]
     [InlineData("another tenant")]
     [InlineData("no object id")]
@@ -369,6 +400,32 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         {
             fixture.Pinned.SigningKey = pinned;
         }
+    }
+
+    [Fact]
+    public async Task Settings_reads_the_keys_again_so_a_key_announced_later_shows()
+    {
+        var services = fixture.App.Services;
+        var notes = services.GetRequiredService<OidcKeyNotes>();
+        var settings = services.GetRequiredService<SignInSettings>();
+        // Read once, as a sign-in would, before the provider announces its next key.
+        await services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions>>()
+            .Get("oidc-rotating").ConfigurationManager!.GetConfigurationAsync(Ct);
+        var next = FakeOidcProvider.NewKey("announced-later");
+        fixture.Rotating.JwksKeys = [fixture.Rotating.SigningKey, next];
+
+        // Opening Settings reads them afresh: at most once a minute, so past any page another test opened.
+        fixture.Time.Shift = OidcKeyNotes.FreshReadInterval;
+        try
+        {
+            await notes.NoteAllAsync(settings, Ct);
+        }
+        finally
+        {
+            fixture.Time.Shift = TimeSpan.Zero;
+        }
+
+        Assert.Contains(KeyPins.Thumbprint(next), notes.Unpinned["rotating"]);
     }
 
     [Fact]

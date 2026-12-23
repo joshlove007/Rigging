@@ -343,6 +343,18 @@ internal static class AdminCli
                 return 2;
             }
 
+            if (provider.LinksByObjectId)
+            {
+                // Written the way sign-in writes Entra's oid (lower case, with dashes), so the link is found.
+                if (!Guid.TryParse(subject, out var objectId))
+                {
+                    await error.WriteLineAsync("Entra links people by their Object ID: give it as a GUID (Entra admin center, Users, the user, Overview).");
+                    return 2;
+                }
+
+                subject = objectId.ToString("D");
+            }
+
             var now = DateTimeOffset.UtcNow;
             string message;
             await using (var transaction = await db.Database.BeginTransactionAsync())

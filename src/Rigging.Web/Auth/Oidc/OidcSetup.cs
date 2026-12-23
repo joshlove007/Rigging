@@ -170,9 +170,13 @@ internal static partial class OidcSetup
 /// key can be pinned before it starts signing, and a key that already signs (a refused sign-in) can be pinned at all
 /// (docs/design-signin.md §7). Read at sign-in and whenever Settings opens; kept in memory.
 /// </summary>
-internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger)
+internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger, OidcBackchannel backchannel, TimeProvider time)
 {
+    /// <summary>How often Settings may read a provider's keys afresh.</summary>
+    public static readonly TimeSpan FreshReadInterval = TimeSpan.FromMinutes(1);
+
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, bool>> _unpinned = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastFreshRead = new(StringComparer.Ordinal);
 
     /// <summary>Unpinned key thumbprints seen per provider id.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Unpinned =>
@@ -185,8 +189,12 @@ internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger)
             return;
         }
 
-        var configuration = await options.ConfigurationManager.GetConfigurationAsync(ct);
-        foreach (var key in configuration.SigningKeys)
+        Note(provider, (await options.ConfigurationManager.GetConfigurationAsync(ct)).SigningKeys);
+    }
+
+    private void Note(SignInProvider provider, IEnumerable<SecurityKey> keys)
+    {
+        foreach (var key in keys)
         {
             if (KeyPins.Thumbprint(key) is { } thumbprint && !provider.PinnedKeys.Contains(thumbprint, StringComparer.Ordinal) &&
                 _unpinned.GetOrAdd(provider.Id, _ => new(StringComparer.Ordinal)).TryAdd(thumbprint, true))
@@ -196,16 +204,31 @@ internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger)
         }
     }
 
-    /// <summary>Every provider with pins, read again (Settings calls this); a provider that can't be reached is skipped.</summary>
-    public async Task NoteAllAsync(SignInSettings settings, IOptionsMonitor<OpenIdConnectOptions> options, CancellationToken ct)
+    /// <summary>Every provider with pins, its keys read again (Settings calls this); one that can't be reached is skipped.</summary>
+    public async Task NoteAllAsync(SignInSettings settings, CancellationToken ct)
     {
-        foreach (var provider in settings.Providers.Values.Where(p => p.Enabled && p.PinnedKeys.Count > 0))
+        foreach (var provider in settings.Providers.Values.Where(p => p.Enabled && p.PinnedKeys.Count > 0 && p.MetadataAddress is not null))
         {
+            // The keys as they are now, not as the handler cached them at the last sign-in; at most once a minute each.
+            var now = time.GetUtcNow();
+            if (_lastFreshRead.TryGetValue(provider.Id, out var last) && now - last < FreshReadInterval)
+            {
+                continue;
+            }
+
+            _lastFreshRead[provider.Id] = now;
             try
             {
-                await NoteAsync(provider, options.Get(provider.Scheme), ct);
+                using var client = new HttpClient(backchannel.Handler, disposeHandler: false) { Timeout = OidcBackchannel.Timeout };
+                var configuration = await OpenIdConnectConfigurationRetriever.GetAsync(
+                    provider.MetadataAddress, new Microsoft.IdentityModel.Protocols.HttpDocumentRetriever(client) { RequireHttps = true }, ct);
+                // Only the provider's own document: the same issuer the sign-in checks.
+                if (configuration.Issuer == provider.Issuer)
+                {
+                    Note(provider, configuration.SigningKeys);
+                }
             }
-            catch (Exception e) when (e is InvalidOperationException or HttpRequestException or OperationCanceledException)
+            catch (Exception e) when (e is InvalidOperationException or HttpRequestException or OperationCanceledException or System.IO.IOException)
             {
                 // Settings still opens; the sign-in itself reports an unreachable provider.
             }
