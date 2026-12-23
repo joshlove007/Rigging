@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using Rigging.Web.Hosting;
+using Ldap_ = Rigging.Web.Auth.Ldap;
 
 namespace Rigging.Web.Auth;
 
@@ -163,7 +164,19 @@ internal sealed partial class SignInSettings
 
     /// <summary>The mapping for a source (a provider id, or <c>ldap</c>); empty when none.</summary>
     public IReadOnlyDictionary<string, string> MappingFor(string provider) =>
-        provider == Data.AdminOrigins.Ldap ? Ldap.GroupMappings : Provider(provider)?.GroupMappings ?? new Dictionary<string, string>();
+        provider == Data.AdminOrigins.Ldap ? Normalized(Ldap.GroupMappings) : Provider(provider)?.GroupMappings ?? new Dictionary<string, string>();
+
+    // A DN is matched however it was typed (spaces around separators, ASCII case).
+    private static Dictionary<string, string> Normalized(IReadOnlyDictionary<string, string> mappings)
+    {
+        var normalized = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (group, role) in mappings)
+        {
+            normalized[Ldap_.LdapNames.IsDn(group) ? Ldap_.LdapNames.NormalizeDn(group) : group] = role;
+        }
+
+        return normalized;
+    }
 
     /// <summary>
     /// What's wrong in <c>Rigging:SignIn:Providers</c>, kept for <see cref="ThrowIfProvidersWrong"/>: once the providers are

@@ -29,7 +29,7 @@ public sealed class LdapSignInTests
             Hosts = ["ldap://dc.example.com"],
             BaseDn = "DC=example,DC=com",
             BindUsername = "svc@example.com",
-            GroupMappings = new Dictionary<string, string> { ["Rigging-Admins"] = "admin" },
+            GroupMappings = new Dictionary<string, string> { ["CN=Rigging-Admins, DC=Example,DC=com"] = "admin" },
         };
         Assert.Contains("LDAPS", await store.SaveLdapAsync(ldap, "svc-pass", "admin test", null, Ct), StringComparison.Ordinal);
         ldap = ldap with { Hosts = ["ldaps://dc.example.com"] };

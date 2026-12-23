@@ -296,8 +296,10 @@ internal sealed partial class SignInProviderStore(
             return (false, "Enter an ldaps:// server and the search account first.");
         }
 
+        // One snapshot, so the stored password stays with the servers it was checked against.
+        var stored = settings.Ldap;
         var secret = !string.IsNullOrEmpty(password) ? password
-            : SameServers(draft, settings.Ldap) ? DirectorySignIn.BindPassword(settings.Ldap, protection)
+            : SameServers(draft, stored) ? DirectorySignIn.BindPassword(stored, protection)
             : null;
         if (secret is null)
         {

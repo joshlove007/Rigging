@@ -15,8 +15,11 @@ internal static class LdapNames
     /// </summary>
     public static string NormalizeDn(string dn) =>
         string.Join(',', Rdns(dn).Select(rdn => string.Join('+', rdn
-            .Select(ava => Escape(ava.Attribute.ToLowerInvariant()) + "=" + Escape(ava.Value.ToLowerInvariant()))
+            .Select(ava => Escape(Lower(ava.Attribute)) + "=" + Escape(Lower(ava.Value)))
             .Order(StringComparer.Ordinal))));
+
+    // ASCII only, like group matching, so a look-alike letter never folds into a plain one.
+    private static string Lower(string text) => string.Concat(text.Select(c => char.IsAsciiLetterUpper(c) ? (char)(c | 0x20) : c));
 
     /// <summary>
     /// The value of a DN's first RDN (a group's common name: <c>HomePort Admins</c> for <c>CN=HomePort Admins,OU=Groups,...</c>);

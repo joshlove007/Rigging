@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Audit;
@@ -49,39 +50,70 @@ internal sealed partial class DirectorySignIn(
             return await FailedAsync(http, "LDAP sign-in isn't completely set up");
         }
 
-        var lookup = new LdapLookup(null, login, ldap.BaseDn, IncludePhoto: false, ["sAMAccountName"], new LdapGroupQuery(Nested: true));
-        var found = await gateway.BindAsync(server, ldap.BindUsername, bindPassword, lookup, ct);
-        if (found.Status != LdapBindStatus.Ok)
+        // A few at a time: a slow directory mustn't tie up every thread.
+        if (!await failures.Gate.WaitAsync(TimeSpan.FromSeconds(5), ct))
         {
-            LogDirectory(logger, found.Status, found.Error);
-            return await FailedAsync(http, "the directory couldn't be searched");
+            return await FailedAsync(http, "the directory is busy");
         }
 
-        if (found.Person is not { DirectoryObjectId: { } id, Dn.Length: > 0 } person)
+        LdapPerson person;
+        Guid id;
+        try
         {
-            return await FailedAsync(http, "no such directory account");
+            // A refused search password isn't retried by every visitor, which would lock that account.
+            var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{string.Join(' ', ldap.Hosts)}\n{ldap.BindUsername}\n{bindPassword}")));
+            if (failures.SearchRefused(account))
+            {
+                return await FailedAsync(http, "the directory refused the search account's password; fix it in Settings > Sign-in");
+            }
+
+            // Not cancelled with the request: the slot is held until the directory has answered.
+            var lookup = new LdapLookup(null, login, ldap.BaseDn, IncludePhoto: false, ["sAMAccountName"], new LdapGroupQuery(Nested: true));
+            var found = await gateway.BindAsync(server, ldap.BindUsername, bindPassword, lookup, CancellationToken.None);
+            if (found.Status != LdapBindStatus.Ok)
+            {
+                LogDirectory(logger, found.Status, found.Error);
+                if (found.Status == LdapBindStatus.InvalidCredentials)
+                {
+                    failures.RefuseSearch(account);
+                }
+
+                return await FailedAsync(http, "the directory couldn't be searched");
+            }
+
+            if (found.Person is not { DirectoryObjectId: { } objectId, Dn.Length: > 0 } entry)
+            {
+                return await FailedAsync(http, "no such directory account");
+            }
+
+            (person, id) = (entry, objectId);
+
+            // Kept low, across all addresses, so this form can't lock the account in the domain.
+            if (!failures.TryReserve(id, ldap.MaxFailuresPerName))
+            {
+                return await FailedAsync(http, $"directory account {id}: too many wrong passwords");
+            }
+
+            var bound = await gateway.BindAsync(server, person.Dn, password, null, CancellationToken.None);
+            if (bound.Status != LdapBindStatus.Ok)
+            {
+                LogDirectory(logger, bound.Status, bound.Error);
+                return await FailedAsync(http, $"directory account {id}: the directory didn't accept the password");
+            }
+
+            failures.Release(id);
+        }
+        finally
+        {
+            failures.Gate.Release();
         }
 
-        // Kept low, across all addresses, so this form can't lock the account in the domain.
-        if (!failures.TryReserve(id, ldap.MaxFailuresPerName))
-        {
-            return await FailedAsync(http, $"directory account {id}: too many wrong passwords");
-        }
-
-        var bound = await gateway.BindAsync(server, person.Dn, password, null, ct);
-        if (bound.Status != LdapBindStatus.Ok)
-        {
-            LogDirectory(logger, bound.Status, bound.Error);
-            return await FailedAsync(http, $"directory account {id}: the directory didn't accept the password");
-        }
-
-        failures.Clear(id);
         var groups = person.Groups is { Truncated: false } read
-            ? new GroupList([.. read.Items.SelectMany(g => g.Names.Append(g.Dn))], false)
+            ? new GroupList([.. read.Items.SelectMany(g => g.Names.Append(LdapNames.NormalizeDn(g.Dn)))], false)
             : new GroupList([], true);
         var outcome = await external.CompleteAsync(http, new ExternalIdentity(
             AdminOrigins.Ldap, AdminOrigins.Ldap, id.ToString("D"),
-            person.Values?.GetValueOrDefault("sAMAccountName") is [var account, ..] ? account : login,
+            person.Values?.GetValueOrDefault("sAMAccountName") is [var sam, ..] ? sam : login,
             groups, MfaProven: false, started, sso.Generation, returnUrl));
         if (outcome is not (ExternalOutcome.NeedsCode or ExternalOutcome.NeedsSetup))
         {
@@ -122,13 +154,36 @@ internal sealed partial class DirectorySignIn(
     private static partial void LogDirectory(ILogger logger, LdapBindStatus status, string? error);
 }
 
-/// <summary>Wrong directory passwords per account in the last 30 minutes (Active Directory's usual lockout window).</summary>
-internal sealed class LdapFailures(TimeProvider time)
+/// <summary>
+/// Keeps the sign-in form from locking directory accounts or swamping the directory: wrong passwords per account until
+/// 30 minutes pass without one (Active Directory's usual observation window), a refused search password tried once in
+/// that time, and a few LDAP sign-ins at once.
+/// </summary>
+internal sealed class LdapFailures(TimeProvider time) : IDisposable
 {
     private static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
 
     private readonly Dictionary<Guid, List<DateTimeOffset>> _failures = [];
     private readonly Lock _gate = new();
+    private (string Account, DateTimeOffset At)? _refusedSearch;
+
+    public SemaphoreSlim Gate { get; } = new(4, 4);
+
+    public bool SearchRefused(string account)
+    {
+        lock (_gate)
+        {
+            return _refusedSearch is { } refused && refused.Account == account && time.GetUtcNow() - refused.At < Window;
+        }
+    }
+
+    public void RefuseSearch(string account)
+    {
+        lock (_gate)
+        {
+            _refusedSearch = (account, time.GetUtcNow());
+        }
+    }
 
     /// <summary>Counts an attempt before it's made, so parallel attempts can't all slip under the cap.</summary>
     public bool TryReserve(Guid account, int max)
@@ -141,7 +196,11 @@ internal sealed class LdapFailures(TimeProvider time)
                 _failures[account] = at = [];
             }
 
-            at.RemoveAll(t => t <= now - Window);
+            if (at.Count > 0 && at[^1] <= now - Window)
+            {
+                at.Clear();
+            }
+
             if (at.Count >= Math.Max(1, max))
             {
                 return false;
@@ -152,11 +211,17 @@ internal sealed class LdapFailures(TimeProvider time)
         }
     }
 
-    public void Clear(Guid account)
+    /// <summary>Takes back one attempt that turned out right; others still under way stay counted.</summary>
+    public void Release(Guid account)
     {
         lock (_gate)
         {
-            _failures.Remove(account);
+            if (_failures.TryGetValue(account, out var at) && at.Count > 0)
+            {
+                at.RemoveAt(at.Count - 1);
+            }
         }
     }
+
+    public void Dispose() => Gate.Dispose();
 }
