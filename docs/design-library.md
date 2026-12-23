@@ -623,8 +623,9 @@ HomePort service token in Rigging's Settings (v1 §3.7). Then (decided, Suite si
   passes every name it doesn't route to HomePort's gate, as DSM's catch-all does on josh-NAS, with HomePort's trusted
   proxies set to `rigging-edge`'s address so source addresses (and `lan-only`) stay right. Then per app, a plan shaped
   like Wire: phase A attaches HomePort's gate to `rigging-<app>` (policy lists both edges while routes move, Library
-  §1.1); HomePort's part imports the route (`gate.import`, `homeport-gate/1.1`, `open`, or `lan-only` for an app still
-  in its first-run window, `identityHeaders: false`, owned by `rigging`) and, in the same phase A, Caddy gets a
+  §1.1); HomePort's part imports the route (`gate.import`, `homeport-gate/1.1`, `open`, or Admins only (`gate`,
+  group 0) for an app still in its first-run window, since a gate is now connected, `identityHeaders: false`, owned by
+  `rigging`) and, in the same phase A, Caddy gets a
   temporary probe matcher: a request for that name carrying `X-Rigging-Probe: <plan id>` goes to HomePort's gate
   instead of the app. That can only ever send a request to the stricter path, so it opens nothing. Once a read shows
   `applied` and `GET /gate/health` reports the route `served`, the agent's **readiness check** goes through Caddy's
