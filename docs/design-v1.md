@@ -112,6 +112,7 @@ than a guess. For the NAS today it comes out like this:
 
 ```sh
 # Manual root step, after a backup. Rigging prints this; it never changes the host firewall itself.
+# The shape only, with lines elided below: apply the script `rigging-agent firewall plan` prints, never this one.
 set -eu
 NEW="RIGGING-DIRECT-$(date +%s)"     # a fresh chain: the old one keeps protecting until the switch below
 iptables -t raw -N "$NEW"
@@ -124,8 +125,9 @@ iptables -t raw -A "$NEW" -d 172.17.0.0/16 -j DROP
 #   (172.16.91.0/24), homeport (10.250.80.0/24), arcane-internal (10.250.81.0/24), psrunner_bridge (172.72.0.0/16)
 #   and vpn_bridge (172.10.0.0/16), both in public address space (#42), vpn_bridge2 (172.12.0.0/24), and each
 #   192.168.x.0/20 compose default
-iptables -t raw -A "$NEW" -d 10.250.96.0/24 -i rg-s0 -j RETURN          # subnetPool: one exact line per /24,
-#   ...and so on through 10.250.111.0/24 -i rg-s15, the whole pool written once
+n=0; while [ $n -le 15 ]; do                                            # subnetPool: one exact line per /24, all 16
+  iptables -t raw -A "$NEW" -d "10.250.$((96 + n)).0/24" -i "rg-s$n" -j RETURN; n=$((n + 1))
+done
 iptables -t raw -A "$NEW" -d 10.250.96.0/20 -j DROP
 iptables -t raw -I PREROUTING 1 -j "$NEW"                                # switch the new chain on first...
 for OLD in $(iptables -t raw -S PREROUTING | sed -n 's/^-A PREROUTING -j \(RIGGING-DIRECT[^ ]*\)$/\1/p'); do
@@ -904,8 +906,8 @@ Other tests:
   a container reaching a published port on the host's own address and one reaching `host.docker.internal` all still
   work; a LAN client reaching a published port works; a second network namespace on the "LAN" side with a route to
   the bridge subnets can't reach `<container IP>:<port>`, and **neither can a container on an unrelated network that
-  publishes a port** or **a container that is only on another wired app's `rigging-<app>``
-  **network**, even with a FORWARD accept ahead of Docker's isolation rules. Re-running the script never leaves a moment
+  publishes a port** or **a container that is only on another wired app's `rigging-<app>`
+  network**, even with a FORWARD accept ahead of Docker's isolation rules. Re-running the script never leaves a moment
   without protection, and killing it part way leaves the old chain active. Without the rule, or with
   evidence that's stale, from another boot, not root-owned, missing a subnet or behind an earlier raw rule, adoption
   is refused (`wire.host-not-isolating`), and on Engine 28 with `iptables: false` too. The generator refuses a subnet
