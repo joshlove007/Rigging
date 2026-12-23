@@ -121,9 +121,9 @@ internal static class AdminCli
         return command switch
         {
             "list" => words.Count == 0,
-            "sso" => words.Count == 1,
+            "sso" => words is ["off" or "on"],
             "link" => positional.Count == 3 && flags.All(f => f is "--issuer" or "--replace") &&
-                      (!words.Contains("--issuer") || words.IndexOf("--issuer") + 1 < words.Count),
+                      (words.IndexOf("--issuer") is var at && (at < 0 || (at + 1 < words.Count && !words[at + 1].StartsWith("--", StringComparison.Ordinal)))),
             "unlink" => positional.Count == 2 && flags.All(f => f == "--force"),
             _ => words.Count == 1,
         };
