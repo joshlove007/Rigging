@@ -429,6 +429,23 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
     }
 
     [Fact]
+    public async Task Settings_opens_whatever_a_provider_answers_for_its_keys()
+    {
+        var services = fixture.App.Services;
+        fixture.Rotating.HtmlDiscovery = true;
+        fixture.Time.Shift = OidcKeyNotes.FreshReadInterval * 3;
+        try
+        {
+            await services.GetRequiredService<OidcKeyNotes>().NoteAllAsync(services.GetRequiredService<SignInSettings>(), Ct);
+        }
+        finally
+        {
+            fixture.Time.Shift = TimeSpan.Zero;
+            fixture.Rotating.HtmlDiscovery = false;
+        }
+    }
+
+    [Fact]
     public void A_key_the_pins_refuse_is_noted_so_it_can_be_pinned()
     {
         var parameters = fixture.App.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions>>()

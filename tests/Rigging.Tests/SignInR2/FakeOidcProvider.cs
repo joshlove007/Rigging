@@ -41,6 +41,9 @@ public sealed class FakeOidcProvider
     /// <summary>Where discovery sends the browser to sign in; a real browser test serves it over HTTPS.</summary>
     public string? AuthorizationEndpoint { get; set; }
 
+    /// <summary>Answers discovery with an HTML page instead, as a provider behind a misbehaving proxy might.</summary>
+    public bool HtmlDiscovery { get; set; }
+
     /// <summary>The token endpoint discovery names; a test can make it a plain http one.</summary>
     public string? TokenEndpoint { get; set; }
 
@@ -87,6 +90,11 @@ public sealed class FakeOidcProvider
     public async Task<HttpResponseMessage> HandleAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var path = request.RequestUri!.AbsoluteUri;
+        if (path == Issuer + "/.well-known/openid-configuration" && HtmlDiscovery)
+        {
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>Bad gateway</html>", Encoding.UTF8, "text/html") };
+        }
+
         if (path == Issuer + "/.well-known/openid-configuration")
         {
             return Json(new Dictionary<string, object>

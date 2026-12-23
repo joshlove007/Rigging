@@ -1,0 +1,54 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Rigging.Web.Data;
+
+namespace Rigging.Tests.SignInR2;
+
+/// <summary>Entra object ids stored by <c>admin link</c> before R2 get the one form sign-in writes.</summary>
+public sealed class EntraSubjectMigrationTests
+{
+    private const string Entra = "https://login.microsoftonline.com/7a3c1e2b-0000-4000-8000-00000000abcd/v2.0";
+
+    [Fact]
+    public async Task Entra_subjects_are_lower_cased_keeping_one_row_per_identity()
+    {
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Ct);
+        await using var db = new RiggingDb(new DbContextOptionsBuilder<RiggingDb>().UseSqlite(connection).Options);
+        var migrations = db.Database.GetMigrations().ToList();
+        var normalize = migrations.FindIndex(m => m.EndsWith("_NormalizeEntraSubjects", StringComparison.Ordinal));
+        Assert.True(normalize > 0);
+        await db.GetService<IMigrator>().MigrateAsync(migrations[normalize - 1], cancellationToken: Ct);
+
+        await db.Database.ExecuteSqlRawAsync(
+            "INSERT INTO Admins (UserName, PasswordHash, CreatedAt, Disabled, CredentialStamp, Origin, Status) VALUES ('one', NULL, 0, 0, 's', 'oidc:entra', 'active'), ('two', NULL, 0, 0, 's', 'oidc:entra', 'active');" +
+            // One identity typed in upper case for one admin and lower case (the form that worked) for another.
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (1, 'entra', '{Entra}', '0F4E2A77-0000-4000-8000-000000000001', 'cli', 0);" +
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'entra', '{Entra}', '0f4e2a77-0000-4000-8000-000000000001', 'cli', 0);" +
+            // Another identity in two upper-case spellings: the older is kept.
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (1, 'entra', '{Entra}', 'AAAAAAAA-0000-4000-8000-00000000000A', 'cli', 0);" +
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'entra', '{Entra}', 'AaAaAaAa-0000-4000-8000-00000000000A', 'cli', 0);" +
+            // Another provider's subjects keep their case.
+            "INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'ship', 'https://ship.test', 'CaseMatters', 'cli', 0);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'BBBBBBBB-0000-4000-8000-00000000000B', 'logout', 10);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'bbbbbbbb-0000-4000-8000-00000000000b', 'deprovisioned', 5);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'CCCCCCCC-0000-4000-8000-00000000000C', 'logout', 10);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'cccccccc-0000-4000-8000-00000000000c', 'logout', 20);",
+            Ct);
+        await db.Database.MigrateAsync(Ct);
+
+        var links = await db.AdminLinks.OrderBy(l => l.Id).Select(l => new { l.AdminId, l.Subject }).ToListAsync(Ct);
+        Assert.Equal(
+            [new { AdminId = 2, Subject = "0f4e2a77-0000-4000-8000-000000000001" }, new { AdminId = 1, Subject = "aaaaaaaa-0000-4000-8000-00000000000a" }, new { AdminId = 2, Subject = "CaseMatters" }],
+            links);
+        // The deprovisioning (row 2) over the later logout, and the later of two logouts (row 4).
+        var revoked = await db.RevokedIdentities.OrderBy(r => r.Id).Select(r => new { r.Id, r.Subject, r.Kind }).ToListAsync(Ct);
+        Assert.Equal(
+            [new { Id = 2, Subject = "bbbbbbbb-0000-4000-8000-00000000000b", Kind = RevocationKinds.Deprovisioned }, new { Id = 4, Subject = "cccccccc-0000-4000-8000-00000000000c", Kind = RevocationKinds.Logout }],
+            revoked);
+    }
+
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+}

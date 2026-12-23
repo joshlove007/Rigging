@@ -228,9 +228,10 @@ internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger, OidcBac
                     Note(provider, configuration.SigningKeys);
                 }
             }
-            catch (Exception e) when (e is InvalidOperationException or HttpRequestException or OperationCanceledException or System.IO.IOException)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
-                // Settings still opens; the sign-in itself reports an unreachable provider.
+                // Best effort, for display: Settings still opens whatever the provider answered (or didn't, in time).
+                // The sign-in itself reports an unreachable or broken provider.
             }
         }
     }
