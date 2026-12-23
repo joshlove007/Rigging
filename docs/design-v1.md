@@ -95,6 +95,10 @@ need a write path, and that's Josh's call (v1 §10, question 5):
 | A separate narrow write path (a second, tiny process holding the socket, reached by the agent over a Unix socket, offering only v1's operations) | The read path stays GET-only | More tier-0 code to write, review and update, which is exactly what the agent already is |
 | The real socket for the agent (the §4.1 layout) | Simplest | Drops the outside layer |
 
+The Library design (`docs/design-library.md` §1.1) later adds image pull, by digest only, and volume create to this
+path, used only by its install and update plans. That's a Library addition, not v1: Wire, Unwire and every undo still
+never pull.
+
 Until Josh picks, the agent reports in `host.facts` which write calls its Docker path allows, and Rigging shows
 "writes not available on this host" rather than failing halfway through a plan.
 
@@ -120,7 +124,8 @@ iptables -t raw -A "$NEW" -d 172.17.0.0/16 -j DROP
 #   (172.16.91.0/24), homeport (10.250.80.0/24), arcane-internal (10.250.81.0/24), psrunner_bridge (172.72.0.0/16)
 #   and vpn_bridge (172.10.0.0/16), both in public address space (#42), vpn_bridge2 (172.12.0.0/24), and each
 #   192.168.x.0/20 compose default
-iptables -t raw -A "$NEW" -d 10.250.96.0/20 -i rg-+ -j RETURN           # subnetPool: rigging-<app> bridges, rg-<12hex>
+iptables -t raw -A "$NEW" -d 10.250.96.0/24 -i rg-s0 -j RETURN          # subnetPool: one exact line per /24,
+#   ...and so on through 10.250.111.0/24 -i rg-s15, the whole pool written once
 iptables -t raw -A "$NEW" -d 10.250.96.0/20 -j DROP
 iptables -t raw -I PREROUTING 1 -j "$NEW"                                # switch the new chain on first...
 for OLD in $(iptables -t raw -S PREROUTING | sed -n 's/^-A PREROUTING -j \(RIGGING-DIRECT[^ ]*\)$/\1/p'); do
@@ -146,14 +151,15 @@ done                                                                     # ...th
   interface, and also **from a different Docker bridge**. Docker's own inter-bridge isolation lives in FORWARD rules
   that Synology's `DEFAULT_FORWARD` runs ahead of, so the raw rule doesn't rely on it: a published proxy on an unrelated
   network can't reach the app's address. The generator takes each network's bridge name from the live interfaces
-  (`docker0` and `docker-<8hex>` here, `br-<12hex>` on most other hosts), and writes exact names, never a pattern,
-  except `rg-+` for Rigging's own pool: the agent creates every `rigging-<app>` network with
-  `com.docker.network.bridge.name` set to `rg-` plus the first 12 hex digits of SHA-256 of `<host id>/<app id>` (15
-  characters, the Linux limit, whatever the app's name), records that name in the network's `rigging.bridge` label and
-  the journal, refuses a name already in use, checks the bridge really got it, and the generator refuses if any
-  interface that isn't such a bridge matches `rg-+`. Wired apps on different `rigging-<app>` networks could still reach
-  each other's addresses if FORWARD lets them; they publish nothing, so that's no way in from the LAN. The evidence
-  check (v1 §4.1, check 4) applies the same tests to the live interfaces.
+  (`docker0` and `docker-<8hex>` here, `br-<12hex>` on most other hosts) and writes exact names, never a pattern.
+  **Rigging's own pool** works the same way: every network Rigging creates in `subnetPool` (in v1, each
+  `rigging-<app>`) takes its own /24 and the bridge name `rg-s<n>` through `com.docker.network.bridge.name`, where
+  `n` is that /24's index in the pool (`rg-s7` for the eighth). The agent records it in the wiring record, refuses an
+  index already in use and checks the bridge really got the name. The pool's lines are written once for every /24, so
+  the rule changes only when the pool does, and the generator refuses any interface named `rg-s*` that isn't the
+  bridge recorded for its /24. So one wired app's containers can't reach another app's network, its database included,
+  which on Synology only this rule enforces. The evidence check (v1 §4.1, check 4) applies the same tests to the live
+  interfaces.
 - **Guards in the generator.** It refuses a subnet that contains an address of the host's **non-Docker** interfaces
   (LAN, Open vSwitch, VPN server, VM bridges) or the default gateway's address, or overlaps a non-default route that
   leaves through one, such as the LAN (`192.168.0.0/24`), so the rule can't cut the NAS off. The default route itself
@@ -443,7 +449,7 @@ plane at any time, as in v0.
 
 | Operation | Kind | Arguments | Guards | Idempotency and undo |
 | --- | --- | --- | --- | --- |
-| `host.facts` (extended) | Read | | Adds a **policy summary**: zones and their modes, protected names, edge container, approval mode, bundled Compose version, lock state. No secret paths | |
+| `host.facts` (extended) | Read | | Adds a **policy summary**: zones and their modes, protected names, edge containers, approval mode, bundled Compose version, lock state. No secret paths | |
 | `dns.resolve` | Read | `name` | Name in an allowed zone. Public lookup, compared with the zone's edge target | Returns the addresses and `matchesEdge` |
 | `dns.list` | Read | `zone` | Only zones in `records` mode. Returns name, type, TTL, target and the `rigging` tag | |
 | `dns.upsert` | Write (Wire) | `zone`, `name`, `type` (`CNAME`, or `A` where policy allows), `target`, `ttl`, `tag` | Zone in `records` mode; type allowed; name not protected; target is the zone's edge target; record set absent (`If-None-Match: *`) or carrying this app's tag (`If-Match` its ETag) | Same values: no write. Undo: delete it, or put back the old values |
@@ -453,7 +459,7 @@ plane at any time, as in v0.
 | `probe.port` | Read | `port` | Only this host's own LAN addresses (from policy) | Returns open or closed |
 | `stack.adopt` | Write (Change) | `project` | Compose files on the host, inside an allowed root; every service passes the §5.4 mount and risk checks on the fully resolved config; the **adoption checks** below pass | Records the project, its file HMACs, the service's config hash and each service's image ID and digest. Undo: release |
 | `stack.release` | Write (Change) | `project` | Only that the project is adopted and this plan owns its wiring: forgetting a project widens nothing, so later changes to it can't strand an Unwire | Forgets the project and deletes its override files (the wiring override and any compensation override). Already forgotten: success |
-| `network.attach`, `network.detach` | Write (Wire) | `app`, `service`, `alias` | Creates or removes `rigging-<app>` (labelled, `internal`: edge-to-app traffic only, bridge named `rg-<12hex>`, v1 §2.4); connects only the policy's **edge container** and the named service of an adopted project | Already in place: no change. **Undo reverses only what this step journaled it changed**: Unwire's phase A attach, which only connects the restored container to the existing network, undoes as a disconnect of that container, leaving the network and the edge's endpoint alone |
+| `network.attach`, `network.detach` | Write (Wire) | `app`, `service`, `alias` | Creates or removes `rigging-<app>` (labelled, `internal`: edge-to-app traffic only, bridge `rg-s<n>` on its own /24, v1 §2.4); connects only the policy's **edge containers** and the named service of an adopted project | Already in place: no change. **Undo reverses only what this step journaled it changed**: Unwire's phase A attach, which only connects the restored container to the existing network, undoes as a disconnect of that container, leaving the network and the edge's endpoint alone |
 | `stack.isolate`, `stack.restore` | Write (Change) | `project`, `service`, `networks` (the exact list) | Adopted projects only; the image must have a registry digest that is present locally and matches the plan's image ID; no `network_mode`; every kept network a private bridge (below); the rendered result passes policy; refuses if the basis moved. `restore` recreates from the user's own files only if the tag still resolves locally to the plan's image ID | Same override hash and container state: no recreate. Undo of `restore` recreates under the override the journal recorded before the step (the wiring override, or the compensation override when Unwire started from `parked`), with that override's pinned digest, and is inspected against the journal's image ID, not the Unwire plan's. Undo of Wire's `isolate` uses a **compensation override** in the agent's state: the same pinned digest, no pull or build, the original port bindings, and every network the journal recorded before phase B (the original ones, shared ones such as `proxy` included) plus `rigging-<app>` (with its alias), so it returns exactly to the state after phase A without depending on a tag. Every recreate is create, inspect, start (below) |
 
 `stack.isolate` writes `/state/overrides/<project>.yaml` (protected, owner-only) and recreates the service in three
@@ -515,7 +521,7 @@ networks:
      app's **approved attachments for the phase** (before phase B and after it: the project networks it keeps plus
      `rigging-<app>`; never a network the plan removes, such as `proxy`, so a publisher there can't block the
      isolation that removes it). From each container it reaches, it follows **every** configured network, running
-     or stopped, then every network those containers are on, and so on, stopping only at the policy's edge container
+     or stopped, then every network those containers are on, and so on, stopping only at the policy's edge containers
      (the gate, which is the one allowed way in). It also checks every service in the project's resolved config,
      with **all profiles** included, so a service that hasn't been created yet counts. Every network in the
      component must pass the private-bridge rule above (no `macvlan`, `ipvlan`, `host` or other drivers), and **no
@@ -542,21 +548,20 @@ networks:
        recreates a network, which would stop sibling containers outside any approved step; a difference is shown as
        drift (`wire.network-drift`), never applied. Unwire's restore runs from the user's files without an override,
        so its precondition re-checks the networks and the files' hash just before the invocation.
-  4. **The host blocks direct routing to container addresses**, shown by evidence, never assumed from a version.
-     Without protection, a LAN client with a route to a bridge subnet can reach `<container IP>:2283` directly,
-     published or not. Engine 28 blocks that by default, but `iptables: false`, `allow-direct-routing` or a
-     command-line flag can turn it off, so a version check proves nothing. The agent accepts a host only when **host
-     evidence** shows an effective drop: a root task writes `iptables-save -t raw`, the boot id and the time every 5
-     minutes into the evidence folder (`docker.hostEvidence`, v1 §5), and the agent requires it to be from this boot,
-     under 10 minutes old, to show the jump to a `RIGGING-DIRECT*` chain ahead of any other raw `PREROUTING` rule
-     that could accept those packets, to exempt only the host's own addresses (`addrtype LOCAL`) and, for each
-     subnet, that network's own bridge (or `rg-+` for the pool, with every matching interface a `rigging-<app>`
-     bridge, v1 §2.4), and to drop **every subnet in the component check 2 walked**, not only the app's own
-     (Rigging's generated chain of v1 §2.4, or Engine 28's own drops if they cover them). Otherwise
-     `wire.host-not-isolating`, with the fix. Evidence that later goes missing, stale or not covering raises
-     `io.rigging.firewall.unverified.v1`, a **direct + Logbook** alert (v1 §12). The host itself, and containers with
-     host networking (a policy exception such as Jellyfin), can still reach container addresses; they count as the
-     host.
+  4. **The host blocks direct routing to container addresses**, shown by evidence, never assumed from a version. Without
+     protection, a LAN client with a route to a bridge subnet can reach `<container IP>:2283` directly, published or
+     not. Engine 28 blocks that by default, but `iptables: false`, `allow-direct-routing` or a command-line flag can
+     turn it off, so a version check proves nothing. The agent accepts a host only when **host evidence** shows an
+     effective drop: a root task writes `iptables-save -t raw`, the boot id and the time every 5 minutes into the
+     evidence folder (`docker.hostEvidence`, v1 §5), and the agent requires it to be from this boot, under 10 minutes
+     old, to show the jump to a `RIGGING-DIRECT*` chain ahead of any other raw `PREROUTING` rule that could accept those
+     packets, to exempt only the host's own addresses (`addrtype LOCAL`) and, for each subnet, that network's own bridge
+     (for the pool, one exact line per /24 with its recorded `rg-s<n>` bridge, and no other interface named `rg-s*`, v1
+     §2.4), and to drop **every subnet in the component check 2 walked**, not only the app's own (Rigging's generated
+     chain of v1 §2.4, or Engine 28's own drops if they cover them). Otherwise `wire.host-not-isolating`, with the fix.
+     Evidence that later goes missing, stale or not covering raises `io.rigging.firewall.unverified.v1`, a **direct +
+     Logbook** alert (v1 §12). The host itself, and containers with host networking (a policy exception such as
+     Jellyfin), can still reach container addresses; they count as the host.
 
      The **evidence folder** is a protected path like the agent's state and the secrets root (§5.4): no app mount at,
      inside or above it, checked by file identity, so aliases don't help. The agent mounts it read-only and checks
@@ -596,6 +601,9 @@ networks:
   `environment`) shows up here even when image, networks, ports and mounts still match. Environment values are
   compared on the host only; the plan and journal carry their hash, never the values. The same holds for every
   undo.
+
+  This is v1's only start path. The Library's path through a container manager (Arcane) can't create without starting,
+  so it checks right after start instead and brings the project down on any difference (Library §4.2).
 
   Any difference removes the created container unstarted and undoes the step, so no unapproved configuration or
   image's entrypoint ever runs. An undo that fails its own check stops with an alert instead of starting anything.
@@ -640,7 +648,7 @@ start if they don't match `policy.yaml`.
 
 ### 4.3 Keeping approved state true
 
-The agent watches Docker events (it already re-checks mounts on start, §5.4). When the edge container or a wired
+The agent watches Docker events (it already re-checks mounts on start, §5.4). When an edge container or a wired
 service is recreated by someone else (a HomePort update, `docker compose up` without the override), it **reconnects
 it to its `rigging-<app>` network**, because the approved wiring already says so and it widens nothing. It **never**
 removes ports or networks on its own: a reopened side door is reported as drift with a "Re-apply" plan.
@@ -660,7 +668,8 @@ Portainer stack, which needs a delegated runtime adapter). Both would dilute wha
 
 ```yaml
 edge:
-  container: homeport                        # the only container the agent attaches to app networks
+  containers: [ homeport ]                   # the only containers the agent attaches to app networks; more than one
+                                             # only while routes move between proxies (Library §1.1)
   probeAddress: 192.168.0.113:443            # where probes connect, with the app's name as SNI
   lanAddresses: [ 192.168.0.113 ]            # for probe.port ("is the side door closed?")
 dns:
@@ -677,7 +686,7 @@ dns:
 approval: { mode: host-cli, holdFor: 2h }
 docker:
   hostEvidence: /volume1/rigging/host-evidence     # root-owned, protected like stateDir (v1 §4.1, check 4)
-  subnetPool: 10.250.96.0/20                       # rigging-<app> networks, a /24 each; inside the generated rule
+  subnetPool: 10.250.96.0/20                       # Rigging's networks, a /24 and rg-s<n> bridge each; in the rule
 ```
 
 `publicBase` is how "no port but 443" is avoided: Rigging never assumes 443. The control plane reads this summary
@@ -880,24 +889,24 @@ Other tests:
 - **Adoption checks:** a sibling nginx publishing 8080 to the app over the project network is refused
   (`wire.sibling-ingress`), and so is a sibling with no published port that is also on a `macvlan` network, or on a
   second bridge with a container that publishes one, a **stopped** sibling or a not-yet-created profile service that
-  publishes one, and a known tunnel image in the component; a sibling started after wiring raises "side door" drift.
-  The app's own port 2283 before phase B doesn't refuse it, and a publisher on `proxy` (a network the plan removes)
-  doesn't block the isolation that removes it. A service started with a shell-supplied variable (config hash differs
-  under the agent's empty environment) is refused (`wire.not-reproducible`), but a normal Unwire of a wired app isn't;
-  a `command` or `environment` edited between the check and the create leaves the created container unstarted and
-  removed; a service with an anonymous volume, a `post_start` hook or an inline config is refused; a project network
-  whose live options differ from the files is refused as drift and never rebuilt, so siblings keep running; a
-  cancelled Unwire undoes only its own attach, leaving the edge on `rigging-<app>`; the Compose contract test above
-  passes. A non-Docker
-  interface matching `rg-+` makes the generator refuse, and evidence that exempts any interface other than a
-  subnet's own bridge is refused.
+  publishes one, and a known tunnel image in the component; a sibling started after wiring raises "side door" drift. The
+  app's own port 2283 before phase B doesn't refuse it, and a publisher on `proxy` (a network the plan removes) doesn't
+  block the isolation that removes it. A service started with a shell-supplied variable (config hash differs under the
+  agent's empty environment) is refused (`wire.not-reproducible`), but a normal Unwire of a wired app isn't; a `command`
+  or `environment` edited between the check and the create leaves the created container unstarted and removed; a service
+  with an anonymous volume, a `post_start` hook or an inline config is refused; a project network whose live options
+  differ from the files is refused as drift and never rebuilt, so siblings keep running; a cancelled Unwire undoes only
+  its own attach, leaving the edge on `rigging-<app>`; the Compose contract test above passes. An interface named
+  `rg-s*` that isn't the bridge recorded for its /24 makes the generator refuse, and evidence that exempts any interface
+  other than a subnet's own bridge is refused.
 - **Direct routing:** on a Synology-style host (bridges named `docker0` and `docker-<8hex>`, `bridge-nf-call-iptables`
   on) with the generated rule applied: gate to app over `rigging-<app>`, app to database over the project network,
   a container reaching a published port on the host's own address and one reaching `host.docker.internal` all still
   work; a LAN client reaching a published port works; a second network namespace on the "LAN" side with a route to
   the bridge subnets can't reach `<container IP>:<port>`, and **neither can a container on an unrelated network that
-  publishes a port**, even with a FORWARD accept ahead of Docker's isolation rules. Re-running the script never
-  leaves a moment without protection, and killing it part way leaves the old chain active. Without the rule, or with
+  publishes a port** or **a container that is only on another wired app's `rigging-<app>``
+  **network**, even with a FORWARD accept ahead of Docker's isolation rules. Re-running the script never leaves a moment
+  without protection, and killing it part way leaves the old chain active. Without the rule, or with
   evidence that's stale, from another boot, not root-owned, missing a subnet or behind an earlier raw rule, adoption
   is refused (`wire.host-not-isolating`), and on Engine 28 with `iptables: false` too. The generator refuses a subnet
   that overlaps a non-Docker interface's address or route, and a network with masquerading off. The NAS pilot
