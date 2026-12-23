@@ -415,20 +415,28 @@ The ID token checks are the OwnWaters sign-in profile's §2.2, with its reason t
   (`MaxFailuresPerName`, default 3, no grace allowance), keyed by the found `objectGUID` (made-up names by the typed
   name) and counted the way AD counts: the count goes back to 0 only after a full `lockoutObservationWindow` with
   no failure, and every failure starts that window again. The user search itself also returns the account's
-  `badPwdCount`, `badPasswordTime` and `msDS-ResultantPSO` (no extra round trip; searches go to the PDC emulator
-  when `PdcHost` is set, otherwise the count is a lower bound). The count is treated as 0 when `badPasswordTime`
+  `badPwdCount`, `badPasswordTime` and `msDS-ResultantPSO` (no extra round trip). These searches go to the PDC
+  emulator, which holds the authoritative count: `PdcHost`, or the DC named by the domain's `fSMORoleOwner`, found at
+  startup and again at the daily check; LDAP stays off if neither is known or that lookup fails. The count is treated as 0 when `badPasswordTime`
   plus the observation window is in the past, since AD only resets it on the next failure or success, and the
   threshold and window come from the account's resultant policy: the domain's, or a fine-grained policy (PSO) looked up
   in a cache Rigging fills at startup and at the daily check, so there's no per-attempt lookup. An account whose
-  policy points at a PSO that isn't in the cache gets no real bind (the decoy instead) and the cache is refreshed; an
-  account whose policy can't be read at all uses the lowest known threshold. `badPasswordTime` comparisons allow
-  60 s of clock skew, counted against the user. If one more failure would
-  reach that threshold, the real bind is skipped; failures from other apps are covered too, and if the attributes
-  can't be read Rigging's own count still applies. Past the cap, or when the bind is skipped, the name gets "That
+  policy points at a PSO that isn't in the cache gets no real bind (the decoy instead) and the cache is refreshed. `badPasswordTime` comparisons allow
+  60 s of clock skew, counted against the user. **A real bind needs a known budget:** the
+  remaining failures are the threshold minus 1, minus `badPwdCount`, minus Rigging's own binds for that `objectGUID`
+  that are still in flight or that failed after this attempt's search was sent (its `badPwdCount` can't include
+  them). Per `objectGUID`, Rigging keeps a reservation taken atomically before each bind and a log of its failed
+  binds with their completion times, kept for the observation window; a bind that times out on Rigging's side counts
+  as failed, since the DC may still record it. So two attempts can't both spend the last failure, whether their
+  binds overlap or one finishes between the other's search and bind. (With a threshold of 0 there's no budget to keep, and only Rigging's cap applies.) With no budget left the real
+  bind is skipped; failures from other apps are covered too. If the budget can't be determined (`badPwdCount`,
+  `badPasswordTime` or the policy unreadable), there's no real bind either: the decoy runs instead. Past the cap, or when the bind is skipped, the name gets "That
   didn't work" and Rigging binds `DecoyDn` with the random password instead, so every route stays one search, one
   group read, one bind and one PBKDF2. At startup Rigging reads the domain's `lockoutThreshold` and observation window. A threshold of 0 means accounts never lock: the check passes and the
   cap stays as a brute-force limit. Otherwise LDAP stays off if the cap isn't below the threshold, or if they can't
-  be read, or if PSOs exist but the search account can't read them, or if any PSO's threshold (other than 0) isn't
+  be read, or if PSOs exist but the search account can't read them or
+  can't read `msDS-ResultantPSO` (checked at startup on the search account's own entry, since an unreadable
+  attribute looks like "no PSO"), or if any PSO's threshold (other than 0) isn't
   above the cap. The cost is that a person can be kept out of Rigging's LDAP form (not the domain) by
   someone guessing at their name; Entra, SHIP and break-glass still work.
 - **Admission before any LDAP traffic:** an address that has used up its allowance in `SignInThrottle`'s
@@ -636,9 +644,13 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   - the background recheck renewing, ending and meeting an outage;
   - a `DecoyDn` that exists, and a decoy check that errors or times out: LDAP sign-in stays off, at startup and at
     the daily check;
-  - **a disabled account whose groups haven't changed** (ACCOUNTDISABLE set) ends access at the deadline, and so do an
-    expired `accountExpires` and an account state the search account can't read (no outage extension); a locked-out
-    account renews.
+  - **a disabled account whose groups haven't changed** (ACCOUNTDISABLE set) ends access at the deadline, and so does
+    an expired `accountExpires`; an account state the search account can't read is sign-in-again (the deadline
+    isn't extended, no outage extension, no `DeauthorizedAt` and no token revocation); a locked-out account renews;
+  - lockout budget: two concurrent attempts for one account with `badPwdCount` at threshold minus 2 (one real bind,
+    one decoy); B's bind failing between A's search and A's bind (A gets the decoy); a timed-out bind (counted); an unreadable
+    `badPwdCount`, `badPasswordTime` or policy (decoy, no real bind); no PDC emulator
+    known (LDAP off);
 - **Linux LDAPS integration tests** (trait `Needs=Docker`, skipped without Docker): a throwaway `rigging-test-*`
   Samba AD container with its own CA, testing the real `System.DirectoryServices.Protocols` path on Linux: the CA pin,
   a wrong host name, nested groups, binds. Josh's real AD stays a manual check.
