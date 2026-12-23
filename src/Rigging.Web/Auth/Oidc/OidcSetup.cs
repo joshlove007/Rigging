@@ -144,8 +144,9 @@ internal static partial class OidcSetup
                 RequireSignedTokens = true,
                 NameClaimType = "preferred_username",
                 // Key pins: the handler hands this the key that verified the signature, so an unpinned key never passes.
-                ValidateIssuerSigningKey = provider.PinnedKeys.Count > 0,
-                IssuerSigningKeyValidator = (key, _, _) => KeyPins.Allows(provider.PinnedKeys, key) || keyNotes.Refuse(provider, key),
+                // No key at all (no signature) never passes either, pins or not.
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKeyValidator = (key, _, _) => key is not null && (KeyPins.Allows(provider.PinnedKeys, key) || keyNotes.Refuse(provider, key)),
             };
 
             // Lax, so the cookies come back with the provider's top-level redirect; __Host- (Secure, Path=/) over https.

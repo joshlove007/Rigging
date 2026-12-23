@@ -41,6 +41,9 @@ public sealed class FakeOidcProvider
     /// <summary>Where discovery sends the browser to sign in; a real browser test serves it over HTTPS.</summary>
     public string? AuthorizationEndpoint { get; set; }
 
+    /// <summary>Issues ID tokens that say RS256 but carry no signature.</summary>
+    public bool UnsignedTokens { get; set; }
+
     /// <summary>Answers discovery with an HTML page instead, as a provider behind a misbehaving proxy might.</summary>
     public bool HtmlDiscovery { get; set; }
 
@@ -196,6 +199,12 @@ public sealed class FakeOidcProvider
         };
         Claims?.Invoke(claims);
         var payload = claims.Where(c => c.Value is not null).ToDictionary(c => c.Key, c => c.Value!);
+        if (UnsignedTokens)
+        {
+            var header = Base64UrlEncoder.Encode(JsonSerializer.Serialize(new { alg = "RS256", typ = "JWT", kid = SigningKey.KeyId }));
+            return header + "." + Base64UrlEncoder.Encode(JsonSerializer.Serialize(payload)) + ".";
+        }
+
         return new JsonWebTokenHandler { SetDefaultTimesOnTokenCreation = false }.CreateToken(
             JsonSerializer.Serialize(payload), new SigningCredentials(SigningKey, SecurityAlgorithms.RsaSha256));
     }

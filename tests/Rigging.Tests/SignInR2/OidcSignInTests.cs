@@ -186,6 +186,33 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
     }
 
     [Fact]
+    public async Task An_id_token_without_a_signature_signs_nobody_in()
+    {
+        fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; };
+        fixture.Ship.UnsignedTokens = true;
+        try
+        {
+            using var callback = await SignInAsync(fixture.Client(), "ship", fixture.Ship, "guid-unsigned");
+
+            Assert.Equal("/signin?status=failed", callback.Headers.Location?.OriginalString);
+            Assert.False(await DbAsync(db => db.AdminLinks.AnyAsync(l => l.Subject == "guid-unsigned", Ct)));
+        }
+        finally
+        {
+            fixture.Ship.UnsignedTokens = false;
+        }
+    }
+
+    [Fact]
+    public async Task The_browser_is_never_sent_to_a_plain_http_sign_in_page()
+    {
+        using var start = await fixture.Client().GetAsync(new Uri("/signin/oidc/plainauthorize", UriKind.Relative), Ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, start.StatusCode);
+        Assert.Equal("/signin?status=failed", start.Headers.Location?.OriginalString);
+    }
+
+    [Fact]
     public async Task Credentials_and_the_code_never_go_to_a_plain_http_token_endpoint()
     {
         using var callback = await SignInAsync(fixture.Client(), "plaintoken", fixture.PlainToken, "guid-plain");
@@ -495,6 +522,27 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         Assert.True(await DbAsync(db => db.AdminSessions.AnyAsync(s => s.AdminId == admin.Id && s.RevokedAt != null, Ct)));
         using var after = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_session_from_the_providers_old_issuer_signs_out_here_only()
+    {
+        fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; };
+        var cookies = new CookieContainer();
+        using var client = fixture.Client(cookies);
+        using (await SignInAsync(client, "ship", fixture.Ship, "guid-repointed"))
+        {
+        }
+
+        // As if Providers:ship had pointed at another issuer when this session began.
+        var admin = await DbAsync(db => db.Admins.SingleAsync(a => a.UserName == "guid-repointed", Ct));
+        await DbAsync(db => db.AdminSessions.Where(s => s.AdminId == admin.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.ProviderIssuer, "https://old-ship.test"), Ct));
+        var token = cookies.GetCookies(new Uri("https://localhost"))["__Host-rigging"]!.Value;
+
+        using var signOut = await WebAuth.WebAuthSupport.PostAsAdminAsync(fixture.App, fixture.Client(), SignInPaths.SignOut, admin, token);
+
+        Assert.Equal(HttpStatusCode.Redirect, signOut.StatusCode);
+        Assert.Equal(SignInPaths.SignIn, signOut.Headers.Location?.OriginalString);
     }
 
     [Fact]

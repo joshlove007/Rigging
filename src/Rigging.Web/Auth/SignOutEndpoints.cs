@@ -65,7 +65,9 @@ internal static class SignOutEndpoints
         var settings = services.GetRequiredService<SignInSettings>();
         var publicUrl = services.GetRequiredService<PublicUrl>();
         if (!session.Method.StartsWith("oidc:", StringComparison.Ordinal) || !publicUrl.IsConfigured ||
-            settings.Provider(session.Method["oidc:".Length..]) is not { Enabled: true, SignOutAtProvider: true } provider)
+            settings.Provider(session.Method["oidc:".Length..]) is not { Enabled: true, SignOutAtProvider: true } provider ||
+            // A provider id pointed at another issuer since: its token and identity never go to the new one.
+            session.ProviderIssuer != provider.Issuer)
         {
             return null;
         }

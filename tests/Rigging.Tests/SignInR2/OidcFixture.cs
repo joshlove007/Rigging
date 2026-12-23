@@ -42,7 +42,8 @@ public sealed partial class OidcFixture : IAsyncDisposable
         Pinned.JwksKeys = [Pinned.SigningKey, PinnedNext];
         PlainToken = new FakeOidcProvider("https://plain-token.test", "rigging") { ExpectedSecret = Secret, TokenEndpoint = "http://plain-token.test/token" };
         Rotating = new FakeOidcProvider("https://rotating.test", "rigging") { ExpectedSecret = Secret };
-        Backchannel = new FakeOidcProviders(Ship, Entra, Pinned, PlainToken, Rotating);
+        PlainAuthorize = new FakeOidcProvider("https://plain-authorize.test", "rigging") { ExpectedSecret = Secret, AuthorizationEndpoint = "http://plain-authorize.test/authorize" };
+        Backchannel = new FakeOidcProviders(Ship, Entra, Pinned, PlainToken, Rotating, PlainAuthorize);
         var backchannel = new OidcBackchannel { Handler = Backchannel };
 
         App = Root.WithWebHostBuilder(builder =>
@@ -76,6 +77,9 @@ public sealed partial class OidcFixture : IAsyncDisposable
     public FakeOidcProvider Pinned { get; }
 
     public FakeOidcProviders Backchannel { get; }
+
+    /// <summary>A provider whose discovery names a plain http authorization endpoint.</summary>
+    public FakeOidcProvider PlainAuthorize { get; }
 
     /// <summary>A pinned provider whose JWKS a test changes after Rigging has read it.</summary>
     public FakeOidcProvider Rotating { get; }
@@ -189,6 +193,11 @@ public sealed partial class OidcFixture : IAsyncDisposable
         yield return (p + "pinned:ClientSecretFile", Path.Combine(_files, "ship-secret"));
         yield return (p + "pinned:GroupMappings:Admins", "admin");
         yield return (p + "pinned:PinnedKeys:0", PinnedThumbprint);
+
+        yield return (p + "plainauthorize:Enabled", "true");
+        yield return (p + "plainauthorize:Issuer", "https://plain-authorize.test");
+        yield return (p + "plainauthorize:ClientId", "rigging");
+        yield return (p + "plainauthorize:ClientSecretFile", Path.Combine(_files, "ship-secret"));
 
         yield return (p + "rotating:Enabled", "true");
         yield return (p + "rotating:Issuer", "https://rotating.test");

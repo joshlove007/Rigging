@@ -44,6 +44,13 @@ internal sealed partial class OidcEvents(
             context.ProtocolMessage.AcrValues = acr;
         }
 
+        // The browser goes to the provider's sign-in page only over https, whatever discovery says. Thrown, so the
+        // challenge endpoint answers it like an unreachable provider.
+        if (!Uri.TryCreate(context.ProtocolMessage.IssuerAddress, UriKind.Absolute, out var authorize) || authorize.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new InvalidOperationException("The provider's authorization endpoint isn't an https address.");
+        }
+
         // Said explicitly, so the provider answers with a top-level GET whatever its own default.
         context.ProtocolMessage.ResponseMode = OpenIdConnectResponseMode.Query;
 
@@ -145,6 +152,14 @@ internal sealed partial class OidcEvents(
         context.HandleResponse();
         var items = context.Properties?.Items ?? new Dictionary<string, string?>();
 
+        // The code flow handler doesn't insist on a signature (a token straight from the token endpoint), but the profile
+        // does: an ID token without one is refused here, and one with one had it checked by the handler.
+        if (!HasSignature(context.TokenEndpointResponse?.IdToken))
+        {
+            await FailAsync(http, provider, "the ID token isn't signed", Attempt(context.Properties));
+            return;
+        }
+
         if (Decode(context.SecurityToken) is not var (header, claims))
         {
             await FailAsync(http, provider, "the ID token couldn't be read", Attempt(context.Properties));
@@ -229,6 +244,9 @@ internal sealed partial class OidcEvents(
         await RecordFailureAsync(context.HttpContext, provider?.Id ?? context.Scheme.Name, reason, Attempt(context.Properties));
         context.Response.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
     }
+
+    private static bool HasSignature(string? jwt) =>
+        jwt?.Split('.') is [{ Length: > 0 }, { Length: > 0 }, { Length: > 0 }];
 
     private static string? Attempt(AuthenticationProperties? properties) =>
         properties?.Items.TryGetValue(AttemptItem, out var attempt) == true ? attempt : null;
