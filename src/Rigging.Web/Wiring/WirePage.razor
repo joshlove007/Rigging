@@ -70,6 +70,10 @@
         {
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="ForgetAsync">Start over</MudButton>
         }
+        else if (record.Unwire is not null && _status == "missing")
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="DropUnwireAsync">Give up on this unwire plan</MudButton>
+        }
     }
     else if (_appName is null)
     {
@@ -197,7 +201,9 @@
             {
                 await InvokeAsync(async () =>
                 {
-                    if (_record is not null && _status is null or "pending")
+                    // A plan sent without an answer may still be arriving, so "missing" without an id is asked again.
+                    if (_record is not null && (_status is null or "pending"
+                        || (_status == "missing" && (_record.Unwire ?? _record.Wire).PlanId is null)))
                     {
                         await RunAsync(PollAsync);
                         StateHasChanged();
@@ -235,6 +241,15 @@
             if (connection is not { Url: { } url, Token: { } token })
             {
                 Say("Set HomePort's address and token in Settings first.", Severity.Warning);
+                return;
+            }
+
+            // Another tab may have moved this wiring on; acting on what this one shows could lose track of a plan.
+            if (_record is not null && await WiringStore.GetAsync(db, Key, _cts.Token) is var stored && stored != _record)
+            {
+                (_draft, _status) = (null, null);
+                await LoadAsync();
+                Say("This wiring changed elsewhere, so nothing was done. This is how it is now.", Severity.Warning);
                 return;
             }
 
@@ -369,12 +384,25 @@
         }
         else if (record.Unwire is not null && polled.Status != "pending")
         {
-            _record = record with { Unwire = null };
-            await WiringStore.SaveAsync(db, Key, _record, isNew: false, actor, Client.Address, "wiring.unwire-dropped", _cts.Token);
-            // Unwire is only offered for an applied wiring.
-            _status = "applied";
-            Say($"The unwire plan is {polled.Status}; the app is still wired.", Severity.Warning);
+            if (polled.Status == "missing" && polled.Plan.PlanId is null)
+            {
+                Say("HomePort doesn't have the unwire plan yet. Rigging keeps looking.", Severity.Warning);
+                return;
+            }
+
+            await ClearUnwireAsync(db, actor, $"The unwire plan is {polled.Status}; the app is still wired.");
         }
+    }
+
+    private Task DropUnwireAsync() => RunAsync((db, actor, _, _) => ClearUnwireAsync(db, actor, null));
+
+    private async Task ClearUnwireAsync(RiggingDb db, string actor, string? message)
+    {
+        _record = _record! with { Unwire = null };
+        await WiringStore.SaveAsync(db, Key, _record, isNew: false, actor, Client.Address, "wiring.unwire-dropped", _cts.Token);
+        // Unwire is only offered for an applied wiring.
+        _status = "applied";
+        Say(message, Severity.Warning);
     }
 
     private Task ForgetAsync() => RunAsync((db, actor, _, _) => RemoveAsync(db, actor, null));

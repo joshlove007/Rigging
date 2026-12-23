@@ -119,6 +119,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                     ["mode"] = "gate",
                     ["group"] = form.Group,
                     ["identityHeaders"] = false,
+                    // The tab opens inside HomePort, which apps that refuse frames would otherwise break.
+                    ["framing"] = "allow-homeport",
                     ["ownerRef"] = clientRef,
                 }),
             },
@@ -173,24 +175,32 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
     /// <summary>Deletes of the gate app and tab that carry <paramref name="ownerRef"/>. A category stays.</summary>
     public async Task<Drafted> DraftUnwireAsync(Uri url, string token, string ownerRef, CancellationToken ct)
     {
-        var snapshot = await homePort.FetchAsync(url, token, ct);
-        if (snapshot.GateApps is not { } gateApps || snapshot.Tabs is not { } tabs)
-        {
-            return new(null, HomePortCheck.Problem(snapshot) ?? "Rigging couldn't read HomePort's gate apps and tabs.");
-        }
-
+        // The full lists, not the status snapshot: that leaves out tabs whose address it can't match, and one of them
+        // may be this wiring's after someone edited it.
         var steps = new JsonArray();
         var lines = new List<string>();
-        foreach (var tab in tabs.Where(t => t.OwnerRef == ownerRef && t.Id is not null))
+        foreach (var (path, op, what, label) in new[]
         {
-            steps.Add((JsonNode)new JsonObject { ["op"] = "tab.delete", ["id"] = tab.Id });
-            lines.Add($"Delete tab {tab.Name}");
-        }
+            (HomePortClient.TabsPath, "tab.delete", "tab", "name"),
+            (HomePortClient.GateAppsPath, "gate.app.delete", "gate app", "host"),
+        })
+        {
+            var answer = await SendAsync(HttpMethod.Get, url, token, path, null, ct);
+            if (answer.Json is not { ValueKind: JsonValueKind.Object } json || !json.TryGetProperty("items", out _))
+            {
+                return new(null, answer.Json is null ? Refusal(answer) : "Rigging couldn't read HomePort's gate apps and tabs.");
+            }
 
-        foreach (var app in gateApps.Where(a => a.OwnerRef == ownerRef && a.Id is not null))
-        {
-            steps.Add((JsonNode)new JsonObject { ["op"] = "gate.app.delete", ["id"] = app.Id });
-            lines.Add($"Delete gate app {app.Host}");
+            foreach (var item in Items(json).Where(i => Text(i, "ownerRef") == ownerRef))
+            {
+                if (Number(item, "id") is not { } id)
+                {
+                    return new(null, "Rigging couldn't read HomePort's gate apps and tabs.");
+                }
+
+                steps.Add((JsonNode)new JsonObject { ["op"] = op, ["id"] = id });
+                lines.Add($"Delete {what} {Text(item, label)}");
+            }
         }
 
         if (steps.Count == 0)

@@ -32,6 +32,7 @@ public sealed class WiringServiceTests
         var app = steps[0]!["body"]!["apps"]![0]!;
         Assert.Equal("uptime.example.com", (string?)app["host"]);
         Assert.False((bool)app["identityHeaders"]!);
+        Assert.Equal("allow-homeport", (string?)app["framing"]);
         Assert.Equal(0, (int)app["group"]!);
         Assert.Equal(draft.ClientRef, (string?)app["ownerRef"]);
         Assert.Equal("Tools", (string?)steps[2]!["category"]);
@@ -98,9 +99,11 @@ public sealed class WiringServiceTests
         var homePort = new FakeHomePort
         {
             GateApps = GateApps("rigging-wire-abc"),
+            // The second is Rigging's own tab whose address was edited into one the status can't match.
             Tabs = """
                 { "items": [
                   { "id": 12, "name": "Uptime", "url": "https://uptime.example.com/", "enabled": true, "owner": "rigging", "ownerRef": "rigging-wire-abc" },
+                  { "id": 14, "name": "Edited", "url": "smb://nas/share", "enabled": true, "owner": "rigging", "ownerRef": "rigging-wire-abc" },
                   { "id": 13, "name": "Other", "url": "https://other.example.com/", "enabled": true, "owner": "rigging", "ownerRef": "rigging-wire-def" }
                 ] }
                 """,
@@ -110,7 +113,7 @@ public sealed class WiringServiceTests
         var draft = (await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct)).Draft!;
 
         var steps = draft.Body["steps"]!.AsArray();
-        Assert.Equal(["tab.delete:12", "gate.app.delete:7"], steps.Select(s => $"{s!["op"]}:{s["id"]}"));
+        Assert.Equal(["tab.delete:12", "tab.delete:14", "gate.app.delete:7"], steps.Select(s => $"{s!["op"]}:{s["id"]}"));
         Assert.Equal(new Drafted(null), await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-gone", Ct));
     }
 
