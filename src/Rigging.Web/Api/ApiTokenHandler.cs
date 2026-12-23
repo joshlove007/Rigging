@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Audit;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Hosting;
 
@@ -21,7 +22,8 @@ internal sealed partial class ApiTokenHandler(
     UrlEncoder encoder,
     RiggingDb db,
     ApiTokenThrottle throttle,
-    TimeProvider time)
+    TimeProvider time,
+    SignInSettings settings)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "RiggingToken";
@@ -56,14 +58,21 @@ internal sealed partial class ApiTokenHandler(
 
         var now = time.GetUtcNow();
         var (valid, reason, prefix) = await ApiTokens.ValidateAsync(
-            db, header.Parameter, Context.Connection.RemoteIpAddress, now, Context.RequestAborted);
+            db, header.Parameter, Context.Connection.RemoteIpAddress, ClientAddress.IsVerified(Context), settings, now, Context.RequestAborted);
         if (valid is null)
         {
-            throttle.Fail(client);
+            // A real token whose admin is only paused (an external admin between renewals, a break-glass token outside
+            // the local networks) is routine, not guessing: it never counts towards blocking the address.
+            var paused = reason is "admin-not-authorized" or "outside-local-networks";
+            if (!paused)
+            {
+                throttle.Fail(client);
+            }
+
             LogRefused(Logger, reason, prefix ?? "-", client);
             // Only the shape decides the sentence; unknown, revoked, expired and disabled all read the same.
             Context.Items[RefusedKey] = reason == "malformed" ? ApiError.NotAToken : ApiError.TokenRefused;
-            if (prefix is not null)
+            if (prefix is not null && (!paused || throttle.FirstPausedRefusal(prefix + "\n" + reason)))
             {
                 // A real token that's revoked, expired, used from an address outside its limit, or whose admin is
                 // disabled: worth a line in the audit trail.

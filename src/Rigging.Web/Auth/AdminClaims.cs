@@ -9,14 +9,27 @@ public static class AdminClaims
     /// <summary>The session's id (the hash of its token), so sign-out and revalidation can find it.</summary>
     public const string SessionId = "rigging:sid";
 
-    internal static ClaimsPrincipal Principal(int adminId, string userName, string sessionId, string scheme) =>
-        new(new ClaimsIdentity(
-            [
-                new Claim(ClaimTypes.NameIdentifier, adminId.ToString(CultureInfo.InvariantCulture)),
-                new Claim(ClaimTypes.Name, userName),
-                new Claim(SessionId, sessionId),
-            ],
-            scheme));
+    /// <summary>Present when the session belongs to a local (break-glass) admin, for the banner.</summary>
+    public const string BreakGlass = "rigging:breakglass";
+
+    internal static ClaimsPrincipal Principal(int adminId, string userName, string sessionId, string scheme, bool breakGlass = false)
+    {
+        List<Claim> claims =
+        [
+            new(ClaimTypes.NameIdentifier, adminId.ToString(CultureInfo.InvariantCulture)),
+            new(ClaimTypes.Name, userName),
+            new(SessionId, sessionId),
+        ];
+        if (breakGlass)
+        {
+            claims.Add(new Claim(BreakGlass, "true"));
+        }
+
+        return new ClaimsPrincipal(new ClaimsIdentity(claims, scheme));
+    }
+
+    /// <summary>Whether this is a local (break-glass) admin's session.</summary>
+    public static bool IsBreakGlass(this ClaimsPrincipal user) => user.HasClaim(BreakGlass, "true");
 
     /// <summary>The signed-in admin's id, or null.</summary>
     public static int? AdminId(this ClaimsPrincipal user) =>

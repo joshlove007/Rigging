@@ -13,6 +13,40 @@ internal sealed class ApiTokenThrottle(TimeProvider time, int capacity = ApiToke
 
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Entry> _failures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _pausedAudits = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// For a real token refused only because its admin is paused (past the authorization deadline, or a break-glass
+    /// token outside the local networks): whether to audit it now, once per token and reason per window, so routine
+    /// polling by a paused token doesn't fill the audit trail. Such refusals never count towards the block.
+    /// </summary>
+    public bool FirstPausedRefusal(string key)
+    {
+        var now = time.GetUtcNow();
+        lock (_gate)
+        {
+            if (_pausedAudits.TryGetValue(key, out var last) && now - last < Window)
+            {
+                return false;
+            }
+
+            if (!_pausedAudits.ContainsKey(key) && _pausedAudits.Count >= capacity)
+            {
+                foreach (var old in _pausedAudits.Where(p => now - p.Value >= Window).Select(p => p.Key).ToList())
+                {
+                    _pausedAudits.Remove(old);
+                }
+
+                if (_pausedAudits.Count >= capacity)
+                {
+                    return false;
+                }
+            }
+
+            _pausedAudits[key] = now;
+            return true;
+        }
+    }
 
     public bool IsBlocked(string client) => Blocked(client, report: false).Blocked;
 

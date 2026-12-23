@@ -91,6 +91,7 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
     public async Task First_sign_in_sets_up_the_authenticator_before_letting_in()
     {
         await CreateAdminAsync(factory, "newbie", withTotp: false);
+        var enrollment = await IssueEnrollmentCodeAsync(factory, "newbie");
         using var client = Client(factory);
 
         using var password = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "newbie", ["Password"] = Password });
@@ -98,7 +99,15 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         using var notYet = await client.GetAsync(new Uri("/apps", UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.Redirect, notYet.StatusCode);
 
-        var page = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
+        // No QR code until the enrollment code an admin handed over is entered (in any case, with or without the dash).
+        var codePage = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
+        Assert.DoesNotContain("<svg", codePage, StringComparison.Ordinal);
+        Assert.DoesNotContain("Finish and sign in", codePage, StringComparison.Ordinal);
+        using var badCode = await PostFormAsync(client, SignInPaths.Setup, "signin-enroll", new() { ["EnrollmentCode"] = "AAAAA-AAAAA" }, codePage);
+        Assert.DoesNotContain("<svg", await badCode.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        using var accepted = await PostFormAsync(
+            client, SignInPaths.Setup, "signin-enroll", new() { ["EnrollmentCode"] = enrollment.Replace("-", "", StringComparison.Ordinal).ToLowerInvariant() }, codePage);
+        var page = await accepted.Content.ReadAsStringAsync(Ct);
         Assert.Contains("<svg", page, StringComparison.Ordinal);
         var secret = Totp.FromBase32(SecretKey().Match(page).Groups[1].Value);
         var wrongCode = Enumerable.Range(0, 10).Select(i => new string((char)('0' + i), 6))
@@ -116,16 +125,21 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         Assert.NotNull(admin.TotpSecretProtected);
         Assert.DoesNotContain(Totp.ToBase32(secret), admin.TotpSecretProtected, StringComparison.Ordinal);
         Assert.NotNull(admin.LastTotpStep);
+        // The enrollment code is used up with the setup.
+        Assert.Null(admin.EnrollmentCodeHash);
+        Assert.Null(admin.EnrollmentCodeExpiresAt);
     }
 
     [Fact]
     public async Task A_setup_page_from_an_earlier_sign_in_is_refused()
     {
         await CreateAdminAsync(factory, "staletab", withTotp: false);
+        var enrollment = await IssueEnrollmentCodeAsync(factory, "staletab");
         using var client = Client(factory);
 
         using var first = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = "staletab", ["Password"] = Password });
-        var oldTab = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
+        using var opened = await PostFormAsync(client, SignInPaths.Setup, "signin-enroll", new() { ["EnrollmentCode"] = enrollment });
+        var oldTab = await opened.Content.ReadAsStringAsync(Ct);
         var oldSecret = Totp.FromBase32(SecretKey().Match(oldTab).Groups[1].Value);
 
         // A fresh sign-in in the same browser; then the old tab is submitted with a valid code for its own secret.

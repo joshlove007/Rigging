@@ -153,13 +153,16 @@ internal static class ApiTokens
     }
 
     /// <summary>
-    /// The token's row and admin when <paramref name="token"/> is a live token of an enabled admin, used from an address
-    /// its limit allows (<paramref name="client"/>, the real client after trusted proxies); otherwise null and
-    /// a reason code. Rows are found by prefix, and every candidate's hash is compared in constant time. The prefix is
-    /// returned only when it belongs to a stored token, so a log line never holds part of a stranger's secret.
+    /// The token's row and admin when <paramref name="token"/> is a live token of an admin who may act now
+    /// (<see cref="AdminAccess"/>: enabled, active and, if external, inside its authorization deadline), used from an
+    /// address its limit allows (<paramref name="client"/>, the real client after trusted proxies); otherwise null and a
+    /// reason code. A token with an address limit needs a verified client address. A local (break-glass) admin's token
+    /// without its own limit works only from <c>LocalNetworks</c>. Rows are found by prefix, and every candidate's hash is
+    /// compared in constant time. The prefix is returned only when it belongs to a stored token, so a log line never holds
+    /// part of a stranger's secret.
     /// </summary>
     public static async Task<(ValidToken? Valid, string Reason, string? Prefix)> ValidateAsync(
-        RiggingDb db, string? token, IPAddress? client, DateTimeOffset now, CancellationToken ct)
+        RiggingDb db, string? token, IPAddress? client, bool clientVerified, SignInSettings settings, DateTimeOffset now, CancellationToken ct)
     {
         if (token is not { Length: TokenLength } || !token.StartsWith(TokenPrefix, StringComparison.Ordinal) ||
             !Base64Url.IsValid(token.AsSpan(TokenPrefix.Length)))
@@ -200,9 +203,22 @@ internal static class ApiTokens
             return (null, "admin-disabled", prefix);
         }
 
-        return TokenNetworks.Allows(TokenNetworks.Read(match.AllowedNetworks), client)
+        var external = await db.AdminLinks.AnyAsync(l => l.AdminId == admin.Id, ct);
+        if (!AdminAccess.IsAuthorized(admin, external, now))
+        {
+            return (null, "admin-not-authorized", prefix);
+        }
+
+        if (TokenNetworks.Read(match.AllowedNetworks) is { } networks)
+        {
+            return clientVerified && TokenNetworks.Allows(networks, client)
+                ? (new ValidToken(match, admin), "ok", prefix)
+                : (null, "address-not-allowed", prefix);
+        }
+
+        return external || settings.LocalNetworks is null || (clientVerified && LocalAccess.Contains(settings.LocalNetworks, client))
             ? (new ValidToken(match, admin), "ok", prefix)
-            : (null, "address-not-allowed", prefix);
+            : (null, "outside-local-networks", prefix);
     }
 
     /// <summary>Notes when and from where a token was last used, at most once a minute per token.</summary>

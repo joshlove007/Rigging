@@ -121,21 +121,17 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
             new(TrustedProxies.Setting + ":1", "10.0.0.5"),
         ]).Build();
 
-        var some = TrustedProxies.Options(Config(TrustedProxies.Setting, "172.16.0.0/12, 10.0.0.5"));
-        var fromArray = TrustedProxies.Options(array);
+        var some = TrustedProxies.Networks(Config(TrustedProxies.Setting, "172.16.0.0/12, 10.0.0.5"));
+        var fromArray = TrustedProxies.Networks(array);
 
-        Assert.Null(TrustedProxies.Options(Config(TrustedProxies.Setting, null)));
-        Assert.Null(TrustedProxies.Options(Config(TrustedProxies.Setting, " , ")));
-        foreach (var options in new[] { some, fromArray })
+        Assert.Empty(TrustedProxies.Networks(Config(TrustedProxies.Setting, null)));
+        Assert.Empty(TrustedProxies.Networks(Config(TrustedProxies.Setting, " , ")));
+        foreach (var networks in new[] { some, fromArray })
         {
-            Assert.NotNull(options);
-            Assert.Equal(System.Net.IPNetwork.Parse("172.16.0.0/12"), Assert.Single(options.KnownIPNetworks));
-            Assert.Equal(IPAddress.Parse("10.0.0.5"), Assert.Single(options.KnownProxies));
-            Assert.Null(options.ForwardLimit);
-            Assert.Equal(ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto, options.ForwardedHeaders);
+            Assert.Equal([System.Net.IPNetwork.Parse("172.16.0.0/12"), System.Net.IPNetwork.Parse("10.0.0.5/32")], networks);
         }
 
-        Assert.Throws<InvalidOperationException>(() => TrustedProxies.Options(Config(TrustedProxies.Setting, "not-an-address")));
+        Assert.Throws<InvalidOperationException>(() => TrustedProxies.Networks(Config(TrustedProxies.Setting, "not-an-address")));
     }
 
     [Fact]

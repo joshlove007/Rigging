@@ -8,8 +8,9 @@ public sealed class RiggingFactory : WebApplicationFactory<Program>
 {
     public string DataPath { get; } = Path.Combine(Path.GetTempPath(), "rigging-tests", Guid.NewGuid().ToString("N"));
 
+    // In-process requests have no client address, so the break-glass admin's network rule is off unless a test sets it.
     protected override void ConfigureWebHost(IWebHostBuilder builder) =>
-        builder.UseSetting("Rigging:DataPath", DataPath);
+        builder.UseSetting("Rigging:DataPath", DataPath).UseSetting("Rigging:SignIn:LocalNetworks", "any");
 
     public override async ValueTask DisposeAsync()
     {

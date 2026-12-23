@@ -59,10 +59,14 @@ which is acceptable because the channel never carries secret values.
 ## Signing in to Rigging
 
 Admins are created on the server with `admin create`, never over the web. Signing in needs the password and a TOTP
-code, and a code can't be used twice. Sessions are kept on the server. They end after 12 hours idle or 7 days at most,
-on sign-out and "sign out everywhere", and when an admin's password or two-factor sign-in is reset or the admin is
-disabled. Rigging never trusts identity headers from a proxy, and only believes `X-Forwarded-*` headers from proxies
-listed in `Rigging:TrustedProxies`.
+code, and a code can't be used twice. Setting up the authenticator the first time also needs a one-time enrollment code
+that an admin hands over, so a stolen password alone can't enroll someone else's authenticator. Sessions are kept on
+the server. They end after 12 hours idle or 7 days at most, on sign-out and "sign out everywhere", and when an admin's
+password or two-factor sign-in is reset or the admin is disabled (which also revokes their API tokens). Local admins
+work only from `Rigging:SignIn:LocalNetworks`, on every request of their sessions and tokens. Rigging never trusts
+identity headers from a proxy, and only believes `X-Forwarded-*` headers from proxies listed in
+`Rigging:TrustedProxies`, read once per request from the right so a client can't put an address of its choosing in
+front.
 
 ### Guessing is throttled
 

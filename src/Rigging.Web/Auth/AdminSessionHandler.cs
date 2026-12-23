@@ -8,10 +8,12 @@ namespace Rigging.Web.Auth;
 
 /// <summary>
 /// Checks the session cookie against <see cref="AdminSession"/> on every request. A missing, revoked or expired session,
-/// or a disabled admin, means not signed in. Pages then go to the sign-in page; API calls get 401.
+/// or a disabled admin, means not signed in, and so does an external admin past its authorization deadline, or a local
+/// (break-glass) admin's session used from outside <c>LocalNetworks</c>. Pages then go to the sign-in page; API calls get
+/// 401. A live page's connection comes through here too, so its address is checked when it connects.
 /// </summary>
 internal sealed class AdminSessionHandler(
-    IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder, RiggingDb db)
+    IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder, RiggingDb db, SignInSettings settings)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "RiggingSession";
@@ -24,13 +26,22 @@ internal sealed class AdminSessionHandler(
             return AuthenticateResult.NoResult();
         }
 
-        if (await AdminSessions.ValidateAsync(db, AdminSessions.HashToken(token), slide: true, Context.RequestAborted) is not { } found)
+        if (await AdminSessions.ValidateAsync(db, AdminSessions.HashToken(token), slide: false, Context.RequestAborted) is not { } found)
         {
             AuthCookies.Delete(Context, AuthCookies.Session);
             return AuthenticateResult.NoResult();
         }
 
-        var principal = AdminClaims.Principal(found.Admin.Id, found.Admin.UserName, found.Session.Id, Scheme.Name);
+        // The cookie stays: the same session works again from the local network. Checked before the expiry slides, so a
+        // copied cookie used from outside can't keep the session alive.
+        if (!found.External && !LocalAccess.Allows(Context, settings))
+        {
+            return AuthenticateResult.NoResult();
+        }
+
+        await AdminSessions.SlideAsync(db, found, Context.RequestAborted);
+
+        var principal = AdminClaims.Principal(found.Admin.Id, found.Admin.UserName, found.Session.Id, Scheme.Name, breakGlass: !found.External);
         return AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name));
     }
 

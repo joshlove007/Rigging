@@ -6,10 +6,15 @@ using Rigging.Web.Data;
 
 namespace Rigging.Web.Auth;
 
+/// <summary>A session that checked out, its admin, and whether that admin is external (has a link).</summary>
+internal sealed record ValidSession(AdminSession Session, Admin Admin, bool External);
+
 /// <summary>
 /// Server-side sign-in sessions (design §8, "logout didn't end a session"). The cookie carries a random 256-bit token;
 /// the database keeps only its SHA-256. A session lasts 12 hours from the last request, 7 days at most, and ends at
-/// sign-out, "sign out everywhere", or when its admin is disabled.
+/// sign-out, "sign out everywhere", or when its admin is disabled. An external admin's session also stops working
+/// past the admin's <see cref="Admin.AuthorizedUntil"/> (docs/design-signin.md §4), and a local admin's outside
+/// <c>LocalNetworks</c> (checked per request by <see cref="AdminSessionHandler"/>).
 /// </summary>
 internal static class AdminSessions
 {
@@ -25,7 +30,8 @@ internal static class AdminSessions
     /// Adds a session for <paramref name="admin"/> to <paramref name="db"/> (the caller saves it, in its transaction) and
     /// returns the token for <see cref="WriteCookie"/>, which goes out only once the session is committed.
     /// </summary>
-    public static string Add(RiggingDb db, Admin admin, HttpContext http)
+    public static string Add(
+        RiggingDb db, Admin admin, HttpContext http, string method = SessionMethods.Password, string secondFactor = SecondFactors.Totp)
     {
         var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         var now = DateTimeOffset.UtcNow;
@@ -38,6 +44,8 @@ internal static class AdminSessions
             ExpiresAt = now + IdleTimeout,
             UserAgent = http.Request.Headers.UserAgent.ToString() is { Length: > 0 } agent ? agent[..Math.Min(agent.Length, 256)] : null,
             Address = http.Connection.RemoteIpAddress?.ToString(),
+            Method = method,
+            SecondFactor = secondFactor,
         });
         return token;
     }
@@ -45,35 +53,53 @@ internal static class AdminSessions
     public static void WriteCookie(HttpContext http, string token) =>
         AuthCookies.Write(http, AuthCookies.Session, token, DateTimeOffset.UtcNow + MaxLifetime);
 
-    public static bool IsValid(AdminSession session, Admin admin, DateTimeOffset now) =>
-        session.RevokedAt is null && session.ExpiresAt > now && session.CreatedAt + MaxLifetime > now && !admin.Disabled;
+    public static bool IsValid(AdminSession session, Admin admin, bool external, DateTimeOffset now) =>
+        session.RevokedAt is null && session.ExpiresAt > now && session.CreatedAt + MaxLifetime > now &&
+        AdminAccess.IsAuthorized(admin, external, now);
 
     /// <summary>
     /// The session with id <paramref name="sessionId"/> (the token's hash) and its admin, if it's still valid. With
     /// <paramref name="slide"/> (a request from the browser) the expiry moves forward, never past the absolute limit.
     /// </summary>
-    public static async Task<(AdminSession Session, Admin Admin)?> ValidateAsync(
+    public static async Task<ValidSession?> ValidateAsync(
         RiggingDb db, string sessionId, bool slide, CancellationToken cancellationToken)
     {
         var found = await db.AdminSessions
             .Where(s => s.Id == sessionId)
-            .Join(db.Admins, s => s.AdminId, a => a.Id, (s, a) => new { Session = s, Admin = a })
+            .Join(db.Admins, s => s.AdminId, a => a.Id, (s, a) => new
+            {
+                Session = s,
+                Admin = a,
+                External = db.AdminLinks.Any(l => l.AdminId == a.Id),
+            })
             .FirstOrDefaultAsync(cancellationToken);
         var now = DateTimeOffset.UtcNow;
-        if (found is null || !IsValid(found.Session, found.Admin, now))
+        if (found is null || !IsValid(found.Session, found.Admin, found.External, now))
         {
             return null;
         }
 
-        if (slide && now - found.Session.LastSeenAt >= TouchInterval)
+        var valid = new ValidSession(found.Session, found.Admin, found.External);
+        if (slide)
         {
-            found.Session.LastSeenAt = now;
-            var absolute = found.Session.CreatedAt + MaxLifetime;
-            found.Session.ExpiresAt = now + IdleTimeout < absolute ? now + IdleTimeout : absolute;
-            await db.SaveChangesAsync(cancellationToken);
+            await SlideAsync(db, valid, cancellationToken);
         }
 
-        return (found.Session, found.Admin);
+        return valid;
+    }
+
+    /// <summary>Moves a valid session's idle expiry forward (at most once a minute), never past the absolute limit.</summary>
+    public static async Task SlideAsync(RiggingDb db, ValidSession valid, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(valid);
+        var now = DateTimeOffset.UtcNow;
+        if (now - valid.Session.LastSeenAt >= TouchInterval)
+        {
+            valid.Session.LastSeenAt = now;
+            var absolute = valid.Session.CreatedAt + MaxLifetime;
+            valid.Session.ExpiresAt = now + IdleTimeout < absolute ? now + IdleTimeout : absolute;
+            await db.SaveChangesAsync(cancellationToken);
+        }
     }
 
     public static Task<int> RevokeAsync(RiggingDb db, string sessionId, CancellationToken cancellationToken)

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
 using Rigging.Web.Components;
@@ -44,8 +45,12 @@ internal static class WebSetup
         services.AddScoped<CircuitClient>();
         services.AddScoped<CircuitHandler, CircuitClientHandler>();
 
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>()));
         services.AddSingleton<SignInThrottle>();
+        services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
+        services.AddScoped<ExternalSignIn>();
         services.AddSingleton<PublicUrl>();
     }
 
@@ -53,6 +58,7 @@ internal static class WebSetup
     {
         // Read the settings now, so a mistake in them stops the start instead of the first request.
         _ = app.Services.GetRequiredService<PublicUrl>();
+        _ = app.Services.GetRequiredService<SignInSettings>();
         var frameAncestors = SecurityHeaders.FrameAncestors(app.Configuration);
         app.UseTrustedProxies();
 

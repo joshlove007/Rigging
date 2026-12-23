@@ -1,0 +1,87 @@
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Data
+@inject IServiceScopeFactory Scopes
+@inject SignInSettings SignIn
+
+@* Read only: who can become an admin through each provider, who came from where, and who waits for approval
+   (docs/design-signin.md §3). Changes are made with the admin command on the server. *@
+<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+    <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        Who can become a Rigging admin is set in Rigging:SignIn on the server; links, approvals and the emergency switch
+        are made with the admin command (<code>admin link</code>, <code>admin approve</code>, <code>admin sso off</code>).
+    </MudText>
+
+    @if (_ssoOff)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">External sign-in is switched off.</MudAlert>
+    }
+
+    <MudSimpleTable Dense="true" Class="mb-4">
+        <thead>
+            <tr><th>Provider</th><th>State</th><th>Groups that make an admin</th><th>Admins</th></tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td>Local (break-glass)</td>
+                <td>On, @(SignIn.LocalNetworks is null ? "from anywhere" : "local network only")</td>
+                <td>Not used</td>
+                <td>@Names(_local)</td>
+            </tr>
+            @foreach (var provider in SignIn.Providers.Values.OrderBy(p => p.Id, StringComparer.Ordinal))
+            {
+                <tr>
+                    <td>@provider.Name (@provider.Id)</td>
+                    <td>@(provider.Enabled ? "On" : "Off")</td>
+                    <td>@(provider.HasMapping ? string.Join(", ", provider.GroupMappings.Keys) : "None: only admins linked with the admin command")</td>
+                    <td>@Names(_byProvider.GetValueOrDefault(provider.Id) ?? [])</td>
+                </tr>
+            }
+            @if (SignIn.Ldap.Enabled || _byProvider.ContainsKey(AdminOrigins.Ldap))
+            {
+                <tr>
+                    <td>LDAP</td>
+                    <td>@(SignIn.Ldap.Enabled ? "On" : "Off")</td>
+                    <td>@(SignIn.Ldap.GroupMappings.Count > 0 ? string.Join(", ", SignIn.Ldap.GroupMappings.Keys) : "None")</td>
+                    <td>@Names(_byProvider.GetValueOrDefault(AdminOrigins.Ldap) ?? [])</td>
+                </tr>
+            }
+        </tbody>
+    </MudSimpleTable>
+
+    <MudText Typo="Typo.subtitle2" HtmlTag="h3">Waiting for approval</MudText>
+    @if (_pending.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="rg-muted">Nobody.</MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.body2">@string.Join(", ", _pending) <span class="rg-muted">(approve with <code>admin approve &lt;name&gt;</code>)</span></MudText>
+    }
+</MudPaper>
+
+@code {
+    private List<string> _local = [];
+    private Dictionary<string, List<string>> _byProvider = [];
+    private List<string> _pending = [];
+    private bool _ssoOff;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var admins = await db.Admins.AsNoTracking().OrderBy(a => a.UserName)
+            .Select(a => new { a.Id, a.UserName, a.Disabled, a.Status }).ToListAsync();
+        var links = await db.AdminLinks.AsNoTracking().Select(l => new { l.AdminId, l.Provider }).ToListAsync();
+        _local = [.. admins.Where(a => !links.Any(l => l.AdminId == a.Id)).Select(a => Label(a.UserName, a.Disabled))];
+        _byProvider = links
+            .GroupBy(l => l.Provider)
+            .ToDictionary(g => g.Key, g => admins.Where(a => g.Any(l => l.AdminId == a.Id)).Select(a => Label(a.UserName, a.Disabled)).ToList());
+        _pending = [.. admins.Where(a => a.Status == AdminStatuses.Pending && !a.Disabled).Select(a => a.UserName)];
+        _ssoOff = (await SsoSwitch.ReadAsync(db, CancellationToken.None)).Off;
+    }
+
+    private static string Label(string name, bool disabled) => disabled ? $"{name} (disabled)" : name;
+
+    private static string Names(List<string> names) => names.Count == 0 ? "none" : string.Join(", ", names);
+}

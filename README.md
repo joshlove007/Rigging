@@ -21,8 +21,8 @@ Portainer, the docker CLI). Rigging owns the wiring around your containers, not 
 ## Quick start
 
 1. Start the control plane with [deploy/compose.yaml](deploy/compose.yaml) (`docker compose up -d`) and create an
-   admin with `docker exec -it rigging dotnet Rigging.Web.dll admin create <name>`.
-2. Sign in, set up two-factor sign-in, and go to **Hosts > Add host**.
+   admin with `docker exec -it rigging dotnet Rigging.Web.dll admin create <name>`. It prints a one-time enrollment code.
+2. Sign in from your local network, enter the enrollment code, set up two-factor sign-in, and go to **Hosts > Add host**.
 3. Run the pair command on the host, check the 6 words match, and start the agent with
    [deploy/agent.compose.yaml](deploy/agent.compose.yaml).
 

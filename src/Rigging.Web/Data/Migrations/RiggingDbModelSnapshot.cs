@@ -14,7 +14,7 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261222140951_PairingCodePublicIdLookup";
+    public override string LastMigrationId => "20261223003244_SignInR1";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -27,6 +27,9 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("INTEGER");
 
+                b.Property<long?>("AuthorizedUntil")
+                    .HasColumnType("INTEGER");
+
                 b.Property<long>("CreatedAt")
                     .HasColumnType("INTEGER");
 
@@ -34,7 +37,19 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("TEXT");
 
+                b.Property<long?>("DeauthorizedAt")
+                    .HasColumnType("INTEGER");
+
                 b.Property<bool>("Disabled")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long?>("EnrollmentCodeExpiresAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("EnrollmentCodeHash")
+                    .HasColumnType("TEXT");
+
+                b.Property<long?>("GraceUsedAt")
                     .HasColumnType("INTEGER");
 
                 b.Property<long?>("LastSignInAt")
@@ -43,8 +58,17 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                 b.Property<long?>("LastTotpStep")
                     .HasColumnType("INTEGER");
 
-                b.Property<string>("PasswordHash")
+                b.Property<string>("Origin")
                     .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("PasswordHash")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .HasMaxLength(16)
                     .HasColumnType("TEXT");
 
                 b.Property<string>("TotpSecretProtected")
@@ -62,6 +86,51 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                 b.ToTable("Admins");
             });
 
+        modelBuilder.Entity("Rigging.Web.Data.AdminLink", b =>
+            {
+                b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER");
+
+                b.Property<int>("AdminId")
+                    .HasColumnType("INTEGER");
+
+                b.Property<long>("CreatedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Grant")
+                    .IsRequired()
+                    .HasMaxLength(8)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Issuer")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("TEXT");
+
+                b.Property<long?>("LastUsedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Provider")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("AdminId");
+
+                b.HasIndex("Provider", "Issuer", "Subject")
+                    .IsUnique();
+
+                b.ToTable("AdminLinks");
+            });
+
         modelBuilder.Entity("Rigging.Web.Data.AdminSession", b =>
             {
                 b.Property<string>("Id")
@@ -73,17 +142,39 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                 b.Property<int>("AdminId")
                     .HasColumnType("INTEGER");
 
+                b.Property<long?>("CheckedAt")
+                    .HasColumnType("INTEGER");
+
                 b.Property<long>("CreatedAt")
                     .HasColumnType("INTEGER");
 
                 b.Property<long>("ExpiresAt")
                     .HasColumnType("INTEGER");
 
+                b.Property<string>("IdTokenProtected")
+                    .HasColumnType("TEXT");
+
                 b.Property<long>("LastSeenAt")
                     .HasColumnType("INTEGER");
 
+                b.Property<string>("Method")
+                    .IsRequired()
+                    .HasMaxLength(64)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ProviderIssuer")
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("ProviderSid")
+                    .HasColumnType("TEXT");
+
                 b.Property<long?>("RevokedAt")
                     .HasColumnType("INTEGER");
+
+                b.Property<string>("SecondFactor")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("TEXT");
 
                 b.Property<string>("UserAgent")
                     .HasColumnType("TEXT");
@@ -284,6 +375,43 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                 b.HasIndex(new[] { "PublicId" }, "IX_PairingCodes_PublicId_Lookup");
 
                 b.ToTable("PairingCodes");
+            });
+
+        modelBuilder.Entity("Rigging.Web.Data.RevokedIdentity", b =>
+            {
+                b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Issuer")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Kind")
+                    .IsRequired()
+                    .HasMaxLength(16)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Provider")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("RevokedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Subject")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Provider", "Issuer", "Subject")
+                    .IsUnique();
+
+                b.ToTable("RevokedIdentities");
             });
 
         modelBuilder.Entity("Rigging.Web.Data.Setting", b =>

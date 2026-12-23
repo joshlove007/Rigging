@@ -1,0 +1,32 @@
+@using Rigging.Web.Data
+@inject IServiceScopeFactory Scopes
+
+@* On every page: a local (break-glass) admin is signed in, and external sign-in is switched off (docs/design-signin.md §7). *@
+@if (_breakGlass)
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="status">
+        You're signed in with a local break-glass account. It's for when sign-in through your provider doesn't work;
+        every use is recorded in the audit trail.
+    </MudAlert>
+}
+@if (_ssoOff)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="status">
+        External sign-in is switched off (<code>admin sso off</code>). Only local admins can sign in, from the local network.
+    </MudAlert>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private bool _breakGlass;
+    private bool _ssoOff;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _breakGlass = (await AuthenticationState).User.IsBreakGlass();
+        await using var scope = Scopes.CreateAsyncScope();
+        _ssoOff = (await SsoSwitch.ReadAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None)).Off;
+    }
+}
