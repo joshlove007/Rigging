@@ -1,6 +1,6 @@
 # Rigging v1 design: "Wire this app"
 
-**Status: proposal for Josh's review, 2026-12-22 (revision 6, after several critique rounds).** It builds on the
+**Status: Proposed, 2026-12-23 (revision 7, after several critique rounds).** It builds on the
 agreed v0 design ([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into
 design.md; "v1 §3" points here. Each open question in v1 §10 has a recommended default, so work can start before
 every answer is in.
@@ -592,13 +592,18 @@ networks:
   `env_file`, both, and none, all under an empty environment. If the NAS's own Compose turns out to hash differently,
   every adoption there refuses, and the pilot shows it first.
 - **Compose can't exec, whatever the files say.** Compose never talks to Docker directly: the agent points it at a
-  filter of its own (in front of whichever v1 §2.4 write path the host uses). It refuses exec, build and pull with
-  403, and allows a container create only under the one name the step expects (the `name` query parameter, so no body
-  parsing). So a hook added to Josh's files between the check and the invocation can't run: a `pre_stop` exec is
-  refused even in the old container, and a `pre_start` hook's runner container is never created. The invocation fails
-  and the step is undone as for any failure. Afterwards the agent also lists the project's containers, and anything it
-  didn't expect counts as a failure and is removed with its anonymous volumes. A test inserts each kind of hook in that
-  window and sees no exec and no extra container reach Docker.
+  filter of its own (in front of whichever v1 §2.4 write path the host uses). It refuses exec, build and pull with 403,
+  and forwards a container create only under the one name the step expects and only when the request body's image and
+  full mount set (built from `HostConfig.Mounts`, `Binds`, `VolumesFrom`, `Tmpfs` and `Config.Volumes`: every source,
+  target, type and `nocopy`) equal the target the agent resolved at the check. Docker copies image files into an empty
+  volume during the create, so a mount added to the files in that window is refused before it reaches Docker, not found
+  by the later inspection. A create with a mount field the filter doesn't know is refused. So a hook added to Josh's
+  files between the check and the invocation can't run: a `pre_stop` exec is refused even in the old container, and a
+  `pre_start` hook's runner container is never created. The invocation fails and the step is undone as for any failure.
+  Afterwards the agent also lists the project's containers, and anything it didn't expect counts as a failure and is
+  removed with its anonymous volumes. A test inserts each kind of hook, and a new mount of an empty external volume over
+  a populated image folder (long and short syntax, and a short-syntax bind), in that window and sees no exec, no extra
+  container and no create reach Docker, and no canary file in the volume.
 - **Image.** The plan records the running container's image ID and its registry digest. The override names the digest,
   so a tag that moves between approval and execution changes nothing. With no pull and no build, a pruned image makes
   the step fail (and undo) rather than fetch something new. An image with no registry digest (built locally) can't be
