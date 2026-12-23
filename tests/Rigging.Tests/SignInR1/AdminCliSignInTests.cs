@@ -158,6 +158,10 @@ public sealed class AdminCliSignInTests : IDisposable
     public async Task Linking_to_an_unknown_provider_stops_before_the_database_is_opened()
     {
         Assert.Equal(1, await AdminCli.RunAsync(["admin", "link", "alice", "typo", "sub", $"--Rigging:DataPath={_dataPath}"], TextReader.Null, _output, _error));
+        // A provider without a configured issuer needs --issuer.
+        Assert.Equal(2, await AdminCli.RunAsync(
+            ["admin", "link", "alice", "ship", "sub", $"--Rigging:DataPath={_dataPath}", "--Rigging:SignIn:Providers:ship:Preset=ship"],
+            TextReader.Null, _output, _error));
         Assert.False(Directory.Exists(_dataPath));
     }
 

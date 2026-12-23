@@ -64,10 +64,19 @@ internal static class AdminCli
         var builder = WebApplication.CreateBuilder(settingArgs);
         builder.Logging.ClearProviders();
         var settings = SignInSettings.Read(builder.Configuration);
-        if (command == "link" && settings.Provider(words.Positional[0]) is null)
+        if (command == "link")
         {
-            await error.WriteLineAsync($"There's no sign-in provider '{words.Positional[0]}' in Rigging:SignIn:Providers.");
-            return 1;
+            if (settings.Provider(words.Positional[0]) is not { } provider)
+            {
+                await error.WriteLineAsync($"There's no sign-in provider '{words.Positional[0]}' in Rigging:SignIn:Providers.");
+                return 1;
+            }
+
+            if ((words.Issuer ?? provider.Issuer) is not { Length: <= 256 })
+            {
+                await error.WriteLineAsync($"Give the provider's issuer with --issuer (or set Rigging:SignIn:Providers:{provider.Id}:Issuer), at most 256 characters.");
+                return 2;
+            }
         }
 
         builder.AddRiggingData();
@@ -164,7 +173,7 @@ internal static class AdminCli
             return positional.Count == expected &&
                    (expected == 0 || positional[0].Trim() is { Length: > 0 and <= 32 }) &&
                    (expected < 2 || positional[1].Trim() is { Length: > 0 and <= 256 })
-                ? new Words(name, positional, issuer?.Trim(), replace, force)
+                ? new Words(name, [.. positional.Select(p => p.Trim())], issuer?.Trim(), replace, force)
                 : null;
         }
     }
