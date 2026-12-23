@@ -23,7 +23,8 @@ internal static class Inv
         RiskFlags? risk = null,
         string restartPolicy = "unless-stopped",
         long? exitCode = null,
-        Dictionary<string, string>? labels = null) =>
+        Dictionary<string, string>? labels = null,
+        ExposedPort[]? exposed = null) =>
         new(
             $"id-{name}",
             name,
@@ -39,7 +40,8 @@ internal static class Inv
             labels is null ? [] : [.. labels.Keys],
             labels ?? new Dictionary<string, string>(),
             risk ?? NoRisk,
-            exitCode);
+            exitCode,
+            ExposedPorts: exposed);
 
     public static readonly RiskFlags NoRisk = new(false, false, false, false, false, []);
 

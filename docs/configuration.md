@@ -193,16 +193,25 @@ yet", which isn't an error.
 On *Settings*, after saving HomePort's address and the token, use **Test connection**. It reads HomePort once, the way
 the Apps page does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
 sentences above with what to do next. It never shows the token.
+
+### Expected public addresses
+
+Also on *Settings*, under **Public address**, list the public IP addresses your apps' host names should resolve to
+(IPv4, IPv6 or both, separated by commas, at most 16). The DNS column then says **wrong IP** when a name resolves to
+an address that isn't listed. Each address family is compared on its own: with only an IPv4 address listed, a
+name's AAAA records are never "wrong". Leave it empty and DNS is only checked for resolving. Changes are audited
+(`settings.dns.expected`).
 ## Hosts: HomePort's edge and each host's addresses
 
 Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
 
 - **HomePort's edge runs on this host**, and optionally the edge **container's name** (leave it empty and Rigging
   finds HomePort's container by its image). Only then can a gate route that names a container (`http://sonarr:8989`)
-  be matched to an app, and certificates are checked from this host when its agent is connected. In v0 such a route
-  is only confirmed when the container also publishes the route's port over TCP (container port 8989 mapped to any
-  host port): the agent doesn't report ports that are only exposed yet, so a container on a shared network that only
-  exposes the port stays "unknown" ([#7](https://github.com/joshlove007/Rigging/issues/7) will handle that).
+  be matched to an app, and certificates are checked from this host when its agent is connected. Such a route is
+  confirmed when the container publishes or exposes the route's port over TCP (container port 8989, mapped to a host
+  port or only exposed by the container or, when the container lists none, its image). A route to a container's own
+  address on a network the edge container shares (`http://10.250.80.11:8080`) is matched the same way; the same
+  address on another host isn't, since Docker gives out the same private addresses on every host.
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
   `192.168.0.10`), separated by commas.
 
@@ -210,8 +219,8 @@ Both are audited. What happens without them:
 
 - **Without the host's addresses**, gate routes to an IP address or host name match no app on this host. Its apps
   show Address "none" and Route "no route" ("No gate route"), as if HomePort had no route for them.
-- **Without the edge**, gate routes to a container name, `localhost` or `host.docker.internal` can't be matched, and
-  the apps they might point at show "unknown" rather than a guess.
+- **Without the edge**, gate routes to a container name or address, `localhost` or `host.docker.internal` can't be
+  matched, and the apps they might point at show "unknown" rather than a guess.
 ## Showing Rigging inside HomePort
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:

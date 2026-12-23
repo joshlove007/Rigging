@@ -152,16 +152,23 @@ public sealed record BackupStatus(BackupState State, string Text);
 /// <summary><see cref="NotInspected"/>: Docker couldn't inspect the container, so its exposure isn't known at all.</summary>
 /// <summary>
 /// What makes a container reachable or powerful. <see cref="RiggingAgentSocket"/> isn't a warning: Rigging's own agent with
-/// the socket mounted read-only, as documented (it still names the socket).
+/// the socket mounted read-only, as documented (it still names the socket). <see cref="PublicSubnet"/>: the container is
+/// on a Docker network whose subnet is public address space.
 /// </summary>
-public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected, RiggingAgentSocket }
+public enum ExposureKind { PublishedPort, DefaultBridge, Privileged, HostNetwork, HostPid, DockerSocket, Devices, CapAdd, NotInspected, RiggingAgentSocket, PublicSubnet }
 
 /// <param name="HostIp">For published ports: the address it's bound to.</param>
 /// <param name="BypassesGate">For published ports: the app also has a gate route, so this is a way around it.</param>
+/// <param name="Network">For public subnets: the Docker network.</param>
+/// <param name="Subnet">For public subnets: the network's subnet in public address space.</param>
+/// <param name="SuggestedSubnet">For public subnets: a free private range to use instead, when Rigging found one.</param>
 public sealed record ExposureWarning(
     ExposureKind Kind,
     string Container,
     string Text,
     string? HostIp = null,
     int? HostPort = null,
-    bool BypassesGate = false);
+    bool BypassesGate = false,
+    string? Network = null,
+    string? Subnet = null,
+    string? SuggestedSubnet = null);

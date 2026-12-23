@@ -273,6 +273,7 @@ public sealed partial class StatusService(
         var records = await db.Inventories.AsNoTracking().Where(i => hostIds.Contains(i.HostId))
             .ToDictionaryAsync(i => i.HostId, StringComparer.Ordinal, ct);
         var wirings = await HostWirings.GetAllAsync(db, ct);
+        var expected = await PublicAddressSettings.GetAsync(db, ct);
 
         var notes = new List<string>();
         var inventories = new List<HostInventory>();
@@ -292,6 +293,13 @@ public sealed partial class StatusService(
 
             var wiring = wirings.GetValueOrDefault(host.Id) ?? HostWiring.None;
             inventories.Add(new HostInventory(host.Id, snapshot, wiring.Addresses, wiring.RunsEdge, wiring.EdgeContainer));
+
+            // A network in public space with no container on it shows on no app, so it's said here.
+            var attached = snapshot.Containers.SelectMany(c => c.Networks).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+            notes.AddRange(PublicSubnets.Find(snapshot.Networks, wiring.Addresses)
+                .Where(p => !attached.Contains(p.Network))
+                .Select(p => $"On {host.Name}, Docker network {p.Network} uses {p.Subnet}, which is public internet address space. " +
+                    $"{PublicSubnets.Impact(p)}."));
         }
 
         var (homePort, homePortState) = await ReadHomePortAsync(scope.ServiceProvider, db, ct);
@@ -312,7 +320,8 @@ public sealed partial class StatusService(
         var certificates = await certificatesTask;
 
         var now = time.GetUtcNow();
-        var statuses = AppStatusEngine.Compute(inventories, homePort, dns, certificates, new StatusOptions(now));
+        var statuses = AppStatusEngine.Compute(
+            inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected });
         // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
         // never stop the status of every host.
         var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();

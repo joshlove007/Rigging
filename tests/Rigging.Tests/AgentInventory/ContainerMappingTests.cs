@@ -168,6 +168,37 @@ public sealed class ContainerMappingTests
     }
 
     [Fact]
+    public void Exposed_ports_come_from_the_container_and_only_valid_ones_are_kept()
+    {
+        var container = Parse("""
+            {
+              "Id": "abc", "Name": "/web",
+              "Config": { "ExposedPorts": { "8080/tcp": {}, "53/udp": {}, "80": {}, "0/tcp": {}, "70000/tcp": {}, "x/tcp": {}, "9/foo": {} } }
+            }
+            """);
+
+        var info = ContainerMapper.Map(container, SonarrVolumes, null, imageExposedPorts: ["1234/tcp"]);
+
+        Assert.Equal([new ExposedPort(53, "udp"), new ExposedPort(80, "tcp"), new ExposedPort(8080, "tcp")], info.ExposedPorts);
+        Assert.Empty(info.Ports);
+    }
+
+    [Fact]
+    public async Task The_image_exposed_ports_are_used_only_when_the_container_lists_none()
+    {
+        var (operations, _) = Samples.Operations();
+        using (operations)
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var appV2 = await operations.InventoryGetAsync("app..v2", ct);
+            var sonarr = await operations.InventoryGetAsync("sonarr", ct);
+
+            Assert.Equal([new ExposedPort(3000, "tcp"), new ExposedPort(3000, "udp")], appV2?.ExposedPorts);
+            Assert.Equal([new ExposedPort(8989, "tcp"), new ExposedPort(9898, "tcp")], sonarr?.ExposedPorts);
+        }
+    }
+
+    [Fact]
     public void Local_volume_devices_that_look_like_credentials_are_dropped()
     {
         var container = Parse("""
@@ -456,6 +487,23 @@ public sealed class ContainerMappingTests
         Assert.Equal("sha256:" + Hex.A, ImageDigests.FromRepoDigests(reference, [$"nginx@sha256:{Hex.A}", $"someone/nginx@sha256:{Hex.B}"]));
 
     private static DockerContainer Parse(string json) => JsonSerializer.Deserialize(json, DockerJson.Default.DockerContainer)!;
+
+    [Fact]
+    public async Task The_inventory_lists_the_hosts_networks_with_their_subnets()
+    {
+        var (operations, _) = Samples.Operations();
+        using (operations)
+        {
+            var snapshot = await operations.InventoryListAsync(TestContext.Current.CancellationToken);
+
+            Assert.NotNull(snapshot.Networks);
+            Assert.Equal(["bridge", "host", "none", "odd", "vpn_bridge"], snapshot.Networks.Select(n => n.Name));
+            Assert.Equal(["172.10.0.0/16", "fd12:3456:789a::/64"], snapshot.Networks.Single(n => n.Name == "vpn_bridge").Subnets);
+            // Host bits are cleared and anything that isn't a subnet is dropped.
+            Assert.Equal(["192.168.1.0/24"], snapshot.Networks.Single(n => n.Name == "odd").Subnets);
+            Assert.Empty(snapshot.Networks.Single(n => n.Name == "none").Subnets);
+        }
+    }
 
     private static DockerContainer BindOf(string source, string destination) => Parse(JsonSerializer.Serialize(new
     {

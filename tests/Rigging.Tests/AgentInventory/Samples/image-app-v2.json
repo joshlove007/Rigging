@@ -1,0 +1,16 @@
+{
+  "Id": "sha256:dededededededededededededededededededededededededededededededede",
+  "RepoTags": [
+    "example/app:2"
+  ],
+  "RepoDigests": [],
+  "Config": {
+    "Env": [
+      "BUILD_SECRET=CANARY-IMGENV-7a7a"
+    ],
+    "ExposedPorts": {
+      "3000/tcp": {},
+      "3000/udp": {}
+    }
+  }
+}

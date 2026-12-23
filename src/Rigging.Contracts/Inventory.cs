@@ -16,13 +16,30 @@ public sealed record HostFacts(
     DateTimeOffset At);
 
 /// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
-public sealed record InventorySnapshot(DateTimeOffset At, IReadOnlyList<ContainerInfo> Containers);
+/// <param name="Networks">
+/// The host's Docker networks, or null when they aren't known: an older agent that doesn't report them, or Docker
+/// failed to list them.
+/// </param>
+public sealed record InventorySnapshot(
+    DateTimeOffset At,
+    IReadOnlyList<ContainerInfo> Containers,
+    IReadOnlyList<NetworkInfo>? Networks = null);
+
+/// <summary>
+/// A Docker network on the host and the subnets of its IPAM config, IPv4 and IPv6, in CIDR form
+/// (<c>172.10.0.0/16</c>). The name is untrusted text; options and labels aren't reported.
+/// </summary>
+public sealed record NetworkInfo(string Name, IReadOnlyList<string> Subnets);
 
 /// <param name="Inspected">
 /// False when Rigging couldn't fully inspect the container: Docker listed it but the inspect failed, or one of its local
 /// volumes couldn't be inspected. Then its ports, networks, mounts and risk aren't known (they're empty, not "safe").
 /// Its id, name, state, created time, image and allowed labels are real; its health is known only when the container
 /// inspect itself worked (<see cref="HealthState.Unknown"/> otherwise), and its restart policy is "unknown".
+/// </param>
+/// <param name="ExposedPorts">
+/// The ports the container exposes (<c>Config.ExposedPorts</c>, or its image's when the container lists none), published
+/// or not. Empty when it exposes none, wasn't inspected, or came from an agent that didn't report them.
 /// </param>
 public sealed record ContainerInfo(
     string Id,
@@ -40,8 +57,12 @@ public sealed record ContainerInfo(
     IReadOnlyDictionary<string, string> AllowedLabels,
     RiskFlags Risk,
     long? ExitCode = null,
-    bool Inspected = true)
+    bool Inspected = true,
+    IReadOnlyList<ExposedPort>? ExposedPorts = null)
 {
+    /// <summary>Never null: an older agent's snapshot, without the field, reads as exposing nothing.</summary>
+    public IReadOnlyList<ExposedPort> ExposedPorts { get; } = ExposedPorts ?? [];
+
     /// <summary>
     /// Docker's restart policy: <c>no</c>, <c>always</c>, <c>unless-stopped</c>, <c>on-failure</c> or
     /// <c>on-failure:N</c>, or <c>unknown</c> (not inspected, or anything else, which is dropped).
@@ -103,7 +124,14 @@ public sealed record PortBinding(string HostIp, int HostPort, int ContainerPort,
         && System.Net.IPAddress.IsLoopback(ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip);
 }
 
-public sealed record NetworkAttachment(string Name, string? IpAddress, IReadOnlyList<string> Aliases)
+/// <summary>A port the container exposes (<c>EXPOSE 8989</c>); only <see cref="PortBinding"/> says it's published.</summary>
+public sealed record ExposedPort(int Port, string Protocol);
+
+/// <summary>
+/// A network the container is on, with its address there: <see cref="IpAddress"/> is the IPv4 address, or the IPv6 one
+/// when the network gives it no IPv4. <see cref="Ipv6Address"/> is its global IPv6 address, when the network has IPv6.
+/// </summary>
+public sealed record NetworkAttachment(string Name, string? IpAddress, IReadOnlyList<string> Aliases, string? Ipv6Address = null)
 {
     public bool IsDefaultBridge => Name == "bridge";
 }

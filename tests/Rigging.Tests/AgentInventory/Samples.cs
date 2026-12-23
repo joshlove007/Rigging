@@ -16,6 +16,7 @@ internal static class Samples
     public const string UsesFlakyId = "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1";
     public const string HalfBrokenId = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
     public const string SonarrImageId = "sha256:a3b1c5d7e9f00112233445566778899aabbccddeeff001122334455667788990";
+    public const string AppV2ImageId = "sha256:dededededededededededededededededededededededededededededededede";
 
     public static string Read(string file) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "AgentInventory", "Samples", file));
@@ -64,12 +65,14 @@ internal sealed class FakeDocker(string apiVersion) : HttpMessageHandler
         "/version" => """{"Version":"27.4.0","ApiVersion":"1.47"}""",
         "/info" => "info.json",
         "/containers/json?all=1" => "containers.json",
+        "/networks" => "networks.json",
         $"/containers/{Samples.SonarrId}/json" or "/containers/sonarr/json" => "container-sonarr.json",
         $"/containers/{Samples.MonitorId}/json" or "/containers/monitor/json" => "container-risky.json",
         "/volumes/arr_media" => "volume-arr_media.json",
         "/volumes/arr_cache" => "volume-arr_cache.json",
         $"/images/{Samples.SonarrImageId}/json" => "image-sonarr.json",
         $"/containers/{Samples.AppV2Id}/json" or "/containers/app..v2/json" => "container-app-v2.json",
+        $"/images/{Samples.AppV2ImageId}/json" => "image-app-v2.json",
         "/volumes/media..old" => "volume-media..old.json",
         "/volumes/flaky" => "500",
         $"/containers/{Samples.UsesFlakyId}/json" or "/containers/uses-flaky/json" => "container-uses-flaky.json",

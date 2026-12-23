@@ -95,11 +95,11 @@ internal sealed class SignInFlow(
             return SignInResult.Failed;
         }
 
-        // Look the account up before the throttle decides, for every name, so neither the answer nor the time taken says
-        // whether it exists; a name that isn't an account still pays for a full (decoy) password check below.
+        // Look the account up for every name, so the time taken doesn't depend on whether it exists; a name that isn't an
+        // account still pays for a full (decoy) password check below. The throttle isn't told which it is.
         var name = AdminNames.Normalize(userName);
         var admin = name is null ? null : await db.Admins.FirstOrDefaultAsync(a => a.UserName == name, http.RequestAborted);
-        if (throttle.StartPassword(http, name ?? userName ?? string.Empty, accountExists: admin is not null) is not { } attempt)
+        if (throttle.StartPassword(http, name ?? userName ?? string.Empty) is not { } attempt)
         {
             return SignInResult.Limited;
         }
