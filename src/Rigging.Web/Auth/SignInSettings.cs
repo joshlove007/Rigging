@@ -277,6 +277,11 @@ internal sealed partial class SignInSettings
         var issuer = Text(section, "Issuer") ?? (preset == "entra" && tenant is not null
             ? $"https://login.microsoftonline.com/{tenant}/v2.0"
             : null);
+        if (preset == "entra" && issuer is not null && issuer.StartsWith("https://login.microsoftonline.com/", StringComparison.OrdinalIgnoreCase))
+        {
+            // Entra writes its issuer in lower case, tenant included; so do the stored links (see NormalizeEntraSubjects).
+            issuer = issuer.ToLowerInvariant();
+        }
         var clientAuth = (Text(section, "ClientAuth") ?? (preset == "entra" ? "certificate" : "secret")).ToLowerInvariant();
         if (clientAuth is not ("secret" or "certificate" or "private_key_jwt"))
         {

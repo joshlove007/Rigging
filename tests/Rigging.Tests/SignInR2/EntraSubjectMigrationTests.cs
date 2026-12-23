@@ -59,5 +59,38 @@ public sealed class EntraSubjectMigrationTests
             revoked);
     }
 
+    [Fact]
+    public async Task An_upper_case_tenant_is_lower_cased_and_an_admin_left_without_a_link_is_shut_out()
+    {
+        const string upperTenant = "https://login.microsoftonline.com/7A3C1E2B-0000-4000-8000-00000000ABCD/v2.0";
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync(Ct);
+        await using var db = new RiggingDb(new DbContextOptionsBuilder<RiggingDb>().UseSqlite(connection).Options);
+        var migrations = db.Database.GetMigrations().ToList();
+        await db.GetService<IMigrator>().MigrateAsync(migrations[migrations.FindIndex(m => m.EndsWith("_NormalizeEntraSubjects", StringComparison.Ordinal)) - 1], cancellationToken: Ct);
+
+        await db.Database.ExecuteSqlRawAsync(
+            "INSERT INTO Admins (UserName, PasswordHash, CreatedAt, Disabled, CredentialStamp, Origin, Status) VALUES ('kept', NULL, 0, 0, 's', 'oidc:entra', 'active'), ('lost', NULL, 0, 0, 's', 'oidc:entra', 'active');" +
+            // R1 built the issuer from the tenant id as typed; sign-in now writes it in lower case.
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (1, 'entra', '{Entra}', 'eeeeeeee-0000-4000-8000-00000000000e', 'cli', 0);" +
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'entra', '{upperTenant}', 'EEEEEEEE-0000-4000-8000-00000000000E', 'cli', 0);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{upperTenant}', 'FFFFFFFF-0000-4000-8000-00000000000F', 'deprovisioned', 5);" +
+            "INSERT INTO AdminSessions (Id, AdminId, CreatedAt, LastSeenAt, ExpiresAt, Method, SecondFactor) VALUES ('lost-session', 2, 0, 0, 0, 'password', 'totp');" +
+            "INSERT INTO ApiTokens (Name, Prefix, Hash, Scopes, CreatedAt, CreatedByAdminId, ExpiresAt) VALUES ('lost-token', 'rg_x', 'h', 'read', 0, 2, 0);",
+            Ct);
+        await db.Database.MigrateAsync(Ct);
+
+        // The identity stays with the admin holding sign-in's form of it; the other, now without a link, is shut out.
+        var link = await db.AdminLinks.SingleAsync(Ct);
+        Assert.Equal((1, Entra, "eeeeeeee-0000-4000-8000-00000000000e"), (link.AdminId, link.Issuer, link.Subject));
+        var lost = await db.Admins.SingleAsync(a => a.UserName == "lost", Ct);
+        Assert.True(lost.Disabled);
+        Assert.NotNull((await db.AdminSessions.SingleAsync(Ct)).RevokedAt);
+        Assert.NotNull((await db.ApiTokens.SingleAsync(Ct)).RevokedAt);
+        Assert.False((await db.Admins.SingleAsync(a => a.UserName == "kept", Ct)).Disabled);
+        var revoked = await db.RevokedIdentities.SingleAsync(Ct);
+        Assert.Equal((Entra, "ffffffff-0000-4000-8000-00000000000f"), (revoked.Issuer, revoked.Subject));
+    }
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 }
