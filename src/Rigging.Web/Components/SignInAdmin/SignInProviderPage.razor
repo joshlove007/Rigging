@@ -294,9 +294,10 @@ else
 
     private async Task CreateCertificateAsync()
     {
-        if (_thumbprint is not null && await Dialogs.ShowMessageBoxAsync(
-                "Replace the certificate?", "Sign-in with this provider stops working until the new certificate is uploaded to it.",
-                yesText: "Replace", cancelText: "Cancel") != true)
+        if ((_thumbprint is not null || _stored?.Enabled == true) && await Dialogs.ShowMessageBoxAsync(
+                "Use a new certificate?",
+                "It's used at once: sign-in with this provider stops working until the new certificate is uploaded to it.",
+                yesText: "Create", cancelText: "Cancel") != true)
         {
             return;
         }

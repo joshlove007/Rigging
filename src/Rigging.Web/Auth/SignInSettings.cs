@@ -346,7 +346,9 @@ internal sealed partial class SignInSettings
         provider.ClientId is null ? "ClientId is missing"
         : provider.Preset == "entra" && provider.TenantId is null ? "TenantId is missing"
         : provider.Issuer is null ? "Issuer is missing"
-        : !Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps ? "Issuer must be an https address"
+        // Spelled out too: Uri reads "https:\\host" as https, but the OpenIdConnect handler refuses it on every request.
+        : !provider.Issuer.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+          !Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps ? "Issuer must be an https address"
         : provider.ClientAuth == "secret" && provider.ClientSecretFile is null && provider.SecretProtected is null ? "ClientSecretFile is missing"
         : provider.ClientAuth != "secret" && provider.CertificateFile is null && provider.CertificateProtected is null ? "CertificateFile is missing"
         : provider.PinnedKeys.FirstOrDefault(p => !PinFormat().IsMatch(p)) is { } pin ? $"PinnedKeys has '{pin}', which isn't an RFC 7638 SHA-256 thumbprint (43 base64url characters)"
