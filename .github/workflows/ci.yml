@@ -99,7 +99,7 @@ jobs:
           cache-from: |
             type=gha,scope=rigging-smoke
             type=gha
-          cache-to: type=gha,mode=max,scope=rigging-smoke
+          cache-to: type=gha,mode=max,scope=rigging-smoke,ignore-error=true
       - name: Smoke test the image
         run: |
           docker run -d --name rigging-smoke -p 18080:8080 rigging:smoke
@@ -142,7 +142,7 @@ jobs:
           cache-from: |
             type=gha,scope=agent-smoke
             type=gha,scope=agent
-          cache-to: type=gha,mode=max,scope=agent-smoke
+          cache-to: type=gha,mode=max,scope=agent-smoke,ignore-error=true
       - name: Smoke test the agent image
         run: |
           version=$(docker run --rm rigging-agent:smoke --version)
