@@ -165,6 +165,34 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         }
     }
 
+    [Fact]
+    public async Task A_paused_token_polling_away_does_not_block_its_address()
+    {
+        var (glass, _) = await CreateAdminAsync(fixture.Root, "glass-neighbour");
+        var good = await NewTokenAsync(glass.Id, null);
+        var (paused, _) = await CreateAdminAsync(fixture.Root, "ext-paused-poller");
+        await WithDbAsync(fixture.Root, async db =>
+        {
+            await db.Admins.Where(a => a.Id == paused.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.PasswordHash, (string?)null), Ct);
+            db.AdminLinks.Add(new AdminLink { AdminId = paused.Id, Provider = "entra", Issuer = "iss", Subject = "poller", Grant = LinkGrants.Cli });
+            return await db.SaveChangesAsync(Ct);
+        });
+        var pausedToken = await NewTokenAsync(paused.Id, null);
+        using var client = Client();
+        const string host = "192.168.7.7";
+
+        for (var i = 0; i < 12; i++)
+        {
+            using var refused = await GetAsync(client, "/api/v1/hosts", host, bearer: pausedToken);
+            Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
+        }
+
+        using var neighbour = await GetAsync(client, "/api/v1/hosts", host, bearer: good);
+        Assert.Equal(HttpStatusCode.OK, neighbour.StatusCode);
+        var actor = "token " + pausedToken[..8];
+        Assert.Equal(1, await WithDbAsync(fixture.Root, db => db.Audit.CountAsync(a => a.Action == "apitoken.refused" && a.Actor == actor, Ct)));
+    }
+
     private HttpClient Client() => fixture.App.CreateClient(new WebApplicationFactoryClientOptions
     {
         BaseAddress = new Uri("https://localhost"),

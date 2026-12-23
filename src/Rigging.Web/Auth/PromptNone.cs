@@ -14,7 +14,8 @@ internal sealed record TokenExchange(
     GroupList? Groups = null,
     bool SecondFactorProven = false,
     string? ProviderSid = null,
-    string? IdToken = null)
+    string? IdToken = null,
+    string? Issuer = null)
 {
     public override string ToString() => $"TokenExchange {{ Status = {Status}, OAuthError = {OAuthError}, Subject = {Subject} }}";
 }
@@ -90,7 +91,7 @@ internal static class PromptNone
         }
 
         return exchange.SecondFactorProven || provider.TwoFactor == TwoFactorRule.TrustProvider
-            ? new(RenewalResult.Renewed, "renewed", exchange.ProviderSid, exchange.IdToken)
+            ? new(RenewalResult.Renewed, "renewed", exchange.Issuer, exchange.ProviderSid, exchange.IdToken)
             : new(RenewalResult.SignInAgain, "no second-factor proof");
     }
 

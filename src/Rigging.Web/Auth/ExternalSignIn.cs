@@ -84,6 +84,12 @@ internal sealed class ExternalSignIn(
                 return await RefuseAsync(http, person, null, refusal, transaction);
             }
 
+            // A provider that must prove MFA is refused without it, before any account is made or found.
+            if (!mfa && rule == TwoFactorRule.Provider)
+            {
+                return await RefuseAsync(http, person, null, "the provider didn't prove MFA", transaction);
+            }
+
             var link = await db.AdminLinks.FirstOrDefaultAsync(
                 l => l.Provider == person.Provider && l.Issuer == person.Issuer && l.Subject == person.Subject, ct);
             var role = GroupMapping.Role(mapping, person.Groups);
@@ -162,15 +168,11 @@ internal sealed class ExternalSignIn(
             link.LastUsedAt = now;
             if (!mfa)
             {
-                if (rule == TwoFactorRule.Provider)
-                {
-                    return await RefuseAsync(http, person, admin, "the provider didn't prove MFA", transaction);
-                }
-
                 // Rigging's TOTP comes next; the deadline is set only once that step finishes, after the same checks again.
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
-                outcome = flow.StartSecondFactor(http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation) == SignInResult.NeedsSetup
+                var providerSession = new SignInFlow.ProviderSession(person.Issuer, person.ProviderSid, ProtectIdToken(person.IdToken));
+                outcome = flow.StartSecondFactor(http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, providerSession) == SignInResult.NeedsSetup
                     ? ExternalOutcome.NeedsSetup
                     : ExternalOutcome.NeedsCode;
                 return outcome;
@@ -183,7 +185,7 @@ internal sealed class ExternalSignIn(
             var session = db.AdminSessions.Local.First(s => s.Id == AdminSessions.HashToken(token));
             session.ProviderIssuer = person.Issuer;
             session.ProviderSid = person.ProviderSid;
-            session.IdTokenProtected = person.IdToken is null ? null : protection.CreateProtector(IdTokenPurpose).Protect(person.IdToken);
+            session.IdTokenProtected = ProtectIdToken(person.IdToken);
             session.CheckedAt = now;
             AuditLog.Add(db, http, $"admin {admin.UserName}", "admin.signin", $"{method}, second factor from the provider");
             await db.SaveChangesAsync(ct);
@@ -255,6 +257,8 @@ internal sealed class ExternalSignIn(
                 .SetProperty(a => a.AuthorizedUntil, until)
                 .SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct) == 1;
     }
+
+    private string? ProtectIdToken(string? idToken) => idToken is null ? null : protection.CreateProtector(IdTokenPurpose).Protect(idToken);
 
     /// <summary>A user name from <c>preferred_username</c> (the part before any <c>@</c>), lower-cased and made valid, or null.</summary>
     internal static string? JitName(string? preferred)

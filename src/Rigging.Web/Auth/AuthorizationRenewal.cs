@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
@@ -21,7 +22,8 @@ internal enum RenewalResult
 }
 
 /// <summary>A renewal result and why, plus what a renewed OIDC session takes over from the new token.</summary>
-internal sealed record RenewalAnswer(RenewalResult Result, string Reason, string? ProviderSid = null, string? IdToken = null)
+internal sealed record RenewalAnswer(
+    RenewalResult Result, string Reason, string? ProviderIssuer = null, string? ProviderSid = null, string? IdToken = null)
 {
     public override string ToString() => $"RenewalAnswer {{ Result = {Result}, Reason = {Reason} }}";
 }
@@ -56,9 +58,11 @@ internal sealed record RenewalAttempt(
 internal static class AuthorizationRenewal
 {
     public static async Task<bool> ApplyAsync(
-        RiggingDb db, SignInSettings settings, RenewalAttempt attempt, RenewalAnswer answer, DateTimeOffset now, CancellationToken ct)
+        RiggingDb db, SignInSettings settings, IDataProtectionProvider protection, RenewalAttempt attempt, RenewalAnswer answer,
+        DateTimeOffset now, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(protection);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(attempt);
         ArgumentNullException.ThrowIfNull(answer);
@@ -71,7 +75,7 @@ internal static class AuthorizationRenewal
 
         var applied = answer.Result switch
         {
-            RenewalResult.Renewed => await RenewAsync(db, settings, attempt, answer, now, ct),
+            RenewalResult.Renewed => await RenewAsync(db, settings, protection, attempt, answer, now, ct),
             RenewalResult.Outage => await ExtendAsync(db, settings, attempt, now, ct),
             RenewalResult.SignInAgain => await EndSessionAsync(db, attempt, now, ct),
             _ => await EndAccessAsync(db, attempt.AdminId, now, ct),
@@ -110,7 +114,8 @@ internal static class AuthorizationRenewal
     }
 
     private static async Task<bool> RenewAsync(
-        RiggingDb db, SignInSettings settings, RenewalAttempt attempt, RenewalAnswer answer, DateTimeOffset now, CancellationToken ct)
+        RiggingDb db, SignInSettings settings, IDataProtectionProvider protection, RenewalAttempt attempt, RenewalAnswer answer,
+        DateTimeOffset now, CancellationToken ct)
     {
         if (!await StillCurrentAsync(db, attempt, now, ct))
         {
@@ -126,9 +131,14 @@ internal static class AuthorizationRenewal
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, until).SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct);
         if (updated == 1 && attempt.SessionId is { } sessionId)
         {
+            // The new token's session id, issuer and ID token replace the old ones, so the next hint and a back-channel
+            // logout match the provider's current session.
+            var idToken = answer.IdToken is null ? null : protection.CreateProtector(ExternalSignIn.IdTokenPurpose).Protect(answer.IdToken);
             await db.AdminSessions.Where(s => s.Id == sessionId).ExecuteUpdateAsync(s => s
                 .SetProperty(x => x.CheckedAt, now)
-                .SetProperty(x => x.ProviderSid, x => answer.ProviderSid ?? x.ProviderSid), ct);
+                .SetProperty(x => x.ProviderSid, x => answer.ProviderSid ?? x.ProviderSid)
+                .SetProperty(x => x.ProviderIssuer, x => answer.ProviderIssuer ?? x.ProviderIssuer)
+                .SetProperty(x => x.IdTokenProtected, x => idToken ?? x.IdTokenProtected), ct);
         }
 
         return updated == 1;

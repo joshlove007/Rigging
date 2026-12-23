@@ -85,19 +85,23 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         await CompleteAsync(Entra("oid-3", "mo@example.com", AppRole, mfa: false));
         await WithDbAsync(fixture.Root, db => db.Admins.Where(a => a.UserName == "mo").ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AdminStatuses.Active), Ct));
 
-        var (outcome, http) = await CompleteAsync(Entra("oid-3", "mo@example.com", AppRole, mfa: false));
+        var (outcome, http) = await CompleteAsync(Entra("oid-3", "mo@example.com", AppRole, mfa: false) with { ProviderSid = "entra-sid", IdToken = "entra-token" });
 
         Assert.Equal(ExternalOutcome.NeedsSetup, outcome);
-        Assert.Contains(http.Response.Headers.SetCookie, c => c!.StartsWith("rigging-pending=", StringComparison.Ordinal));
+        var pendingCookie = http.Response.Headers.SetCookie.Select(c => c!).Single(c => c.StartsWith("rigging-pending=", StringComparison.Ordinal));
         Assert.Null((await AdminAsync("mo")).AuthorizedUntil);
 
-        // The code step finishes it: the deadline is set in the same transaction as the session.
+        // The code step finishes it: the deadline is set in the same transaction as the session, which also gets the
+        // provider's session details for later renewals and logouts.
         var code = await IssueEnrollmentCodeAsync(fixture.Root, "mo");
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
-        var mo = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.SingleAsync(a => a.UserName == "mo", Ct);
-        var generation = (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation;
-        var pending = new SignInFlow.Pending(mo, "/", mo.CredentialStamp, "n", "oidc:entra", DateTimeOffset.UtcNow, generation);
+        var next = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
+        next.Request.Headers.Cookie = pendingCookie[..pendingCookie.IndexOf(';', StringComparison.Ordinal)];
+        var pending = await flow.ReadPendingAsync(next);
+        Assert.NotNull(pending);
+        Assert.Equal("oidc:entra", pending.Method);
+        var mo = pending.Admin;
         var key = flow.NewSetupKey(pending, EnrollmentCodes.HashTyped(code)!, out var secret);
         var result = await flow.FinishSetupAsync(new DefaultHttpContext { RequestServices = scope.ServiceProvider }, pending, key, CodeNow(secret));
 
@@ -105,6 +109,17 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         Assert.NotNull((await AdminAsync("mo")).AuthorizedUntil);
         var session = await WithDbAsync(fixture.Root, db => db.AdminSessions.SingleAsync(s => s.AdminId == mo.Id, Ct));
         Assert.Equal(("oidc:entra", SecondFactors.Totp), (session.Method, session.SecondFactor));
+        Assert.Equal((ProvidersFixture.EntraIssuer, "entra-sid"), (session.ProviderIssuer, session.ProviderSid));
+        Assert.NotNull(session.IdTokenProtected);
+    }
+
+    [Fact]
+    public async Task A_provider_that_must_prove_mfa_makes_no_account_without_it()
+    {
+        var (outcome, _) = await CompleteAsync(Ship("guid-9", "una@example.com", Admins, mfa: false));
+
+        Assert.Equal(ExternalOutcome.Refused, outcome);
+        Assert.False(await WithDbAsync(fixture.Root, db => db.Admins.AnyAsync(a => a.UserName == "una", Ct)));
     }
 
     [Fact]

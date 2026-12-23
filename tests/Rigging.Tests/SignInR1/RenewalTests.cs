@@ -21,6 +21,10 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         var after = await AdminAsync(admin.Id);
         Assert.InRange(after.AuthorizedUntil!.Value - DateTimeOffset.UtcNow, TimeSpan.FromHours(7.9), TimeSpan.FromHours(8));
         Assert.Null(after.GraceUsedAt);
+        var renewed = await WithDbAsync(fixture.Root, db => db.AdminSessions.SingleAsync(s => s.Id == AdminSessionsHash(session), Ct));
+        Assert.Equal((ProvidersFixture.ShipIssuer, "new-sid"), (renewed.ProviderIssuer, renewed.ProviderSid));
+        Assert.NotNull(renewed.IdTokenProtected);
+        Assert.NotNull(renewed.CheckedAt);
     }
 
     [Theory]
@@ -208,7 +212,11 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var settings = scope.ServiceProvider.GetRequiredService<SignInSettings>();
-        return await AuthorizationRenewal.ApplyAsync(db, settings, attempt, new RenewalAnswer(result, "test"), DateTimeOffset.UtcNow, Ct);
+        var protection = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+        var answer = result == RenewalResult.Renewed
+            ? new RenewalAnswer(result, "test", ProvidersFixture.ShipIssuer, "new-sid", "new-id-token")
+            : new RenewalAnswer(result, "test");
+        return await AuthorizationRenewal.ApplyAsync(db, settings, protection, attempt, answer, DateTimeOffset.UtcNow, Ct);
     }
 
     private Task<Admin> AdminAsync(int id) => WithDbAsync(fixture.Root, db => db.Admins.AsNoTracking().SingleAsync(a => a.Id == id, Ct));

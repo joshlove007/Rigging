@@ -48,6 +48,7 @@ internal static class WebSetup
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>()));
         services.AddSingleton<SignInThrottle>();
+        services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
         services.AddScoped<ExternalSignIn>();
         services.AddSingleton<PublicUrl>();

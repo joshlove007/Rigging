@@ -45,7 +45,8 @@ internal enum EnrollmentCheck
 /// admin signs in only from <c>LocalNetworks</c>. Nothing here logs or audits a password or a code.
 /// </summary>
 internal sealed class SignInFlow(
-    RiggingDb db, IDataProtectionProvider protection, SignInThrottle throttle, SignInSettings settings, TimeProvider time)
+    RiggingDb db, IDataProtectionProvider protection, SignInThrottle throttle, SignInSettings settings, TimeProvider time,
+    ProviderSessionStash providerSessions)
 {
     public const string Issuer = "Rigging";
     public const string TotpPurpose = "Rigging.Auth.TotpSecret";
@@ -64,6 +65,12 @@ internal sealed class SignInFlow(
     {
         // The nonce ties setup keys to this sign-in; it never goes in a log line.
         public override string ToString() => $"Pending {{ Admin = {Admin.UserName}, ReturnUrl = {ReturnUrl}, Method = {Method} }}";
+    }
+
+    /// <summary>An external sign-in's provider session, kept for the session made after the TOTP step.</summary>
+    public sealed record ProviderSession(string Issuer, string? Sid, string? IdTokenProtected)
+    {
+        public override string ToString() => $"ProviderSession {{ Issuer = {Issuer} }}";
     }
 
     /// <summary>What a setup key carries: the new secret and the enrollment code it was opened with.</summary>
@@ -121,9 +128,15 @@ internal sealed class SignInFlow(
     /// second step comes next: the code, or (with no authenticator yet) the setup.
     /// </summary>
     internal SignInResult StartSecondFactor(
-        HttpContext http, Admin admin, string? returnUrl, string method, DateTimeOffset startedAt, long generation)
+        HttpContext http, Admin admin, string? returnUrl, string method, DateTimeOffset startedAt, long generation,
+        ProviderSession? providerSession = null)
     {
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        if (providerSession is not null)
+        {
+            providerSessions.Put(nonce, providerSession);
+        }
+
         var payload = string.Join('\n',
             admin.Id.ToString(CultureInfo.InvariantCulture), admin.CredentialStamp, nonce, SignInPaths.LocalOrHome(returnUrl), method,
             startedAt.UtcTicks.ToString(CultureInfo.InvariantCulture), generation.ToString(CultureInfo.InvariantCulture));
@@ -331,10 +344,20 @@ internal sealed class SignInFlow(
             pending.Admin.LastSignInAt = time.GetUtcNow();
             AuditLog.Add(db, http, actor, "admin.signin", pending.Method == SessionMethods.Password ? null : $"{pending.Method}, Rigging's two-factor code");
             token = AdminSessions.Add(db, pending.Admin, http, pending.Method, SecondFactors.Totp);
+            if (pending.Method != SessionMethods.Password && providerSessions.Get(pending.Nonce) is { } provider)
+            {
+                var session = db.AdminSessions.Local.First(s => s.Id == AdminSessions.HashToken(token));
+                session.ProviderIssuer = provider.Issuer;
+                session.ProviderSid = provider.Sid;
+                session.IdTokenProtected = provider.IdTokenProtected;
+                session.CheckedAt = time.GetUtcNow();
+            }
+
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         }
 
+        providerSessions.Remove(pending.Nonce);
         AdminSessions.WriteCookie(http, token);
         AuthCookies.Delete(http, AuthCookies.Pending);
         return true;
