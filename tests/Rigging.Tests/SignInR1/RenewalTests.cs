@@ -36,7 +36,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
 
         Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now));
         Assert.True(await ApplyAsync(await AttemptAsync(admin, other, seen), RenewalResult.Renewed, now.AddSeconds(1)));
-        Assert.False(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now.AddMinutes(-1)));
+        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now.AddMinutes(-1)));
 
         Assert.Equal(now.AddSeconds(1) + TimeSpan.FromHours(8), (await AdminAsync(admin.Id)).AuthorizedUntil);
         Assert.NotNull(await WithDbAsync(fixture.Root, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(other)).Select(s => s.CheckedAt).SingleAsync(Ct)));
@@ -111,6 +111,21 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         Assert.Equal(seen + Grace, after.AuthorizedUntil);
         Assert.NotNull(after.GraceUsedAt);
         Assert.False(await ApplyAsync(await AttemptAsync(admin, session, after.AuthorizedUntil), RenewalResult.Outage));
+    }
+
+    [Fact]
+    public async Task A_successful_renewal_during_the_grace_keeps_the_later_deadline_and_frees_the_next_extension()
+    {
+        var seen = DateTimeOffset.UtcNow.AddMinutes(-5);
+        var (admin, session, _) = await ExternalAdminAsync("out-then-ok", until: seen);
+        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Outage));
+        var extended = (await AdminAsync(admin.Id)).AuthorizedUntil!.Value;
+
+        // A renewal whose own deadline is earlier than the grace one: it succeeds, keeps the later deadline, clears the grace.
+        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, extended), RenewalResult.Renewed, seen.AddMinutes(-7 * 60 - 30)));
+        var after = await AdminAsync(admin.Id);
+        Assert.Equal(extended, after.AuthorizedUntil);
+        Assert.Null(after.GraceUsedAt);
     }
 
     [Fact]

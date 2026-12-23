@@ -127,13 +127,15 @@ internal static class AuthorizationRenewal
         var provider = await db.AdminLinks.Where(l => l.AdminId == attempt.AdminId).Select(l => l.Provider).FirstAsync(ct);
         var until = now + settings.WindowFor(provider);
         var stamp = attempt.StampSeen;
-        // The deadline only moves forward, so an answer applied late never pulls back a newer renewal, and the other
-        // sessions of the same admin, which renew at the same moment, all still apply.
+        // The deadline only ever moves forward (an answer applied late never pulls back a newer one, nor a grace deadline
+        // that's further out), and every successful renewal clears the used grace. The other sessions of the same admin,
+        // which renew at the same moment, all apply.
         var updated = await db.Admins
             .Where(a => a.Id == attempt.AdminId && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp &&
-                        (a.AuthorizedUntil == null || a.AuthorizedUntil < until) &&
                         (a.DeauthorizedAt == null || a.DeauthorizedAt <= attempt.StartedAt))
-            .ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, until).SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct);
+            .ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.AuthorizedUntil, a => a.AuthorizedUntil != null && a.AuthorizedUntil > until ? a.AuthorizedUntil : until)
+                .SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct);
         if (updated == 1 && attempt.SessionId is { } sessionId)
         {
             // The new token's session id, issuer and ID token replace the old ones, so the next hint and a back-channel
