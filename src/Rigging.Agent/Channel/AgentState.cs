@@ -279,11 +279,19 @@ internal sealed class AgentState(string directory)
         }
 
         var journal = Path.GetDirectoryName(PairingJournalPath)!;
-        (string Path, bool Folder)[] entries =
+        var plans = Path.Combine(Directory, "plans");
+        List<(string Path, bool Folder)> entries =
         [
             (Directory, true), (PairingPath, false), (SigningKeyPath, false), (SealingKeyPath, false), (journal, true),
-            (PairingJournalPath, false), (LockPath, false),
+            (PairingJournalPath, false), (LockPath, false), (plans, true),
         ];
+
+        // Approvals and record ownership are read from the plans, but only once their folder is known not to be a link.
+        if (Untrusted(plans, folder: true) is null && System.IO.Directory.Exists(plans))
+        {
+            entries.AddRange(System.IO.Directory.EnumerateFileSystemEntries(plans).Select(p => (p, false)));
+        }
+
         foreach (var (path, folder) in entries)
         {
             if (Untrusted(path, folder) is { } reason)
