@@ -108,6 +108,7 @@ public sealed class EntraSubjectMigrationTests
         await db.Database.MigrateAsync(Ct);
         var shared = Guid.NewGuid();
         var revoked = Guid.NewGuid();
+        var relinked = Guid.NewGuid();
         db.Admins.AddRange(
             new Admin { UserName = "kept", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch },
             new Admin { UserName = "lost", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch });
@@ -116,13 +117,18 @@ public sealed class EntraSubjectMigrationTests
             new AdminLink { AdminId = 1, Provider = "entra", Issuer = Entra, Subject = shared.ToString("D"), Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch },
             new AdminLink { AdminId = 2, Provider = "entra", Issuer = Entra, Subject = shared.ToString("X"), Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch });
         db.RevokedIdentities.Add(new RevokedIdentity { Provider = "entra", Issuer = Entra, Subject = revoked.ToString("X"), Kind = RevocationKinds.Deprovisioned, RevokedAt = DateTimeOffset.UnixEpoch });
+        // Deprovisioned in sign-in's form, then linked again later in the X form: the relink wins.
+        db.RevokedIdentities.Add(new RevokedIdentity { Provider = "entra", Issuer = Entra, Subject = relinked.ToString("D"), Kind = RevocationKinds.Deprovisioned, RevokedAt = DateTimeOffset.UnixEpoch });
+        db.AdminLinks.Add(new AdminLink { AdminId = 1, Provider = "entra", Issuer = Entra, Subject = relinked.ToString("X"), Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch.AddDays(1) });
         await db.SaveChangesAsync(Ct);
         db.ChangeTracker.Clear();
 
         await EntraSubjects.FinishAsync(db, DateTimeOffset.UtcNow, Ct);
 
         db.ChangeTracker.Clear();
-        Assert.Equal((1, shared.ToString("D")), await db.AdminLinks.Select(l => ValueTuple.Create(l.AdminId, l.Subject)).SingleAsync(Ct));
+        Assert.Equal(
+            [(1, shared.ToString("D")), (1, relinked.ToString("D"))],
+            (await db.AdminLinks.OrderBy(l => l.Id).Select(l => new { l.AdminId, l.Subject }).ToListAsync(Ct)).Select(l => (l.AdminId, l.Subject)));
         Assert.True((await db.Admins.SingleAsync(a => a.UserName == "lost", Ct)).Disabled);
         Assert.Equal(revoked.ToString("D"), (await db.RevokedIdentities.SingleAsync(Ct)).Subject);
     }

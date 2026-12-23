@@ -19,6 +19,16 @@ internal static class EntraSubjects
         var revocations = (await db.RevokedIdentities.ToListAsync(ct)).Where(r => IsEntra(r.Issuer)).ToList();
         var unlinked = new HashSet<int>();
 
+        // First, with every link still in its original spelling: a revocation older than a link to the same identity in
+        // another spelling goes, as that relink would have cleared it had the spellings matched.
+        foreach (var revocation in revocations.Where(r => Canonical(r.Issuer, r.Subject) is { } c &&
+                     links.Any(l => l.Provider == r.Provider && Canonical(l.Issuer, l.Subject) == c &&
+                                    (l.Issuer, l.Subject) != (r.Issuer, r.Subject) && l.CreatedAt >= r.RevokedAt)).ToList())
+        {
+            db.RevokedIdentities.Remove(revocation);
+            revocations.Remove(revocation);
+        }
+
         foreach (var link in links.Where(l => Canonical(l.Issuer, l.Subject) is { } c && c != (l.Issuer, l.Subject)).ToList())
         {
             var (issuer, subject) = Canonical(link.Issuer, link.Subject)!.Value;
@@ -32,14 +42,6 @@ internal static class EntraSubjects
             {
                 (link.Issuer, link.Subject) = (issuer, subject);
             }
-        }
-
-        // A revocation older than a link to the same identity in another spelling: that relink would have cleared it.
-        foreach (var revocation in revocations.Where(r => Canonical(r.Issuer, r.Subject) is { } c && c != (r.Issuer, r.Subject) &&
-                     links.Any(l => l.Provider == r.Provider && Canonical(l.Issuer, l.Subject) == c && l.CreatedAt >= r.RevokedAt)).ToList())
-        {
-            db.RevokedIdentities.Remove(revocation);
-            revocations.Remove(revocation);
         }
 
         foreach (var revocation in revocations.Where(r => Canonical(r.Issuer, r.Subject) is { } c && c != (r.Issuer, r.Subject)).ToList())
