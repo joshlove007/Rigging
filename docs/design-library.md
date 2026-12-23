@@ -1,11 +1,12 @@
 # Rigging Library design: one-click installs
 
-**Status: proposal for Josh's review, 2026-12-22.** It builds on the agreed v0 design ([design.md](design.md)) and on
-the v1 "Wire this app" design ([design-v1.md](design-v1.md), PR #38, not merged yet; this PR should merge after it).
+**Status: agreed design, 2026-12-22.** The suite-scope questions were signed off by the Suite chat the same day
+(Library §10). It builds on the agreed v0 design ([design.md](design.md)) and on the v1 "Wire this app" design
+([design-v1.md](design-v1.md), PR #38; this design merges after it).
 "§5.3" points into design.md, "v1 §3" into design-v1.md, and "Library §3" here. The scope is "Rigging scope v2"
 (approved by Josh 2026-12-22) with its trims of the same day, plus the gate split in #49: the Library starts now, in
 parallel with OwnWaters suite v1, is admin-only, and comes first in the roadmap, with installs through Arcane and
-about a dozen curated recipes. The few places where this changes v0 or v1 are listed in Library §1.1.
+14 curated recipes. The few places where this changes v0 or v1 are listed in Library §1.1.
 
 **What it is.** Pick an app from the Library, answer at most three questions, read one plan, approve it, and Rigging
 installs the app, gives it a name and a certificate through whichever proxy the host has, connects it to your gate
@@ -61,7 +62,8 @@ Forgejo's own sign-in, and its first-run page reachable only from the LAN until 
   database. Check 4 expects exactly those lines, and the generator and check 4 refuse any interface named `rg-s*` that
   isn't the bridge recorded for its /24. The rule is written once for the whole pool and changes only when the pool
   does. The `rg-<app>` DNS alias is unchanged.
-- **v1 §6.1, and §9 of design.md:** recipe schema 2 is a superset of v1's schema 1 and replaces §9's sketch.
+- **v1 §6.1, and §9 of design.md:** recipe schema 2 is a superset of v1's schema 1 and replaces §9's sketch. The
+  official catalog's clean-room rule (Library §3.5) is stricter than §9: no reading GPL, AGPL or unlicensed catalogs.
 - **v1 §12:** "recipe installs stay out for now" is superseded by scope v2. The built-in route becomes the Caddy proxy
   adapter's "no proxy yet" case, with no sign-in of its own (#49). Moving routes into HomePort's proxy keeps condition
   1 as agreed. **Keeping routes in Caddy with forward auth to HomePort (#49) is new**: HomePort's rules still decide,
@@ -73,8 +75,8 @@ Forgejo's own sign-in, and its first-run page reachable only from the LAN until 
 ### 2.1 Browse and search
 
 **Library** is a top-level page beside Apps, Hosts and Plans: a grid of recipe cards with a search box (name, summary,
-category, tags) and filters for category, sign-in kind, source (Official, a third-party catalog, Local) and **fits
-this host** (architecture, free memory and disk against the recipe's hints).
+category, tags) and filters for category, sign-in kind, source (Official, a third-party catalog, and Local in
+development builds only) and **fits this host** (architecture, free memory and disk against the recipe's hints).
 
 A **card** shows the icon (dashboard-icons, as today), name, one line, a trust badge, the sign-in kind and a resource
 line ("about 1 GB RAM"). Installed apps carry "Installed on josh-NAS" and, when a newer recipe exists, "Update
@@ -96,7 +98,7 @@ josh-NAS:
 
 Name and Who gets in are always two of the three; a recipe adds at most one question of its own. Everything else has a
 default the plan shows, under **Options**: tab category (with HomePort), health check (on), and recipe options such as
-Forgejo's "Git over SSH" (off).
+Forgejo's "Git over SSH", shown as "not available in Library v1" (Library §3.2).
 
 **Who gets in depends on the gate** (#49). With HomePort's rules, enforced in HomePort's proxy or by forward auth, the
 form offers HomePort's choices. With a third-party gate the admin chose (Authelia first, then authentik, oauth2-proxy
@@ -106,8 +108,9 @@ connect the gate you already run.** A recipe whose app has no sign-in of its own
 one its Install button offers HomePort first.
 
 Live checks run as you type, exactly as Wire's do (v1 §2.1): protected names, names already taken, another proxy or a
-DSM rule claiming the name, certificate coverage. On top of those: the folder is inside an allowed root and new or
-empty, the host fits the hints, and the executor and the proxy can do their parts.
+DSM rule claiming the name, certificate coverage. On top of those: the folder is inside an allowed root and meets the
+question's `must` (new or empty, or an existing folder such as a media library), the host fits the hints, and the
+executor and the proxy can do their parts.
 
 ### 2.3 One plan preview
 
@@ -127,14 +130,15 @@ On josh-NAS (you approve on the host)
                 network forgejo_default 10.251.1.0/24 (bridge rg-s1)   data /volume1/docker/forgejo (new)
                 volume forgejo_pgdata (new)   Arcane auto-update off, auto-heal off (labels)
   4 ~ deploy    up through Arcane, pulls only the digests above; then checked from Docker against the plan
-  5 ? health    http://rg-forgejo:3000/api/healthz answers on rigging-forgejo
+  5 ? health    forgejo and db report healthy in Docker (HTTP health comes once the route exists)
   6 ? dns       git.josh-nas.com: covered by the * record (no change)
   7 ? cert      *.josh-nas.com covers git.josh-nas.com, expires 2027-02-14 (check only)
 In HomePort (you approve in HomePort)
   8 + gate      git.josh-nas.com -> http://rg-forgejo:3000, Admins only (until you finish setup)
   9 + tab       Forgejo in Development, new window
 Then on josh-NAS
- 10 ? verify    nothing published, images, config and networks as planned, gate health, HomePort read-back
+ 10 ? ready     /api/healthz through the edge gives the gate's answer for Admins only (v1 §3.1)
+ 11 ? verify    nothing published, images, config and networks as planned, gate health, HomePort read-back
 ```
 
 On a bare host with only Rigging, the executor is the direct path (`+ stack forgejo: pull by digest, create, inspect,
@@ -165,7 +169,8 @@ audit plus port forwards), the audit shows whether that forward exists, and a mi
 - **Standalone,** Rigging's navigation gains **Library** between Apps and Plans, and the whole flow happens at
   Rigging's own address. HomePort is a card like any other, pinned first under "Suite": "One sign-in and a gate for
   all your apps".
-- **Docked in HomePort** (Dock 1.2.0 gated docking, HomePort #187, as v1 §6.2), Library is a docked section with
+- **Docked in HomePort** (Dock 1.2.0 gated docking, merged in HomePort #187 as 04e7342, as v1 §6.2; the spec is moving
+  to `joshlove007/OwnWaters-Dock`), Library is a docked section with
   HomePort's search ("Install Forgejo" finds the recipe) and a badge for updates waiting. HomePort's **Add app** panel
   offers v1's `rigging.wire` surface for a container that's already running, and a new **`rigging.install`** surface
   ("Install from the Library", subjects `hostname`, so a name typed in Add app carries over). It changes nothing
@@ -200,6 +205,7 @@ services:
     volumes: [ "${Q_DATA}:/data" ]
     secrets: [ db_password, secret_key, internal_token ]
     depends_on: { db: { condition: service_healthy } }
+    healthcheck: { test: [ "CMD", "curl", "-fsS", "http://localhost:3000/api/healthz" ], interval: 15s }
   db:
     image: docker.io/library/postgres:17
     environment: { POSTGRES_USER: forgejo, POSTGRES_PASSWORD_FILE: /run/secrets/db_password }
@@ -227,7 +233,7 @@ x-rigging:
     - { id: Q_DATA, label: "Where should repositories live?", type: path, default: "${APPS_ROOT}/forgejo",
         must: new-or-empty }
   options:
-    - { id: ssh, label: "Git over SSH", type: bool, default: false,
+    - { id: ssh, label: "Git over SSH", type: bool, default: false,   # declared, not offered in Library v1
         on: { ports: [ { service: forgejo, container: 22, host: 2222, protocol: tcp, reason: "Git over SSH" } ] } }
   http: { service: forgejo, port: 3000, health: /api/healthz }
   address: { suggest: git }
@@ -243,7 +249,7 @@ x-rigging:
         consistent: { hook: { service: db, run: [ pg_dumpall, -U, forgejo ] } } }
   upgrade: { migrates: true, backupFirst: true }
   resources: { memory: { min: 512M, typical: 1G }, disk: { min: 2G } }
-  security: { privileged: false, capAdd: [], devices: [], socket: none, hostNetwork: false }
+  security: { privileged: false, capAdd: [], devices: [], socket: none, hostNetwork: false }   # socket: none | ro | rw
 ```
 
 ### 3.2 Fields
@@ -255,14 +261,14 @@ Unknown fields are errors at every level (the Cosmos `AuthAdmin`/`AdminOnly` les
 | `recipe`, `id`, `version` | Schema version (2), a stable id (`^[a-z0-9][a-z0-9-]{1,39}$`), and the revision, a whole number that only goes up. Display fields (`name`, `summary`, `links`...) are untrusted text; links are `https` only | Linter, control plane, agent |
 | `images`, `platforms` | Every image the compose names, each tag mapped to the **index digest** it was tested with, and the architectures those cover. No `build:` anywhere | Linter, agent |
 | `questions` | 0 or 1 (Name and Who gets in make three). Types: `text` (`pattern`, `maxLength`), `choice`, `bool`, `number` (a range), `path` (`must: new-or-empty` or `existing`). **No secret or password type** | Linter; the agent re-checks answers |
-| `options` | Defaults shown under the plan, never asked. A `bool` may add only published `ports`, extra `environment` keys or a profile. A published port carries only the container port it names (never the `http` port), needs a `reason`, and the plan calls it "a side door by design" | Linter |
-| `http`, `address`, `access`, `tab` | v1's wiring defaults (v1 §6.1). `access` applies only where a gate is connected. `access.firstRun: claim` holds the app back from everyone but its admin until Finish setup (Library §6.3) | Control plane, read-back |
+| `options` | Defaults shown under the plan, never asked. A `bool` may add only published `ports`, extra `environment` keys or a profile. **Published-port options are declared but not offered in Library v1**: phase A would expose them before any route or gate exists, so they wait for their own plan shape (a side door by design, with its own exposure step, verify target and wiring-record entry). A recipe that needs one to work at all isn't in the first set | Linter; installs refuse them |
+| `http`, `address`, `access`, `tab` | v1's wiring defaults (v1 §6.1). The `http` service must carry a Docker `healthcheck` (the linter fails without one), which is what phase A waits on; its `health` path is checked over HTTP only once the route exists (readiness and verify), because nothing else can reach it before then. `access` applies only where a gate is connected. `access.firstRun: claim` holds the app back from everyone but its admin until Finish setup (Library §6.3) | Linter, control plane, read-back |
 | `signin` | `own`, `none` (needs a gate: never offered as "Anyone"), `header` (trusts `Remote-*`; **not offered in Library v1**, v1 §6.1's later rule applies) or `oidc` with `via: ship` and redirect paths, offered once SHIP is connected and its provider ships | Control plane |
 | `secrets` | How to generate each one and its `readers` (service to uid after any privilege drop, as §3) | Agent |
 | `data` | Each bind question or named volume: what it holds, `backup: required \| optional \| skip`, and how to get a consistent copy | Linter; coverage reported (ownership table, row 7) |
 | `upgrade` | `migrates` (the app changes its data on start, so no automatic image rollback), `backupFirst`, and notes | Linter |
 | `resources` | Memory, disk and CPU hints for the fits-this-host filter. Hints only | Control plane |
-| `security` | What the app asks for. Anything in the §5.2 Exception class is refused unless the host's `policy.yaml` names an exception for this app. An app that wants the socket gets a read-only socket proxy sidecar, never the socket | Agent |
+| `security` | What the app asks for. Anything in the §5.2 Exception class is refused unless the host's `policy.yaml` names an exception for this app. An app that wants to read Docker gets a read-only socket proxy sidecar, never the socket. `socket: ro` gets that proxy. `socket: rw`, the real socket, is allowed only for a container manager (Arcane, Library §3.6) on the catalog's reviewed allowlist; it needs a named policy exception on the host, and its plan says the manager becomes root-equivalent there | Agent |
 
 **Variables** a recipe may use: `${APP}`, `${PUBLIC_URL}` (from `publicBase`, port included), `${HOSTNAME}`,
 `${APPS_ROOT}` (policy `library.dataRoot`), `${SECRETS}`, `${TZ}` and its own question ids. Rendering is plain
@@ -319,9 +325,9 @@ Nothing else is removed or rewritten.
 
 | Source | Where | Trust |
 | --- | --- | --- |
-| **Official** | Proposed `joshlove007/OwnWaters-Library` (Apache-2.0, recipes only), reviewed by pull request, published as a signed index | The OwnWaters catalog key, listed in the default `policy.yaml` from the setup guide; a host can remove it |
+| **Official** | [`joshlove007/OwnWaters-Library`](https://github.com/joshlove007/OwnWaters-Library) (Apache-2.0, recipes only, an owner-approval ruleset on `main`, a clean-room README), published as a signed index | The OwnWaters catalog keys, listed in the default `policy.yaml` from the setup guide; a host can remove them |
 | **Third-party** | An index URL and key, added by an admin in Settings | Shown by name. The agent accepts its recipes only if the host's `policy.yaml` lists the URL and key (`library.catalogs`); none are listed by default |
-| **Local** | Recipes an admin pastes or uploads | "Local, not reviewed". Only on hosts with `library.allowLocal: true` (off by default); the plan shows the whole compose |
+| **Local** | Recipes an admin pastes or uploads | "Local, not reviewed". **Development builds of the agent only**, and only with `library.allowLocal: true`; release builds ignore the setting and refuse them. That lets the Arcane pilot start before the key ceremony below. The plan shows the whole compose |
 
 **Signing,** with two keys, both listed per catalog in `policy.yaml`. The offline **release key** signs `index.json`:
 the catalog id, a `serial` that only goes up, and each recipe's id, revision and SHA-256. CI's online **freshness
@@ -332,6 +338,27 @@ each host, never through a signed statement, because nothing remote may change h
 highest serial **per release key**, so a serial inflated with a stolen key doesn't lock out the genuine index once the
 key is replaced.
 
+**The key ceremony** (Josh, once, before the first signed release; Suite sign-off, 2026-12-22):
+
+1. **Generate, test and encrypt on the offline machine** (networking off; a live USB boot is fine), in one session:
+   `openssl ecparam -name prime256v1 -genkey -noout -out release.key` and
+   `openssl ec -in release.key -pubout -out release.pub`; sign and check a test file
+   (`openssl dgst -sha256 -sign release.key -out t.sig t.txt`, then
+   `openssl dgst -sha256 -verify release.pub -signature t.sig t.txt`); then encrypt it
+   (`openssl pkcs8 -topk8 -v2 aes-256-cbc -in release.key -out release.key.enc`), note
+   `sha256sum release.key.enc`, and delete the plain `release.key`. The plain key never leaves that machine.
+2. **Vault first.** Carry only `release.key.enc` and `release.pub` on a USB stick to Josh's PC, store them in
+   Vaultwarden ("OwnWaters Library release key", attachments on a secure note) and confirm they read back
+   (`Verified=True`). Keep one more copy of the `.enc` file offline. The passphrase goes on paper, kept apart from both
+   copies and never in the vault, so the vault alone can't sign anything. Nothing is published until all of this
+   exists.
+3. **Verify.** Download the vault copy and check its SHA-256 matches step 1's note. Record the key's fingerprint
+   (SHA-256 of the public key's DER) in the Library repo (`keys/release.pub`) and in the default `policy.yaml`. Wipe
+   the USB stick and the copies on Josh's PC.
+4. **Each release** is signed on the offline machine, the only place the key is ever decrypted.
+5. **The CI freshness key** is made the same way but lives as a GitHub Actions secret in an environment limited to
+   `main` and scheduled runs, with no required reviewer for the timestamp job, so the weekly re-signing never waits on
+   anyone. Any job that could touch the index needs Josh's approval. It's listed beside the release key.
 **The agent checks for itself.** When a plan is offered, the agent fetches the catalog's index and timestamp from the
 URL in its policy (an outbound call, like its channel), so the control plane can't hold back a newer index. It refuses
 a serial lower than the highest it has seen (rollback), an expired timestamp for new installs (freeze), and a recipe
@@ -340,13 +367,18 @@ compose again from the recipe and the answers, and compares. The CLI prints "Rec
 signed by key 7C1E-0B44", or "Local recipe, not reviewed by anyone". A signature says who reviewed the recipe, not
 that the app is safe; host policy and the plan are still the guards.
 
-**Licenses.** As §9: catalogs under Apache-2.0 or MIT can be bundled with notices; others are read at run time from a
-copy the admin points at. Other platforms' app files (Cosmos, CasaOS, Runtipi, Umbrel) are for the importers (#43).
+**Clean-room import rule** (the Library repo's README; Suite sign-off, 2026-12-22): recipes are written in
+`OwnWaters-Library`, or imported only from catalogs licensed **Apache-2.0 or MIT**, with their copyright and license
+notices kept in the repo's `NOTICE`. Nothing is copied from **GPL, AGPL or unlicensed** catalogs, not even as a
+starting point. (This tightens §9, which allowed reading other catalogs at run time from a copy the admin points at;
+for the official catalog that's out.) Other platforms' app files (Cosmos, CasaOS, Runtipi, Umbrel) are for the
+importers (#43), never the catalog.
 
 ### 3.6 The first curated recipes
 
-About a dozen, so that between them they cover what both audiences ask for first and every feature of the format. Each
-one's details (first-run behaviour, `*_FILE` support, uids) are confirmed against the real images when it's written.
+Fourteen, decided at the Suite sign-off (2026-12-22): between them they cover what both audiences ask for first and
+every feature of the format. Each one's details (first-run behaviour, `*_FILE` support, uids) are confirmed against
+the real images when it's written.
 
 | Recipe | For | What it proves |
 | --- | --- | --- |
@@ -355,7 +387,7 @@ one's details (first-run behaviour, `*_FILE` support, uids) are confirmed agains
 | **Nextcloud** | Files, calendars, contacts | The most requested suite: a database, background jobs, large data |
 | **Paperless-ngx** | Documents and invoices | `*_FILE` secrets, a database and a broker, a path question for the inbox |
 | **Vaultwarden** | Passwords | A sensitive app with its own sign-in and its admin page off (no admin token to show) |
-| **Forgejo** | Git hosting | A first-run claim, an optional published port, OIDC with SHIP |
+| **Forgejo** | Git hosting | A first-run claim, OIDC with SHIP, and a declared published-port option (SSH) that Library v1 doesn't offer yet |
 | **BookStack** | Wikis and documentation | A small-office favourite with its own database |
 | **Uptime Kuma** | Monitoring | A first-run "create the admin" page (seen in the Cosmos lab) |
 | **Jellyfin** | Media | A first-run wizard; hardware transcoding needs devices, so it's off unless policy allows it |
@@ -363,9 +395,13 @@ one's details (first-run behaviour, `*_FILE` support, uids) are confirmed agains
 | **Mealie** | Recipes and meal plans | A simple single-service app for families |
 | **Actual Budget** | Budgeting at home or in a small office | One service, its own sign-in, local data |
 | **Stirling-PDF** | PDF tools for an office | `signin: none`: installs only where a gate is connected |
+| **Arcane** | Adding a container manager | A bare host gets a manager from the Library itself. It needs the Docker socket, so it installs only with a named exception in the host's `policy.yaml`, and its plan says Arcane becomes root-equivalent on the host. Afterwards the admin makes Arcane's key by hand (Library §4.2) and can switch the host's executor (Library §4.1) |
 
-Plus `whoami`, hidden, for tests and the NAS pilot. Left out on purpose: apps that need host networking (Home
-Assistant), since v1 can't wire an app without isolation (v1 §4.4).
+Plus `whoami`, hidden, for tests and the NAS pilot. Left out on purpose:
+
+- **SHIP.** Its broker runs on a domain controller, not as a container on the app host, so it joins through suite
+  bootstrap (roadmap step 5), or through SHIP's Linux broker when that lands.
+- **Home Assistant,** while it needs host networking: v1 can't wire an app without isolation (v1 §4.4).
 
 ## 4. Deploy paths
 
@@ -385,10 +421,12 @@ these agent steps, whatever the executor:
 Each step names its executor (`arcane:<agent id>` or `docker`), and the plan text says who does the work. The host's
 Library executor is set in Settings, checked against the adapter's declared capabilities (#44: `inventory`,
 `projects.location`, `deploy`, and later `backup.*`, `updates.check`, `logs.link`, `managed-lock`), and recorded in the
-plan's basis. **Library deploys on a host go through that one executor.** The agent's own direct writes stay what v1
+plan's basis. **New Library deploys on a host go through that one executor**, and each app's wiring record keeps the
+executor it was installed with: switching the executor (say, after installing Arcane from the Library) applies to new
+installs, and moving existing apps to the new executor is a later plan. The agent's own direct writes stay what v1
 and this design already need: Wire's network and isolation steps, Unwire, and deploying the edge itself
 (Library §6.2). A Library app the agent finds recreated outside its executor is drift, and **Re-apply** redeploys it
-through the same executor. A host whose executor can't deploy says "installs not available on this host" up front.
+through its recorded executor. A host whose executor can't deploy says "installs not available on this host" up front.
 
 ### 4.2 Through a container manager: Arcane first
 
@@ -421,17 +459,22 @@ and pins the versions it was tested against. **The adapter's flow,** all from th
 keys, and never the static admin key. It's stored at `/state/secrets/arcane/`, sent only to Arcane (on the NAS over
 `arcane-internal`), and its errors are reduced to a code.
 
-**Said plainly, the manager path is weaker in one way.** Arcane's `up` creates and starts in one call, so nothing is
-inspected before it starts. An Arcane admin, or a stolen key with `projects:update`, could change the project between
-the read-back and the deploy, and it would run until verify brings it down. A manager holding the Docker socket is
-already root on the host; the plan says "Arcane runs this deploy" so nobody mistakes it for the direct path.
+**Said plainly: Arcane, and any key that can deploy through it, are host-root principals.** Arcane holds the Docker
+socket, and a key with `projects:create` and `projects:deploy` can deploy any project with any mounts, outside
+Rigging's policy and verification, reading whatever the host holds (the secrets root included). Rigging can't scope
+that away; Arcane's grants stop at "projects on this agent". So the key lives only on the agent, which is
+root-equivalent already, and adds no new holder of that power; it's never in the control plane, and its use is
+audited on both sides. Rigging's guarantees on this path hold only for an **honest** Arcane: `up` creates and starts
+in one call, so nothing is inspected before it starts, and if the project changed between read-back and deploy, verify
+brings it down, but a compromised Arcane can ignore `down`. Then the agent raises a direct + Logbook alert (v1 §12,
+exception A) with the container ids, and stopping them is the admin's. The plan says "Arcane runs this deploy" so
+nobody mistakes it for the direct path.
 
 **Not confirmed yet** (LW5's spike, against a pinned Arcane in CI, never first on the NAS): whether deploys also need
 `images:pull`; whether Arcane's Compose, inside its container, must see bind and secret file sources (the secrets root
 isn't mounted into Arcane); whether it honours `ipam` subnets and the `com.docker.network.bridge.name` driver option
 as written (the host rule depends on both; if not, the adapter can't declare `deploy`); how its updater treats
-digest-only
-references; and whether anything could serve as `managed-lock` (we found none).
+digest-only references; and whether anything could serve as `managed-lock` (we found none).
 
 ### 4.3 Direct Docker
 
@@ -452,8 +495,10 @@ refusing pulls. Private registries aren't supported in Library v1.
 Rigging owns update decisions for Library apps, so the adapter renders the manager's opt-outs into the compose: for
 Arcane, `com.getarcaneapp.arcane.updater=false` and `com.getarcaneapp.arcane.auto-heal=false` on every service. Update
 checks stay on; `updates.check` reads them later. The plan lists the labels, verify checks them, and drift on them is
-reported, never silently fixed. This adds `updates.optout` to #44's capabilities. A manager with no way to opt out can
-still deploy, with "Arcane may update this app on its own" in the warning colour.
+reported, never silently fixed. This adds `updates.optout` to #44's capabilities, and it's **required**: a manager
+adapter declares `deploy` for the Library only when it can turn off both automatic updates and automatic restarts or
+recreates for the apps it deploys. Otherwise the manager could change an app outside any approved plan, and a warning
+wouldn't undo that.
 
 ### 4.5 Undo, Remove and leftovers
 
@@ -548,7 +593,7 @@ means:
   `X-Forwarded-*` headers and never sends identity headers. `signin: none` recipes are refused (`library.needs-gate`).
 - **The first-run window.** With a gate, a `firstRun: claim` app is Admins only until Finish setup. With no gate,
   Caddy answers that name only from the host's LAN networks (from policy) until Finish setup, so nobody on the
-  internet claims a fresh app. That's a network rule for the setup window, not a sign-in (open question 9). Docker's
+  internet claims a fresh app. That's a network rule for the setup window, not a sign-in (Library §10, item 9). Docker's
   userland proxy can hide client addresses, so the edge plan checks that Caddy sees real ones; where it can't, those
   recipes need a gate.
 
@@ -564,12 +609,10 @@ HomePort's proxy on josh-NAS, DSM's wildcard stays, checked as in v1 (D6).
 
 When someone wants one sign-in and a gate, the Library installs HomePort like any recipe: one plan, then two host
 steps nothing remote may do (HomePort's `create-admin`, and naming HomePort's gate in Rigging's `policy.yaml`), then a
-HomePort service token in Rigging's Settings (v1 §3.7). After that there are two ways forward, and the admin picks one:
+HomePort service token in Rigging's Settings (v1 §3.7). Then (decided, Suite sign-off 2026-12-22):
 
-- **Keep Caddy as the proxy and add HomePort's rules by forward auth** to `/auth/check`, wired per #49. Routes don't
-  move, so nothing competes for a name. This is new relative to condition 1 and needs HomePort's sign-off
-  (Library §1.1).
-- **Move routes into HomePort's proxy**, following v1 §12's condition 1. A one-time plan gives Caddy a catch-all that
+- **Routes move into HomePort's proxy first**, exactly as v1 §12's condition 1 says, never two proxies for one name.
+  A one-time plan gives Caddy a catch-all that
   passes every name it doesn't route to HomePort's gate, as DSM's catch-all does on josh-NAS, with HomePort's trusted
   proxies set to `rigging-edge`'s address so source addresses (and `lan-only`) stay right. Then per app, a plan shaped
   like Wire: phase A attaches HomePort's gate to `rigging-<app>` (policy lists both edges while routes move, Library
@@ -582,10 +625,18 @@ HomePort service token in Rigging's Settings (v1 §3.7). After that there are tw
   anything changes. That check starts phase B, the agent's **`route.delete`** (the app route and the probe matcher):
   Caddy stops routing the name, so it falls through to HomePort, and verify probes again without the header. Caddy is
   then only the TLS edge, as DSM is on the NAS. One proxy decides each name, and nothing else binds 443.
+- **Forward auth comes after #49:** keeping Caddy as the proxy and adding HomePort's rules by forward auth to
+  `/auth/check`, wired per #49. It's an alternative for later, new relative to condition 1, and needs HomePort's
+  sign-off then (Library §1.1).
 
 Unwire, or disconnecting HomePort, goes the other way: Caddy routes the name again only after HomePort's route is gone
-(read back). A false "served" only changes when an approved step runs (v1 D2). HomePort asked for a ping before any of
-this is built; this section is that ping. SHIP and the rest of bootstrap stay in roadmap step 5.
+(read back), and **never with less protection than the gate gave**. An app routed straight to the app again must be
+one whose access was `open` (the app's own sign-in) and whose first-run window is over. Apps with `signin: none`,
+apps in their first-run window, and apps whose access was stricter than `open` keep a Caddy route that answers only
+"this app needs a gate" until a gate is connected again, or until the admin approves a plan that shows the relaxed
+access in words ("Stirling-PDF would be reachable by anyone, with no sign-in"; refused outright for `signin: none`).
+A false "served" only changes when an approved step runs (v1 D2). HomePort asked for a ping before any of this is
+built; this section is that ping. SHIP and the rest of bootstrap stay in roadmap step 5.
 
 ## 7. Security model
 
@@ -613,7 +664,8 @@ The control plane holds none of these. Each new credential is a trust event, del
 
 ### 7.3 Supply chain
 
-Recipes: reviewed by pull request, a linter that fails on Exception-class requests, published ports without a
+Recipes: reviewed by pull request, a linter that fails on Exception-class requests (except `socket: rw` for a
+recipe on the catalog's reviewed container-manager allowlist, Arcane only today), published ports without a
 reason, environment-value secrets, `latest` tags, missing digests and unknown fields; a signed index the agent fetches
 itself, with rollback and freeze protection. Images: digests chosen when the revision is made, checked per platform;
 where upstream signs images (cosign), the catalog's CI checks it and the detail page says so. Defaults start from the
@@ -628,7 +680,7 @@ off, and each of those is a refusal here, not a default.
 | **Catalog repo or a maintainer** | Publish a harmful revision | Get past host policy (Exception class, protected paths, registries) or run without a host approval of the plan that shows it | Policy tests on hostile recipes (socket, `/` mount, `privileged`, host network, unlisted registry) |
 | **Catalog signing key** | Release key: sign anything. Freshness key (CI): delay updates | Be accepted once removed from `policy.yaml`; vouch for a recipe with the freshness key; lock out the genuine index with an inflated serial (serials are tracked per release key) | Rotation, expiry and inflated-serial tests |
 | **Registry, or a moved tag** | Serve different content for a tag | Change what runs: plans name digests, pulls are checked | Retag canary (v1 §8); a digest mismatch fails the step |
-| **Arcane, or its key** | Change a Library project between check and deploy, so it runs briefly | Keep it running unnoticed: the agent verifies the full config from Docker and brings it down; reach Rigging's other credentials or secrets through Rigging | Fake Arcane that swaps the compose after read-back, or injects an environment value: verify fails, project down, alert |
+| **Arcane, or its deploy-capable key** | Root on the host: deploy any project with any mounts, outside Rigging's policy, and read host-stored secrets; change a Library project between check and deploy; ignore `down` | Make the agent run anything outside an approved plan, or pass a changed Library project as verified: the agent checks from Docker and raises a direct + Logbook alert. Containment is the admin's | Fake Arcane that swaps the compose after read-back, injects an environment value, or ignores `down`: verify fails, alert raised, plan `failed` |
 | **The proxy (Caddy)** | Serve or misroute any route it carries, read its certificate key | Reach the agent's state or other credentials; change routes durably (the agent re-renders and reports drift) | The edge container mounts only its config, data and certificate folder |
 | **An internet visitor, no gate** | Reach the app's own sign-in page | Reach an app with no sign-in, or a first-run page: refused or LAN only | `signin: none` refused without a gate; an off-LAN client gets Caddy's refusal during the first-run window |
 | **A LAN client** | Try to reach a fresh app around the proxy | Reach it: no published ports, private bridges from the pool, host firewall evidence (v1 §4.1, check 4) | Direct container-IP and port tests after install, including the project's own network |
@@ -673,47 +725,55 @@ and saga contract) and WP2 (agent plan runtime) and reuse WP4's create, inspect,
 **First PR order:** LW1; LW2 and LW3 in parallel; LW5's read half; after v1's WP1 and WP2, LW4 and LW5's deploy half
 against Arcane in CI; LW7 for that path; a NAS pilot through Arcane and HomePort (`whoami`, then Forgejo), following
 the homelab rules and only when Josh says so, with the new `docker.subnetPool` and the host rule regenerated by hand
-first (open question 6); then LW6.
+first (Library §10, item 7); then LW6.
 
-## 10. Open questions for Josh
+## 10. Decisions and defaults
 
-1. **Name and home of the official catalog?** *Recommended: `joshlove007/OwnWaters-Library`, Apache-2.0, recipes only,
-   reviewed by pull request.*
-2. **The first curated recipes?** *Recommended: the 13 in Library §3.6 (HomePort, Immich, Nextcloud, Paperless-ngx,
-   Vaultwarden, Forgejo, BookStack, Uptime Kuma, Jellyfin, Audiobookshelf, Mealie, Actual Budget, Stirling-PDF), plus
-   a hidden `whoami`.*
-3. **How are recipes signed?** *Recommended: two keys per catalog, both in `policy.yaml`: an offline release key that
-   signs the index, and a CI freshness key that re-signs a 30-day timestamp weekly; Sigstore keyless signing as a
-   later option.*
-4. **When HomePort arrives on a Caddy host, which way by default: move routes into HomePort's proxy, or keep them in
-   Caddy with forward auth?** *Recommended: move routes (condition 1, already agreed) until #49's forward-auth wiring
-   ships and HomePort signs off on it, then make forward auth the default, since nothing moves.*
-5. **Arcane's key?** *Recommended: a dedicated Arcane user with a custom role on one Arcane agent, made by hand in
-   Arcane by Josh (vault first), never Arcane's static admin key.*
-6. **Setting up josh-NAS for the pilot?** *Recommended: a new `docker.subnetPool` in an unused range, `10.251.0.0/18`
-   (64 networks, about 30 apps, 65 lines in the host rule; `10.250.0.0/16` already holds `homeport` and
-   `arcane-internal`), the host rule regenerated and re-applied by hand once, after a backup; `library.dataRoot` and
-   `library.stacksRoot` set to folders separate from Arcane's projects directory; image pulls still refused on the
-   NAS's Docker proxy, since Arcane pulls there.*
-7. **Updates of apps that migrate data, before any backup capability exists?** *Recommended: allowed only with the
-   plan's "no backup" acknowledgement (Library §3.4); add `backup.run` to the Arcane adapter before the first such
-   update on the NAS.*
-8. **Does the standalone path ship in step 1, right after the Arcane pilot?** *Recommended: yes. It's what lets
-   Rigging stand alone, and it doesn't block step 2.*
-9. **May Caddy hold a LAN-only window while a fresh app waits for its first admin, when no gate is connected?**
-   *Recommended: yes. It's a network rule for the setup window, not a sign-in, and Finish setup removes it.*
+**Decided at the Suite sign-off, 2026-12-22:**
 
-Decided in this design, unless Josh says otherwise: one Library executor per host (L2, Library §4.1); manager
-auto-update off for Library apps (L9); environment-only secrets refused on manager hosts (Library §3.3); data from
-failed or removed installs kept as Leftovers (Library §4.5); third-party catalogs trusted only through `policy.yaml`
-(Library §3.5); certificates from existing files until step 2, with Caddy's own HTTPS off (Library §6.4).
+1. **Catalog home:** [`joshlove007/OwnWaters-Library`](https://github.com/joshlove007/OwnWaters-Library), Apache-2.0,
+   with the owner-approval ruleset and the clean-room import rule (Library §3.5): Apache-2.0 or MIT catalogs only,
+   notices kept in `NOTICE`, never GPL, AGPL or unlicensed catalogs.
+2. **Starter recipes:** the 13 plus Arcane as the 14th ("add a container manager"), and `whoami` hidden for tests.
+   SHIP is left out (its broker runs on a domain controller; it joins through bootstrap or the Linux broker), and so is
+   Home Assistant while it needs host networking (Library §3.6).
+3. **Signing:** an offline release key plus a CI key that only signs 30-day timestamps, with Josh's one-time key
+   ceremony (Library §3.5). Unsigned local recipes work in development builds only, so the Arcane pilot isn't blocked
+   on the ceremony.
+4. **HomePort arriving on a Caddy host:** routes move into HomePort's proxy first, exactly condition 1, never two
+   proxies for one name; forward auth comes after #49 (Library §6.5).
+5. **The standalone path** (direct Docker, and Caddy on a host with no proxy) is in Library step 1, right after the
+   Arcane pilot.
 
+**Rigging-internal defaults, which stand:**
+
+6. **Arcane's key:** a dedicated Arcane user with a custom role on one Arcane agent, made by hand in Arcane by Josh
+   and entered straight into the agent on the host, never Arcane's static admin key. It isn't kept in the vault: it's a
+   host-root credential (Library §4.2), and it can be revoked and remade in Arcane at any time.
+7. **josh-NAS for the pilot:** a new `docker.subnetPool` in an unused range, `10.251.0.0/18` (64 networks, about 30
+   apps, 65 lines in the host rule; `10.250.0.0/16` already holds `homeport` and `arcane-internal`), the host rule
+   regenerated and re-applied by hand once, after a backup; `library.dataRoot` and `library.stacksRoot` separate from
+   Arcane's projects directory; image pulls still refused on the NAS's Docker proxy, since Arcane pulls there; a
+   development build of the agent until the key ceremony is done.
+8. **Updates of apps that migrate data, before any backup capability exists:** allowed only with the plan's "no
+   backup" acknowledgement (Library §3.4); `backup.run` joins the Arcane adapter before the first such update on the
+   NAS.
+9. **The first-run window on Caddy with no gate:** LAN only until Finish setup. It's a network rule for the setup
+   window, not a sign-in.
+10. **Also:** one Library executor per host for new installs (L2, Library §4.1); `updates.optout` required for a
+    manager to deploy Library apps (Library §4.4); manager auto-update off for Library apps (L9); environment-only
+    secrets refused on manager hosts (Library §3.3); published-port options declared but not offered in Library v1
+    (Library §3.2); data from failed or removed installs kept as Leftovers (Library §4.5); third-party catalogs trusted
+    only through `policy.yaml` (Library §3.5); certificates from existing files until step 2, with Caddy's own HTTPS
+    off (Library §6.4).
 ## 11. Out of scope
 
 - App requests from non-admins, user-facing app stores, ratings or payments.
 - A Rigging-built gate, ever. The proxy adapter contract, forward-auth wiring and third-party gates are #49's designs.
 - Building images, private registries, Kubernetes, multi-host apps, GPUs, apps that need host networking.
-- Recipes that sign in by identity headers (v1 §6.1's later rule first), and secrets typed in by the admin.
+- Recipes that sign in by identity headers (v1 §6.1's later rule first), secrets typed in by the admin, and
+  published-port options (Library §3.2).
+- SHIP as a recipe (bootstrap, or its Linux broker later), and Home Assistant while it needs host networking.
 - Everything in later roadmap steps: Rigging-issued certificates, router changes beyond port forwards, scheduled
   updates and standing approvals, SHIP and the rest of bootstrap, and adapters beyond §4.6's First column.
 - Migration from Cosmos, CasaOS, Runtipi or Umbrel (importers, #43), deleting app data, and writing DSM (never).
