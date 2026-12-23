@@ -65,7 +65,7 @@ else
     {
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Install @_recipe.Name</MudText>
-            <MudTextField T="string" Value="_project" ValueChanged="v => { _project = v; ClearPlan(); }" Immediate="true"
+            <MudTextField T="string" Value="@_project" ValueChanged="v => { _project = v; ClearPlan(); }" Immediate="true"
                           Label="Project name" Variant="Variant.Outlined" Disabled="@(_busy || _code is not null)" autocomplete="off"
                           HelperText="Lowercase letters, digits, - and _, starting with a letter." />
             <MudNumericField T="int" Value="_port" ValueChanged="v => { _port = v; ClearPlan(); }" Min="1" Max="65535"

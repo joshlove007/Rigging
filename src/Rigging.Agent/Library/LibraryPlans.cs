@@ -183,8 +183,10 @@ internal sealed class LibraryPlans(
         }
     }
 
+    // The label too: Compose is null when a service name fails the label check, though the project is still taken.
     private async Task<List<ContainerInfo>> ContainersAsync(string project, CancellationToken ct) =>
-        [.. (await docker().InventoryListAsync(ct)).Containers.Where(c => c.Compose?.Project == project)];
+        [.. (await docker().InventoryListAsync(ct)).Containers.Where(c =>
+            c.Compose?.Project == project || c.AllowedLabels.GetValueOrDefault("com.docker.compose.project") == project)];
 
     // Never cancelled: what happened is worth printing even after Ctrl+C.
     private Task SayAsync(string line) => output.WriteLineAsync(line.AsMemory(), CancellationToken.None);
