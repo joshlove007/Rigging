@@ -54,11 +54,10 @@ internal static class AdminCli
         }
 
         var settingArgs = args.Where(IsSetting).ToArray();
-        var words = args.Skip(2).Where(a => !settingArgs.Contains(a)).ToList();
-        // A word the command doesn't take (perhaps a setting in another spelling) stops it before anything runs.
-        if (!WordsFit(command, words))
+        // Every word the command doesn't take (perhaps a setting in another spelling) stops it before anything runs.
+        if (Words.Parse(command, [.. args.Skip(2).Where(a => !settingArgs.Contains(a))]) is not { } words)
         {
-            await error.WriteLineAsync(Usage + " Settings go last, as --Section:Key=value.");
+            await error.WriteLineAsync(Usage + " User names are 1 to 64 of a-z, 0-9, '.', '_' and '-'. Settings go last, as --Section:Key=value.");
             return 2;
         }
 
@@ -72,32 +71,15 @@ internal static class AdminCli
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var cli = new Session(db, settings, output, error);
 
-        switch (command)
-        {
-            case "list":
-                return await cli.ListAsync();
-            case "sso":
-                return words is [var state] && state is "off" or "on" ? await cli.SsoAsync(state == "off") : await Fail(error, Usage);
-        }
-
-        if (AdminNames.Normalize(words.FirstOrDefault()) is not { } name)
-        {
-            await error.WriteLineAsync($"Give a user name: 1 to {AdminNames.MaxLength} of a-z, 0-9, '.', '_' and '-'.");
-            return 2;
-        }
-
-        var flags = words.Skip(1).ToList();
         return command switch
         {
-            "create" => await cli.CreateAsync(name, input, readHidden),
-            "reset-password" => await cli.ResetPasswordAsync(name, input, readHidden),
-            "link" => Positional(flags) is [var provider, var subject]
-                ? await cli.LinkAsync(name, provider, subject, Option(flags, "--issuer"), flags.Contains("--replace"))
-                : await Fail(error, Usage),
-            "unlink" => Positional(flags) is [var provider]
-                ? await cli.UnlinkAsync(name, provider, flags.Contains("--force"))
-                : await Fail(error, Usage),
-            _ => await cli.ChangeAsync(name, command),
+            "list" => await cli.ListAsync(),
+            "sso" => await cli.SsoAsync(words.Positional[0] == "off"),
+            "create" => await cli.CreateAsync(words.Name!, input, readHidden),
+            "reset-password" => await cli.ResetPasswordAsync(words.Name!, input, readHidden),
+            "link" => await cli.LinkAsync(words.Name!, words.Positional[0], words.Positional[1], words.Issuer, words.Replace),
+            "unlink" => await cli.UnlinkAsync(words.Name!, words.Positional[0], words.Force),
+            _ => await cli.ChangeAsync(words.Name!, command),
         };
     }
 
@@ -106,54 +88,74 @@ internal static class AdminCli
         arg.StartsWith("--", StringComparison.Ordinal) && arg.IndexOf('=', StringComparison.Ordinal) is var eq && eq > 2 &&
         arg.AsSpan(2, eq - 2).Contains(':');
 
-    private static async Task<int> Fail(TextWriter error, string message)
+    /// <summary>
+    /// A command's words after the command itself: the user name (normalised), the other plain words, and the flags. The
+    /// one parse that both checks and runs the command, so what's accepted is exactly what runs.
+    /// </summary>
+    private sealed record Words(string? Name, List<string> Positional, string? Issuer, bool Replace, bool Force)
     {
-        await error.WriteLineAsync(message);
-        return 2;
-    }
-
-    private static bool WordsFit(string command, List<string> words)
-    {
-        var positional = Positional(words);
-        // Only --issuer takes a value; the switches must be written exactly.
-        var flags = words.Where(w => w.StartsWith("--", StringComparison.Ordinal))
-            .Select(w => w.StartsWith("--issuer=", StringComparison.Ordinal) ? "--issuer" : w).ToList();
-        return command switch
+        /// <summary>The parsed words, or null when the command doesn't take them.</summary>
+        public static Words? Parse(string command, List<string> words)
         {
-            "list" => words.Count == 0,
-            "sso" => words is ["off" or "on"],
-            "link" => positional.Count == 3 && flags.All(f => f is "--issuer" or "--replace") &&
-                      (words.IndexOf("--issuer") is var at && (at < 0 || (at + 1 < words.Count && !words[at + 1].StartsWith("--", StringComparison.Ordinal)))),
-            "unlink" => positional.Count == 2 && flags.All(f => f == "--force"),
-            _ => words.Count == 1,
-        };
-    }
+            if (command == "list")
+            {
+                return words.Count == 0 ? new Words(null, [], null, false, false) : null;
+            }
 
-    // The words that aren't flags or flag values.
-    private static List<string> Positional(List<string> words)
-    {
-        var positional = new List<string>();
-        for (var i = 0; i < words.Count; i++)
-        {
-            if (words[i] == "--issuer")
+            if (command == "sso")
             {
-                i++;
+                return words is ["off" or "on"] ? new Words(null, words, null, false, false) : null;
             }
-            else if (!words[i].StartsWith("--", StringComparison.Ordinal))
+
+            if (words.Count == 0 || AdminNames.Normalize(words[0]) is not { } name)
             {
-                positional.Add(words[i]);
+                return null;
             }
+
+            var positional = new List<string>();
+            string? issuer = null;
+            bool replace = false, force = false, issuerSeen = false;
+            for (var i = 1; i < words.Count; i++)
+            {
+                var word = words[i];
+                if (word == "--issuer" || word.StartsWith("--issuer=", StringComparison.Ordinal))
+                {
+                    var value = word == "--issuer" ? (++i < words.Count ? words[i] : null) : word["--issuer=".Length..];
+                    if (command != "link" || issuerSeen || string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+
+                    issuerSeen = true;
+                    issuer = value;
+                }
+                else if (word == "--replace" && command == "link" && !replace)
+                {
+                    replace = true;
+                }
+                else if (word == "--force" && command == "unlink" && !force)
+                {
+                    force = true;
+                }
+                else if (word.StartsWith("--", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+                else
+                {
+                    positional.Add(word);
+                }
+            }
+
+            var expected = command switch
+            {
+                "link" => 2,
+                "unlink" => 1,
+                _ => 0,
+            };
+            return positional.Count == expected ? new Words(name, positional, issuer, replace, force) : null;
         }
-
-        return positional;
     }
-
-    private static string? Option(List<string> words, string name)
-    {
-        var at = words.IndexOf(name);
-        return at >= 0 && at + 1 < words.Count ? words[at + 1] : words.FirstOrDefault(w => w.StartsWith(name + "=", StringComparison.Ordinal))?[(name.Length + 1)..];
-    }
-
     private sealed class Session(RiggingDb db, SignInSettings settings, TextWriter output, TextWriter error)
     {
         public async Task<int> ChangeAsync(string name, string command)

@@ -139,6 +139,10 @@ public sealed class AdminCliSignInTests : IDisposable
     [InlineData("link", "alice", "entra", "subject", "--issuer")]
     [InlineData("link", "alice", "entra", "subject", "--issuer", "--replace")]
     [InlineData("sso", "Off")]
+    [InlineData("link", "alice", "entra", "subject", "--issuer", "x", "--issuer")]
+    [InlineData("link", "alice", "entra", "subject", "--issuer=")]
+    [InlineData("unlink", "--force", "alice", "entra")]
+    [InlineData("disable", "--force")]
     public async Task Words_a_command_does_not_take_stop_it_before_anything_runs(params string[] words)
     {
         var exit = await AdminCli.RunAsync(["admin", .. words], TextReader.Null, _output, _error);
