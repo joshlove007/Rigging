@@ -1,8 +1,10 @@
 # Security model (v0)
 
 This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
-with one opt-in exception:** [DNS records](#dns-writes-optional). It finds and shows; it can't change a container or a
-route. Wiring plans (design §5) come in v1.
+with three opt-in exceptions:** [DNS records](#dns-writes-optional), [Library installs](#library-installs-optional) and
+**Wire lite**. Full wiring plans (design §5) come in v1. With Wire lite an admin has Rigging *propose* a HomePort plan (a
+gate route and a tab, or their removal), which changes nothing until a person approves it in HomePort. It needs a token
+with `config:plan` and `gate:write`; `gate:write` also allows some direct gate writes that Rigging never makes.
 
 ## The parts
 
@@ -10,15 +12,15 @@ route. Wiring plans (design §5) come in v1.
   socket and no infrastructure credentials**, and only knows what agents tell it.
 - **Agent** (`joshlove007/rigging-agent`): one per host. It holds that host's Docker socket and answers the control
   plane's questions. It never opens a port: it connects **out** to the control plane and keeps that connection open.
-- **HomePort** (optional): Rigging reads its gate routes and tabs with a read-only token, to show where each app is
-  published.
+- **HomePort** (optional): Rigging reads its gate routes and tabs with its token, to show where each app is
+  published. A read-only token is enough for that.
 
 ## The rules v0 follows
 
-1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. There's no code for anything
-   else, so even if every other part is taken over, Rigging can't change a container.
+1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. The one way it can change a
+   container is a [Library install](#library-installs-optional) through Arcane.
 2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
-   `dns.status`, and records `dns.upsert` requests. It never passes Docker's API through.
+   `dns.status`, and records `dns.upsert` and `library.deploy` requests. It never passes Docker's API through.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
@@ -63,6 +65,15 @@ The one thing an agent can change is a record in one Azure DNS zone, and only if
 ([configuration.md](configuration.md#dns-records-azure-dns)). The control plane can ask (`dns.upsert`) and read the
 outcome (`dns.status`); it can't approve. The write happens when someone runs `rigging-agent plans approve <code>` on
 the host, which prints the exact record first. The zone and credential never leave the host.
+
+## Library installs (optional)
+
+An agent given an Arcane key can install Uptime Kuma or whoami as a new Arcane project
+([configuration.md](configuration.md#library-installs-through-arcane)). The control plane can ask (`library.deploy`)
+and read the outcome; it can't approve. The deploy happens when someone runs `rigging-agent plans approve <code>` on
+the host, which prints the compose text first and deploys exactly that text. The agent takes only the exact text of a
+built-in recipe, so the control plane chooses no more than the recipe, the project name and the port. The Arcane key
+never leaves the host. Arcane, and any key that can deploy through it, are as powerful as root on that host.
 
 ## Signing in to Rigging
 

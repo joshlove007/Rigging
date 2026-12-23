@@ -9,6 +9,11 @@ every answer is in.
 its OIDC provider ships (after SHIP 1.2, which is framed account pages). It gets its own design,
 `docs/design-signin.md`, written separately, and v1's work packages (v1 §11) start after it.
 
+**Wire lite (built first, ahead of this design):** Apps > **Wire** makes one HomePort plan (gate route, tab and, if
+needed, category) that an Admin approves in HomePort, and Unwire plans their deletion. It **skips isolation** (the
+app's own port stays open) **and DNS writes** (it only warns when the name doesn't resolve), and runs no agent steps.
+Its `ownerRef` is the wire plan's `clientRef`, not v1 §3.7's `rg1/<host id>/<app id>`.
+
 **The milestone in one sentence:** Josh picks an Immich that's already running on the NAS, answers up to three
 questions, approves once on the host and once in HomePort, and within five minutes `https://photos.josh-nas.com`
 works through HomePort's gate, has a tab and a health check, its DNS and certificate are checked, Immich's side door

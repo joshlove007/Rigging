@@ -4,4 +4,8 @@
     <RootNamespace>Rigging.Contracts</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Library\Recipes\*.yaml" LogicalName="Rigging.Contracts.Library.Recipes.%(Filename).yaml" />
+  </ItemGroup>
+
 </Project>

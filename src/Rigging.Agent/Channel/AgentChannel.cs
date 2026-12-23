@@ -6,6 +6,7 @@ using System.Text.Json;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
+using Rigging.Agent.Library;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -38,6 +39,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The DNS ops; without it they're refused like any unknown op.</summary>
     internal DnsPlans? Dns { get; init; }
+
+    /// <summary>The Library op; without it it's refused like any unknown op.</summary>
+    internal LibraryPlans? Library { get; init; }
 
     public Uri SocketUri
     {
@@ -243,6 +247,10 @@ internal sealed class AgentChannel(
                 var dns = ChannelMessages.ReadBody<DnsUpsertArgs>(args);
                 return dns is { Name.Length: > 0 and <= 253, Target.Length: > 0 and <= 253 }
                     ? Ok(await Dns.RequestAsync(dns, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.LibraryDeploy when Library is not null:
+                return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
+                    ? Ok(result)
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

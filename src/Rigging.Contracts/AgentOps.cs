@@ -14,6 +14,11 @@ public static class AgentOps
     public const string DnsStatus = "dns.status";
     public const string DnsUpsert = "dns.upsert";
 
+    /// <summary>
+    /// Asks for a Library install plan, or how one is doing. Only the host's <c>plans approve</c> deploys.
+    /// </summary>
+    public const string LibraryDeploy = "library.deploy";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsStatus,
@@ -22,7 +27,7 @@ public static class AgentOps
     /// <summary>Operations that only record a plan for <c>rigging-agent plans approve</c> on the host.</summary>
     public static readonly IReadOnlySet<string> Requests = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert,
+        DnsUpsert, LibraryDeploy,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Requests.Contains(op);

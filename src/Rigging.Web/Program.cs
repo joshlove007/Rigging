@@ -3,6 +3,7 @@ using Rigging.Web;
 using Rigging.Web.Data;
 using Rigging.Web.HomePort;
 using Rigging.Web.Hosting;
+using Rigging.Web.Wiring;
 
 if (args.Contains("--healthcheck"))
 {
@@ -14,6 +15,7 @@ if (Rigging.Web.Auth.AdminCli.Matches(args)) return await StartupErrors.RunAsync
 var builder = WebApplication.CreateBuilder(args);
 if (!await StartupErrors.TryAsync(builder.AddRiggingData)) return 1;
 builder.Services.AddHomePortClient();
+builder.Services.AddWiring();
 builder.AddAgents();
 builder.AddStatus();
 builder.AddRiggingWeb();
