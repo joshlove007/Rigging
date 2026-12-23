@@ -46,7 +46,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
     public async Task<IReadOnlyList<HomePortGroup>> GroupsAsync(Uri url, string token, CancellationToken ct)
     {
         var answer = await SendAsync(HttpMethod.Get, url, token, "api/admin/v1/groups", null, ct);
-        var groups = Items(answer.Json)
+        var groups = (Items(answer.Json) ?? [])
             .Select(g => (Id: Number(g, "id"), Name: Text(g, "name")))
             .Where(g => g.Id is > 0 and <= 998 && g.Name is not null)
             .Select(g => new HomePortGroup(g.Id!.Value, $"{g.Name} and above"));
@@ -134,7 +134,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                 return new(null, Refusal(answer));
             }
 
-            var existing = Items(answer.Json).Select(c => Text(c, "name"))
+            var existing = (Items(answer.Json) ?? []).Select(c => Text(c, "name"))
                 .FirstOrDefault(n => string.Equals(n, category, StringComparison.OrdinalIgnoreCase));
             if (existing is null)
             {
@@ -186,12 +186,12 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         })
         {
             var answer = await SendAsync(HttpMethod.Get, url, token, path, null, ct);
-            if (answer.Json is not { ValueKind: JsonValueKind.Object } json || !json.TryGetProperty("items", out _))
+            if (Items(answer.Json) is not { } items)
             {
                 return new(null, answer.Json is null ? Refusal(answer) : "Rigging couldn't read HomePort's gate apps and tabs.");
             }
 
-            foreach (var item in Items(json).Where(i => Text(i, "ownerRef") == ownerRef))
+            foreach (var item in items.Where(i => Text(i, "ownerRef") == ownerRef))
             {
                 if (Number(item, "id") is not { } id)
                 {
@@ -243,9 +243,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(plan, null, Refusal(answer));
         }
 
-        if (plan.PlanId is null)
+        if (plan.PlanId is null && Items(json) is { } items)
         {
-            var items = Items(json);
             if (items.Length == 0)
             {
                 return new(plan, "missing");
@@ -347,10 +346,11 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
 
     private static string NewRef(string kind) => $"rigging-{kind}-{Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)}";
 
-    private static JsonElement[] Items(JsonElement? json) =>
+    /// <summary>A list answer's items; null when it isn't one, which is not the same as an empty list.</summary>
+    private static JsonElement[]? Items(JsonElement? json) =>
         json is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array
             ? [.. items.EnumerateArray()]
-            : [];
+            : null;
 
     private static string? Text(JsonElement item, string name) =>
         item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String

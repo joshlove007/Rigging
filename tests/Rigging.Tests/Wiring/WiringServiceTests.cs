@@ -117,6 +117,20 @@ public sealed class WiringServiceTests
         Assert.Equal(new Drafted(null), await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-gone", Ct));
     }
 
+    [Fact]
+    public async Task A_list_answer_without_items_is_unreadable_rather_than_empty()
+    {
+        var homePort = new FakeHomePort { Tabs = """{ "items": null }""", PlanReads = (HttpStatusCode.OK, "{}") };
+        var wiring = homePort.Service();
+
+        var drafted = await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct);
+        var polled = await wiring.PollAsync(BaseUrl, Token, new PlanRef("rigging-wire-abc"), Ct);
+
+        Assert.NotNull(drafted.Problem);
+        Assert.Null(polled.Status);
+        Assert.NotNull(polled.Problem);
+    }
+
     private static string GateApps(string ownerRef) =>
         $$"""{ "items": [ { "id": 7, "host": "uptime.example.com", "upstream": "http://192.168.0.20:3001", "enabled": true, "owner": "rigging", "ownerRef": "{{ownerRef}}" } ] }""";
 
