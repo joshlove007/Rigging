@@ -13,7 +13,7 @@ namespace Rigging.Web.Auth;
 
 /// <summary>
 /// Sign-in through OIDC providers (docs/design-signin.md §7, R2): one ASP.NET OpenIdConnect scheme per enabled provider
-/// in <c>Rigging:SignIn:Providers</c>, started at <c>GET /signin/oidc/&lt;id&gt;</c> and coming back to
+/// (set up in Settings, <see cref="SignInProviderStore"/>), started at <c>GET /signin/oidc/&lt;id&gt;</c> and coming back to
 /// <c>/signin/oidc/&lt;id&gt;/callback</c>. Authorization code flow with PKCE S256, <c>response_mode=query</c> (a top-level
 /// GET, so a gate's Lax cookie is sent), and Lax, 10-minute correlation and nonce cookies (<c>__Host-</c> over https).
 /// </summary>
@@ -37,18 +37,8 @@ internal static partial class OidcSetup
             _ => new FixedWindowRateLimiterOptions { PermitLimit = AttemptsPerMinute, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<OpenIdConnectOptions>, OpenIdConnectPostConfigureOptions>());
         services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>, OidcOptionsSetup>();
-        // One scheme per enabled provider, from the settings Rigging read at startup.
-        services.AddOptions<AuthenticationOptions>().Configure<SignInSettings>((options, settings) =>
-        {
-            foreach (var provider in settings.Providers.Values.Where(p => p.Enabled))
-            {
-                options.AddScheme(provider.Scheme, scheme =>
-                {
-                    scheme.HandlerType = typeof(OpenIdConnectHandler);
-                    scheme.DisplayName = provider.Name;
-                });
-            }
-        });
+        // One scheme per enabled provider, added and removed by the store as providers change.
+        services.AddSingleton<SignInProviderStore>();
     }
 
     /// <summary><c>GET /signin/oidc/&lt;id&gt;?returnUrl=</c> starts a sign-in with that provider; anyone may open it.</summary>
@@ -178,6 +168,13 @@ internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger, OidcBac
 
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, bool>> _unpinned = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lastFreshRead = new(StringComparer.Ordinal);
+
+    /// <summary>Forgets what was seen for a provider that changed.</summary>
+    public void Forget(string provider)
+    {
+        _unpinned.TryRemove(provider, out _);
+        _lastFreshRead.TryRemove(provider, out _);
+    }
 
     /// <summary>Unpinned key thumbprints seen per provider id.</summary>
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Unpinned =>

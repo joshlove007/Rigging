@@ -14,9 +14,10 @@ internal static class SecurityHeaders
 
     /// <summary>
     /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: the sign-in pages, where
-    /// passwords are typed, and token management, where credentials are made (a framing host could steer clicks).
+    /// passwords are typed, and token management and sign-in settings, where credentials are made (a framing host could
+    /// steer clicks).
     /// </summary>
-    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens"];
+    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens", "/settings/sign-in"];
 
     public static string ContentSecurityPolicy(string frameAncestors) =>
         "default-src 'self'; " +

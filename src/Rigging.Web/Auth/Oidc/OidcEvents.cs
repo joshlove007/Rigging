@@ -26,6 +26,7 @@ internal sealed partial class OidcEvents(
     Data.RiggingDb db,
     TimeProvider time,
     Hosting.PublicUrl publicUrl,
+    Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection,
     ILogger<OidcEvents> logger) : OpenIdConnectEvents
 {
     public const string ReturnUrlItem = "rigging.returnUrl";
@@ -76,9 +77,14 @@ internal sealed partial class OidcEvents(
     public override async Task AuthorizationCodeReceived(AuthorizationCodeReceivedContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var provider = ProviderOf(context.Scheme.Name)!;
         var http = context.HttpContext;
         var ct = http.RequestAborted;
+        if (ProviderOf(context.Scheme.Name) is not { Enabled: true } provider)
+        {
+            context.Fail("the provider was changed or removed during this sign-in");
+            return;
+        }
+
         var attempt = Attempt(context.Properties);
         // Neither the handler nor the cookies bound an attempt's age on the server, so Rigging does: an attempt is
         // good for RemoteAuthenticationTimeout, shorter than ConsumedStates remembers it, so a replay is always caught.
@@ -112,7 +118,7 @@ internal sealed partial class OidcEvents(
 
             var form = context.TokenEndpointRequest!.Parameters.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
             using var request = new HttpRequestMessage(HttpMethod.Post, tokenEndpoint);
-            ClientCredentials.Apply(provider, configuration.TokenEndpoint, request, form, time.GetUtcNow());
+            ClientCredentials.Apply(provider, protection, configuration.TokenEndpoint, request, form, time.GetUtcNow());
             request.Content = new FormUrlEncodedContent(form);
             // One deadline for the whole exchange: the handler's timeout stops counting once the headers are in.
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -148,7 +154,12 @@ internal sealed partial class OidcEvents(
     {
         ArgumentNullException.ThrowIfNull(context);
         var http = context.HttpContext;
-        var provider = ProviderOf(context.Scheme.Name)!;
+        if (ProviderOf(context.Scheme.Name) is not { Enabled: true } provider)
+        {
+            context.Fail("the provider was changed or removed during this sign-in");
+            return;
+        }
+
         context.HandleResponse();
         var items = context.Properties?.Items ?? new Dictionary<string, string?>();
 

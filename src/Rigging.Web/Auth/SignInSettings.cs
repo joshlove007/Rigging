@@ -51,7 +51,9 @@ internal sealed record SignInProvider(
     bool SignOutAtProvider,
     bool BackChannelLogout,
     bool DeniedMeansDeprovision,
-    string? CertificatePasswordFile = null)
+    string? CertificatePasswordFile = null,
+    string? SecretProtected = null,
+    string? CertificateProtected = null)
 {
     /// <summary>The ASP.NET authentication scheme that signs in with this provider.</summary>
     public string Scheme => "oidc-" + Id;
@@ -96,7 +98,8 @@ internal sealed record LdapSignIn(
 /// <summary>
 /// <c>Rigging:SignIn</c>: where the break-glass admin may be used, how the client address is found, the OIDC providers
 /// and the LDAP block (docs/design-signin.md §8). Read once at startup; a mistake stops the start with a sentence that
-/// says what to fix.
+/// says what to fix. The providers are then kept in the database (<see cref="SignInProviderStore"/>), which imports
+/// these once and replaces them here whenever they're changed in Settings.
 /// </summary>
 internal sealed partial class SignInSettings
 {
@@ -118,7 +121,10 @@ internal sealed partial class SignInSettings
     public ClientAddressFrom ClientAddressFrom { get; private init; }
 
     /// <summary>The OIDC providers by id, enabled or not.</summary>
-    public IReadOnlyDictionary<string, SignInProvider> Providers { get; private init; } = new Dictionary<string, SignInProvider>();
+    public IReadOnlyDictionary<string, SignInProvider> Providers { get; private set; } = new Dictionary<string, SignInProvider>();
+
+    /// <summary>Swaps in the providers as they are now; readers see either the old set or the new one.</summary>
+    public void UseProviders(IReadOnlyDictionary<string, SignInProvider> providers) => Providers = providers;
 
     public LdapSignIn Ldap { get; private init; } = new(false, [], null, null, null, null, null, new Dictionary<string, string>(), 3);
 
@@ -231,7 +237,7 @@ internal sealed partial class SignInSettings
     {
         var id = section.Key;
         var where = $"{Section}:Providers:{id}";
-        if (!ProviderId().IsMatch(id) || id == Data.AdminOrigins.Ldap)
+        if (!IsProviderId(id))
         {
             throw new InvalidOperationException(
                 $"'{id}' in {Section}:Providers isn't a usable provider id: use 1 to 32 of a-z, 0-9 and '-', starting with a letter, and not 'ldap'.");
@@ -262,52 +268,19 @@ internal sealed partial class SignInSettings
                 $"{where}:RecheckHours is {recheck}; it can be 1 to {MaxRecheckHours} (the sign-in profile rechecks at least every 8 hours).");
         }
 
-        var tenant = Text(section, "TenantId");
-        var enabled = Bool(section, "Enabled", false);
-        if (preset == "entra" && tenant is not null)
-        {
-            // Only a real tenant: not common, organizations, consumers or a domain name, which would let any tenant's
-            // accounts in. Written the way Entra writes it in tokens: lower case.
-            tenant = Guid.TryParse(tenant, out var tenantId) && tenantId != Guid.Empty
-                ? tenantId.ToString("D")
-                : throw new InvalidOperationException(
-                    $"{where}:TenantId is '{tenant}'. Use the tenant's id (a GUID from Entra's overview page), not 'common', 'organizations', 'consumers' or a domain name.");
-        }
-
-        var issuer = Text(section, "Issuer") ?? (preset == "entra" && tenant is not null
-            ? $"https://login.microsoftonline.com/{tenant}/v2.0"
-            : null);
-        issuer = CanonicalIssuer(preset, issuer);
         var clientAuth = (Text(section, "ClientAuth") ?? (preset == "entra" ? "certificate" : "secret")).ToLowerInvariant();
         if (clientAuth is not ("secret" or "certificate" or "private_key_jwt"))
         {
             throw new InvalidOperationException($"{where}:ClientAuth is '{clientAuth}'. Use 'secret', 'certificate' or 'private_key_jwt'.");
         }
 
-        if (enabled)
-        {
-            // An enabled provider must be usable as configured: a stop at startup beats a broken sign-in button.
-            var problem = Text(section, "ClientId") is null ? "ClientId is missing"
-                : preset == "entra" && tenant is null ? "TenantId is missing"
-                : issuer is null ? "Issuer is missing"
-                : !Uri.TryCreate(issuer, UriKind.Absolute, out var issuerUri) || issuerUri.Scheme != Uri.UriSchemeHttps ? "Issuer must be an https address"
-                : clientAuth == "secret" && Text(section, "ClientSecretFile") is null ? "ClientSecretFile is missing"
-                : clientAuth != "secret" && Text(section, "CertificateFile") is null ? "CertificateFile is missing"
-                : Entries(section.GetSection("PinnedKeys")).FirstOrDefault(p => !PinFormat().IsMatch(p)) is { } pin ? $"PinnedKeys has '{pin}', which isn't an RFC 7638 SHA-256 thumbprint (43 base64url characters)"
-                : null;
-            if (problem is not null)
-            {
-                throw new InvalidOperationException($"{where} is enabled but {problem}.");
-            }
-        }
-
-        return new SignInProvider(
+        var provider = new SignInProvider(
             Id: id,
-            Enabled: enabled,
+            Enabled: Bool(section, "Enabled", false),
             Preset: preset,
             Name: Text(section, "Name") ?? id,
-            Issuer: issuer,
-            TenantId: tenant,
+            Issuer: Text(section, "Issuer"),
+            TenantId: Text(section, "TenantId"),
             ClientId: Text(section, "ClientId"),
             ClientAuth: clientAuth,
             ClientSecretFile: Text(section, "ClientSecretFile"),
@@ -325,7 +298,77 @@ internal sealed partial class SignInSettings
             // Only R5 may turn this on, once the provider proves it answers about the hinted person only.
             DeniedMeansDeprovision: Bool(section, "DeniedMeansDeprovision", false),
             CertificatePasswordFile: Text(section, "CertificatePasswordFile"));
+
+        try
+        {
+            provider = Normalize(provider);
+        }
+        catch (ArgumentException)
+        {
+            throw new InvalidOperationException(
+                $"{where}:TenantId is '{provider.TenantId}'. Use the tenant's id (a GUID from Entra's overview page), not 'common', 'organizations', 'consumers' or a domain name.");
+        }
+
+        // An enabled provider must be usable as configured: a stop at startup beats a broken sign-in button.
+        if (provider.Enabled && Problem(provider) is { } problem)
+        {
+            throw new InvalidOperationException($"{where} is enabled but {problem}.");
+        }
+
+        return provider;
     }
+
+    /// <summary>
+    /// The tenant and issuer the way they're used: Entra's tenant as a lower-case GUID, its issuer derived from it, and
+    /// written the way Entra writes it.
+    /// </summary>
+    /// <exception cref="ArgumentException">An Entra tenant that isn't a tenant id.</exception>
+    public static SignInProvider Normalize(SignInProvider provider)
+    {
+        var tenant = provider.TenantId;
+        if (provider.Preset == "entra" && tenant is not null)
+        {
+            // Only a real tenant: not common, organizations, consumers or a domain name, which would let any tenant's
+            // accounts in. Written the way Entra writes it in tokens: lower case.
+            tenant = Guid.TryParse(tenant, out var tenantId) && tenantId != Guid.Empty
+                ? tenantId.ToString("D")
+                : throw new ArgumentException("Not an Entra tenant id.", nameof(provider));
+        }
+
+        var issuer = provider.Issuer ?? (provider.Preset == "entra" && tenant is not null
+            ? $"https://login.microsoftonline.com/{tenant}/v2.0"
+            : null);
+        return provider with { TenantId = tenant, Issuer = CanonicalIssuer(provider.Preset, issuer) };
+    }
+
+    /// <summary>What a provider still needs before it can sign anyone in, or null.</summary>
+    public static string? Problem(SignInProvider provider) =>
+        provider.ClientId is null ? "ClientId is missing"
+        : provider.Preset == "entra" && provider.TenantId is null ? "TenantId is missing"
+        : provider.Issuer is null ? "Issuer is missing"
+        : !Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps ? "Issuer must be an https address"
+        : provider.ClientAuth == "secret" && provider.ClientSecretFile is null && provider.SecretProtected is null ? "ClientSecretFile is missing"
+        : provider.ClientAuth != "secret" && provider.CertificateFile is null && provider.CertificateProtected is null ? "CertificateFile is missing"
+        : provider.PinnedKeys.FirstOrDefault(p => !PinFormat().IsMatch(p)) is { } pin ? $"PinnedKeys has '{pin}', which isn't an RFC 7638 SHA-256 thumbprint (43 base64url characters)"
+        : null;
+
+    /// <summary>A new, switched-off provider with its preset's defaults, as Settings adds it.</summary>
+    public static SignInProvider NewProvider(string id, string? preset) => new(
+        Id: id, Enabled: false, Preset: preset,
+        Name: preset switch { "entra" => "Microsoft", "ship" => "SHIP", _ => id },
+        Issuer: null, TenantId: null, ClientId: null,
+        ClientAuth: preset == "entra" ? "certificate" : "secret",
+        ClientSecretFile: null, CertificateFile: null,
+        Scopes: ["openid", "profile", "email"],
+        GroupClaim: preset == "entra" ? "roles" : "groups",
+        GroupMappings: new Dictionary<string, string>(),
+        TwoFactor: preset == "entra" ? TwoFactorRule.ProviderOrTotp : TwoFactorRule.Provider,
+        TwoFactorAcr: preset == "ship" ? "mfa" : null,
+        PinnedKeys: [], TrustedAudiences: [], RecheckHours: MaxRecheckHours,
+        SignOutAtProvider: true, BackChannelLogout: false, DeniedMeansDeprovision: false);
+
+    /// <summary>Whether <paramref name="id"/> can name a provider: it's part of its callback address.</summary>
+    public static bool IsProviderId(string id) => ProviderId().IsMatch(id) && id != Data.AdminOrigins.Ldap;
 
     /// <summary>
     /// An issuer the way it's compared and stored: Entra writes its own in lower case, with the tenant as a dashed GUID,

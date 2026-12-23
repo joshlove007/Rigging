@@ -1,0 +1,206 @@
+@page "/settings/sign-in"
+@attribute [Authorize]
+@inject IServiceScopeFactory Scopes
+@inject SignInProviderStore Store
+@inject SignInSettings Settings
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+@inject Rigging.Web.Hosting.PublicUrl PublicUrl
+
+<PageTitle>Sign-in · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Sign-in</MudText>
+
+@* Never inside a frame, like API tokens: this decides who can become an admin. *@
+<Rigging.Web.Components.Tokens.TopLevelOnly>
+    <ChildContent>
+        @if (!PublicUrl.IsConfigured)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                Set <code>Rigging:PublicUrl</code> on the server before turning a provider on: providers send people back to it.
+            </MudAlert>
+        }
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Identity providers</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Let admins sign in with Microsoft Entra ID, SHIP or another OpenID Connect provider. Changes work at once,
+                without a restart. Local admin accounts keep working whatever is set here.
+            </MudText>
+
+            @if (Providers.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="rg-muted mb-4">No providers yet.</MudText>
+            }
+            else
+            {
+                <MudSimpleTable Dense="true" Class="mb-4">
+                    <thead>
+                        <tr><th>Provider</th><th>Kind</th><th>State</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var provider in Providers)
+                        {
+                            <tr>
+                                <td><a href="@EditPath(provider.Id)">@provider.Name</a> <span class="rg-muted">(@provider.Id)</span></td>
+                                <td>@Kind(provider.Preset)</td>
+                                <td>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(provider.Enabled ? Color.Success : Color.Default)">
+                                        @(provider.Enabled ? "On" : "Off")
+                                    </MudChip>
+                                </td>
+                                <td>
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" Href="@EditPath(provider.Id)">Edit</MudButton>
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" OnClick="() => DeleteAsync(provider)">Delete</MudButton>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+
+            <div class="rg-field-row">
+                <MudSelect T="string" Value="_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
+                    <MudSelectItem Value="@("entra")">Microsoft Entra ID</MudSelectItem>
+                    <MudSelectItem Value="@("ship")">SHIP</MudSelectItem>
+                    <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
+                </MudSelect>
+                <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
+                              Error="@(_idError is not null)" ErrorText="@_idError" autocomplete="off" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync">Add provider</MudButton>
+            </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Automatic sign-in</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                The sign-in page goes straight to this provider. <a href="/signin?local=1">/signin?local=1</a> always shows the
+                local form, and nothing redirects right after signing out or after a failed sign-in.
+            </MudText>
+            <div class="rg-field-row">
+                <MudSelect T="string" @bind-Value="_auto" Label="Sign in automatically with" Variant="Variant.Outlined">
+                    <MudSelectItem Value="@Off">Off</MudSelectItem>
+                    @foreach (var provider in Providers.Where(p => p.Enabled))
+                    {
+                        <MudSelectItem Value="@provider.Id">@provider.Name</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAutoAsync">Save</MudButton>
+            </div>
+        </MudPaper>
+    </ChildContent>
+    <Otherwise>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">For your safety, sign-in settings are only changed on their own page, never inside another site.</MudText>
+            <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
+        </MudPaper>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
+
+@code {
+    public const string Path = "/settings/sign-in";
+    public const string NewTabText = "Open sign-in settings in a new tab";
+    private const string Generic = "oidc";
+    private const string Off = "";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private string _preset = "entra";
+    private string? _id = "entra";
+    private string? _idError;
+    private string _auto = Off;
+
+    private List<SignInProvider> Providers => [.. Settings.Providers.Values.OrderBy(p => p.Id, StringComparer.Ordinal)];
+
+    public static string EditPath(string id) => $"{Path}/{id}";
+
+    public static string Kind(string? preset) => preset switch
+    {
+        "entra" => "Microsoft Entra ID",
+        "ship" => "SHIP",
+        _ => "OpenID Connect",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        _id = NextId(_preset);
+        await using var scope = Scopes.CreateAsyncScope();
+        _auto = await Store.AutoProviderAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None) ?? Off;
+    }
+
+    private void PickPreset(string preset)
+    {
+        _preset = preset;
+        _id = NextId(preset);
+    }
+
+    private string NextId(string preset)
+    {
+        var id = preset;
+        for (var i = 2; Settings.Provider(id) is not null; i++)
+        {
+            id = $"{preset}-{i}";
+        }
+
+        return id;
+    }
+
+    // Every change checks the session in the database first, not just the sign-in this page started with.
+    private async Task<string?> ActorAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        if (await LiveSession.ActorAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(SignInPaths.SignInFor(Path), forceLoad: true);
+        return null;
+    }
+
+    private async Task AddAsync()
+    {
+        var id = _id?.Trim() ?? string.Empty;
+        if (await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        var preset = _preset == Generic ? null : _preset;
+        _idError = await Store.SaveAsync(SignInSettings.NewProvider(id, preset), null, create: true, actor, Client.Address);
+        if (_idError is null)
+        {
+            Navigation.NavigateTo(EditPath(id));
+        }
+    }
+
+    private async Task DeleteAsync(SignInProvider provider)
+    {
+        if (await Dialogs.ShowMessageBoxAsync(
+                "Delete this provider?",
+                $"Nobody can sign in with {provider.Name} any more, and anyone signed in with it (maybe you) is signed out. Their admin accounts stay.",
+                yesText: "Delete", cancelText: "Cancel") != true || await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        await Store.DeleteAsync(provider.Id, actor, Client.Address);
+        _auto = _auto == provider.Id ? Off : _auto;
+        _id = NextId(_preset);
+        Snackbar.Add("Provider deleted.", Severity.Success);
+    }
+
+    private async Task SaveAutoAsync()
+    {
+        if (await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        await Store.SetAutoAsync(_auto == Off ? null : _auto, actor, Client.Address);
+        Snackbar.Add("Saved.", Severity.Success);
+    }
+}

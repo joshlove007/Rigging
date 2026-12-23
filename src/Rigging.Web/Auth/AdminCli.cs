@@ -64,19 +64,11 @@ internal static class AdminCli
         var builder = WebApplication.CreateBuilder(settingArgs);
         builder.Logging.ClearProviders();
         var settings = SignInSettings.Read(builder.Configuration);
-        if (command == "link")
+        // Without a database yet, only the configured providers exist: a bad link stops before one is made.
+        var existing = File.Exists(Path.Combine(DataSetup.DataPath(builder.Configuration, builder.Environment), "rigging.db"));
+        if (command == "link" && !existing && await CheckLinkAsync(settings, words, error) is { } early)
         {
-            if (settings.Provider(words.Positional[0]) is not { } provider)
-            {
-                await error.WriteLineAsync($"There's no sign-in provider '{words.Positional[0]}' in Rigging:SignIn:Providers.");
-                return 1;
-            }
-
-            if ((words.Issuer ?? provider.Issuer) is not { Length: <= 256 })
-            {
-                await error.WriteLineAsync($"Give the provider's issuer with --issuer (or set Rigging:SignIn:Providers:{provider.Id}:Issuer), at most 256 characters.");
-                return 2;
-            }
+            return early;
         }
 
         builder.AddRiggingData();
@@ -84,6 +76,17 @@ internal static class AdminCli
         await app.MigrateAsync();
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // The providers as set up in Settings, else (not imported yet) the configured ones.
+        if (await SignInProviderStore.ReadAsync(db, CancellationToken.None) is { } stored)
+        {
+            settings.UseProviders(stored);
+        }
+
+        if (command == "link" && existing && await CheckLinkAsync(settings, words, error) is { } refused)
+        {
+            return refused;
+        }
+
         var cli = new Session(db, settings, output, error);
 
         return command switch
@@ -96,6 +99,23 @@ internal static class AdminCli
             "unlink" => await cli.UnlinkAsync(words.Name!, words.Positional[0], words.Force),
             _ => await cli.ChangeAsync(words.Name!, command),
         };
+    }
+
+    private static async Task<int?> CheckLinkAsync(SignInSettings settings, Words words, TextWriter error)
+    {
+        if (settings.Provider(words.Positional[0]) is not { } provider)
+        {
+            await error.WriteLineAsync($"There's no sign-in provider '{words.Positional[0]}' (see Settings > Sign-in).");
+            return 1;
+        }
+
+        if ((words.Issuer ?? provider.Issuer) is not { Length: <= 256 })
+        {
+            await error.WriteLineAsync("Give the provider's issuer with --issuer (or set it in Settings > Sign-in), at most 256 characters.");
+            return 2;
+        }
+
+        return null;
     }
 
     // --Section:Key=value; a flag like --issuer=https://... isn't one, since its name has no colon.
@@ -325,14 +345,14 @@ internal static class AdminCli
         {
             if (settings.Provider(providerId) is not { } provider)
             {
-                await error.WriteLineAsync($"There's no sign-in provider '{providerId}' in Rigging:SignIn:Providers.");
+                await error.WriteLineAsync($"There's no sign-in provider '{providerId}' (see Settings > Sign-in).");
                 return 1;
             }
 
             var issuer = SignInSettings.CanonicalIssuer(provider.Preset, issuerOption?.Trim() is { Length: > 0 } given ? given : provider.Issuer);
             if (issuer is null)
             {
-                await error.WriteLineAsync($"Give the provider's issuer with --issuer (or set Rigging:SignIn:Providers:{providerId}:Issuer).");
+                await error.WriteLineAsync("Give the provider's issuer with --issuer (or set it in Settings > Sign-in).");
                 return 2;
             }
 
