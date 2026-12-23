@@ -52,7 +52,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
 
         Assert.False(await AuthorizationRenewal.ApplyAsync(
             db, none, protection, await AttemptAsync(admin, session, seen), new RenewalAnswer(RenewalResult.Renewed, "test"), DateTimeOffset.UtcNow, Ct));
-        Assert.False(await ExternalSignIn.AuthorizeAsync(db, none, admin.Id, DateTimeOffset.UtcNow.AddMinutes(-1), (await SsoSwitch.ReadAsync(db, Ct)).Generation, DateTimeOffset.UtcNow, Ct));
+        Assert.False(await ExternalSignIn.AuthorizeAsync(db, none, admin.Id, DateTimeOffset.UtcNow.AddMinutes(-1), (await SsoSwitch.ReadAsync(db, Ct)).Generation, none.PolicyFor("ship"), DateTimeOffset.UtcNow, Ct));
     }
 
     [Theory]

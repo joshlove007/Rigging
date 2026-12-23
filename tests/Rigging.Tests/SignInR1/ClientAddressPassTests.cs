@@ -144,6 +144,17 @@ public sealed class ClientAddressPassTests
             SignInSettings.Read(Config(("Rigging:SignIn:ClientAddressFrom", "connection"), (TrustedProxies.Setting, "10.0.0.1"))));
 
     [Fact]
+    public void The_sign_in_policy_changes_with_the_mapping_and_the_mfa_rule()
+    {
+        (string, string?)[] base_ = [("Rigging:SignIn:Providers:x:Enabled", "true"), ("Rigging:SignIn:Providers:x:GroupMappings:Admins", "admin")];
+        var policy = SignInSettings.Read(Config(base_)).PolicyFor("x");
+
+        Assert.Equal(policy, SignInSettings.Read(Config(base_)).PolicyFor("x"));
+        Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:GroupMappings:Others", "admin")])).PolicyFor("x"));
+        Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:TwoFactor", "provider-or-totp")])).PolicyFor("x"));
+    }
+
+    [Fact]
     public void The_entra_preset_fills_in_its_defaults()
     {
         var settings = SignInSettings.Read(Config(

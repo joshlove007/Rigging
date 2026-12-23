@@ -107,6 +107,10 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
 
         Assert.Equal(SignInResult.SignedIn, result);
         Assert.NotNull((await AdminAsync("mo")).AuthorizedUntil);
+        // The same pending sign-in under a changed policy (another mapping or MFA rule) would have been refused.
+        Assert.False(await ExternalSignIn.AuthorizeAsync(
+            scope.ServiceProvider.GetRequiredService<RiggingDb>(), scope.ServiceProvider.GetRequiredService<SignInSettings>(),
+            mo.Id, pending.StartedAt, pending.Generation, "another policy", DateTimeOffset.UtcNow, Ct));
         var session = await WithDbAsync(fixture.Root, db => db.AdminSessions.SingleAsync(s => s.AdminId == mo.Id, Ct));
         Assert.Equal(("oidc:entra", SecondFactors.Totp), (session.Method, session.SecondFactor));
         Assert.Equal((ProvidersFixture.EntraIssuer, "entra-sid"), (session.ProviderIssuer, session.ProviderSid));
@@ -150,7 +154,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var settings = scope.ServiceProvider.GetRequiredService<SignInSettings>();
         var generation = (await SsoSwitch.ReadAsync(db, Ct)).Generation;
-        Assert.False(await ExternalSignIn.AuthorizeAsync(db, settings, oli.Id, DateTimeOffset.UtcNow, generation, DateTimeOffset.UtcNow, Ct));
+        Assert.False(await ExternalSignIn.AuthorizeAsync(db, settings, oli.Id, DateTimeOffset.UtcNow, generation, settings.PolicyFor("plain"), DateTimeOffset.UtcNow, Ct));
     }
 
     [Theory]

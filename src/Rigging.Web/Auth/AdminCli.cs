@@ -309,6 +309,8 @@ internal static class AdminCli
                 admin.CredentialStamp = CredentialStamps.New();
                 admin.PasswordHash = AdminPasswords.Hash(password);
                 admin.Origin = AdminOrigins.Local;
+                // Giving an account a password makes it a local admin on purpose, so it's no longer waiting for approval.
+                admin.Status = AdminStatuses.Active;
                 AuditLog.Add(db, Actor, "admin.password.reset", $"admin {name}");
                 await db.SaveChangesAsync();
                 await AdminSessions.RevokeAllAsync(db, admin.Id, CancellationToken.None);

@@ -115,6 +115,20 @@ public sealed class AdminCliSignInTests : IDisposable
         var revoked = await after.RevokedIdentities.SingleAsync(Ct);
         Assert.Equal((EntraIssuer, "object-id-4", RevocationKinds.Deprovisioned), (revoked.Issuer, revoked.Subject, revoked.Kind));
 
+        // Made local again on purpose: a password makes it an active local admin, even one that was pending.
+        await using (var db = OpenDb())
+        {
+            await db.Admins.ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AdminStatuses.Pending), Ct);
+        }
+
+        Assert.Equal(0, await RunAsync(["reset-password", "erin"], "a long local password"));
+        Assert.Equal(0, await RunAsync(["enable", "erin"]));
+        await using (var db = OpenDb())
+        {
+            var local = await db.Admins.SingleAsync(Ct);
+            Assert.Equal((AdminStatuses.Active, AdminOrigins.Local, false), (local.Status, local.Origin, local.Disabled));
+        }
+
         // Only linking it again by hand clears the identity.
         Assert.Equal(0, await RunAsync(["link", "frank", "entra", "object-id-4"]));
         await using var relinked = OpenDb();

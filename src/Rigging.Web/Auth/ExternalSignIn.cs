@@ -172,7 +172,8 @@ internal sealed class ExternalSignIn(
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
                 var providerSession = new SignInFlow.ProviderSession(person.Issuer, person.ProviderSid, ProtectIdToken(person.IdToken));
-                outcome = flow.StartSecondFactor(http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, providerSession) == SignInResult.NeedsSetup
+                outcome = flow.StartSecondFactor(
+                    http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, settings.PolicyFor(person.Provider), providerSession) == SignInResult.NeedsSetup
                     ? ExternalOutcome.NeedsSetup
                     : ExternalOutcome.NeedsCode;
                 return outcome;
@@ -229,11 +230,13 @@ internal sealed class ExternalSignIn(
 
     /// <summary>
     /// For an external sign-in that finished with Rigging's TOTP: the same checks as <see cref="RefusalAsync"/> for each
-    /// of the admin's links, and no deauthorization since the attempt started; then the new deadline, written only if
-    /// all of that still holds. Runs inside the caller's transaction. False when refused.
+    /// of the admin's links, the provider still on with the same sign-in policy (mapping and MFA rule) as when the attempt
+    /// started (the pending cookie survives a restart that changes them), and no deauthorization since; then the new
+    /// deadline, written only if all of that still holds. Runs inside the caller's transaction. False when refused.
     /// </summary>
     internal static async Task<bool> AuthorizeAsync(
-        RiggingDb db, SignInSettings settings, int adminId, DateTimeOffset startedAt, long generation, DateTimeOffset now, CancellationToken ct)
+        RiggingDb db, SignInSettings settings, int adminId, DateTimeOffset startedAt, long generation, string policy, DateTimeOffset now,
+        CancellationToken ct)
     {
         var links = await db.AdminLinks.AsNoTracking().Where(l => l.AdminId == adminId).ToListAsync(ct);
         if (links.Count == 0)
@@ -245,7 +248,7 @@ internal sealed class ExternalSignIn(
         {
             // The provider may have been switched off in the settings since the first step (the pending cookie survives a restart).
             // So may its mapping: without one, only a link made with the CLI grants anything.
-            if (!settings.IsEnabled(link.Provider) || !Grants(settings, link) ||
+            if (!settings.IsEnabled(link.Provider) || !Grants(settings, link) || settings.PolicyFor(link.Provider) != policy ||
                 await RefusalAsync(db, link.Provider, link.Issuer, link.Subject, startedAt, generation, ct) is not null)
             {
                 return false;

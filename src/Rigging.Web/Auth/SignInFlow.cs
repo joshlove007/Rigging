@@ -57,11 +57,12 @@ internal sealed class SignInFlow(
     /// <summary>
     /// An admin who passed the first step, where to go after the code, the credential stamp the first step was checked
     /// against, this sign-in's nonce, how it signed in (<see cref="SessionMethods"/>), and for an external sign-in when the
-    /// attempt started and the SSO generation it started under.
+    /// attempt started, the SSO generation it started under, and the provider's sign-in policy then
+    /// (<see cref="SignInSettings.PolicyFor"/>).
     /// </summary>
     public sealed record Pending(
         Admin Admin, string ReturnUrl, string Stamp, string Nonce, string Method = SessionMethods.Password,
-        DateTimeOffset StartedAt = default, long Generation = 0)
+        DateTimeOffset StartedAt = default, long Generation = 0, string Policy = "")
     {
         // The nonce ties setup keys to this sign-in; it never goes in a log line.
         public override string ToString() => $"Pending {{ Admin = {Admin.UserName}, ReturnUrl = {ReturnUrl}, Method = {Method} }}";
@@ -120,7 +121,7 @@ internal sealed class SignInFlow(
         }
 
         attempt.Succeeded();
-        return StartSecondFactor(http, admin, returnUrl, SessionMethods.Password, default, 0);
+        return StartSecondFactor(http, admin, returnUrl, SessionMethods.Password, default, 0, string.Empty);
     }
 
     /// <summary>
@@ -128,7 +129,7 @@ internal sealed class SignInFlow(
     /// second step comes next: the code, or (with no authenticator yet) the setup.
     /// </summary>
     internal SignInResult StartSecondFactor(
-        HttpContext http, Admin admin, string? returnUrl, string method, DateTimeOffset startedAt, long generation,
+        HttpContext http, Admin admin, string? returnUrl, string method, DateTimeOffset startedAt, long generation, string policy,
         ProviderSession? providerSession = null)
     {
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
@@ -139,7 +140,7 @@ internal sealed class SignInFlow(
 
         var payload = string.Join('\n',
             admin.Id.ToString(CultureInfo.InvariantCulture), admin.CredentialStamp, nonce, SignInPaths.LocalOrHome(returnUrl), method,
-            startedAt.UtcTicks.ToString(CultureInfo.InvariantCulture), generation.ToString(CultureInfo.InvariantCulture));
+            startedAt.UtcTicks.ToString(CultureInfo.InvariantCulture), generation.ToString(CultureInfo.InvariantCulture), policy);
         AuthCookies.Write(http, AuthCookies.Pending, PendingProtector.Protect(payload, PendingLifetime), time.GetUtcNow() + PendingLifetime);
         return admin.TotpSecretProtected is null ? SignInResult.NeedsSetup : SignInResult.NeedsCode;
     }
@@ -162,7 +163,7 @@ internal sealed class SignInFlow(
             return null;
         }
 
-        if (parts is not [var idText, var stamp, var nonce, var returnUrl, var method, var startedText, var generationText] ||
+        if (parts is not [var idText, var stamp, var nonce, var returnUrl, var method, var startedText, var generationText, var policy] ||
             !int.TryParse(idText, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
             !long.TryParse(startedText, NumberStyles.None, CultureInfo.InvariantCulture, out var startedTicks) ||
             !long.TryParse(generationText, NumberStyles.None, CultureInfo.InvariantCulture, out var generation) ||
@@ -174,7 +175,7 @@ internal sealed class SignInFlow(
         }
 
         return new Pending(
-            admin, SignInPaths.LocalOrHome(returnUrl), stamp, nonce, method, new DateTimeOffset(startedTicks, TimeSpan.Zero), generation);
+            admin, SignInPaths.LocalOrHome(returnUrl), stamp, nonce, method, new DateTimeOffset(startedTicks, TimeSpan.Zero), generation, policy);
     }
 
     public async Task<SignInResult> VerifyCodeAsync(HttpContext http, Pending pending, string? code)
@@ -345,7 +346,8 @@ internal sealed class SignInFlow(
             }
 
             if (pending.Method != SessionMethods.Password &&
-                !await ExternalSignIn.AuthorizeAsync(db, settings, pending.Admin.Id, pending.StartedAt, pending.Generation, time.GetUtcNow(), ct))
+                !await ExternalSignIn.AuthorizeAsync(
+                    db, settings, pending.Admin.Id, pending.StartedAt, pending.Generation, pending.Policy, time.GetUtcNow(), ct))
             {
                 return false;
             }
