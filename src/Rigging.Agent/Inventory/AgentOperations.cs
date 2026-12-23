@@ -41,6 +41,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     public async Task<InventorySnapshot> InventoryListAsync(CancellationToken ct)
     {
         var at = time.GetUtcNow();
+        var started = time.GetTimestamp();
         var summaries = await docker.GetJsonAsync("/containers/json?all=1", DockerJson.Default.IReadOnlyListDockerContainerSummary, ct) ?? [];
         var lookups = new Lookups(docker);
         var containers = new List<ContainerInfo>();
@@ -59,17 +60,34 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             }
         }
 
-        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)], await NetworksAsync(ct));
+        var budget = InventoryDeadline - time.GetElapsedTime(started);
+        var networks = await NetworksAsync(budget < NetworksTimeout ? budget : NetworksTimeout, ct);
+        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)], networks);
     }
 
-    // The networks never fail the inventory either: if Docker won't list them they're just not known (null).
-    private async Task<IReadOnlyList<NetworkInfo>?> NetworksAsync(CancellationToken ct)
+    /// <summary>
+    /// How long a whole inventory may take before the optional parts are skipped. The control plane gives up on the
+    /// call after 30 seconds by default, so this leaves room to send the containers already read.
+    /// </summary>
+    internal TimeSpan InventoryDeadline { get; init; } = TimeSpan.FromSeconds(25);
+
+    /// <summary>The most the optional network list may take, whatever is left of <see cref="InventoryDeadline"/>.</summary>
+    internal TimeSpan NetworksTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    // The networks never fail the inventory either: if Docker won't list them in time, answers oddly or drops the
+    // connection, they're just not known (null). Only the caller's cancellation ends the inventory here.
+    private async Task<IReadOnlyList<NetworkInfo>?> NetworksAsync(TimeSpan timeout, CancellationToken ct)
     {
+        if (timeout <= TimeSpan.Zero)
+            return null;
+
+        using var local = new CancellationTokenSource(timeout, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, local.Token);
         try
         {
-            return ContainerMapper.MapHostNetworks(await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct));
+            return ContainerMapper.MapHostNetworks(await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, linked.Token));
         }
-        catch (Exception e) when (IsItemFailure(e))
+        catch (Exception e) when (IsItemFailure(e) || e is HttpRequestException || (e is OperationCanceledException && !ct.IsCancellationRequested))
         {
             return null;
         }

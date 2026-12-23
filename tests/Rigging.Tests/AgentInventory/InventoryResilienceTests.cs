@@ -68,6 +68,70 @@ public sealed class InventoryResilienceTests
         }
     }
 
+    [Theory]
+    [InlineData("hang")]
+    [InlineData("reset")]
+    public async Task A_network_list_that_hangs_or_drops_keeps_the_containers(string failure)
+    {
+        using var handler = new NetworksAnswer(async ct =>
+        {
+            if (failure == "reset")
+                throw new HttpRequestException(HttpRequestError.ResponseEnded, "Docker's answer to GET /networks ended early.");
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var operations = new AgentOperations(new DockerClient(handler, "fake"), TimeProvider.System) { NetworksTimeout = TimeSpan.FromMilliseconds(200) };
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var snapshot = await operations.InventoryListAsync(TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.Networks);
+        Assert.Contains(snapshot.Containers, c => c.Name == "sonarr");
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10), "The hung network list held up the inventory.");
+    }
+
+    [Fact]
+    public async Task The_network_list_is_skipped_once_the_inventory_is_out_of_time()
+    {
+        var asked = false;
+        using var handler = new NetworksAnswer(_ =>
+        {
+            asked = true;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Samples.Read("networks.json")) });
+        });
+        using var operations = new AgentOperations(new DockerClient(handler, "fake"), TimeProvider.System) { InventoryDeadline = TimeSpan.Zero };
+
+        var snapshot = await operations.InventoryListAsync(TestContext.Current.CancellationToken);
+
+        Assert.Null(snapshot.Networks);
+        Assert.False(asked);
+        Assert.Contains(snapshot.Containers, c => c.Name == "sonarr");
+    }
+
+    [Fact]
+    public async Task Cancelling_during_the_network_list_still_cancels_the_inventory()
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        using var handler = new NetworksAnswer(async ct =>
+        {
+            await cancel.CancelAsync();
+            await Task.Delay(Timeout.Infinite, ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var operations = new AgentOperations(new DockerClient(handler, "fake"), TimeProvider.System);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operations.InventoryListAsync(cancel.Token));
+    }
+
+    /// <summary>The sample daemon, except that <c>/networks</c> answers however the test says.</summary>
+    private sealed class NetworksAnswer(Func<CancellationToken, Task<HttpResponseMessage>> networks) : DelegatingHandler(new FakeDocker("1.52"))
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            request.RequestUri!.AbsolutePath.EndsWith("/networks", StringComparison.Ordinal)
+                ? networks(cancellationToken)
+                : base.SendAsync(request, cancellationToken);
+    }
+
     [Fact]
     public async Task The_cli_turns_a_hung_docker_into_a_clean_error()
     {
