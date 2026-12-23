@@ -100,6 +100,47 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     }
 
     [Fact]
+    public async Task A_break_glass_sign_in_started_on_the_lan_cannot_be_finished_from_outside()
+    {
+        var (_, secret) = await CreateAdminAsync(fixture.Root, "glass-carried");
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
+        var lan = Http(scope, Lan);
+        Assert.Equal(SignInResult.NeedsCode, await flow.CheckPasswordAsync(lan, "glass-carried", Password, "/"));
+        var cookie = lan.Response.Headers.SetCookie.Select(c => c!).Single(c => c.StartsWith("rigging-pending=", StringComparison.Ordinal));
+
+        var outside = Http(scope, Outside);
+        outside.Request.Headers.Cookie = cookie[..cookie.IndexOf(';', StringComparison.Ordinal)];
+        Assert.Null(await flow.ReadPendingAsync(outside));
+        var carried = await flow.ReadPendingAsync(WithCookie(Http(scope, Lan), cookie));
+        Assert.NotNull(carried);
+        Assert.Equal(SignInResult.Failed, await flow.VerifyCodeAsync(Http(scope, Outside), carried, CodeNow(secret)));
+        Assert.Equal(0, await WithDbAsync(fixture.Root, db => db.AdminSessions.CountAsync(s => s.AdminId == carried.Admin.Id, Ct)));
+    }
+
+    [Fact]
+    public async Task A_break_glass_cookie_used_from_outside_does_not_keep_its_session_alive()
+    {
+        var (admin, _) = await CreateAdminAsync(fixture.Root, "glass-idle");
+        var earlier = DateTimeOffset.UtcNow.AddMinutes(-10);
+        var token = await AddSessionAsync(fixture.Root, admin.Id, s => s.LastSeenAt = earlier);
+        using var client = Client();
+
+        using (await GetAsync(client, "/settings", Outside, session: token))
+        {
+            Assert.Equal(earlier, await LastSeenAsync());
+        }
+
+        using (await GetAsync(client, "/settings", Lan, session: token))
+        {
+            Assert.NotEqual(earlier, await LastSeenAsync());
+        }
+
+        Task<DateTimeOffset> LastSeenAsync() => WithDbAsync(fixture.Root, db =>
+            db.AdminSessions.Where(s => s.AdminId == admin.Id).Select(s => s.LastSeenAt).SingleAsync(Ct));
+    }
+
+    [Fact]
     public async Task An_empty_password_is_refused_before_anything_else()
     {
         await CreateAdminAsync(fixture.Root, "glass-empty");
@@ -220,6 +261,12 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     private async Task<string> NewTokenAsync(int adminId, string? networks) =>
         await WithDbAsync(fixture.Root, async db =>
             (await ApiTokens.CreateAsync(db, adminId, "test", null, "token " + Guid.NewGuid().ToString("N")[..6], 1, networks, TimeProvider.System, Ct)).Token);
+
+    private static DefaultHttpContext WithCookie(DefaultHttpContext http, string setCookie)
+    {
+        http.Request.Headers.Cookie = setCookie[..setCookie.IndexOf(';', StringComparison.Ordinal)];
+        return http;
+    }
 
     private static DefaultHttpContext Http(AsyncServiceScope scope, string from)
     {

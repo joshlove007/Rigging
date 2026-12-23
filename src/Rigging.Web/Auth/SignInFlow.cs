@@ -167,7 +167,8 @@ internal sealed class SignInFlow(
             !long.TryParse(startedText, NumberStyles.None, CultureInfo.InvariantCulture, out var startedTicks) ||
             !long.TryParse(generationText, NumberStyles.None, CultureInfo.InvariantCulture, out var generation) ||
             await db.Admins.FindAsync([id], http.RequestAborted) is not { Disabled: false, Status: AdminStatuses.Active } admin ||
-            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(admin.CredentialStamp), Encoding.UTF8.GetBytes(stamp)))
+            !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(admin.CredentialStamp), Encoding.UTF8.GetBytes(stamp)) ||
+            !MayContinueFrom(http, method))
         {
             return null;
         }
@@ -213,6 +214,10 @@ internal sealed class SignInFlow(
         return SignInResult.SignedIn;
     }
 
+    // A break-glass (password) sign-in only goes on from the local networks, at every step, not just the password one.
+    private bool MayContinueFrom(HttpContext http, string method) =>
+        method != SessionMethods.Password || LocalAccess.Allows(http, settings);
+
     /// <summary>
     /// Checks the enrollment code typed before a first setup against the stored hash and expiry. A wrong code counts
     /// against the code budget. On success, returns the stored form for <see cref="NewSetupKey"/>; the code is only used
@@ -221,6 +226,11 @@ internal sealed class SignInFlow(
     public async Task<(EnrollmentCheck Result, string? CodeHash)> CheckEnrollmentCodeAsync(HttpContext http, Pending pending, string? typed)
     {
         var admin = pending.Admin;
+        if (!MayContinueFrom(http, pending.Method))
+        {
+            return (EnrollmentCheck.Failed, null);
+        }
+
         if (throttle.StartCode(admin.UserName) is not { } attempt)
         {
             return (EnrollmentCheck.Limited, null);
@@ -322,6 +332,11 @@ internal sealed class SignInFlow(
     {
         var ct = http.RequestAborted;
         string token;
+        if (!MayContinueFrom(http, pending.Method))
+        {
+            return false;
+        }
+
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
             if (await claim(ct) == 0)

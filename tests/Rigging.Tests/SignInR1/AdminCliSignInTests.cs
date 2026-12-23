@@ -51,6 +51,8 @@ public sealed class AdminCliSignInTests : IDisposable
         Assert.Null(bob.PasswordHash);
         Assert.Equal("oidc:entra", bob.Origin);
         Assert.Null(bob.AuthorizedUntil);
+        // Only sign-ins that start after the link may use it.
+        Assert.NotNull(bob.DeauthorizedAt);
         var link = await db.AdminLinks.SingleAsync(Ct);
         Assert.Equal((EntraIssuer, "object-id-1", LinkGrants.Cli), (link.Issuer, link.Subject, link.Grant));
         Assert.False(await db.Audit.AnyAsync(a => a.Action == "admin.password.reset", Ct));
@@ -117,6 +119,16 @@ public sealed class AdminCliSignInTests : IDisposable
         Assert.Equal(0, await RunAsync(["link", "frank", "entra", "object-id-4"]));
         await using var relinked = OpenDb();
         Assert.Empty(await relinked.RevokedIdentities.ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_setting_without_an_equals_sign_is_refused_before_anything_runs()
+    {
+        var exit = await AdminCli.RunAsync(["admin", "disable", "alice", "--Rigging:DataPath", _dataPath], TextReader.Null, _output, _error);
+
+        Assert.Equal(2, exit);
+        Assert.Contains("--Rigging:DataPath=<value>", _error.ToString(), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_dataPath));
     }
 
     [Fact]

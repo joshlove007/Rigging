@@ -26,17 +26,20 @@ internal sealed class AdminSessionHandler(
             return AuthenticateResult.NoResult();
         }
 
-        if (await AdminSessions.ValidateAsync(db, AdminSessions.HashToken(token), slide: true, Context.RequestAborted) is not { } found)
+        if (await AdminSessions.ValidateAsync(db, AdminSessions.HashToken(token), slide: false, Context.RequestAborted) is not { } found)
         {
             AuthCookies.Delete(Context, AuthCookies.Session);
             return AuthenticateResult.NoResult();
         }
 
-        // The cookie stays: the same session works again from the local network.
+        // The cookie stays: the same session works again from the local network. Checked before the expiry slides, so a
+        // copied cookie used from outside can't keep the session alive.
         if (!found.External && !LocalAccess.Allows(Context, settings))
         {
             return AuthenticateResult.NoResult();
         }
+
+        await AdminSessions.SlideAsync(db, found, Context.RequestAborted);
 
         var principal = AdminClaims.Principal(found.Admin.Id, found.Admin.UserName, found.Session.Id, Scheme.Name, breakGlass: !found.External);
         return AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name));

@@ -143,9 +143,14 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         var oli = await LinkAsync("oli", "plain", ProvidersFixture.PlainIssuer, "sub-5", LinkGrants.Cli);
         Assert.Equal(ExternalOutcome.SignedIn, (await CompleteAsync(Plain("sub-5", "oli@example.com"))).Outcome);
 
-        // The same with a link made just in time: it never grants anything without a mapping.
+        // The same with a link made just in time: it never grants anything without a mapping, nor finishes a TOTP step.
         await WithDbAsync(fixture.Root, db => db.AdminLinks.Where(l => l.AdminId == oli.Id).ExecuteUpdateAsync(s => s.SetProperty(l => l.Grant, LinkGrants.Jit), Ct));
         Assert.Equal(ExternalOutcome.Refused, (await CompleteAsync(Plain("sub-5", "oli@example.com"))).Outcome);
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var settings = scope.ServiceProvider.GetRequiredService<SignInSettings>();
+        var generation = (await SsoSwitch.ReadAsync(db, Ct)).Generation;
+        Assert.False(await ExternalSignIn.AuthorizeAsync(db, settings, oli.Id, DateTimeOffset.UtcNow, generation, DateTimeOffset.UtcNow, Ct));
     }
 
     [Theory]

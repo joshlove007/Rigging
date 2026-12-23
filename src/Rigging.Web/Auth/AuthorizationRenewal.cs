@@ -103,7 +103,7 @@ internal static class AuthorizationRenewal
         var links = await db.AdminLinks.AsNoTracking().Where(l => l.AdminId == attempt.AdminId).ToListAsync(ct);
         foreach (var link in links)
         {
-            if (!settings.IsEnabled(link.Provider) ||
+            if (!settings.IsEnabled(link.Provider) || !ExternalSignIn.Grants(settings, link) ||
                 await ExternalSignIn.RefusalAsync(db, link.Provider, link.Issuer, link.Subject, attempt.StartedAt, attempt.Generation, ct) is not null)
             {
                 return false;

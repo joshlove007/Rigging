@@ -244,7 +244,8 @@ internal sealed class ExternalSignIn(
         foreach (var link in links)
         {
             // The provider may have been switched off in the settings since the first step (the pending cookie survives a restart).
-            if (!settings.IsEnabled(link.Provider) ||
+            // So may its mapping: without one, only a link made with the CLI grants anything.
+            if (!settings.IsEnabled(link.Provider) || !Grants(settings, link) ||
                 await RefusalAsync(db, link.Provider, link.Issuer, link.Subject, startedAt, generation, ct) is not null)
             {
                 return false;
@@ -259,6 +260,10 @@ internal sealed class ExternalSignIn(
                 .SetProperty(a => a.AuthorizedUntil, until)
                 .SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct) == 1;
     }
+
+    /// <summary>Whether a link can grant access under today's settings: with no mapping, only a <c>cli</c> link can.</summary>
+    internal static bool Grants(SignInSettings settings, AdminLink link) =>
+        settings.MappingFor(link.Provider).Count > 0 || link.Grant == LinkGrants.Cli;
 
     private string? ProtectIdToken(string? idToken) => idToken is null ? null : protection.CreateProtector(IdTokenPurpose).Protect(idToken);
 

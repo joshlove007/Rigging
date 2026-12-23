@@ -44,7 +44,15 @@ internal static class AdminCli
             return 2;
         }
 
-        // Settings such as --Rigging:DataPath=... may follow; everything else is the command's own words and flags.
+        // Settings such as --Rigging:DataPath=... may follow; everything else is the command's own words and flags. A
+        // setting written without '=' would be quietly ignored (and the command run on the default database), so it's refused.
+        if (args.FirstOrDefault(a => a.StartsWith("--", StringComparison.Ordinal) && !a.Contains('=', StringComparison.Ordinal) &&
+                                     a.Contains(':', StringComparison.Ordinal)) is { } split)
+        {
+            await error.WriteLineAsync($"Write settings as {split}=<value>, with '='.");
+            return 2;
+        }
+
         var settingArgs = args.Where(IsSetting).ToArray();
         var words = args.Skip(2).Where(a => !settingArgs.Contains(a)).ToList();
         var builder = WebApplication.CreateBuilder(settingArgs);
@@ -307,6 +315,8 @@ internal static class AdminCli
                         Origin = AdminOrigins.Oidc(providerId),
                         CreatedAt = now,
                         CredentialStamp = CredentialStamps.New(),
+                        // Only sign-ins that start after the link may use it (one under way before an unlink can't land here).
+                        DeauthorizedAt = now,
                     };
                     db.Admins.Add(admin);
                     await db.SaveChangesAsync();
@@ -343,6 +353,8 @@ internal static class AdminCli
                     admin.PasswordHash = null;
                     admin.Origin = AdminOrigins.Oidc(providerId);
                     admin.CredentialStamp = CredentialStamps.New();
+                    // Only sign-ins that start after the link may use it.
+                    admin.DeauthorizedAt = now;
                 }
 
                 if (holder is null)

@@ -79,15 +79,27 @@ internal static class AdminSessions
             return null;
         }
 
-        if (slide && now - found.Session.LastSeenAt >= TouchInterval)
+        var valid = new ValidSession(found.Session, found.Admin, found.External);
+        if (slide)
         {
-            found.Session.LastSeenAt = now;
-            var absolute = found.Session.CreatedAt + MaxLifetime;
-            found.Session.ExpiresAt = now + IdleTimeout < absolute ? now + IdleTimeout : absolute;
-            await db.SaveChangesAsync(cancellationToken);
+            await SlideAsync(db, valid, cancellationToken);
         }
 
-        return new ValidSession(found.Session, found.Admin, found.External);
+        return valid;
+    }
+
+    /// <summary>Moves a valid session's idle expiry forward (at most once a minute), never past the absolute limit.</summary>
+    public static async Task SlideAsync(RiggingDb db, ValidSession valid, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(valid);
+        var now = DateTimeOffset.UtcNow;
+        if (now - valid.Session.LastSeenAt >= TouchInterval)
+        {
+            valid.Session.LastSeenAt = now;
+            var absolute = valid.Session.CreatedAt + MaxLifetime;
+            valid.Session.ExpiresAt = now + IdleTimeout < absolute ? now + IdleTimeout : absolute;
+            await db.SaveChangesAsync(cancellationToken);
+        }
     }
 
     public static Task<int> RevokeAsync(RiggingDb db, string sessionId, CancellationToken cancellationToken)
