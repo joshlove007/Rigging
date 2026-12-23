@@ -328,14 +328,26 @@ internal sealed partial class SignInSettings
     }
 
     /// <summary>
-    /// An issuer the way it's compared and stored: Entra writes its own in lower case, tenant included, and so do the
-    /// stored links (see the NormalizeEntraSubjects migration). Every other issuer stays exactly as given.
+    /// An issuer the way it's compared and stored: Entra writes its own in lower case, with the tenant as a dashed GUID,
+    /// and so do the stored links (see EntraSubjects). Every other issuer stays exactly as given.
     /// </summary>
     [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(issuer))]
-    public static string? CanonicalIssuer(string? preset, string? issuer) =>
-        preset == "entra" && issuer is not null && issuer.StartsWith("https://login.microsoftonline.com/", StringComparison.OrdinalIgnoreCase)
-            ? issuer.ToLowerInvariant()
-            : issuer;
+    public static string? CanonicalIssuer(string? preset, string? issuer)
+    {
+        const string entra = "https://login.microsoftonline.com/";
+        if (preset != "entra" || issuer is null || !issuer.StartsWith(entra, StringComparison.OrdinalIgnoreCase))
+        {
+            return issuer;
+        }
+
+        var path = issuer[entra.Length..].Split('/');
+        if (Guid.TryParse(path[0], out var tenant))
+        {
+            path[0] = tenant.ToString("D");
+        }
+
+        return entra + string.Join('/', path).ToLowerInvariant();
+    }
 
     private static LdapSignIn ReadLdap(IConfigurationSection section) => new(
         Enabled: Bool(section, "Enabled", false),
