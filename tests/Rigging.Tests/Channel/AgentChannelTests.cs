@@ -326,13 +326,18 @@ public sealed class AgentChannelTests
         Assert.False(await session.WaitAsync(cts.Token));
         Assert.Equal(0, connections.PendingHandshakes);
         var host = await AgentTestHost.WithDbAsync(app, db => db.Hosts.AsNoTracking().SingleAsync(cts.Token));
-        Assert.NotNull(host.AgentVersion);
+        // Pairing already sets AgentVersion, so prove the late write ran: the interceptor moved the clock, and the
+        // handshake's earlier LastSeenAt write (which pairing never makes) landed.
+        Assert.Equal(TimeSpan.FromSeconds(11), clock.Advanced);
+        Assert.NotNull(host.LastSeenAt);
     }
 
     /// <summary>A clock whose timestamp can be moved forward; the wall-clock time stays real.</summary>
     private sealed class SteppingTime : TimeProvider
     {
         private long _offset;
+
+        public TimeSpan Advanced => TimeSpan.FromSeconds((double)Interlocked.Read(ref _offset) / TimestampFrequency);
 
         public override long GetTimestamp() => base.GetTimestamp() + Interlocked.Read(ref _offset);
 
