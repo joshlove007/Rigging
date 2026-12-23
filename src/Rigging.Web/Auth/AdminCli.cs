@@ -115,7 +115,9 @@ internal static class AdminCli
     private static bool WordsFit(string command, List<string> words)
     {
         var positional = Positional(words);
-        var flags = words.Where(w => w.StartsWith("--", StringComparison.Ordinal)).Select(w => w.Split('=')[0]).ToList();
+        // Only --issuer takes a value; the switches must be written exactly.
+        var flags = words.Where(w => w.StartsWith("--", StringComparison.Ordinal))
+            .Select(w => w.StartsWith("--issuer=", StringComparison.Ordinal) ? "--issuer" : w).ToList();
         return command switch
         {
             "list" => words.Count == 0,

@@ -135,6 +135,7 @@ public sealed class AdminCliSignInTests : IDisposable
     [InlineData("disable", "alice", "Rigging:DataPath=/elsewhere")]
     [InlineData("list", "extra")]
     [InlineData("unlink", "alice", "entra", "--forse")]
+    [InlineData("unlink", "alice", "entra", "--force=true")]
     [InlineData("link", "alice", "entra", "subject", "--issuer")]
     public async Task Words_a_command_does_not_take_stop_it_before_anything_runs(params string[] words)
     {
