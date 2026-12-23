@@ -41,6 +41,9 @@ public sealed class FakeOidcProvider
     /// <summary>Where discovery sends the browser to sign in; a real browser test serves it over HTTPS.</summary>
     public string? AuthorizationEndpoint { get; set; }
 
+    /// <summary>The token endpoint discovery names; a test can make it a plain http one.</summary>
+    public string? TokenEndpoint { get; set; }
+
     /// <summary>Where discovery sends the browser to sign out.</summary>
     public string? EndSessionEndpoint { get; set; }
 
@@ -90,7 +93,7 @@ public sealed class FakeOidcProvider
             {
                 ["issuer"] = Issuer,
                 ["authorization_endpoint"] = AuthorizationEndpoint ?? Issuer + "/authorize",
-                ["token_endpoint"] = Issuer + "/token",
+                ["token_endpoint"] = TokenEndpoint ?? Issuer + "/token",
                 ["jwks_uri"] = Issuer + "/jwks",
                 ["end_session_endpoint"] = EndSessionEndpoint ?? Issuer + "/logout",
                 // Listed so a client that would push its authorize request is caught: the fake refuses it.
@@ -201,8 +204,17 @@ public sealed class FakeOidcProvider
 /// <summary>The backchannel for several fake providers, each answering for its own issuer.</summary>
 public sealed class FakeOidcProviders(params FakeOidcProvider[] providers) : HttpMessageHandler
 {
+    /// <summary>Every address Rigging sent a request to, in order.</summary>
+    public ConcurrentQueue<Uri> Requests { get; } = new();
+
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-        providers.FirstOrDefault(p => request.RequestUri!.AbsoluteUri.StartsWith(p.Issuer + "/", StringComparison.Ordinal)) is { } provider
+        Record(request).FirstOrDefault(p => request.RequestUri!.AbsoluteUri.StartsWith(p.Issuer + "/", StringComparison.Ordinal)) is { } provider
             ? provider.HandleAsync(request, cancellationToken)
             : Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+
+    private FakeOidcProvider[] Record(HttpRequestMessage request)
+    {
+        Requests.Enqueue(request.RequestUri!);
+        return providers;
+    }
 }

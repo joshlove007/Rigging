@@ -97,12 +97,21 @@ internal sealed partial class OidcEvents(
         try
         {
             var configuration = await context.Options.ConfigurationManager!.GetConfigurationAsync(ct);
+            // The credentials, the code and the PKCE verifier only ever go over https, whatever discovery says.
+            if (!Uri.TryCreate(configuration.TokenEndpoint, UriKind.Absolute, out var tokenEndpoint) || tokenEndpoint.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new InvalidOperationException("The provider's token endpoint isn't an https address.");
+            }
+
             var form = context.TokenEndpointRequest!.Parameters.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
-            using var request = new HttpRequestMessage(HttpMethod.Post, configuration.TokenEndpoint);
+            using var request = new HttpRequestMessage(HttpMethod.Post, tokenEndpoint);
             ClientCredentials.Apply(provider, configuration.TokenEndpoint, request, form, time.GetUtcNow());
             request.Content = new FormUrlEncodedContent(form);
-            using var response = await context.Backchannel.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-            var body = await ReadLimitedAsync(response, ct);
+            // One deadline for the whole exchange: the handler's timeout stops counting once the headers are in.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(OidcBackchannel.Timeout);
+            using var response = await context.Backchannel.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            var body = await ReadLimitedAsync(response, deadline.Token);
             var message = body is null ? null : TryMessage(body);
             if (!response.IsSuccessStatusCode || message is null || message.Error is not null || message.IdToken is null)
             {
@@ -113,7 +122,8 @@ internal sealed partial class OidcEvents(
                 context.HandleCodeRedemption(message);
             }
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException or InvalidOperationException or IOException or System.Security.Cryptography.CryptographicException)
+        catch (Exception e) when (e is HttpRequestException or InvalidOperationException or IOException or System.Security.Cryptography.CryptographicException ||
+                                  (e is OperationCanceledException && !ct.IsCancellationRequested))
         {
             LogTokenEndpoint(logger, provider.Id, e);
             failure = "token endpoint unreachable or client credentials unreadable";

@@ -38,7 +38,11 @@ public sealed partial class OidcFixture : IAsyncDisposable
         Entra = new FakeOidcProvider($"https://login.microsoftonline.com/{Tenant}/v2.0", "entra-client") { CheckAssertion = CheckAssertion };
         Pinned = new FakeOidcProvider("https://pinned.test", "rigging-pinned") { ExpectedSecret = Secret };
         PinnedThumbprint = KeyPins.Thumbprint(Pinned.SigningKey)!;
-        var backchannel = new OidcBackchannel { Handler = new FakeOidcProviders(Ship, Entra, Pinned) };
+        // Its JWKS also announces the next key from the start, so whenever Rigging reads (and caches) it, it's there.
+        Pinned.JwksKeys = [Pinned.SigningKey, PinnedNext];
+        PlainToken = new FakeOidcProvider("https://plain-token.test", "rigging") { ExpectedSecret = Secret, TokenEndpoint = "http://plain-token.test/token" };
+        Backchannel = new FakeOidcProviders(Ship, Entra, Pinned, PlainToken);
+        var backchannel = new OidcBackchannel { Handler = Backchannel };
 
         App = Root.WithWebHostBuilder(builder =>
         {
@@ -65,7 +69,15 @@ public sealed partial class OidcFixture : IAsyncDisposable
 
     public FakeOidcProvider Pinned { get; }
 
+    public FakeOidcProviders Backchannel { get; }
+
+    /// <summary>A provider whose discovery names a plain http token endpoint.</summary>
+    public FakeOidcProvider PlainToken { get; }
+
     public string PinnedThumbprint { get; }
+
+    /// <summary>The pinned provider's announced, not yet pinned, next key.</summary>
+    public Microsoft.IdentityModel.Tokens.RsaSecurityKey PinnedNext { get; } = FakeOidcProvider.NewKey("key-2");
 
     public X509Certificate2 Certificate { get; }
 
@@ -168,6 +180,11 @@ public sealed partial class OidcFixture : IAsyncDisposable
         yield return (p + "pinned:ClientSecretFile", Path.Combine(_files, "ship-secret"));
         yield return (p + "pinned:GroupMappings:Admins", "admin");
         yield return (p + "pinned:PinnedKeys:0", PinnedThumbprint);
+
+        yield return (p + "plaintoken:Enabled", "true");
+        yield return (p + "plaintoken:Issuer", "https://plain-token.test");
+        yield return (p + "plaintoken:ClientId", "rigging");
+        yield return (p + "plaintoken:ClientSecretFile", Path.Combine(_files, "ship-secret"));
 
         // Nothing answers for it.
         yield return (p + "down:Enabled", "true");

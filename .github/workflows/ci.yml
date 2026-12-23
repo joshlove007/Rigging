@@ -184,8 +184,8 @@ jobs:
 
   publish:
     name: Publish images
-    needs: [build, docker]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' }}
+    needs: [build, docker, gate]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

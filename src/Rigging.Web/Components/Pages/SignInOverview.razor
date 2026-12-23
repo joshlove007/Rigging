@@ -3,6 +3,7 @@
 @inject IServiceScopeFactory Scopes
 @inject SignInSettings SignIn
 @inject OidcKeyNotes KeyNotes
+@inject Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions> OidcOptions
 
 @* Read only: who can become an admin through each provider, who came from where, and who waits for approval
    (docs/design-signin.md §3). Changes are made with the admin command on the server. *@
@@ -96,6 +97,9 @@
             .ToDictionary(g => g.Key, g => admins.Where(a => g.Any(l => l.AdminId == a.Id)).Select(a => Label(a.UserName, a.Disabled)).ToList());
         _pending = [.. admins.Where(a => a.Status == AdminStatuses.Pending && !a.Disabled).Select(a => a.UserName)];
         _ssoOff = (await SsoSwitch.ReadAsync(db, CancellationToken.None)).Off;
+        // A provider's keys as they are now, so a new key shows even before (or without) a successful sign-in.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await KeyNotes.NoteAllAsync(SignIn, OidcOptions, timeout.Token);
     }
 
     private static string Label(string name, bool disabled) => disabled ? $"{name} (disabled)" : name;

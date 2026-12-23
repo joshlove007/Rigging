@@ -92,7 +92,7 @@ internal static partial class OidcSetup
     private static partial void LogUnreachable(ILogger logger, string provider, Exception exception);
 
     /// <summary>Configures each provider's OpenIdConnect options from its settings.</summary>
-    private sealed class OidcOptionsSetup(SignInSettings settings, OidcBackchannel backchannel, PublicUrl publicUrl)
+    private sealed class OidcOptionsSetup(SignInSettings settings, OidcBackchannel backchannel, PublicUrl publicUrl, OidcKeyNotes keyNotes)
         : IConfigureNamedOptions<OpenIdConnectOptions>
     {
         public void Configure(OpenIdConnectOptions options) => Configure(Options.DefaultName, options);
@@ -145,7 +145,7 @@ internal static partial class OidcSetup
                 NameClaimType = "preferred_username",
                 // Key pins: the handler hands this the key that verified the signature, so an unpinned key never passes.
                 ValidateIssuerSigningKey = provider.PinnedKeys.Count > 0,
-                IssuerSigningKeyValidator = (key, _, _) => KeyPins.Allows(provider.PinnedKeys, key),
+                IssuerSigningKeyValidator = (key, _, _) => KeyPins.Allows(provider.PinnedKeys, key) || keyNotes.Refuse(provider, key),
             };
 
             // Lax, so the cookies come back with the provider's top-level redirect; __Host- (Secure, Path=/) over https.
@@ -166,8 +166,9 @@ internal static partial class OidcSetup
 }
 
 /// <summary>
-/// Keys a provider's JWKS lists that aren't pinned: logged once each and shown on Settings, so a pre-announced next key
-/// can be pinned before it starts signing (docs/design-signin.md §7).
+/// Keys a provider's JWKS lists, or signed with, that aren't pinned: logged and shown on Settings, so a pre-announced next
+/// key can be pinned before it starts signing, and a key that already signs (a refused sign-in) can be pinned at all
+/// (docs/design-signin.md §7). Read at sign-in and whenever Settings opens; kept in memory.
 /// </summary>
 internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger)
 {
@@ -194,6 +195,37 @@ internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger)
             }
         }
     }
+
+    /// <summary>Every provider with pins, read again (Settings calls this); a provider that can't be reached is skipped.</summary>
+    public async Task NoteAllAsync(SignInSettings settings, IOptionsMonitor<OpenIdConnectOptions> options, CancellationToken ct)
+    {
+        foreach (var provider in settings.Providers.Values.Where(p => p.Enabled && p.PinnedKeys.Count > 0))
+        {
+            try
+            {
+                await NoteAsync(provider, options.Get(provider.Scheme), ct);
+            }
+            catch (Exception e) when (e is InvalidOperationException or HttpRequestException or OperationCanceledException)
+            {
+                // Settings still opens; the sign-in itself reports an unreachable provider.
+            }
+        }
+    }
+
+    /// <summary>The pin check's refusal: notes the key that verified a token but isn't pinned, and refuses it.</summary>
+    public bool Refuse(SignInProvider provider, SecurityKey key)
+    {
+        if (KeyPins.Thumbprint(key) is { } thumbprint)
+        {
+            _unpinned.GetOrAdd(provider.Id, _ => new(StringComparer.Ordinal)).TryAdd(thumbprint, true);
+            LogRefused(logger, provider.Id, thumbprint);
+        }
+
+        return false;
+    }
+
+    [LoggerMessage(LogLevel.Warning, "Sign-in provider {Provider} signed an ID token with a key that isn't pinned: {Thumbprint}. Its sign-ins are refused until the key is pinned.")]
+    private static partial void LogRefused(ILogger logger, string provider, string thumbprint);
 
     [LoggerMessage(LogLevel.Warning, "Sign-in provider {Provider} lists a signing key that isn't pinned: {Thumbprint}. Pin it before it starts signing.")]
     private static partial void LogUnpinned(ILogger logger, string provider, string thumbprint);

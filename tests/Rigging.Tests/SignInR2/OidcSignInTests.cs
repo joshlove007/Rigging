@@ -183,6 +183,16 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
     }
 
     [Fact]
+    public async Task Credentials_and_the_code_never_go_to_a_plain_http_token_endpoint()
+    {
+        using var callback = await SignInAsync(fixture.Client(), "plaintoken", fixture.PlainToken, "guid-plain");
+
+        Assert.Equal("/signin?status=failed", callback.Headers.Location?.OriginalString);
+        Assert.Contains(fixture.Backchannel.Requests, u => u.Host == "plain-token.test");
+        Assert.DoesNotContain(fixture.Backchannel.Requests, u => u.Scheme != Uri.UriSchemeHttps);
+    }
+
+    [Fact]
     public async Task A_provider_that_cant_be_reached_lands_on_the_sign_in_page()
     {
         using var start = await fixture.Client().GetAsync(new Uri("/signin/oidc/down", UriKind.Relative), Ct);
@@ -341,8 +351,7 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
     {
         fixture.Pinned.Claims = c => { c["groups"] = new[] { "Admins" }; c["amr"] = new[] { "mfa" }; };
         var pinned = fixture.Pinned.SigningKey;
-        var next = FakeOidcProvider.NewKey("key-2");
-        fixture.Pinned.JwksKeys = [pinned, next];
+        var next = fixture.PinnedNext;
         try
         {
             using (var ok = await SignInAsync(fixture.Client(), "pinned", fixture.Pinned, "pin-ok"))
@@ -359,8 +368,19 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         finally
         {
             fixture.Pinned.SigningKey = pinned;
-            fixture.Pinned.JwksKeys = [pinned];
         }
+    }
+
+    [Fact]
+    public void A_key_the_pins_refuse_is_noted_so_it_can_be_pinned()
+    {
+        var parameters = fixture.App.Services.GetRequiredService<Microsoft.Extensions.Options.IOptionsMonitor<Microsoft.AspNetCore.Authentication.OpenIdConnect.OpenIdConnectOptions>>()
+            .Get("oidc-pinned").TokenValidationParameters;
+        var rotated = FakeOidcProvider.NewKey("rotated-without-warning");
+
+        Assert.True(parameters.IssuerSigningKeyValidator(fixture.Pinned.SigningKey, null, parameters));
+        Assert.False(parameters.IssuerSigningKeyValidator(rotated, null, parameters));
+        Assert.Contains(KeyPins.Thumbprint(rotated), fixture.App.Services.GetRequiredService<OidcKeyNotes>().Unpinned["pinned"]);
     }
 
     [Fact]

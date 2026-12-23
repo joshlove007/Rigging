@@ -148,7 +148,7 @@ enabled without it.
 | `GroupMappings:<value>` | none | `admin` for an app role or group whose members may be admins. A first sign-in by a member creates their admin account (named after `preferred_username`). Without any mapping, only admins linked with `admin link` sign in |
 | `TwoFactor` | `provider-or-totp` for Entra, `provider` otherwise | Who proves the second factor. `provider`: the provider must (its `amr` has `mfa`, or its `acr` is `TwoFactorAcr`), or the sign-in is refused. `provider-or-totp`: without the provider's proof, the admin enters a code from Rigging's authenticator too. `trust-provider`: every sign-in counts as two-factor, and Settings warns about it |
 | `TwoFactorAcr` | `mfa` for SHIP | Asked for with `acr_values`; an `acr` with this value proves a second factor |
-| `PinnedKeys` | none | RFC 7638 thumbprints of the keys allowed to sign ID tokens. Empty allows any key in the provider's JWKS. Settings lists keys the JWKS has that aren't pinned, so a provider's next key can be pinned before it's used |
+| `PinnedKeys` | none | RFC 7638 thumbprints of the keys allowed to sign ID tokens. Empty allows any key in the provider's JWKS. Settings lists keys the JWKS has that aren't pinned, and any key a refused sign-in was signed with, so a provider's next key can be pinned before it's used |
 | `TrustedAudiences` | none | Other audiences an ID token may name besides `ClientId` |
 | `RecheckHours` | `8` | How long a sign-in keeps an external admin authorized, 1 to 8 |
 | `SignOutAtProvider` | `true` | Signing out of Rigging goes on to the provider's sign-out page, which comes back to Rigging's sign-in page |
