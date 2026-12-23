@@ -1,5 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using Rigging.Agent.Docker;
 using Rigging.Contracts;
 
@@ -202,6 +204,37 @@ internal static class ContainerMapper
                 NullIfEmpty(n.Value.IPAddress) ?? NullIfEmpty(n.Value.GlobalIPv6Address),
                 [.. (n.Value.Aliases ?? []).Concat(n.Value.DNSNames ?? []).Distinct(StringComparer.Ordinal)],
                 NullIfEmpty(n.Value.GlobalIPv6Address)))];
+
+    /// <summary>
+    /// The host's networks from <c>/networks</c>, by name, each with its IPAM subnets in canonical CIDR form. A subnet
+    /// that isn't an address and prefix length is dropped; host bits are cleared (<c>10.1.2.3/8</c> is <c>10.0.0.0/8</c>).
+    /// </summary>
+    internal static IReadOnlyList<NetworkInfo>? MapHostNetworks(IReadOnlyList<DockerNetwork>? networks) =>
+        networks is null
+            ? null
+            : [.. networks
+                .Where(n => !string.IsNullOrEmpty(n?.Name))
+                .Select(n => new NetworkInfo(
+                    n.Name!,
+                    [.. (n.IPAM?.Config ?? []).Select(c => ParseSubnet(c?.Subnet)).OfType<string>().Distinct(StringComparer.Ordinal)]))
+                .OrderBy(n => n.Name, StringComparer.Ordinal)];
+
+    private static string? ParseSubnet(string? subnet)
+    {
+        var slash = subnet?.IndexOf('/', StringComparison.Ordinal) ?? -1;
+        if (slash < 0
+            || !IPAddress.TryParse(subnet.AsSpan(0, slash), out var address)
+            || !int.TryParse(subnet.AsSpan(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var prefix)
+            || prefix > (address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))
+        {
+            return null;
+        }
+
+        var bytes = address.GetAddressBytes();
+        for (var bit = prefix; bit < bytes.Length * 8; bit++)
+            bytes[bit / 8] &= (byte)~(0x80 >> (bit % 8));
+        return new IPNetwork(new IPAddress(bytes), prefix).ToString();
+    }
 
     private static MountInfo MapMount(DockerMount mount, IReadOnlyDictionary<string, DockerVolume> volumes)
     {

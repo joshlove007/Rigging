@@ -30,6 +30,11 @@ public static class AppStatusEngine
             : null;
         var dnsByHost = ByHostName(dns);
         var certsByHost = ByHostName(certificates);
+        var publicSubnets = new Dictionary<HostInventory, IReadOnlyList<PublicSubnet>>(ReferenceEqualityComparer.Instance);
+        foreach (var host in hosts)
+        {
+            publicSubnets.TryAdd(host, PublicSubnets.Find(host.Snapshot.Networks, host.Addresses));
+        }
 
         return [.. apps.Select(app =>
         {
@@ -64,7 +69,7 @@ public static class AppStatusEngine
                 StatusColumns.SignIn(recognized),
                 StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts),
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
-                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index))]);
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))]);
         })];
     }
 

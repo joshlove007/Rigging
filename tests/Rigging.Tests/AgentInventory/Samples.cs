@@ -65,6 +65,7 @@ internal sealed class FakeDocker(string apiVersion) : HttpMessageHandler
         "/version" => """{"Version":"27.4.0","ApiVersion":"1.47"}""",
         "/info" => "info.json",
         "/containers/json?all=1" => "containers.json",
+        "/networks" => "networks.json",
         $"/containers/{Samples.SonarrId}/json" or "/containers/sonarr/json" => "container-sonarr.json",
         $"/containers/{Samples.MonitorId}/json" or "/containers/monitor/json" => "container-risky.json",
         "/volumes/arr_media" => "volume-arr_media.json",

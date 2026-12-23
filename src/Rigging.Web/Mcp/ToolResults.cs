@@ -49,7 +49,7 @@ internal static class ToolResults
 
     public static readonly IReadOnlyList<string> HostList = ["data.items[*].name", "data.items[*].agentVersion", "data.items[*].facts"];
     public static readonly IReadOnlyList<string> Host = ["data.name", "data.agentVersion", "data.facts"];
-    public static readonly IReadOnlyList<string> Inventory = ["data.snapshot.containers"];
+    public static readonly IReadOnlyList<string> Inventory = ["data.snapshot.containers", "data.snapshot.networks"];
     public static readonly IReadOnlyList<string> AppList = [.. AppFields.Select(f => $"data.items[*].{f}")];
     public static readonly IReadOnlyList<string> App = [.. AppFields.Select(f => $"data.{f}")];
     public static readonly IReadOnlyList<string> Audit = ["data.items[*].actor", "data.items[*].details"];

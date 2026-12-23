@@ -417,7 +417,9 @@ internal static class StatusColumns
         return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text, [.. finished.Select(AppGrouping.ContainerName)]);
     }
 
-    public static IEnumerable<ExposureWarning> Exposure(ContainerInfo container, bool hasRoute, KnownAppIndex? index = null)
+    /// <param name="publicSubnets">The host's networks in public address space (<see cref="PublicSubnets.Find"/>).</param>
+    public static IEnumerable<ExposureWarning> Exposure(
+        ContainerInfo container, bool hasRoute, KnownAppIndex? index = null, IReadOnlyList<PublicSubnet>? publicSubnets = null)
     {
         var name = AppGrouping.ContainerName(container);
         if (!container.Inspected)
@@ -445,6 +447,14 @@ internal static class StatusColumns
         {
             yield return new ExposureWarning(ExposureKind.DefaultBridge, name,
                 $"{name} is on Docker's default bridge network, which every container there can reach");
+        }
+
+        foreach (var finding in (publicSubnets ?? []).Where(p => container.Networks.Any(n => n.Name == p.Network)))
+        {
+            yield return new ExposureWarning(ExposureKind.PublicSubnet, name,
+                $"{name} is on Docker network {finding.Network}, whose subnet {finding.Subnet} is public internet address space. " +
+                PublicSubnets.Impact(finding),
+                Network: finding.Network, Subnet: finding.Subnet, SuggestedSubnet: finding.Suggestion);
         }
 
         var risk = container.Risk;

@@ -293,6 +293,13 @@ public sealed partial class StatusService(
 
             var wiring = wirings.GetValueOrDefault(host.Id) ?? HostWiring.None;
             inventories.Add(new HostInventory(host.Id, snapshot, wiring.Addresses, wiring.RunsEdge, wiring.EdgeContainer));
+
+            // A network in public space with no container on it shows on no app, so it's said here.
+            var attached = snapshot.Containers.SelectMany(c => c.Networks).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+            notes.AddRange(PublicSubnets.Find(snapshot.Networks, wiring.Addresses)
+                .Where(p => !attached.Contains(p.Network))
+                .Select(p => $"On {host.Name}, Docker network {p.Network} uses {p.Subnet}, which is public internet address space. " +
+                    $"{PublicSubnets.Impact(p)}."));
         }
 
         var (homePort, homePortState) = await ReadHomePortAsync(scope.ServiceProvider, db, ct);

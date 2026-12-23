@@ -1,6 +1,9 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Rigging.Web.Auth;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
@@ -167,9 +170,7 @@ public sealed class SignInThrottleTests(RiggingFactory factory) : IClassFixture<
             var answers = new List<string>();
             for (var i = 0; i < 6; i++)
             {
-                using var response = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = name, ["Password"] = "wrong password " + i });
-                var page = await response.Content.ReadAsStringAsync(Ct);
-                answers.Add($"{(int)response.StatusCode} {(page.Contains("Too many attempts", StringComparison.Ordinal) ? "too many" : page.Contains("That didn&#x27;t work.", StringComparison.Ordinal) ? "didn't work" : "other")}");
+                answers.Add(await AnswerAsync(client, name, "wrong password " + i));
             }
 
             return answers;
@@ -180,5 +181,41 @@ public sealed class SignInThrottleTests(RiggingFactory factory) : IClassFixture<
 
         Assert.Equal(real, madeUp);
         Assert.Equal(["200 didn't work", "200 didn't work", "200 didn't work", "200 didn't work", "200 didn't work", "200 too many"], real);
+    }
+
+    [Fact]
+    public async Task A_filled_pair_table_gives_real_and_made_up_names_the_same_answers()
+    {
+        await CreateAdminAsync(factory, "filledreal");
+
+        // The probe from #15: four failures for a name, then enough other names to fill the (address, name) table and push
+        // that entry out, then the name again. A real name used to keep its count there and be refused one try sooner.
+        async Task<List<string>> ProbeAsync(string name)
+        {
+            await using var app = factory.WithWebHostBuilder(b =>
+                b.ConfigureTestServices(s => s.AddSingleton(new SignInThrottle(pairCapacity: 2))));
+            using var client = app.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+            var answers = new List<string>();
+            string[] names = [name, name, name, name, "filler-a", "filler-b", name, name];
+            foreach (var tried in names)
+            {
+                answers.Add(await AnswerAsync(client, tried, "wrong password"));
+            }
+
+            return answers;
+        }
+
+        var real = await ProbeAsync("filledreal");
+        var madeUp = await ProbeAsync("filledghost");
+
+        Assert.Equal(real, madeUp);
+        Assert.All(real, answer => Assert.Equal("200 didn't work", answer));
+    }
+
+    private static async Task<string> AnswerAsync(HttpClient client, string name, string password)
+    {
+        using var response = await PostFormAsync(client, SignInPaths.SignIn, "signin", new() { ["UserName"] = name, ["Password"] = password });
+        var page = await response.Content.ReadAsStringAsync(Ct);
+        return $"{(int)response.StatusCode} {(page.Contains("Too many attempts", StringComparison.Ordinal) ? "too many" : page.Contains("That didn&#x27;t work.", StringComparison.Ordinal) ? "didn't work" : "other")}";
     }
 }

@@ -165,6 +165,23 @@ internal sealed class DockerImageConfig
     public IReadOnlyList<string>? ExposedPorts { get; init; }
 }
 
+/// <summary>From <c>/networks</c>: a network's name and its IPAM subnets. Its options and labels are never read.</summary>
+internal sealed class DockerNetwork
+{
+    public string? Name { get; init; }
+    public DockerIpam? IPAM { get; init; }
+}
+
+internal sealed class DockerIpam
+{
+    public IReadOnlyList<DockerIpamConfig>? Config { get; init; }
+}
+
+internal sealed class DockerIpamConfig
+{
+    public string? Subnet { get; init; }
+}
+
 /// <summary>A container's label keys, and the values of the allow-listed labels that passed their checks.</summary>
 internal sealed record ContainerLabels(IReadOnlyList<string> Keys, IReadOnlyDictionary<string, string> Allowed);
 
@@ -284,4 +301,5 @@ internal sealed class PropertyNamesConverter : JsonConverter<IReadOnlyList<strin
 [JsonSerializable(typeof(DockerContainer))]
 [JsonSerializable(typeof(DockerVolume))]
 [JsonSerializable(typeof(DockerImage))]
+[JsonSerializable(typeof(IReadOnlyList<DockerNetwork>))]
 internal sealed partial class DockerJson : JsonSerializerContext;

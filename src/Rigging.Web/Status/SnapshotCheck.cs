@@ -13,7 +13,9 @@ public static class SnapshotCheck
     public static bool IsComplete(InventorySnapshot? snapshot) =>
         snapshot?.Containers is { } containers
         && containers.All(IsComplete)
-        && containers.Select(AppGrouping.ContainerName).Distinct(StringComparer.Ordinal).Count() == containers.Count;
+        && containers.Select(AppGrouping.ContainerName).Distinct(StringComparer.Ordinal).Count() == containers.Count
+        && (snapshot.Networks is null
+            || snapshot.Networks.All(n => n is { Name: not null, Subnets: not null } && n.Subnets.All(s => s is not null)));
 
     private static bool IsComplete(ContainerInfo? c) =>
         c is
