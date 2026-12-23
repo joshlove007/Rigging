@@ -1,8 +1,10 @@
 # Security model (v0)
 
 This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
-with one opt-in exception:** [DNS records](#dns-writes-optional). It finds and shows; it can't change a container or a
-route. Wiring plans (design §5) come in v1.
+with two opt-in exceptions:** [DNS records](#dns-writes-optional) and **Wire lite**. It finds and shows; it can't change
+a container. Full wiring plans (design §5) come in v1. With Wire lite an admin has Rigging *propose* a HomePort plan (a
+gate route and a tab, or their removal), which changes nothing until a person approves it in HomePort. It needs a token
+with `config:plan` and `gate:write`; `gate:write` also allows some direct gate writes that Rigging never makes.
 
 ## The parts
 
@@ -10,8 +12,8 @@ route. Wiring plans (design §5) come in v1.
   socket and no infrastructure credentials**, and only knows what agents tell it.
 - **Agent** (`joshlove007/rigging-agent`): one per host. It holds that host's Docker socket and answers the control
   plane's questions. It never opens a port: it connects **out** to the control plane and keeps that connection open.
-- **HomePort** (optional): Rigging reads its gate routes and tabs with a read-only token, to show where each app is
-  published.
+- **HomePort** (optional): Rigging reads its gate routes and tabs with its token, to show where each app is
+  published. A read-only token is enough for that.
 
 ## The rules v0 follows
 
