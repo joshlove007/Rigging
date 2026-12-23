@@ -1,7 +1,8 @@
 # Security model (v0)
 
-This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built in v0. **v0 is read-only.** It
-finds and shows; it can't change a container, a DNS record or a route. Plans and approvals (design §5) come in v1.
+This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
+with one opt-in exception:** [DNS records](#dns-writes-optional). It finds and shows; it can't change a container or a
+route. Wiring plans (design §5) come in v1.
 
 ## The parts
 
@@ -14,10 +15,10 @@ finds and shows; it can't change a container, a DNS record or a route. Plans and
 
 ## The rules v0 follows
 
-1. **The agent only reads.** Its Docker client can only send `GET` requests. There's no code for anything else in the
-   v0 binary, so even if every other part is taken over, v0 can't change a host through Rigging.
-2. **Named operations only.** The agent answers four questions: `host.facts`, `inventory.list`, `inventory.get` and
-   `cert.status`. It never passes Docker's API through.
+1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. There's no code for anything
+   else, so even if every other part is taken over, Rigging can't change a container.
+2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
+   `dns.status`, and records `dns.upsert` requests. It never passes Docker's API through.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
@@ -51,10 +52,17 @@ which is acceptable because the channel never carries secret values.
 
 - The agent runs as a non-root user (uid 1654). It gets the Docker socket's **group**, not root.
 - The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
-  on that host**, so the agent is kept small, has no third-party packages, and in v0 only reads.
+  on that host**, so the agent is kept small, has no third-party packages, and only reads from Docker.
 - The agent's keys live in its state folder (`/state`), in files only its own user can read.
-- The host policy file (`policy.yaml`, design §5.4) isn't used in v0: there's nothing to allow or refuse when nothing
-  is written. The read-only mount of the host's root (`/:/host:ro`) is also left out until a version needs it.
+- The host policy file (`policy.yaml`, design §5.4) isn't used yet. The read-only mount of the host's root
+  (`/:/host:ro`) is also left out until a version needs it.
+
+## DNS writes (optional)
+
+The one thing an agent can change is a record in one Azure DNS zone, and only if its host sets that up
+([configuration.md](configuration.md#dns-records-azure-dns)). The control plane can ask (`dns.upsert`) and read the
+outcome (`dns.status`); it can't approve. The write happens when someone runs `rigging-agent plans approve <code>` on
+the host, which prints the exact record first. The zone and credential never leave the host.
 
 ## Signing in to Rigging
 
