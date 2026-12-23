@@ -131,6 +131,19 @@ public sealed class AdminCliSignInTests : IDisposable
         Assert.False(Directory.Exists(_dataPath));
     }
 
+    [Theory]
+    [InlineData("disable", "alice", "Rigging:DataPath=/elsewhere")]
+    [InlineData("list", "extra")]
+    [InlineData("unlink", "alice", "entra", "--forse")]
+    [InlineData("link", "alice", "entra", "subject", "--issuer")]
+    public async Task Words_a_command_does_not_take_stop_it_before_anything_runs(params string[] words)
+    {
+        var exit = await AdminCli.RunAsync(["admin", .. words], TextReader.Null, _output, _error);
+
+        Assert.Equal(2, exit);
+        Assert.Contains("Usage:", _error.ToString(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Disable_revokes_tokens_and_clears_the_deadline()
     {

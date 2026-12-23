@@ -55,6 +55,13 @@ internal static class AdminCli
 
         var settingArgs = args.Where(IsSetting).ToArray();
         var words = args.Skip(2).Where(a => !settingArgs.Contains(a)).ToList();
+        // A word the command doesn't take (perhaps a setting in another spelling) stops it before anything runs.
+        if (!WordsFit(command, words))
+        {
+            await error.WriteLineAsync(Usage + " Settings go last, as --Section:Key=value.");
+            return 2;
+        }
+
         var builder = WebApplication.CreateBuilder(settingArgs);
         builder.Logging.ClearProviders();
         builder.AddRiggingData();
@@ -103,6 +110,21 @@ internal static class AdminCli
     {
         await error.WriteLineAsync(message);
         return 2;
+    }
+
+    private static bool WordsFit(string command, List<string> words)
+    {
+        var positional = Positional(words);
+        var flags = words.Where(w => w.StartsWith("--", StringComparison.Ordinal)).Select(w => w.Split('=')[0]).ToList();
+        return command switch
+        {
+            "list" => words.Count == 0,
+            "sso" => words.Count == 1,
+            "link" => positional.Count == 3 && flags.All(f => f is "--issuer" or "--replace") &&
+                      (!words.Contains("--issuer") || words.IndexOf("--issuer") + 1 < words.Count),
+            "unlink" => positional.Count == 2 && flags.All(f => f == "--force"),
+            _ => words.Count == 1,
+        };
     }
 
     // The words that aren't flags or flag values.
