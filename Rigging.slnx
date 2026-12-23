@@ -5,6 +5,7 @@
     <Project Path="src/Rigging.Web/Rigging.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Rigging.GateTests/Rigging.GateTests.csproj" />
     <Project Path="tests/Rigging.Tests/Rigging.Tests.csproj" />
   </Folder>
 </Solution>

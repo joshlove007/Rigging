@@ -18,15 +18,25 @@ public sealed class ProvidersFixture : IAsyncDisposable
 
     public ProvidersFixture() =>
         App = Root.WithWebHostBuilder(builder => builder
+            .UseSetting("Rigging:PublicUrl", "http://localhost")
             .UseSetting("Rigging:SignIn:Providers:entra:Preset", "entra")
             .UseSetting("Rigging:SignIn:Providers:entra:Enabled", "true")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientId", "entra-client")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientAuth", "secret")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientSecretFile", "/run/secrets/unused")
             .UseSetting("Rigging:SignIn:Providers:entra:TenantId", "00000000-0000-0000-0000-000000000001")
             .UseSetting("Rigging:SignIn:Providers:entra:GroupMappings:Rigging.Admin", "admin")
             .UseSetting("Rigging:SignIn:Providers:ship:Preset", "ship")
             .UseSetting("Rigging:SignIn:Providers:ship:Enabled", "true")
+            .UseSetting("Rigging:SignIn:Providers:ship:ClientId", "ship-client")
+            .UseSetting("Rigging:SignIn:Providers:ship:ClientAuth", "secret")
+            .UseSetting("Rigging:SignIn:Providers:ship:ClientSecretFile", "/run/secrets/unused")
             .UseSetting("Rigging:SignIn:Providers:ship:Issuer", ShipIssuer)
             .UseSetting("Rigging:SignIn:Providers:ship:GroupMappings:Rigging-Admins", "admin")
             .UseSetting("Rigging:SignIn:Providers:plain:Enabled", "true")
+            .UseSetting("Rigging:SignIn:Providers:plain:ClientId", "plain-client")
+            .UseSetting("Rigging:SignIn:Providers:plain:ClientAuth", "secret")
+            .UseSetting("Rigging:SignIn:Providers:plain:ClientSecretFile", "/run/secrets/unused")
             .UseSetting("Rigging:SignIn:Providers:plain:Issuer", PlainIssuer));
 
     public RiggingFactory Root { get; } = new();

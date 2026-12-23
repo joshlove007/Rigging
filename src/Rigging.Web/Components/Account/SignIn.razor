@@ -1,6 +1,8 @@
 @page "/signin"
 @inject SignInFlow Flow
 @inject NavigationManager Navigation
+@inject SignInSettings Settings
+@inject IServiceScopeFactory Scopes
 
 <PageTitle>Sign in · Rigging</PageTitle>
 
@@ -9,6 +11,17 @@
     @if (_error is not null)
     {
         <p class="rg-signin-error" role="alert">@_error</p>
+    }
+    @if (_providers.Count > 0)
+    {
+        @* Plain links: the provider's page is another site, which a form post may not lead to (form-action 'self'). *@
+        <div class="rg-signin-providers">
+            @foreach (var provider in _providers)
+            {
+                <a class="rg-button rg-button-link" href="@ChallengeUrl(provider)">Sign in with @provider.Name</a>
+            }
+        </div>
+        <p class="rg-signin-or">or with a local admin account</p>
     }
     <form method="post" @formname="signin" @onsubmit="SignInAsync" class="rg-signin-form">
         <AntiforgeryToken />
@@ -31,6 +44,11 @@
     [SupplyParameterFromQuery(Name = SignInPaths.ReturnUrlParameter)]
     private string? ReturnUrlQuery { get; set; }
 
+    [SupplyParameterFromQuery(Name = SignInStatus.Parameter)]
+    private string? Status { get; set; }
+
+    private List<SignInProvider> _providers = [];
+
     [SupplyParameterFromForm(FormName = "signin")]
     private string? UserName { get; set; }
 
@@ -43,14 +61,23 @@
     private string _returnUrl = "/";
     private string? _error;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _returnUrl = SignInPaths.LocalOrHome(ReturnUrl ?? ReturnUrlQuery);
         if (HttpMethods.IsGet(HttpContext.Request.Method) && HttpContext.User.Identity?.IsAuthenticated == true)
         {
             Navigation.NavigateTo(_returnUrl);
+            return;
         }
+
+        _error ??= SignInStatus.Message(Status);
+        await using var scope = Scopes.CreateAsyncScope();
+        var sso = await SsoSwitch.ReadAsync(scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>(), HttpContext.RequestAborted);
+        _providers = sso.Off ? [] : [.. Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Name, StringComparer.Ordinal)];
     }
+
+    private string ChallengeUrl(SignInProvider provider) =>
+        $"/signin/oidc/{provider.Id}" + (_returnUrl == "/" ? string.Empty : $"?{SignInPaths.ReturnUrlParameter}={Uri.EscapeDataString(_returnUrl)}");
 
     private async Task SignInAsync()
     {

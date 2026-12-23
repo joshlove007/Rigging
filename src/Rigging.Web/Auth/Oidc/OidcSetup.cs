@@ -1,0 +1,200 @@
+using System.Collections.Concurrent;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Microsoft.IdentityModel.Tokens;
+using Rigging.Web.Audit;
+using Rigging.Web.Hosting;
+
+namespace Rigging.Web.Auth;
+
+/// <summary>
+/// Sign-in through OIDC providers (docs/design-signin.md §7, R2): one ASP.NET OpenIdConnect scheme per enabled provider
+/// in <c>Rigging:SignIn:Providers</c>, started at <c>GET /signin/oidc/&lt;id&gt;</c> and coming back to
+/// <c>/signin/oidc/&lt;id&gt;/callback</c>. Authorization code flow with PKCE S256, <c>response_mode=query</c> (a top-level
+/// GET, so a gate's Lax cookie is sent), and Lax, 10-minute correlation and nonce cookies (<c>__Host-</c> over https).
+/// </summary>
+internal static partial class OidcSetup
+{
+    public const string ChallengePath = "/signin/oidc/{provider}";
+
+    /// <summary>Sign-in attempts one address may start per minute: each can cost a token request and an audit entry.</summary>
+    public const int AttemptsPerMinute = 20;
+
+    private const string ChallengePolicy = "oidc-challenge";
+
+    public static void AddRiggingOidc(this IServiceCollection services)
+    {
+        services.TryAddSingleton<OidcBackchannel>();
+        services.TryAddSingleton<ConsumedStates>();
+        services.TryAddSingleton<OidcKeyNotes>();
+        services.AddScoped<OidcEvents>();
+        services.AddRateLimiter(limiter => limiter.AddPolicy(ChallengePolicy, http => RateLimitPartition.GetFixedWindowLimiter(
+            "oidc:" + ClientAddress.Key(http.Connection.RemoteIpAddress),
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = AttemptsPerMinute, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<OpenIdConnectOptions>, OpenIdConnectPostConfigureOptions>());
+        services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>, OidcOptionsSetup>();
+        // One scheme per enabled provider, from the settings Rigging read at startup.
+        services.AddOptions<AuthenticationOptions>().Configure<SignInSettings>((options, settings) =>
+        {
+            foreach (var provider in settings.Providers.Values.Where(p => p.Enabled))
+            {
+                options.AddScheme(provider.Scheme, scheme =>
+                {
+                    scheme.HandlerType = typeof(OpenIdConnectHandler);
+                    scheme.DisplayName = provider.Name;
+                });
+            }
+        });
+    }
+
+    /// <summary><c>GET /signin/oidc/&lt;id&gt;?returnUrl=</c> starts a sign-in with that provider; anyone may open it.</summary>
+    public static void MapRiggingOidc(this IEndpointRouteBuilder app) =>
+        app.MapGet(ChallengePath, async (string provider, string? returnUrl, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers) =>
+        {
+            if (settings.Provider(provider) is not { Enabled: true } found)
+            {
+                return Results.NotFound();
+            }
+
+            var sso = await SsoSwitch.ReadAsync(db, http.RequestAborted);
+            if (sso.Off)
+            {
+                return Results.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Off);
+            }
+
+            // Carried in the encrypted state: where to go afterwards, when the attempt started and the SSO generation
+            // then, so anything that takes access away meanwhile wins (ExternalSignIn).
+            var properties = new AuthenticationProperties();
+            properties.Items[OidcEvents.ReturnUrlItem] = SignInPaths.LocalOrHome(returnUrl);
+            properties.Items[OidcEvents.StartedItem] = time.GetUtcNow().UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            properties.Items[OidcEvents.GenerationItem] = sso.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            properties.Items[OidcEvents.AttemptItem] = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+            try
+            {
+                await http.ChallengeAsync(found.Scheme, properties);
+                return Results.Empty;
+            }
+            catch (Exception e) when (e is InvalidOperationException or HttpRequestException || (e is OperationCanceledException && !http.RequestAborted.IsCancellationRequested))
+            {
+                // Its discovery document couldn't be read: the provider is down, or the settings point at the wrong place.
+                LogUnreachable(loggers.CreateLogger(typeof(OidcSetup)), found.Id, e);
+                AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"{found.Id}: the provider couldn't be reached");
+                await db.SaveChangesAsync(http.RequestAborted);
+                return Results.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
+            }
+        }).AllowAnonymous().RequireRateLimiting(ChallengePolicy);
+
+    [LoggerMessage(LogLevel.Warning, "Sign-in provider {Provider} couldn't be reached")]
+    private static partial void LogUnreachable(ILogger logger, string provider, Exception exception);
+
+    /// <summary>Configures each provider's OpenIdConnect options from its settings.</summary>
+    private sealed class OidcOptionsSetup(SignInSettings settings, OidcBackchannel backchannel, PublicUrl publicUrl)
+        : IConfigureNamedOptions<OpenIdConnectOptions>
+    {
+        public void Configure(OpenIdConnectOptions options) => Configure(Options.DefaultName, options);
+
+        public void Configure(string? name, OpenIdConnectOptions options)
+        {
+            if (settings.Providers.Values.FirstOrDefault(p => p.Scheme == name) is not { } provider)
+            {
+                return;
+            }
+
+            options.MetadataAddress = provider.MetadataAddress;
+            options.RequireHttpsMetadata = true;
+            options.ClientId = provider.ClientId;
+            options.ResponseType = OpenIdConnectResponseType.Code;
+            options.ResponseMode = OpenIdConnectResponseMode.Query;
+            options.UsePkce = true;
+            options.CallbackPath = provider.CallbackPath;
+            // RP logout is SignOutEndpoints' (and back-channel logout gets its own endpoint), so the handler serves no
+            // /signout-oidc or /signout-callback-oidc of its own.
+            options.RemoteSignOutPath = PathString.Empty;
+            options.SignedOutCallbackPath = PathString.Empty;
+            options.SaveTokens = false;
+            options.GetClaimsFromUserInfoEndpoint = false;
+            options.MapInboundClaims = false;
+            options.Scope.Clear();
+            foreach (var scope in provider.Scopes.Append("openid").Distinct(StringComparer.Ordinal))
+            {
+                options.Scope.Add(scope);
+            }
+
+            // Sign-in finishes in OidcEvents, never through the handler's own cookie sign-in.
+            options.SignInScheme = AdminSessionHandler.SchemeName;
+            options.EventsType = typeof(OidcEvents);
+            options.BackchannelHttpHandler = backchannel.Handler;
+            options.BackchannelTimeout = OidcBackchannel.Timeout;
+            // An unknown kid refetches the keys at most once a minute.
+            options.RefreshInterval = TimeSpan.FromMinutes(1);
+            options.RemoteAuthenticationTimeout = TimeSpan.FromMinutes(10);
+            // No pushed authorization requests: the handler would send them with only ClientSecret, which Rigging never
+            // sets (its client authentication is ClientCredentials, at the token endpoint).
+            options.PushedAuthorizationBehavior = PushedAuthorizationBehavior.Disable;
+            options.TokenValidationParameters = new TokenValidationParameters
+            {
+                ValidIssuer = provider.Issuer,
+                ValidAudience = provider.ClientId,
+                ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
+                ClockSkew = IdTokenRules.Skew,
+                RequireSignedTokens = true,
+                NameClaimType = "preferred_username",
+                // Key pins: the handler hands this the key that verified the signature, so an unpinned key never passes.
+                ValidateIssuerSigningKey = provider.PinnedKeys.Count > 0,
+                IssuerSigningKeyValidator = (key, _, _) => KeyPins.Allows(provider.PinnedKeys, key),
+            };
+
+            // Lax, so the cookies come back with the provider's top-level redirect; __Host- (Secure, Path=/) over https.
+            var https = publicUrl.Base?.Scheme == Uri.UriSchemeHttps;
+            foreach (var cookie in new[] { options.CorrelationCookie, options.NonceCookie })
+            {
+                cookie.SameSite = SameSiteMode.Lax;
+                cookie.HttpOnly = true;
+                cookie.Path = "/";
+                cookie.SecurePolicy = https ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
+                cookie.Expiration = TimeSpan.FromMinutes(10);
+            }
+
+            options.CorrelationCookie.Name = (https ? "__Host-" : string.Empty) + "rigging-oidc-c.";
+            options.NonceCookie.Name = (https ? "__Host-" : string.Empty) + "rigging-oidc-n.";
+        }
+    }
+}
+
+/// <summary>
+/// Keys a provider's JWKS lists that aren't pinned: logged once each and shown on Settings, so a pre-announced next key
+/// can be pinned before it starts signing (docs/design-signin.md §7).
+/// </summary>
+internal sealed partial class OidcKeyNotes(ILogger<OidcKeyNotes> logger)
+{
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, bool>> _unpinned = new(StringComparer.Ordinal);
+
+    /// <summary>Unpinned key thumbprints seen per provider id.</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> Unpinned =>
+        _unpinned.ToDictionary(p => p.Key, p => (IReadOnlyList<string>)[.. p.Value.Keys.Order(StringComparer.Ordinal)], StringComparer.Ordinal);
+
+    public async Task NoteAsync(SignInProvider provider, OpenIdConnectOptions options, CancellationToken ct)
+    {
+        if (provider.PinnedKeys.Count == 0 || options.ConfigurationManager is null)
+        {
+            return;
+        }
+
+        var configuration = await options.ConfigurationManager.GetConfigurationAsync(ct);
+        foreach (var key in configuration.SigningKeys)
+        {
+            if (KeyPins.Thumbprint(key) is { } thumbprint && !provider.PinnedKeys.Contains(thumbprint, StringComparer.Ordinal) &&
+                _unpinned.GetOrAdd(provider.Id, _ => new(StringComparer.Ordinal)).TryAdd(thumbprint, true))
+            {
+                LogUnpinned(logger, provider.Id, thumbprint);
+            }
+        }
+    }
+
+    [LoggerMessage(LogLevel.Warning, "Sign-in provider {Provider} lists a signing key that isn't pinned: {Thumbprint}. Pin it before it starts signing.")]
+    private static partial void LogUnpinned(ILogger logger, string provider, string thumbprint);
+}
