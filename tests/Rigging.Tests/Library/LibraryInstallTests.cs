@@ -98,6 +98,8 @@ public sealed class LibraryInstallTests : IDisposable
         Assert.All(others, text => Assert.Equal(
             ChannelErrors.BadArgs, Handler().Handle(new("who", text, LibraryRules.Hash(text))).Error));
 
+        Assert.False(LibraryRules.IsProjectName("sk-status-monitoring-prod"));
+
         // A plan file rewritten on disk, hash and all.
         var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
         _plans.Save(_plans.Read(made.Code!)! with { Compose = others[2], ComposeSha256 = LibraryRules.Hash(others[2]) });

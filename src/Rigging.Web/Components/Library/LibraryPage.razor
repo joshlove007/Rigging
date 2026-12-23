@@ -1,6 +1,5 @@
 @page "/library"
 @attribute [Authorize]
-@using System.Text.Json
 @using Microsoft.EntityFrameworkCore
 @using Rigging.Contracts
 @using Rigging.Contracts.Channel
@@ -55,7 +54,9 @@ else
             <MudPaper Outlined="true" Class="pa-4">
                 <MudText Typo="Typo.h6" HtmlTag="h2">@recipe.Name</MudText>
                 <MudText Typo="Typo.body2" Class="rg-muted mb-2">@recipe.Summary</MudText>
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => Choose(recipe)">Install @recipe.Name</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="() => ChooseAsync(recipe)">
+                    Install @recipe.Name
+                </MudButton>
             </MudPaper>
         }
     </div>
@@ -65,10 +66,10 @@ else
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Install @_recipe.Name</MudText>
             <MudTextField T="string" Value="_project" ValueChanged="v => { _project = v; ClearPlan(); }" Immediate="true"
-                          Label="Project name" Variant="Variant.Outlined" Disabled="_code is not null" autocomplete="off"
+                          Label="Project name" Variant="Variant.Outlined" Disabled="@(_busy || _code is not null)" autocomplete="off"
                           HelperText="Lowercase letters, digits, - and _, starting with a letter." />
             <MudNumericField T="int" Value="_port" ValueChanged="v => { _port = v; ClearPlan(); }" Min="1" Max="65535"
-                             Label="Published port" Variant="Variant.Outlined" Disabled="_code is not null" HideSpinButtons="true" />
+                             Label="Published port" Variant="Variant.Outlined" Disabled="@(_busy || _code is not null)" HideSpinButtons="true" />
             @if (_error is not null)
             {
                 <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_error</MudAlert>
@@ -169,11 +170,7 @@ else
                 var probe = await CallAsync(host.Id, new LibraryDeployArgs());
                 if (probe.Configured)
                 {
-                    (_hostId, _hostName) = (host.Id, host.Name);
-                    var record = await db.Inventories.FindAsync([host.Id], _cts.Token);
-                    _inventory = record is null
-                        ? null
-                        : JsonSerializer.Deserialize<InventorySnapshot>(record.SnapshotJson, RiggingJson.Options);
+                (_hostId, _hostName) = (host.Id, host.Name);
                     return;
                 }
 
@@ -193,16 +190,39 @@ else
         }
     }
 
-    private async Task<LibraryDeployResult> CallAsync(string hostId, LibraryDeployArgs args) =>
-        await Agents.CallAsync<LibraryDeployResult>(hostId, AgentOps.LibraryDeploy, args, _cts.Token)
+    private Task<LibraryDeployResult> CallAsync(string hostId, LibraryDeployArgs args) => CallAsync(hostId, args, _cts.Token);
+
+    private async Task<LibraryDeployResult> CallAsync(string hostId, LibraryDeployArgs args, CancellationToken ct) =>
+        await Agents.CallAsync<LibraryDeployResult>(hostId, AgentOps.LibraryDeploy, args, ct)
         ?? throw new AgentCallException(ChannelErrors.BadResult);
 
-    private void Choose(Recipe recipe)
+    // Asked of the agent each time: the stored inventory can be a minute old and miss what was just installed.
+    private async Task ChooseAsync(Recipe recipe)
     {
-        _recipe = recipe;
-        _project = recipe.Id;
-        _port = recipe.FreePort(_inventory);
-        ClearPlan();
+        _busy = true;
+        try
+        {
+            ClearPlan();
+            _recipe = null;
+            InventorySnapshot? inventory = null;
+            try
+            {
+                inventory = await Agents.CallAsync<InventorySnapshot>(_hostId!, AgentOps.InventoryList, null, _cts.Token);
+            }
+            catch (AgentCallException)
+            {
+                // Then the port is only a guess, and the host still refuses a name that's taken.
+            }
+
+            _inventory = inventory;
+            _recipe = recipe;
+            _project = recipe.Id;
+            _port = recipe.FreePort(inventory);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private void ClearPlan()
@@ -236,6 +256,8 @@ else
     {
         _busy = true;
         _error = null;
+        // Taken before the first await, so the plan sent is the plan that was shown.
+        var (project, compose) = (_project!, _compose!);
         try
         {
             await using var scope = Scopes.CreateAsyncScope();
@@ -246,7 +268,6 @@ else
                 return;
             }
 
-            var (project, compose) = (_project!, _compose!);
             var hash = LibraryRules.Hash(compose);
             var result = await CallAsync(_hostId!, new LibraryDeployArgs(project, compose, hash));
             if (result.Code is null)
@@ -284,9 +305,8 @@ else
             {
                 try
                 {
-                    var result = await Agents.CallAsync<LibraryDeployResult>(
-                        hostId, AgentOps.LibraryDeploy, new LibraryDeployArgs(Code: code), ct);
-                    if (result?.State is null)
+                    var result = await CallAsync(hostId, new LibraryDeployArgs(Code: code), ct);
+                    if (result.State is null)
                     {
                         continue;
                     }

@@ -32,7 +32,9 @@ public static partial class LibraryRules
 {
     public const string HashMismatch = "hash-mismatch";
 
-    public static bool IsProjectName(string? name) => name is not null && ProjectName().IsMatch(name);
+    // The inventory drops a project name that looks like a credential, so the deploy's containers couldn't be found.
+    public static bool IsProjectName(string? name) =>
+        name is not null && ProjectName().IsMatch(name) && LabelPolicy.Allows("com.docker.compose.project", name);
 
     public static string Hash(string compose) =>
         "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(compose)));
