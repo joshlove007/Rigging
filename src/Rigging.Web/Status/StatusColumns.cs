@@ -337,10 +337,14 @@ internal static class StatusColumns
     /// The services of one compose project that its running containers wait for to complete, directly or through a
     /// chain of steps that each look finished themselves. Each service is visited once, so a cycle ends the walk.
     /// A <c>docker compose run</c> one-off is no step in a chain: Compose ignores one-offs when it waits for a service.
+    /// A service only extends the chain when every one of its replicas looks finished, since Compose fails the wait
+    /// as soon as any replica exits nonzero.
     /// </summary>
     private static HashSet<string> AwaitedServices(List<ContainerInfo> project, IReadOnlySet<string> upstreamHosts)
     {
-        var steps = project.Where(c => !IsOneOff(c) && CouldBeFinished(c, upstreamHosts)).ToLookup(c => c.Compose!.Service, StringComparer.Ordinal);
+        var steps = project.Where(c => !IsOneOff(c)).GroupBy(c => c.Compose!.Service, StringComparer.Ordinal)
+            .Where(g => g.All(c => CouldBeFinished(c, upstreamHosts)))
+            .SelectMany(g => g).ToLookup(c => c.Compose!.Service, StringComparer.Ordinal);
         var awaited = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Queue<string>(project.Where(c => c.State == ContainerState.Running).SelectMany(CompletedDependencies));
         while (pending.TryDequeue(out var service))

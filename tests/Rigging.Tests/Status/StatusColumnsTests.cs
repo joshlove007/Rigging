@@ -219,6 +219,21 @@ public sealed class StatusColumnsTests
     }
 
     [Fact]
+    public void A_step_with_a_failed_replica_does_not_vouch_for_what_it_waited_for()
+    {
+        // Compose fails web's wait for seed if any seed replica exits nonzero, so the replica that succeeded says nothing about migrate.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seedOk = Container("app-seed-1", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var seedFailed = Container("app-seed-2", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 1, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seedOk, seedFailed, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 3 running); finished: app-seed-1"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(migrate, health));
+    }
+
+    [Fact]
     public void A_cycle_of_completion_dependencies_ends_the_walk()
     {
         var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
