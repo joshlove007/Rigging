@@ -204,6 +204,108 @@ public sealed class StatusColumnsTests
     }
 
     [Theory]
+    [InlineData(0L, HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: seed, migrate")]
+    [InlineData(1L, HealthVerdict.PartlyRunning, "Partly running (1 of 3 running)")]
+    public void A_step_that_a_finished_step_waits_for_is_finished_too(long seedExitCode, HealthVerdict overall, string text)
+    {
+        // web waits for seed, and seed for migrate: only web runs. A seed that failed isn't finished, so it vouches for nothing.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: seedExitCode, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seed, migrate], [], NoRoutes);
+
+        Assert.Equal((overall, text), (health.Overall, health.Text));
+    }
+
+    [Fact]
+    public void A_step_with_a_failed_replica_does_not_vouch_for_what_it_waited_for()
+    {
+        // Compose fails web's wait for seed if any seed replica exits nonzero, so the replica that succeeded says nothing about migrate.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seedOk = Container("app-seed-1", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var seedFailed = Container("app-seed-2", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 1, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seedOk, seedFailed, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 3 running); finished: app-seed-1"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(migrate, health));
+    }
+
+    [Fact]
+    public void A_failed_hook_runner_is_no_replica_of_its_service()
+    {
+        // Compose doesn't wait for seed's pre_start hook runner, so its failure doesn't stop seed vouching for migrate.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var hook = Container("app-seed-pre_start-1", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 1,
+            labels: new(WaitsFor("migrate")) { ["com.docker.compose.hook"] = "pre_start" });
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seed, hook, migrate], [], NoRoutes);
+
+        Assert.Equal("finished", StatusChips.ContainerState(migrate, health));
+        Assert.Equal("exited", StatusChips.ContainerState(hook, health));
+    }
+
+    [Fact]
+    public void A_hook_runner_left_behind_is_not_a_finished_step()
+    {
+        // web waits for migrate, but migrate's container is gone: Compose never waited for the hook runner that remains.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("migrate"));
+        var hook = Container("app-migrate-pre_start-1", project: "app", service: "migrate", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0,
+            labels: new() { ["com.docker.compose.hook"] = "pre_start" });
+
+        var health = StatusColumns.Health([web, hook], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(hook, health));
+    }
+
+    [Fact]
+    public void A_cycle_of_completion_dependencies_ends_the_walk()
+    {
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("seed"));
+
+        var health = StatusColumns.Health([web, seed, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.Healthy, "Healthy (1 of 1 running); finished: seed, migrate"), (health.Overall, health.Text));
+    }
+
+    [Fact]
+    public void A_chain_no_running_service_waits_for_is_not_finished()
+    {
+        // seed waits for migrate, but nothing running waits for seed: both still count against the app.
+        var web = Container("web", project: "app", health: HealthState.Healthy);
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("seed"));
+
+        var health = StatusColumns.Health([web, seed, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 3 running)"), (health.Overall, health.Text));
+        Assert.Empty(health.Finished!);
+    }
+
+    [Fact]
+    public void A_one_off_does_not_vouch_for_what_it_waited_for()
+    {
+        // Compose ignores one-offs when web waits for seed, so this run's own wait for migrate says nothing about web's.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seedRun = Container("app-seed-run-1a2b", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0,
+            labels: new(WaitsFor("migrate")) { ["com.docker.compose.oneoff"] = "True" });
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seedRun, migrate], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running); finished: app-seed-run-1a2b"), (health.Overall, health.Text));
+        Assert.Equal("finished", StatusChips.ContainerState(seedRun, health));
+        Assert.Equal("exited", StatusChips.ContainerState(migrate, health));
+    }
+
+    [Theory]
     [InlineData("service_started")]
     [InlineData("service_healthy")]
     public void A_stopped_internal_database_is_not_a_finished_step(string condition)

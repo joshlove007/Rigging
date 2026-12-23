@@ -39,4 +39,6 @@ Rigging borrows **ideas** from other self-hosting tools, never their code, recip
 
 All changes go through pull requests to `main`. CI must pass and the PR needs an approving review. Pull requests that
 only change documentation (`*.md`, `docs/`, `LICENSE`, `NOTICE`) skip the build and image jobs, and those checks
-still count as passed. Never commit secrets, tokens or real data from anyone's setup.
+still count as passed. Other pull requests run the build and single-architecture Docker smoke tests in parallel;
+multi-architecture images are built and published only from `main`, after both jobs pass. Never commit secrets, tokens
+or real data from anyone's setup.
