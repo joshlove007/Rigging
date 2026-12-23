@@ -150,12 +150,16 @@ internal static class AdminCli
                     case "reset-totp":
                         admin.TotpSecretProtected = null;
                         admin.LastTotpStep = null;
+                        // External sign-ins already under way (they don't carry the stamp) can't finish after this.
+                        admin.DeauthorizedAt = now;
                         AuditLog.Add(db, Actor, "admin.totp.reset", $"admin {name}");
                         message = $"Two-factor sign-in for {name} is reset. {EnrollmentLine(admin, now)}";
                         break;
                     case "disable":
                         admin.Disabled = true;
                         admin.AuthorizedUntil = null;
+                        // So an external sign-in started before this can't finish after a later enable.
+                        admin.DeauthorizedAt = now;
                         await db.ApiTokens.Where(t => t.CreatedByAdminId == admin.Id && t.RevokedAt == null)
                             .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
                         AuditLog.Add(db, Actor, "admin.disabled", $"admin {name}");
@@ -327,9 +331,13 @@ internal static class AdminCli
                     db.AdminLinks.RemoveRange(others);
                     if (others.Count > 0)
                     {
-                        // Nothing in flight from the old provider may land.
+                        // Nothing in flight from the old provider may land, not even as a new account for the old identity.
                         admin.AuthorizedUntil = null;
                         admin.DeauthorizedAt = now;
+                        foreach (var old in others)
+                        {
+                            await IdentityRevocations.RecordAsync(db, old.Provider, old.Issuer, old.Subject, RevocationKinds.Logout, now, CancellationToken.None);
+                        }
                     }
 
                     admin.PasswordHash = null;
@@ -405,10 +413,13 @@ internal static class AdminCli
                     admin.Disabled = true;
                     await db.ApiTokens.Where(t => t.CreatedByAdminId == admin.Id && t.RevokedAt == null)
                         .ExecuteUpdateAsync(s => s.SetProperty(t => t.RevokedAt, now));
-                    foreach (var link in removed)
-                    {
-                        await IdentityRevocations.RecordAsync(db, link.Provider, link.Issuer, link.Subject, RevocationKinds.Deprovisioned, now, CancellationToken.None);
-                    }
+                }
+
+                // A sign-in from a removed identity that's already under way can't finish, as a new account either.
+                foreach (var link in removed)
+                {
+                    await IdentityRevocations.RecordAsync(
+                        db, link.Provider, link.Issuer, link.Subject, lastWayIn ? RevocationKinds.Deprovisioned : RevocationKinds.Logout, now, CancellationToken.None);
                 }
 
                 AuditLog.Add(db, Actor, "admin.unlinked", $"admin {name} from {providerId}{(lastWayIn ? ", deprovisioned" : string.Empty)}");

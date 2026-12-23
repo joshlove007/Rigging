@@ -27,6 +27,31 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         Assert.NotNull(renewed.CheckedAt);
     }
 
+    [Fact]
+    public async Task Of_two_overlapping_renewals_only_one_applies()
+    {
+        var (admin, session, seen) = await ExternalAdminAsync("ren-twice");
+        var first = await AttemptAsync(admin, session, seen);
+        var second = await AttemptAsync(admin, session, seen);
+
+        Assert.True(await ApplyAsync(first, RenewalResult.Renewed));
+        Assert.False(await ApplyAsync(second, RenewalResult.Renewed));
+    }
+
+    [Fact]
+    public async Task A_provider_switched_off_in_the_settings_renews_nothing()
+    {
+        var (admin, session, seen) = await ExternalAdminAsync("ren-off");
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var none = SignInSettings.Read(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        var protection = scope.ServiceProvider.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>();
+
+        Assert.False(await AuthorizationRenewal.ApplyAsync(
+            db, none, protection, await AttemptAsync(admin, session, seen), new RenewalAnswer(RenewalResult.Renewed, "test"), DateTimeOffset.UtcNow, Ct));
+        Assert.False(await ExternalSignIn.AuthorizeAsync(db, none, admin.Id, DateTimeOffset.UtcNow.AddMinutes(-1), (await SsoSwitch.ReadAsync(db, Ct)).Generation, DateTimeOffset.UtcNow, Ct));
+    }
+
     [Theory]
     [InlineData("deauthorized since")]
     [InlineData("new stamp")]

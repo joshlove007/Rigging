@@ -81,6 +81,9 @@ public sealed class AdminCliSignInTests : IDisposable
         Assert.Equal("ship", (await after.AdminLinks.SingleAsync(l => l.AdminId == dave.Id, Ct)).Provider);
         Assert.Null(dave.AuthorizedUntil);
         Assert.NotNull(dave.DeauthorizedAt);
+        // A sign-in from the old identity that's already under way can't finish, even as a new account.
+        var old = await after.RevokedIdentities.SingleAsync(Ct);
+        Assert.Equal(("entra", "object-id-3", RevocationKinds.Logout), (old.Provider, old.Subject, old.Kind));
         Assert.NotNull((await after.Admins.SingleAsync(a => a.UserName == "carol", Ct)).PasswordHash);
     }
 
@@ -132,6 +135,8 @@ public sealed class AdminCliSignInTests : IDisposable
 
         await using var after = OpenDb();
         Assert.Null((await after.Admins.SingleAsync(Ct)).AuthorizedUntil);
+        // So a sign-in under way since before the disable can't finish after a later enable.
+        Assert.NotNull((await after.Admins.SingleAsync(Ct)).DeauthorizedAt);
         Assert.NotNull((await after.ApiTokens.SingleAsync(Ct)).RevokedAt);
     }
 

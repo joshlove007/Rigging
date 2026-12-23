@@ -88,6 +88,37 @@ public sealed class ClientAddressPassTests
         Assert.True(ClientAddress.IsVerified(http));
     }
 
+    [Theory]
+    [InlineData(9, true)]
+    [InlineData(10, false)]
+    public void At_most_ten_proxies_count_the_peer_included(int proxiesInHeader, bool verified)
+    {
+        var chain = string.Join(",", Enumerable.Range(1, proxiesInHeader).Select(i => $"10.0.1.{i}"));
+        var http = Request("10.0.0.2", "203.0.113.7," + chain);
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.Equal(verified, ClientAddress.IsVerified(http));
+    }
+
+    [Fact]
+    public void An_ipv4_mapped_proxy_range_stops_the_start() =>
+        Assert.Throws<InvalidOperationException>(() => TrustedProxies.Networks(Config((TrustedProxies.Setting, "::ffff:192.168.1.10/128"))));
+
+    [Fact]
+    public void Overflow_markers_only_count_for_the_claim_being_mapped()
+    {
+        var claims = new Dictionary<string, System.Text.Json.JsonElement>
+        {
+            ["roles"] = System.Text.Json.JsonElement.Parse("[\"Rigging.Admin\"]"),
+            ["hasgroups"] = System.Text.Json.JsonElement.Parse("true"),
+            ["_claim_names"] = System.Text.Json.JsonElement.Parse("{\"groups\": \"src1\"}"),
+        };
+
+        Assert.False(GroupMapping.FromClaims(claims, "roles").Incomplete);
+        Assert.True(GroupMapping.FromClaims(claims, "groups").Incomplete);
+    }
+
     [Fact]
     public void Without_the_pass_nothing_is_verified()
     {

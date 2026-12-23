@@ -63,7 +63,7 @@ internal sealed class ExternalSignIn(
         var ct = http.RequestAborted;
         var isLdap = person.Provider == AdminOrigins.Ldap;
         var provider = isLdap ? null : settings.Provider(person.Provider);
-        if (isLdap ? !settings.Ldap.Enabled : provider is not { Enabled: true })
+        if (!settings.IsEnabled(person.Provider))
         {
             return await RefuseAsync(http, person, null, "provider not enabled", null);
         }
@@ -243,7 +243,9 @@ internal sealed class ExternalSignIn(
 
         foreach (var link in links)
         {
-            if (await RefusalAsync(db, link.Provider, link.Issuer, link.Subject, startedAt, generation, ct) is not null)
+            // The provider may have been switched off in the settings since the first step (the pending cookie survives a restart).
+            if (!settings.IsEnabled(link.Provider) ||
+                await RefusalAsync(db, link.Provider, link.Issuer, link.Subject, startedAt, generation, ct) is not null)
             {
                 return false;
             }

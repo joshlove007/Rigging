@@ -46,18 +46,20 @@ internal static class GroupMapping
     }
 
     /// <summary>
-    /// The groups from an ID token's claims: the array in <paramref name="groupClaim"/>. SHIP's
-    /// <c>_ship_groups_truncated</c>, and Entra's overage (<c>_claim_names</c> naming the claim, or <c>hasgroups</c>), mark
-    /// the list incomplete; a missing claim is an empty list.
+    /// The groups from an ID token's claims: the array in <paramref name="groupClaim"/>. A marker that the mapped claim
+    /// was cut short makes the list incomplete: <c>_claim_names</c> naming that claim (Entra's overage), and for a
+    /// <c>groups</c> claim also Entra's <c>hasgroups</c> and SHIP's <c>_ship_groups_truncated</c>. Markers about another
+    /// claim don't count (an Entra <c>roles</c> claim is complete even when <c>groups</c> overflowed). A missing claim is an
+    /// empty list.
     /// </summary>
     public static GroupList FromClaims(IReadOnlyDictionary<string, JsonElement> claims, string groupClaim)
     {
         ArgumentNullException.ThrowIfNull(claims);
+        var groups = groupClaim == "groups";
         var incomplete =
-            (claims.TryGetValue("_ship_groups_truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True) ||
-            (claims.TryGetValue("hasgroups", out var hasGroups) && hasGroups.ValueKind == JsonValueKind.True) ||
-            (claims.TryGetValue("_claim_names", out var names) && names.ValueKind == JsonValueKind.Object &&
-             (names.TryGetProperty(groupClaim, out _) || names.TryGetProperty("groups", out _)));
+            (groups && claims.TryGetValue("_ship_groups_truncated", out var truncated) && truncated.ValueKind == JsonValueKind.True) ||
+            (groups && claims.TryGetValue("hasgroups", out var hasGroups) && hasGroups.ValueKind == JsonValueKind.True) ||
+            (claims.TryGetValue("_claim_names", out var names) && names.ValueKind == JsonValueKind.Object && names.TryGetProperty(groupClaim, out _));
         if (incomplete)
         {
             return new GroupList([], true);

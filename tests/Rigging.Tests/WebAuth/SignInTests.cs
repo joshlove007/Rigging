@@ -102,6 +102,7 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         // No QR code until the enrollment code an admin handed over is entered (in any case, with or without the dash).
         var codePage = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
         Assert.DoesNotContain("<svg", codePage, StringComparison.Ordinal);
+        Assert.DoesNotContain("Finish and sign in", codePage, StringComparison.Ordinal);
         using var badCode = await PostFormAsync(client, SignInPaths.Setup, "signin-enroll", new() { ["EnrollmentCode"] = "AAAAA-AAAAA" }, codePage);
         Assert.DoesNotContain("<svg", await badCode.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         using var accepted = await PostFormAsync(

@@ -97,12 +97,14 @@ internal static class AuthorizationRenewal
         return applied;
     }
 
-    private static async Task<bool> StillCurrentAsync(RiggingDb db, RenewalAttempt attempt, DateTimeOffset now, CancellationToken ct)
+    private static async Task<bool> StillCurrentAsync(
+        RiggingDb db, SignInSettings settings, RenewalAttempt attempt, DateTimeOffset now, CancellationToken ct)
     {
         var links = await db.AdminLinks.AsNoTracking().Where(l => l.AdminId == attempt.AdminId).ToListAsync(ct);
         foreach (var link in links)
         {
-            if (await ExternalSignIn.RefusalAsync(db, link.Provider, link.Issuer, link.Subject, attempt.StartedAt, attempt.Generation, ct) is not null)
+            if (!settings.IsEnabled(link.Provider) ||
+                await ExternalSignIn.RefusalAsync(db, link.Provider, link.Issuer, link.Subject, attempt.StartedAt, attempt.Generation, ct) is not null)
             {
                 return false;
             }
@@ -117,7 +119,7 @@ internal static class AuthorizationRenewal
         RiggingDb db, SignInSettings settings, IDataProtectionProvider protection, RenewalAttempt attempt, RenewalAnswer answer,
         DateTimeOffset now, CancellationToken ct)
     {
-        if (!await StillCurrentAsync(db, attempt, now, ct))
+        if (!await StillCurrentAsync(db, settings, attempt, now, ct))
         {
             return false;
         }
@@ -125,9 +127,11 @@ internal static class AuthorizationRenewal
         var provider = await db.AdminLinks.Where(l => l.AdminId == attempt.AdminId).Select(l => l.Provider).FirstAsync(ct);
         var until = now + settings.WindowFor(provider);
         var stamp = attempt.StampSeen;
+        var seen = attempt.AuthorizedUntilSeen;
+        // Also only from the deadline this attempt saw, so an older answer can't overwrite a newer renewal.
         var updated = await db.Admins
             .Where(a => a.Id == attempt.AdminId && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp &&
-                        (a.DeauthorizedAt == null || a.DeauthorizedAt <= attempt.StartedAt))
+                        a.AuthorizedUntil == seen && (a.DeauthorizedAt == null || a.DeauthorizedAt <= attempt.StartedAt))
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, until).SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct);
         if (updated == 1 && attempt.SessionId is { } sessionId)
         {
@@ -148,7 +152,7 @@ internal static class AuthorizationRenewal
     {
         // Once, from the old deadline (never from now), only while that's still ahead, and only for an admin still
         // authorized: an end-access, a logout, SSO off or a disable cleared the deadline, so none of them is extended.
-        if (attempt.AuthorizedUntilSeen is not { } seen || now >= seen + settings.OutageGrace || !await StillCurrentAsync(db, attempt, now, ct))
+        if (attempt.AuthorizedUntilSeen is not { } seen || now >= seen + settings.OutageGrace || !await StillCurrentAsync(db, settings, attempt, now, ct))
         {
             return false;
         }

@@ -115,6 +115,10 @@ internal sealed partial class SignInSettings
     /// <summary>The provider with this id, enabled or not, or null.</summary>
     public SignInProvider? Provider(string id) => Providers.GetValueOrDefault(id);
 
+    /// <summary>Whether sign-in through this provider id (or <c>ldap</c>) is switched on in the settings.</summary>
+    public bool IsEnabled(string provider) =>
+        provider == Data.AdminOrigins.Ldap ? Ldap.Enabled : Provider(provider) is { Enabled: true };
+
     /// <summary>The window that applies to an admin linked to <paramref name="provider"/>.</summary>
     public TimeSpan WindowFor(string provider) =>
         provider == Data.AdminOrigins.Ldap ? LdapSignIn.Window : Provider(provider)?.Window ?? TimeSpan.FromHours(MaxRecheckHours);

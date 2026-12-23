@@ -85,6 +85,13 @@ internal static partial class TrustedProxies
         {
             if (entry.Contains('/', StringComparison.Ordinal) && IPNetwork.TryParse(entry, out var network))
             {
+                // Peers are compared as plain IPv4, so an IPv4-mapped range must be written as IPv4 too.
+                if (network.BaseAddress.IsIPv4MappedToIPv6)
+                {
+                    throw new InvalidOperationException(
+                        $"'{entry}' in {Setting} is an IPv4-mapped IPv6 range. Write it as IPv4, like 192.168.1.10/32.");
+                }
+
                 networks.Add(network);
             }
             else if (IPAddress.TryParse(entry, out var address))
@@ -119,7 +126,8 @@ internal static partial class TrustedProxies
         }
 
         var forwardedFor = Split(context.Request.Headers["X-Forwarded-For"]);
-        for (var i = forwardedFor.Count - 1; i >= 0 && forwardedFor.Count - 1 - i <= MaxHops; i--)
+        // The peer is one trusted proxy; at most MaxHops - 1 more are walked before the client.
+        for (var i = forwardedFor.Count - 1; i >= 0 && forwardedFor.Count - 1 - i < MaxHops; i--)
         {
             if (Parse(forwardedFor[i]) is not { } entry)
             {
