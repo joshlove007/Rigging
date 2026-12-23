@@ -1,0 +1,50 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Rigging.Web.Audit;
+using Rigging.Web.Data;
+using Rigging.Web.Settings;
+
+namespace Rigging.Web.Wiring;
+
+/// <summary>
+/// What Rigging asked HomePort to make for one app. <see cref="OwnerRef"/> is on every item of the wiring, which is how
+/// Unwire finds them again.
+/// </summary>
+public sealed record WiringRecord(string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null);
+
+/// <summary>Stored as settings, <c>wiring:&lt;host id&gt;:&lt;app id&gt;</c>, so it needs no schema of its own.</summary>
+public static class WiringStore
+{
+    public static string Key(string hostId, string appId) => $"wiring:{hostId}:{appId}";
+
+    public static async Task<WiringRecord?> GetAsync(RiggingDb db, string key, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var value = (await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == key, ct))?.Value;
+        return value is null ? null : JsonSerializer.Deserialize<WiringRecord>(value);
+    }
+
+    /// <summary>Saves and audits. With <paramref name="isNew"/>, throws if the app already has a wiring.</summary>
+    public static Task SaveAsync(
+        RiggingDb db, string key, WiringRecord record, bool isNew, string actor, string? address, string action, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return HomePortSettings.WriteAsync(db, key, setting =>
+        {
+            if (isNew && setting.Value is not null)
+            {
+                throw new InvalidOperationException("This app already has a wiring.");
+            }
+
+            setting.Value = JsonSerializer.Serialize(record);
+        }, actor, address, action, $"{record.AppName} at {record.Address} (plan {(record.Unwire ?? record.Wire).PlanId ?? "not known yet"})", ct);
+    }
+
+    public static async Task DeleteAsync(RiggingDb db, string key, string actor, string? address, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync(ct);
+        AuditLog.Add(db, actor, "wiring.removed", key, address);
+        await db.SaveChangesAsync(ct);
+    }
+}

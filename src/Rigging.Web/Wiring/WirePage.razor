@@ -1,0 +1,14 @@
+@page "/wire"
+
+<PageTitle>Wire · Rigging</PageTitle>
+
+@* Going from one app to another reuses the page, so the panel is keyed: nothing of one app's form carries over. *@
+<WirePanel @key="@($"{HostId}/{AppId}")" HostId="@HostId" AppId="@AppId" />
+
+@code {
+    [SupplyParameterFromQuery(Name = "host")]
+    private string? HostId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "app")]
+    private string? AppId { get; set; }
+}

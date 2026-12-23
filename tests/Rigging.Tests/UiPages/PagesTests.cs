@@ -15,6 +15,7 @@ public sealed class PagesTests
     [Theory]
     [InlineData("/apps")]
     [InlineData("/hosts")]
+    [InlineData("/wire?host=h1&app=compose%3Asonarr")]
     public async Task Pages_send_anyone_not_signed_in_to_sign_in(string path)
     {
         await using var factory = new RiggingFactory();
@@ -113,5 +114,14 @@ public sealed class PagesTests
         Assert.Contains("nas", hostsBody, StringComparison.Ordinal);
         Assert.Contains("otter maple comet lunar pilot ember", hostsBody, StringComparison.Ordinal);
         Assert.Contains("0.1.0", hostsBody, StringComparison.Ordinal);
+
+        // The Apps page's Wire link opens the form, filled in from what's known about the app.
+        Assert.Contains("href=\"/wire?host=h1&amp;app=", appsBody, StringComparison.Ordinal);
+        var link = WebUtility.HtmlDecode(Regex.Match(appsBody, "href=\"(/wire\\?[^\"]*sonarr[^\"]*)\"").Groups[1].Value);
+        using var wire = await GetWithSessionAsync(client, link, token);
+        var wireBody = await wire.Content.ReadAsStringAsync(Ct);
+        Assert.Equal(HttpStatusCode.OK, wire.StatusCode);
+        Assert.Contains("Who gets in", wireBody, StringComparison.Ordinal);
+        Assert.Contains("value=\"Sonarr\"", wireBody, StringComparison.Ordinal);
     }
 }

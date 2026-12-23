@@ -208,17 +208,33 @@ With HomePort connected, the Apps page shows for each app:
 - the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own;
 - its **tab**, once HomePort's admin API offers tabs (until then the Tab column says "unknown").
 
-Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`) and
-never changes anything in HomePort in v0.
+Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
+The only thing it ever asks to change is a wiring you start yourself ([Wiring an app](#wiring-an-app)).
+
+### Wiring an app
+
+On **Apps**, choose **Wire**. Check the host name, upstream, who gets in, tab name and category, then **Preview** and
+**Create plan**. Rigging makes one HomePort plan (a gate route with identity headers off, a tab and, if needed, a
+category). Open it with **Approve in HomePort**; nothing changes until an Admin approves it there.
+
+- Rigging writes no DNS: it warns when the name doesn't resolve.
+- The app's own port stays open, so anyone who can reach it directly skips the gate.
+- The upstream is filled in once the host's LAN address is set on **Hosts**.
+- To undo, choose **Wire** on the same app again, then **Unwire**: a second plan deletes the gate app and tab. A
+  category stays.
+
+Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
+**HomePort service token** field. Never add `config:apply` or `admin:high`.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
 Enter both on Rigging's **Settings** page, under HomePort (the **HomePort service token** field; Rigging's own API tokens
 are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
 shows whether one is set, and lets you replace or remove it.
 
-### The token: `read` and `gate:read`, nothing else
+### The token: `read` and `gate:read` for status
 
-Make a **service token** for Rigging, owned by `rigging`, with only the two read scopes v0 uses:
+Make a **service token** for Rigging, owned by `rigging`. For status alone it needs only the two read scopes (add
+`config:plan` and `gate:write` to [wire apps](#wiring-an-app)):
 
 ```bash
 (umask 077; docker exec homeport dotnet HomePort.Web.dll admin create-token --for <your admin> \
@@ -232,9 +248,9 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
 
 - **`read`** lets Rigging read tabs and their categories (`GET /tabs`, `GET /categories`); **`gate:read`** lets it read
   the gate's apps, who gets in and their health.
-- **Don't add more scopes for v0.** The service token's default `config:plan` isn't used yet, and `gate:write`,
-  `config:apply` and `admin:high` would let a compromised Rigging change your gate. (A service token never gets
-  `admin:high` anyway, and when Rigging later proposes changes, HomePort still makes a person approve them.)
+- **Add no scopes you don't use.** `config:plan` only proposes changes, which a person approves. `gate:write` (which
+  plans with gate steps need) also allows some direct gate writes, such as turning an app off or deleting one of
+  Rigging's, so leave it off if you don't wire apps. `config:apply` and `admin:high` are never needed.
 - **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
@@ -257,7 +273,7 @@ repeats HomePort's own text):
 | `auth.scope` | The token lacks the `gate:read` (or `read`) scope. |
 | `auth.level` | The token's Admin isn't an Admin any more. |
 | `rate-limited` | HomePort's rate limit was reached: try again in a minute. |
-| `owner.not-yours` | (Writes only, from v1 on.) The item isn't Rigging's in HomePort, so Rigging may not change it. |
+| `owner.not-yours` | (Plans only.) The item isn't Rigging's in HomePort, so Rigging may not change it. |
 
 ### How tabs are matched to apps
 

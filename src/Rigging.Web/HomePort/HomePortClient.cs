@@ -80,7 +80,7 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
         return fetch.Root is { } root ? HomePortJson.ParseCategories(root) : null;
     }
 
-    private static string? CheckSettings(Uri? baseUrl, string? token)
+    internal static string? CheckSettings(Uri? baseUrl, string? token)
     {
         if (baseUrl is not { IsAbsoluteUri: true } || (baseUrl.Scheme != Uri.UriSchemeHttps && baseUrl.Scheme != Uri.UriSchemeHttp))
         {
