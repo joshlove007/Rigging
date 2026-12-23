@@ -28,14 +28,18 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     }
 
     [Fact]
-    public async Task Of_two_overlapping_renewals_only_one_applies()
+    public async Task Renewals_of_two_sessions_both_apply_and_a_late_answer_never_pulls_the_deadline_back()
     {
         var (admin, session, seen) = await ExternalAdminAsync("ren-twice");
-        var first = await AttemptAsync(admin, session, seen);
-        var second = await AttemptAsync(admin, session, seen);
+        var other = await AddSessionAsync(fixture.Root, admin.Id);
+        var now = DateTimeOffset.UtcNow;
 
-        Assert.True(await ApplyAsync(first, RenewalResult.Renewed));
-        Assert.False(await ApplyAsync(second, RenewalResult.Renewed));
+        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now));
+        Assert.True(await ApplyAsync(await AttemptAsync(admin, other, seen), RenewalResult.Renewed, now.AddSeconds(1)));
+        Assert.False(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now.AddMinutes(-1)));
+
+        Assert.Equal(now.AddSeconds(1) + TimeSpan.FromHours(8), (await AdminAsync(admin.Id)).AuthorizedUntil);
+        Assert.NotNull(await WithDbAsync(fixture.Root, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(other)).Select(s => s.CheckedAt).SingleAsync(Ct)));
     }
 
     [Fact]
@@ -232,7 +236,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         new(admin.Id, session is null ? null : AdminSessionsHash(session), DateTimeOffset.UtcNow.AddSeconds(-1), seen, admin.CredentialStamp,
             (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation);
 
-    private async Task<bool> ApplyAsync(RenewalAttempt attempt, RenewalResult result)
+    private async Task<bool> ApplyAsync(RenewalAttempt attempt, RenewalResult result, DateTimeOffset? now = null)
     {
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -241,7 +245,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         var answer = result == RenewalResult.Renewed
             ? new RenewalAnswer(result, "test", ProvidersFixture.ShipIssuer, "new-sid", "new-id-token")
             : new RenewalAnswer(result, "test");
-        return await AuthorizationRenewal.ApplyAsync(db, settings, protection, attempt, answer, DateTimeOffset.UtcNow, Ct);
+        return await AuthorizationRenewal.ApplyAsync(db, settings, protection, attempt, answer, now ?? DateTimeOffset.UtcNow, Ct);
     }
 
     private Task<Admin> AdminAsync(int id) => WithDbAsync(fixture.Root, db => db.Admins.AsNoTracking().SingleAsync(a => a.Id == id, Ct));

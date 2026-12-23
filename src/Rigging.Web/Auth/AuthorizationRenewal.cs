@@ -127,11 +127,12 @@ internal static class AuthorizationRenewal
         var provider = await db.AdminLinks.Where(l => l.AdminId == attempt.AdminId).Select(l => l.Provider).FirstAsync(ct);
         var until = now + settings.WindowFor(provider);
         var stamp = attempt.StampSeen;
-        var seen = attempt.AuthorizedUntilSeen;
-        // Also only from the deadline this attempt saw, so an older answer can't overwrite a newer renewal.
+        // The deadline only moves forward, so an answer applied late never pulls back a newer renewal, and the other
+        // sessions of the same admin, which renew at the same moment, all still apply.
         var updated = await db.Admins
             .Where(a => a.Id == attempt.AdminId && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp &&
-                        a.AuthorizedUntil == seen && (a.DeauthorizedAt == null || a.DeauthorizedAt <= attempt.StartedAt))
+                        (a.AuthorizedUntil == null || a.AuthorizedUntil < until) &&
+                        (a.DeauthorizedAt == null || a.DeauthorizedAt <= attempt.StartedAt))
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, until).SetProperty(a => a.GraceUsedAt, (DateTimeOffset?)null), ct);
         if (updated == 1 && attempt.SessionId is { } sessionId)
         {
