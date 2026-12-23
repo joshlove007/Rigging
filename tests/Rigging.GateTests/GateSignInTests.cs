@@ -28,7 +28,7 @@ public sealed class GateSignInTests(GateEnvironment gate) : IClassFixture<GateEn
         await SignInToRiggingAsync(page);
 
         // Rigging itself answered the callback (its continue page), and the next page had the Strict session cookie.
-        Assert.Contains(answers, a => a.Path == Callback && a.Status == 200);
+        Assert.Contains(Snapshot(answers), a => a.Path == Callback && a.Status == 200);
         Assert.Equal(Rigging + "/apps", page.Url);
         Assert.True(await page.GetByLabel("Account").IsVisibleAsync());
         Assert.True(await WithDbAsync(db => db.AdminSessions.AnyAsync(s => s.Method == "oidc:entra" && s.RevokedAt == null)));
@@ -48,7 +48,7 @@ public sealed class GateSignInTests(GateEnvironment gate) : IClassFixture<GateEn
         await page.WaitForURLAsync(url => !url.StartsWith("https://" + GateEnvironment.IdpHost, StringComparison.Ordinal));
         await page.WaitForLoadStateAsync(LoadState.NetworkIdle);
 
-        var first = answers.First(a => a.Path == Callback);
+        var first = Snapshot(answers).First(a => a.Path == Callback);
         Assert.Equal(302, first.Status);
         Assert.StartsWith("https://" + GateEnvironment.HomeHost + "/", first.Location, StringComparison.Ordinal);
         await page.Context.CloseAsync();
@@ -60,7 +60,7 @@ public sealed class GateSignInTests(GateEnvironment gate) : IClassFixture<GateEn
 
         await SignInToRiggingAsync(page);
 
-        Assert.Equal(200, answers.First(a => a.Path == Callback).Status);
+        Assert.Equal(200, Snapshot(answers).First(a => a.Path == Callback).Status);
         Assert.Equal(Rigging + "/apps", page.Url);
         await page.Context.CloseAsync();
     });
@@ -137,6 +137,15 @@ public sealed class GateSignInTests(GateEnvironment gate) : IClassFixture<GateEn
     }
 
     private sealed record Answer(string Path, int Status, string? Location);
+
+    // The browser keeps answering while the test looks.
+    private static Answer[] Snapshot(List<Answer> answers)
+    {
+        lock (answers)
+        {
+            return [.. answers];
+        }
+    }
 
     /// <summary>Rigging's answers to the page, and what went wrong in it (for a failure message).</summary>
     private List<Answer> Record(IPage page)

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
+using Rigging.Web.Auth.Ldap;
 using Rigging.Web.Components;
 using Rigging.Web.Hosting;
 
@@ -51,6 +52,11 @@ internal static class WebSetup
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
         services.AddScoped<ExternalSignIn>();
+        services.AddSingleton(sp => LdapCertificateAuthority.ForDataPath(
+            Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>())));
+        services.TryAddSingleton(sp => new LdapGateway(sp.GetRequiredService<LdapCertificateAuthority>()));
+        services.AddSingleton<LdapFailures>();
+        services.AddScoped<DirectorySignIn>();
         services.AddRiggingOidc();
         services.AddSingleton<PublicUrl>();
     }

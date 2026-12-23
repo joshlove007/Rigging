@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.RegularExpressions;
 using Rigging.Web.Hosting;
+using Ldap_ = Rigging.Web.Auth.Ldap;
 
 namespace Rigging.Web.Auth;
 
@@ -77,8 +78,8 @@ internal sealed record SignInProvider(
 }
 
 /// <summary>
-/// The LDAP block of <c>Rigging:SignIn:Ldap</c>. R1 only reads it (and its mapping, for Settings); LDAP sign-in itself
-/// comes with R4.
+/// LDAP (Active Directory) sign-in: from <c>Rigging:SignIn:Ldap</c> until it's saved in Settings, then from the database.
+/// <c>PdcHost</c> and <c>DecoyDn</c> aren't used yet.
 /// </summary>
 internal sealed record LdapSignIn(
     bool Enabled,
@@ -89,10 +90,11 @@ internal sealed record LdapSignIn(
     string? BindUsername,
     string? BindPasswordFile,
     IReadOnlyDictionary<string, string> GroupMappings,
-    int MaxFailuresPerName)
+    int MaxFailuresPerName,
+    string? BindPasswordProtected = null)
 {
-    /// <summary>LDAP admins are checked again every 15 minutes (decision 5).</summary>
-    public static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
+    /// <summary>How long a sign-in lasts. Like OIDC while there's no background recheck.</summary>
+    public static readonly TimeSpan Window = TimeSpan.FromHours(SignInSettings.MaxRecheckHours);
 }
 
 /// <summary>
@@ -126,7 +128,9 @@ internal sealed partial class SignInSettings
     /// <summary>Swaps in the providers as they are now; readers see either the old set or the new one.</summary>
     public void UseProviders(IReadOnlyDictionary<string, SignInProvider> providers) => Providers = providers;
 
-    public LdapSignIn Ldap { get; private init; } = new(false, [], null, null, null, null, null, new Dictionary<string, string>(), 3);
+    public LdapSignIn Ldap { get; private set; } = new(false, [], null, null, null, null, null, new Dictionary<string, string>(), 3);
+
+    public void UseLdap(LdapSignIn ldap) => Ldap = ldap;
 
     /// <summary>The one extension a deadline gets during a provider outage.</summary>
     public TimeSpan OutageGrace { get; private init; } = TimeSpan.FromMinutes(MaxOutageGraceMinutes);
@@ -142,7 +146,7 @@ internal sealed partial class SignInSettings
     public string PolicyFor(string provider)
     {
         var text = provider == Data.AdminOrigins.Ldap
-            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}"
+            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}|{string.Join(' ', Ldap.Hosts)}"
             : Provider(provider) is { } p
                 ? $"{p.Id}|{p.Enabled}|{p.Issuer}|{p.TenantId}|{p.ClientId}|{p.GroupClaim}|{p.TwoFactor}|{p.TwoFactorAcr}"
                 : "none";
@@ -160,7 +164,19 @@ internal sealed partial class SignInSettings
 
     /// <summary>The mapping for a source (a provider id, or <c>ldap</c>); empty when none.</summary>
     public IReadOnlyDictionary<string, string> MappingFor(string provider) =>
-        provider == Data.AdminOrigins.Ldap ? Ldap.GroupMappings : Provider(provider)?.GroupMappings ?? new Dictionary<string, string>();
+        provider == Data.AdminOrigins.Ldap ? Normalized(Ldap.GroupMappings) : Provider(provider)?.GroupMappings ?? new Dictionary<string, string>();
+
+    // A DN is matched however it was typed (spaces around separators, ASCII case).
+    private static Dictionary<string, string> Normalized(IReadOnlyDictionary<string, string> mappings)
+    {
+        var normalized = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (group, role) in mappings)
+        {
+            normalized[Ldap_.LdapNames.IsDn(group) ? Ldap_.LdapNames.NormalizeDn(group) : group] = role;
+        }
+
+        return normalized;
+    }
 
     /// <summary>
     /// What's wrong in <c>Rigging:SignIn:Providers</c>, kept for <see cref="ThrowIfProvidersWrong"/>: once the providers are

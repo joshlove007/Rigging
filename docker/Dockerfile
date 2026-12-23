@@ -19,8 +19,22 @@ RUN dotnet publish src/Rigging.Web/Rigging.Web.csproj -c Release -a "$TARGETARCH
       -o /app -p:UseAppHost=false -p:SourceRevisionId="$VCS_REF" \
  && mkdir -p /data
 
+# The native OpenLDAP client library, for AD/LDAP sign-in (as HomePort adds it).
+FROM --platform=$BUILDPLATFORM ubuntu:26.04 AS slices
+ARG TARGETARCH
+ARG BUILDARCH
+ARG CHISEL_VERSION=v1.5.1
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && base="https://github.com/canonical/chisel/releases/download/${CHISEL_VERSION}/chisel_${CHISEL_VERSION}_linux_${BUILDARCH}.tar.gz" \
+ && curl -fsSL -o /tmp/chisel.tgz "$base" && curl -fsSL -o /tmp/chisel.tgz.sha384 "$base.sha384" \
+ && cd /tmp && echo "$(cut -d' ' -f1 chisel.tgz.sha384)  chisel.tgz" | sha384sum -c - \
+ && tar -xzf /tmp/chisel.tgz -C /usr/local/bin chisel \
+ && mkdir /rootfs \
+ && chisel cut --arch "$TARGETARCH" --release ubuntu-26.04 --root /rootfs libldap2_libs
+
 # Ubuntu chiseled: no shell, no package manager, runs as the non-root "app" user.
 FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled
+COPY --from=slices /rootfs/ /
 WORKDIR /app
 COPY --from=build /app ./
 COPY --from=build --chown=$APP_UID:$APP_UID /data /data

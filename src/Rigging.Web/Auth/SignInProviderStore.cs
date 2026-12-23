@@ -9,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 using Rigging.Web.Audit;
+using Rigging.Web.Auth.Ldap;
 using Rigging.Web.Data;
 using Rigging.Web.Hosting;
 
@@ -37,6 +38,7 @@ internal sealed partial class SignInProviderStore(
     public const string AutoKey = "signin.auto-provider";
     public const string SecretPurpose = "Rigging.Settings.SignInProviderSecret";
     public const string CertificatePurpose = "Rigging.Settings.SignInProviderCertificate";
+    public const string LdapKey = "signin.ldap";
     private const string Prefix = "signin.provider.";
 
     private static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };
@@ -64,6 +66,7 @@ internal sealed partial class SignInProviderStore(
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var configured = settings.Providers;
+        await UseStoredLdapAsync(db, ct);
         if (await ReadAsync(db, ct) is not { } stored)
         {
             settings.ThrowIfProvidersWrong();
@@ -181,7 +184,7 @@ internal sealed partial class SignInProviderStore(
 
             if (old is { Enabled: true } && (!next.Enabled || next.Issuer != old.Issuer || next.ClientId != old.ClientId))
             {
-                await EndAccessAsync(db, next.Id, ct);
+                await EndAccessAsync(db, next.Id, SessionMethods.Oidc(next.Id), ct);
             }
 
             await PutAsync(db, Prefix + next.Id, JsonSerializer.Serialize(next, Json), ct);
@@ -200,7 +203,7 @@ internal sealed partial class SignInProviderStore(
                 return null;
             }
 
-            await EndAccessAsync(db, id, ct);
+            await EndAccessAsync(db, id, SessionMethods.Oidc(id), ct);
             await db.Settings.Where(s => s.Key == Prefix + id).ExecuteDeleteAsync(ct);
             await db.Settings.Where(s => s.Key == AutoKey && s.Value == id).ExecuteDeleteAsync(ct);
             AuditLog.Add(db, actor, "settings.signin.provider", $"{id}: deleted", address);
@@ -230,6 +233,84 @@ internal sealed partial class SignInProviderStore(
             AuditLog.Add(db, actor, "settings.signin.certificate", $"{id}: new certificate {certificate.Thumbprint}", address);
             return null;
         }, ct);
+
+    /// <summary>
+    /// Saves LDAP sign-in. The stored password file is kept from the current settings; <paramref name="password"/>, when
+    /// given, replaces the search account's password. Returns why nothing was saved, or null.
+    /// </summary>
+    public async Task<string?> SaveLdapAsync(LdapSignIn draft, string? password, string actor, string? address, CancellationToken ct = default) =>
+        await ChangeAsync(async (db, _) =>
+        {
+            var old = settings.Ldap;
+            var next = draft with { BindPasswordFile = old.BindPasswordFile, BindPasswordProtected = old.BindPasswordProtected };
+            var moved = old.Hosts.Count > 0 && !SameServers(old, next);
+            // The password never goes to a server it wasn't given for.
+            if (moved)
+            {
+                next = next with { BindPasswordFile = null, BindPasswordProtected = null };
+            }
+
+            if (!string.IsNullOrEmpty(password))
+            {
+                next = next with { BindPasswordProtected = protection.CreateProtector(DirectorySignIn.BindPasswordPurpose).Protect(password), BindPasswordFile = null };
+            }
+
+            if (next.Hosts.Count > 0 && LdapSettings.From(next.Hosts) is null)
+            {
+                return "Servers are LDAPS only, like ldaps://dc.example.com (port 636 unless given).";
+            }
+
+            if (next.Enabled)
+            {
+                var missing = next.Hosts.Count == 0 ? "Add a server."
+                    : next.BaseDn is null ? "Enter the base DN."
+                    : next.BindUsername is null ? "Enter the search account."
+                    : next.BindPasswordProtected is null && next.BindPasswordFile is null
+                        ? moved ? "Enter the search account's password again: the server changed." : "Enter the search account's password."
+                    : next.GroupMappings.Count == 0 ? "Add the group whose members are admins."
+                    : null;
+                if (missing is not null)
+                {
+                    return missing;
+                }
+            }
+
+            if (old.Enabled && (!next.Enabled || moved || next.BaseDn != old.BaseDn))
+            {
+                await EndAccessAsync(db, AdminOrigins.Ldap, SessionMethods.Ldap, ct);
+            }
+
+            await PutAsync(db, LdapKey, JsonSerializer.Serialize(next, Json), ct);
+            AuditLog.Add(db, actor, "settings.signin.ldap",
+                $"saved, {(next.Enabled ? "on" : "off")}{(string.IsNullOrEmpty(password) ? "" : ", new search account password")}", address);
+            return null;
+        }, ct);
+
+    private static bool SameServers(LdapSignIn a, LdapSignIn b) => a.Hosts.SequenceEqual(b.Hosts, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Binds with the search account, as the form has it, to check the server, certificate and password.</summary>
+    public async Task<(bool Ok, string Message)> TestLdapAsync(LdapSignIn draft, string? password, LdapGateway gateway, CancellationToken ct)
+    {
+        if (LdapSettings.From(draft.Hosts) is not { } server || draft.BindUsername is null)
+        {
+            return (false, "Enter an ldaps:// server and the search account first.");
+        }
+
+        // One snapshot, so the stored password stays with the servers it was checked against.
+        var stored = settings.Ldap;
+        var secret = !string.IsNullOrEmpty(password) ? password
+            : SameServers(draft, stored) ? DirectorySignIn.BindPassword(stored, protection)
+            : null;
+        if (secret is null)
+        {
+            return (false, "Enter the search account's password to test this server.");
+        }
+
+        var result = await gateway.BindAsync(server, draft.BindUsername, secret, null, ct);
+        return result.Status == LdapBindStatus.Ok
+            ? (true, $"{result.Server} answered, its certificate checks out and the account signed in.")
+            : (false, $"{result.Status}: {result.Error}");
+    }
 
     /// <summary>The provider's certificate with its private key, from the database or its file, or null.</summary>
     public X509Certificate2? Certificate(SignInProvider provider)
@@ -301,11 +382,21 @@ internal sealed partial class SignInProviderStore(
             }
 
             await ApplyAsync(providers);
+            await UseStoredLdapAsync(db, ct);
             return null;
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    // LDAP stays as configured until it's saved in Settings.
+    private async Task UseStoredLdapAsync(RiggingDb db, CancellationToken ct)
+    {
+        if ((await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == LdapKey, ct))?.Value is { } value)
+        {
+            settings.UseLdap(JsonSerializer.Deserialize<LdapSignIn>(value, Json)!);
         }
     }
 
@@ -323,11 +414,10 @@ internal sealed partial class SignInProviderStore(
 
     // Sessions through the provider end at once, and attempts already under way can't finish: the SSO generation moves on,
     // which also covers people with no account yet and survives the provider being deleted.
-    private async Task EndAccessAsync(RiggingDb db, string id, CancellationToken ct)
+    private async Task EndAccessAsync(RiggingDb db, string id, string method, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         await SsoSwitch.SetAsync(db, (await SsoSwitch.ReadAsync(db, ct)).Off, now, ct);
-        var method = SessionMethods.Oidc(id);
         await db.AdminSessions.Where(s => s.Method == method && s.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), ct);
         await db.Admins.Where(a => db.AdminLinks.Any(l => l.AdminId == a.Id && l.Provider == id))
