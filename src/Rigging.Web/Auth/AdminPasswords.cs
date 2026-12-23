@@ -46,9 +46,10 @@ internal static class AdminPasswords
     /// <summary>
     /// Whether <paramref name="password"/> matches <paramref name="stored"/>. A missing password counts as empty. Only the
     /// exact current format passes (600,000 iterations, a 16-byte salt, a 32-byte digest); anything else fails, after
-    /// the same single derivation, so a malformed record or an odd input doesn't change the timing.
+    /// the same single derivation, so a malformed record, a missing one (an external admin) or an odd input doesn't change
+    /// the timing.
     /// </summary>
-    public static bool Verify(string? password, string stored)
+    public static bool Verify(string? password, string? stored)
     {
         password ??= string.Empty;
         if (password.Length > MaxLength || !TryParse(stored, out var salt, out var expected))

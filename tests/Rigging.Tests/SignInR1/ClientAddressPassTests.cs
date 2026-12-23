@@ -1,0 +1,140 @@
+using System.Net;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Rigging.Web.Auth;
+using Rigging.Web.Hosting;
+
+namespace Rigging.Tests.SignInR1;
+
+/// <summary>The single pass that finds the client address (docs/design-signin.md §7), and the sign-in settings' limits.</summary>
+public sealed class ClientAddressPassTests
+{
+    private static readonly IReadOnlyList<IPNetwork> Proxies = [IPNetwork.Parse("10.0.0.0/8")];
+
+    [Fact]
+    public void Without_trusted_proxies_the_peer_is_the_client_and_headers_are_ignored()
+    {
+        var http = Request("203.0.113.9", "198.51.100.1");
+
+        TrustedProxies.Resolve(http, []);
+
+        Assert.Equal(IPAddress.Parse("203.0.113.9"), http.Connection.RemoteIpAddress);
+        Assert.True(ClientAddress.IsVerified(http));
+    }
+
+    [Fact]
+    public void A_peer_that_is_not_a_trusted_proxy_cannot_borrow_an_address()
+    {
+        var http = Request("203.0.113.9", "192.168.1.5");
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.Equal(IPAddress.Parse("203.0.113.9"), http.Connection.RemoteIpAddress);
+        Assert.True(ClientAddress.IsVerified(http));
+    }
+
+    [Fact]
+    public void A_spoofed_private_prefix_through_a_trusted_proxy_resolves_to_the_real_client()
+    {
+        // The client sent "192.168.1.5" itself; the proxy appended the address it saw.
+        var http = Request("10.0.0.2", "192.168.1.5, 203.0.113.7", "http, https");
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.Equal(IPAddress.Parse("203.0.113.7"), http.Connection.RemoteIpAddress);
+        Assert.True(ClientAddress.IsVerified(http));
+        Assert.Equal("https", http.Request.Scheme);
+    }
+
+    [Fact]
+    public void A_chain_of_trusted_proxies_is_walked_from_the_right()
+    {
+        var http = Request("10.0.0.2", "198.51.100.4, 10.0.0.9", "https, http");
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.Equal(IPAddress.Parse("198.51.100.4"), http.Connection.RemoteIpAddress);
+        Assert.Equal("https", http.Request.Scheme);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not-an-address")]
+    [InlineData("203.0.113.7, banana, 10.0.0.9")]
+    [InlineData("10.0.0.3, 10.0.0.4")]
+    [InlineData("1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5,6.6.6.6,7.7.7.7,8.8.8.8,9.9.9.9,10.1.1.1,10.1.1.2")]
+    public void Missing_malformed_long_or_proxy_only_chains_leave_the_address_unverified(string? forwardedFor)
+    {
+        var http = Request("10.0.0.2", forwardedFor);
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.False(ClientAddress.IsVerified(http));
+        // The proxy's own address stays, and is never taken for a local client.
+        Assert.Equal(IPAddress.Parse("10.0.0.2"), http.Connection.RemoteIpAddress);
+        Assert.False(LocalAccess.Allows(http, SignInSettings.Read(Config())));
+    }
+
+    [Fact]
+    public void Without_the_pass_nothing_is_verified()
+    {
+        var http = new DefaultHttpContext();
+        http.Connection.RemoteIpAddress = IPAddress.Loopback;
+
+        Assert.False(ClientAddress.IsVerified(http));
+    }
+
+    [Theory]
+    [InlineData("Rigging:SignIn:Providers:entra:RecheckHours", "9")]
+    [InlineData("Rigging:SignIn:OutageGraceMinutes", "61")]
+    [InlineData("Rigging:SignIn:ClientAddressFrom", "proxy")]
+    [InlineData("Rigging:SignIn:LocalNetworks", "any, 10.0.0.0/8")]
+    [InlineData("Rigging:SignIn:Providers:entra:GroupMappings:Rigging.Admin", "viewer")]
+    [InlineData("Rigging:SignIn:Providers:ldap:Enabled", "true")]
+    public void Settings_beyond_the_limits_stop_the_start(string key, string value) =>
+        Assert.Throws<InvalidOperationException>(() => SignInSettings.Read(Config((key, value))));
+
+    [Fact]
+    public void Connection_mode_with_trusted_proxies_stops_the_start() =>
+        Assert.Throws<InvalidOperationException>(() =>
+            SignInSettings.Read(Config(("Rigging:SignIn:ClientAddressFrom", "connection"), (TrustedProxies.Setting, "10.0.0.1"))));
+
+    [Fact]
+    public void The_entra_preset_fills_in_its_defaults()
+    {
+        var settings = SignInSettings.Read(Config(
+            ("Rigging:SignIn:Providers:entra:Preset", "entra"),
+            ("Rigging:SignIn:Providers:entra:TenantId", "00000000-0000-0000-0000-000000000001")));
+
+        var entra = settings.Provider("entra")!;
+        Assert.Equal(TwoFactorRule.ProviderOrTotp, entra.TwoFactor);
+        Assert.Equal("roles", entra.GroupClaim);
+        Assert.False(entra.DeniedMeansDeprovision);
+        Assert.Equal("https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0", entra.Issuer);
+        Assert.Equal(TimeSpan.FromHours(8), entra.Window);
+        Assert.Equal(SignInSettings.DefaultLocalNetworks, settings.LocalNetworks);
+        Assert.Equal(ClientAddressFrom.Connection, settings.ClientAddressFrom);
+    }
+
+    private static DefaultHttpContext Request(string peer, string? forwardedFor, string? proto = null)
+    {
+        var http = new DefaultHttpContext();
+        http.Connection.RemoteIpAddress = IPAddress.Parse(peer);
+        http.Request.Scheme = "http";
+        if (forwardedFor is not null)
+        {
+            http.Request.Headers["X-Forwarded-For"] = forwardedFor;
+        }
+
+        if (proto is not null)
+        {
+            http.Request.Headers["X-Forwarded-Proto"] = proto;
+        }
+
+        return http;
+    }
+
+    private static IConfiguration Config(params (string Key, string? Value)[] values) =>
+        new ConfigurationBuilder().AddInMemoryCollection(values.Select(v => new KeyValuePair<string, string?>(v.Key, v.Value))).Build();
+}

@@ -26,6 +26,7 @@
   <ItemGroup>
     <None Include="AgentInventory\Samples\*.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="Api\dock-app.schema.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\vectors\ownwaters-sign-in-vectors.json" Link="vectors\ownwaters-sign-in-vectors.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

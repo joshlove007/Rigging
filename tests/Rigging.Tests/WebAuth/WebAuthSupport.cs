@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Auth;
@@ -44,6 +45,16 @@ internal static partial class WebAuthSupport
         await db.SaveChangesAsync(Ct);
         return (admin, secret);
     }
+
+    /// <summary>Gives the admin a fresh enrollment code, as <c>admin approve</c> or <c>reset-totp</c> would, and returns it.</summary>
+    public static Task<string> IssueEnrollmentCodeAsync(RiggingFactory factory, string name) =>
+        WithDbAsync(factory, async db =>
+        {
+            var admin = await db.Admins.SingleAsync(a => a.UserName == name, Ct);
+            var code = EnrollmentCodes.Issue(admin, DateTimeOffset.UtcNow);
+            await db.SaveChangesAsync(Ct);
+            return code;
+        });
 
     /// <summary>Adds a session row directly and returns its cookie token.</summary>
     public static async Task<string> AddSessionAsync(RiggingFactory factory, int adminId, Action<AdminSession>? change = null)

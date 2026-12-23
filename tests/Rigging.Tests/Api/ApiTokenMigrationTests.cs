@@ -23,8 +23,9 @@ public sealed class ApiTokenMigrationTests
         Assert.Equal(migrations.Order(StringComparer.Ordinal), migrations);
 
         await migrator.MigrateAsync(migrations[apiTokens - 1], cancellationToken: Ct);
-        db.Admins.Add(new Admin { UserName = "before", PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow });
-        await db.SaveChangesAsync(Ct);
+        // Raw SQL, since today's model has columns this older schema doesn't.
+        await db.Database.ExecuteSqlRawAsync(
+            "INSERT INTO Admins (UserName, PasswordHash, CreatedAt, Disabled, CredentialStamp) VALUES ('before', 'x', 0, 0, 's')", Ct);
 
         await db.Database.MigrateAsync(Ct);
 

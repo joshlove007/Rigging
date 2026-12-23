@@ -1,0 +1,316 @@
+using System.Globalization;
+using System.Net;
+using System.Text.RegularExpressions;
+using Rigging.Web.Hosting;
+
+namespace Rigging.Web.Auth;
+
+/// <summary>Where a request's client address comes from (docs/design-signin.md §7, "Break-glass, LAN-only").</summary>
+internal enum ClientAddressFrom
+{
+    /// <summary>The TCP peer; no proxy is trusted.</summary>
+    Connection,
+
+    /// <summary>The single pass over <c>X-Forwarded-For</c> from the proxies in <c>Rigging:TrustedProxies</c>.</summary>
+    Proxy,
+}
+
+/// <summary>How an OIDC provider's second factor is accepted (docs/design-signin.md §5).</summary>
+internal enum TwoFactorRule
+{
+    /// <summary>The token must prove MFA; without proof the sign-in is refused.</summary>
+    Provider,
+
+    /// <summary>Proof from the token, or else Rigging's own TOTP.</summary>
+    ProviderOrTotp,
+
+    /// <summary>Every sign-in counts as MFA-proven (a declared difference from the profile).</summary>
+    TrustProvider,
+}
+
+/// <summary>One OIDC provider from <c>Rigging:SignIn:Providers:&lt;id&gt;</c>, with its preset's defaults applied.</summary>
+internal sealed record SignInProvider(
+    string Id,
+    bool Enabled,
+    string? Preset,
+    string Name,
+    string? Issuer,
+    string? TenantId,
+    string? ClientId,
+    string ClientAuth,
+    string? ClientSecretFile,
+    string? CertificateFile,
+    IReadOnlyList<string> Scopes,
+    string GroupClaim,
+    IReadOnlyDictionary<string, string> GroupMappings,
+    TwoFactorRule TwoFactor,
+    string? TwoFactorAcr,
+    IReadOnlyList<string> PinnedKeys,
+    IReadOnlyList<string> TrustedAudiences,
+    int RecheckHours,
+    bool SignOutAtProvider,
+    bool BackChannelLogout,
+    bool DeniedMeansDeprovision)
+{
+    /// <summary>How long a successful sign-in or renewal keeps an admin of this provider authorized.</summary>
+    public TimeSpan Window => TimeSpan.FromHours(RecheckHours);
+
+    /// <summary>Whether a person's groups decide; with no mapping only links made with the CLI sign in.</summary>
+    public bool HasMapping => GroupMappings.Count > 0;
+
+    public string Method => Data.SessionMethods.Oidc(Id);
+}
+
+/// <summary>
+/// The LDAP block of <c>Rigging:SignIn:Ldap</c>. R1 only reads it (and its mapping, for Settings); LDAP sign-in itself
+/// comes with R4.
+/// </summary>
+internal sealed record LdapSignIn(
+    bool Enabled,
+    IReadOnlyList<string> Hosts,
+    string? PdcHost,
+    string? BaseDn,
+    string? DecoyDn,
+    string? BindUsername,
+    string? BindPasswordFile,
+    IReadOnlyDictionary<string, string> GroupMappings,
+    int MaxFailuresPerName)
+{
+    /// <summary>LDAP admins are checked again every 15 minutes (decision 5).</summary>
+    public static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
+}
+
+/// <summary>
+/// <c>Rigging:SignIn</c>: where the break-glass admin may be used, how the client address is found, the OIDC providers
+/// and the LDAP block (docs/design-signin.md §8). Read once at startup; a mistake stops the start with a sentence that
+/// says what to fix.
+/// </summary>
+internal sealed partial class SignInSettings
+{
+    public const string Section = "Rigging:SignIn";
+    public const string AdminRole = "admin";
+    public const int MaxRecheckHours = 8;
+    public const int MaxOutageGraceMinutes = 60;
+
+    /// <summary>Loopback, RFC 1918 and unique local IPv6, the default <c>LocalNetworks</c>.</summary>
+    public static readonly IReadOnlyList<IPNetwork> DefaultLocalNetworks =
+    [
+        IPNetwork.Parse("127.0.0.0/8"), IPNetwork.Parse("::1/128"), IPNetwork.Parse("10.0.0.0/8"),
+        IPNetwork.Parse("172.16.0.0/12"), IPNetwork.Parse("192.168.0.0/16"), IPNetwork.Parse("fc00::/7"),
+    ];
+
+    /// <summary>Where the local (break-glass) admin may be used; null means anywhere (<c>any</c>).</summary>
+    public IReadOnlyList<IPNetwork>? LocalNetworks { get; private init; } = DefaultLocalNetworks;
+
+    public ClientAddressFrom ClientAddressFrom { get; private init; }
+
+    /// <summary>The OIDC providers by id, enabled or not.</summary>
+    public IReadOnlyDictionary<string, SignInProvider> Providers { get; private init; } = new Dictionary<string, SignInProvider>();
+
+    public LdapSignIn Ldap { get; private init; } = new(false, [], null, null, null, null, null, new Dictionary<string, string>(), 3);
+
+    /// <summary>The one extension a deadline gets during a provider outage.</summary>
+    public TimeSpan OutageGrace { get; private init; } = TimeSpan.FromMinutes(MaxOutageGraceMinutes);
+
+    /// <summary>The provider with this id, enabled or not, or null.</summary>
+    public SignInProvider? Provider(string id) => Providers.GetValueOrDefault(id);
+
+    /// <summary>The window that applies to an admin linked to <paramref name="provider"/>.</summary>
+    public TimeSpan WindowFor(string provider) =>
+        provider == Data.AdminOrigins.Ldap ? LdapSignIn.Window : Provider(provider)?.Window ?? TimeSpan.FromHours(MaxRecheckHours);
+
+    /// <summary>The mapping for a source (a provider id, or <c>ldap</c>); empty when none.</summary>
+    public IReadOnlyDictionary<string, string> MappingFor(string provider) =>
+        provider == Data.AdminOrigins.Ldap ? Ldap.GroupMappings : Provider(provider)?.GroupMappings ?? new Dictionary<string, string>();
+
+    /// <exception cref="InvalidOperationException">A setting is wrong; the message says which and how to fix it.</exception>
+    public static SignInSettings Read(IConfiguration config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        var section = config.GetSection(Section);
+        var proxies = TrustedProxies.Networks(config);
+        var addressFrom = section["ClientAddressFrom"]?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => proxies.Count > 0 ? ClientAddressFrom.Proxy : ClientAddressFrom.Connection,
+            "connection" => proxies.Count > 0
+                ? throw new InvalidOperationException(
+                    $"{Section}:ClientAddressFrom is 'connection' but {TrustedProxies.Setting} is set. Use 'proxy', or remove the proxies.")
+                : ClientAddressFrom.Connection,
+            "proxy" => proxies.Count == 0
+                ? throw new InvalidOperationException(
+                    $"{Section}:ClientAddressFrom is 'proxy' but {TrustedProxies.Setting} is empty. Add your proxy's address or range.")
+                : ClientAddressFrom.Proxy,
+            var other => throw new InvalidOperationException(
+                $"{Section}:ClientAddressFrom is '{other}'. Use 'connection' (no proxy) or 'proxy'."),
+        };
+
+        var grace = Int(section, "OutageGraceMinutes", MaxOutageGraceMinutes);
+        if (grace is < 0 or > MaxOutageGraceMinutes)
+        {
+            throw new InvalidOperationException(
+                $"{Section}:OutageGraceMinutes is {grace}; it can be 0 to {MaxOutageGraceMinutes} (the sign-in profile's limit).");
+        }
+
+        var providers = new Dictionary<string, SignInProvider>(StringComparer.Ordinal);
+        foreach (var child in section.GetSection("Providers").GetChildren())
+        {
+            var provider = ReadProvider(child);
+            providers[provider.Id] = provider;
+        }
+
+        return new SignInSettings
+        {
+            LocalNetworks = ReadLocalNetworks(section),
+            ClientAddressFrom = addressFrom,
+            Providers = providers,
+            Ldap = ReadLdap(section.GetSection("Ldap")),
+            OutageGrace = TimeSpan.FromMinutes(grace),
+        };
+    }
+
+    private static IReadOnlyList<IPNetwork>? ReadLocalNetworks(IConfigurationSection section)
+    {
+        var entries = Entries(section.GetSection("LocalNetworks"));
+        if (entries.Count == 0)
+        {
+            return DefaultLocalNetworks;
+        }
+
+        if (entries.Any(e => string.Equals(e, "any", StringComparison.OrdinalIgnoreCase)))
+        {
+            return entries.Count == 1
+                ? null
+                : throw new InvalidOperationException($"{Section}:LocalNetworks is 'any' or a list of ranges, not both.");
+        }
+
+        try
+        {
+            return Api.TokenNetworks.Parse(string.Join(' ', entries));
+        }
+        catch (ArgumentException)
+        {
+            throw new InvalidOperationException(
+                $"{Section}:LocalNetworks has an entry that isn't an address or CIDR range like 192.168.0.0/16 (or use 'any').");
+        }
+    }
+
+    private static SignInProvider ReadProvider(IConfigurationSection section)
+    {
+        var id = section.Key;
+        var where = $"{Section}:Providers:{id}";
+        if (!ProviderId().IsMatch(id) || id == Data.AdminOrigins.Ldap)
+        {
+            throw new InvalidOperationException(
+                $"'{id}' in {Section}:Providers isn't a usable provider id: use 1 to 32 of a-z, 0-9 and '-', starting with a letter, and not 'ldap'.");
+        }
+
+        var preset = section["Preset"]?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => null,
+            "entra" => "entra",
+            "ship" => "ship",
+            var other => throw new InvalidOperationException($"{where}:Preset is '{other}'. Use 'entra', 'ship' or leave it out."),
+        };
+
+        var twoFactor = section["TwoFactor"]?.Trim().ToLowerInvariant() switch
+        {
+            null or "" => preset == "entra" ? TwoFactorRule.ProviderOrTotp : TwoFactorRule.Provider,
+            "provider" => TwoFactorRule.Provider,
+            "provider-or-totp" => TwoFactorRule.ProviderOrTotp,
+            "trust-provider" => TwoFactorRule.TrustProvider,
+            var other => throw new InvalidOperationException(
+                $"{where}:TwoFactor is '{other}'. Use 'provider', 'provider-or-totp' or 'trust-provider'."),
+        };
+
+        var recheck = Int(section, "RecheckHours", MaxRecheckHours);
+        if (recheck is < 1 or > MaxRecheckHours)
+        {
+            throw new InvalidOperationException(
+                $"{where}:RecheckHours is {recheck}; it can be 1 to {MaxRecheckHours} (the sign-in profile rechecks at least every 8 hours).");
+        }
+
+        var tenant = Text(section, "TenantId");
+        var issuer = Text(section, "Issuer") ?? (preset == "entra" && tenant is not null
+            ? $"https://login.microsoftonline.com/{tenant}/v2.0"
+            : null);
+        return new SignInProvider(
+            Id: id,
+            Enabled: Bool(section, "Enabled", false),
+            Preset: preset,
+            Name: Text(section, "Name") ?? id,
+            Issuer: issuer,
+            TenantId: tenant,
+            ClientId: Text(section, "ClientId"),
+            ClientAuth: Text(section, "ClientAuth") ?? (preset == "entra" ? "certificate" : "secret"),
+            ClientSecretFile: Text(section, "ClientSecretFile"),
+            CertificateFile: Text(section, "CertificateFile"),
+            Scopes: Entries(section.GetSection("Scopes")) is { Count: > 0 } scopes ? scopes : ["openid", "profile", "email"],
+            GroupClaim: Text(section, "GroupClaim") ?? (preset == "entra" ? "roles" : "groups"),
+            GroupMappings: ReadMappings(section.GetSection("GroupMappings"), where),
+            TwoFactor: twoFactor,
+            TwoFactorAcr: Text(section, "TwoFactorAcr") ?? (preset == "ship" ? "mfa" : null),
+            PinnedKeys: Entries(section.GetSection("PinnedKeys")),
+            TrustedAudiences: Entries(section.GetSection("TrustedAudiences")),
+            RecheckHours: recheck,
+            SignOutAtProvider: Bool(section, "SignOutAtProvider", true),
+            BackChannelLogout: Bool(section, "BackChannelLogout", false),
+            // Only R5 may turn this on, once the provider proves it answers about the hinted person only.
+            DeniedMeansDeprovision: Bool(section, "DeniedMeansDeprovision", false));
+    }
+
+    private static LdapSignIn ReadLdap(IConfigurationSection section) => new(
+        Enabled: Bool(section, "Enabled", false),
+        Hosts: Entries(section.GetSection("Hosts")),
+        PdcHost: Text(section, "PdcHost"),
+        BaseDn: Text(section, "BaseDn"),
+        DecoyDn: Text(section, "DecoyDn"),
+        BindUsername: Text(section, "BindUsername"),
+        BindPasswordFile: Text(section, "BindPasswordFile"),
+        GroupMappings: ReadMappings(section.GetSection("GroupMappings"), $"{Section}:Ldap"),
+        MaxFailuresPerName: Int(section, "MaxFailuresPerName", 3));
+
+    // Keys are kept as typed: matching is ASCII-only case-insensitive (GroupMapping), never trimmed or folded here.
+    private static Dictionary<string, string> ReadMappings(IConfigurationSection section, string where)
+    {
+        var mappings = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var child in section.GetChildren())
+        {
+            var role = child.Value?.Trim().ToLowerInvariant();
+            if (role != AdminRole)
+            {
+                throw new InvalidOperationException(
+                    $"{where}:GroupMappings maps '{child.Key}' to '{child.Value}'. The only role is '{AdminRole}'.");
+            }
+
+            mappings[child.Key] = role;
+        }
+
+        return mappings;
+    }
+
+    private static List<string> Entries(IConfigurationSection section) =>
+    [
+        .. section.GetChildren().Select(child => child.Value).Append(section.Value)
+            .SelectMany(value => (value ?? string.Empty).Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)),
+    ];
+
+    private static string? Text(IConfigurationSection section, string key) =>
+        section[key]?.Trim() is { Length: > 0 } value ? value : null;
+
+    private static bool Bool(IConfigurationSection section, string key, bool fallback) =>
+        Text(section, key) is { } value
+            ? bool.TryParse(value, out var parsed)
+                ? parsed
+                : throw new InvalidOperationException($"{section.Path}:{key} is '{value}'; use true or false.")
+            : fallback;
+
+    private static int Int(IConfigurationSection section, string key, int fallback) =>
+        Text(section, key) is { } value
+            ? int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : throw new InvalidOperationException($"{section.Path}:{key} is '{value}'; give a whole number.")
+            : fallback;
+
+    [GeneratedRegex("^[a-z][a-z0-9-]{0,31}$")]
+    private static partial Regex ProviderId();
+}

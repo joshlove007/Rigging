@@ -10,6 +10,10 @@ connection, is set in the web UI.
 | `Rigging:PublicUrl` | not set | The address people and agents use, for example `https://rigging.example.com:8443`. Every absolute URL Rigging builds comes from it, port included |
 | `Rigging:TrustedProxies` | none | Proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: addresses or CIDR ranges, comma-separated or as an array (`Rigging__TrustedProxies__0`). With none, the headers are ignored |
 | `Rigging:FrameAncestors` | `'none'` | Origins that may show Rigging in a frame, space-separated, for example `https://homeport.example.com` |
+| `Rigging:SignIn:LocalNetworks` | loopback, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | Where local (break-glass) admins may be used: addresses or CIDR ranges, or `any`. Checked at sign-in and on every request of their sessions and API tokens |
+| `Rigging:SignIn:ClientAddressFrom` | `proxy` when `Rigging:TrustedProxies` is set, otherwise `connection` | Where the client address comes from: `connection` (the TCP peer, no proxy) or `proxy` (the forwarded-for chain from the trusted proxies). Startup refuses a setting that doesn't match `Rigging:TrustedProxies` |
+| `Rigging:SignIn:OutageGraceMinutes` | `60` | The one extension an external admin's authorization gets while their provider can't answer, 0 to 60 |
+| `Rigging:SignIn:Providers:<id>:...` | none | External sign-in providers (Entra ID, SHIP), see docs/design-signin.md §8. The sign-in itself comes in a later release; links and the settings are read now |
 
 ## Public address
 
@@ -22,6 +26,12 @@ message saying so. Give Rigging its own host name, or its own port, on your prox
 If a proxy ends TLS in front of Rigging, put its address in `Rigging:TrustedProxies`. Otherwise every request looks
 like plain HTTP from the proxy: sign-in limits see one address, and the session cookie can't be a `Secure`,
 `__Host-` cookie. Rigging logs a warning at startup when `Rigging:PublicUrl` is https and no proxy is trusted.
+
+Rigging reads `X-Forwarded-For` once per request, right to left: each entry counts only while the hop that added it
+is a trusted proxy, and the first one that isn't a proxy is the client. Entries further left are never read, so a
+client can't put a local address in front of its own. A missing or unreadable header, a chain longer than 10 hops,
+or one naming only proxies leaves the proxy's own address in place, marked unverified: local admins and API tokens
+with an address limit are refused then, rather than taking the proxy for a local client.
 
 Don't set ASP.NET's own `ASPNETCORE_FORWARDEDHEADERS_ENABLED`: it believes forwarded headers from anyone, so Rigging
 refuses to start with it and asks for `Rigging:TrustedProxies` instead.
@@ -54,18 +64,44 @@ stops that request.
 Admins are created on the server, never in the browser. In the container:
 
 ```sh
-docker exec -it rigging dotnet Rigging.Web.dll admin create josh       # asks for the password twice, without echoing it
+docker exec -it rigging dotnet Rigging.Web.dll admin create josh       # asks for the password twice; prints an enrollment code
 docker exec rigging dotnet Rigging.Web.dll admin list
 docker exec -it rigging dotnet Rigging.Web.dll admin reset-password josh
-docker exec rigging dotnet Rigging.Web.dll admin reset-totp josh       # set up the authenticator again at next sign-in
-docker exec rigging dotnet Rigging.Web.dll admin disable josh
+docker exec rigging dotnet Rigging.Web.dll admin reset-totp josh       # set up the authenticator again; prints a new enrollment code
+docker exec rigging dotnet Rigging.Web.dll admin approve josh          # a new enrollment code for someone who never set one up
+docker exec rigging dotnet Rigging.Web.dll admin disable josh          # also revokes their API tokens
 docker exec rigging dotnet Rigging.Web.dll admin enable josh
 ```
 
 Passwords are never accepted on the command line. Without a terminal (`-i` only), the first line of stdin is the
-password, for scripts. Every admin signs in with a password and a code from an authenticator app; the first sign-in
-sets the authenticator up with a QR code. Resetting the password or two-factor, or disabling an admin, signs them out
-everywhere at once.
+password, for scripts. Every admin signs in with a password and a code from an authenticator app. The first sign-in
+sets the authenticator up with a QR code, and only after the person enters the one-time **enrollment code** that
+`admin create`, `admin reset-totp` or `admin approve` printed (valid 24 hours, used up by the setup). Hand it over
+yourself; it's what stops someone else who learned the password from setting up their own authenticator first. An
+admin created before this change who never set up an authenticator needs `admin approve <name>` for a code.
+Resetting the password or two-factor, or disabling an admin, signs them out everywhere at once.
+
+Local admins are the break-glass accounts: they sign in only from `Rigging:SignIn:LocalNetworks`, and their sessions
+and API tokens work only from there too (a token created with its own address limit works where that limit says).
+While one is signed in, every page shows a banner. If you use Rigging from outside your network today, with only a
+local admin, set `Rigging:SignIn:LocalNetworks` to include where you come from, or to `any`.
+
+### External admins
+
+These commands prepare external sign-in (Entra ID, later SHIP; docs/design-signin.md). An external admin has no
+Rigging password and works only while their provider's authorization is fresh.
+
+```sh
+docker exec rigging dotnet Rigging.Web.dll admin link josh entra <object id>          # issuer from the provider's settings, or --issuer
+docker exec rigging dotnet Rigging.Web.dll admin link josh ship <objectGUID> --replace  # move an admin to another provider
+docker exec rigging dotnet Rigging.Web.dll admin unlink josh entra --force            # the last way in: deprovisions them
+docker exec rigging dotnet Rigging.Web.dll admin sso off                              # emergency: external sign-in off
+docker exec rigging dotnet Rigging.Web.dll admin sso on
+```
+
+`admin link` creates the account if needed, removes a local password, and refuses the last usable local admin, so
+there's always a way in when the provider is down. `reset-password` refuses a linked account. `admin sso off` signs
+every external admin out, stops their API tokens, and shows a banner on every page until `admin sso on`.
 
 ## Sign-in limits
 

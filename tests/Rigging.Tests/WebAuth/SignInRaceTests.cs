@@ -39,11 +39,12 @@ public sealed class SignInRaceTests(RiggingFactory factory) : IClassFixture<Rigg
     {
         var name = "setup-" + change.Replace(' ', '-');
         await CreateAdminAsync(factory, name, withTotp: false);
+        var code = await IssueEnrollmentCodeAsync(factory, name);
         await using var scope = factory.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
         var admin = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.SingleAsync(a => a.UserName == name, Ct);
         var pending = new SignInFlow.Pending(admin, "/", admin.CredentialStamp, "nonce");
-        var setupKey = flow.NewSetupKey(pending, out var secret);
+        var setupKey = flow.NewSetupKey(pending, EnrollmentCodes.HashTyped(code)!, out var secret);
 
         await ChangeAsync(admin.Id, change);
         var http = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
@@ -69,9 +70,10 @@ public sealed class SignInRaceTests(RiggingFactory factory) : IClassFixture<Rigg
         await using var scope = factory.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
         var pending = new SignInFlow.Pending(admin, "/", admin.CredentialStamp, "first");
-        var key = flow.NewSetupKey(pending, out var secret);
+        var key = flow.NewSetupKey(pending, "code hash", out var secret);
 
-        Assert.Equal(secret, flow.ReadSetupKey(pending, key));
+        Assert.Equal(secret, flow.ReadSetupKey(pending, key)?.Secret);
+        Assert.Equal("code hash", flow.ReadSetupKey(pending, key)?.CodeHash);
         Assert.Null(flow.ReadSetupKey(pending with { Nonce = "second" }, key));
         Assert.Null(flow.ReadSetupKey(pending with { Stamp = "another stamp" }, key));
     }

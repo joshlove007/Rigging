@@ -17,6 +17,8 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<AuditEntry> Audit => Set<AuditEntry>();
     public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
+    public DbSet<AdminLink> AdminLinks => Set<AdminLink>();
+    public DbSet<RevokedIdentity> RevokedIdentities => Set<RevokedIdentity>();
 
     // SQLite can't compare or order DateTimeOffset in SQL, so every one is stored as UTC ticks (an integer). Queries
     // like "sessions not yet expired" then run in the database, and ordering by time is correct.
@@ -42,6 +44,10 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         modelBuilder.Entity<AuditEntry>().HasIndex(a => new { a.At, a.Id });
         modelBuilder.Entity<ApiToken>().HasIndex(t => t.Prefix);
         modelBuilder.Entity<ApiToken>().HasIndex(t => t.Hash).IsUnique();
+        // One person (issuer and subject at a provider) is linked to one admin at most.
+        modelBuilder.Entity<AdminLink>().HasIndex(l => new { l.Provider, l.Issuer, l.Subject }).IsUnique();
+        modelBuilder.Entity<AdminLink>().HasIndex(l => l.AdminId);
+        modelBuilder.Entity<RevokedIdentity>().HasIndex(r => new { r.Provider, r.Issuer, r.Subject }).IsUnique();
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
@@ -49,13 +55,35 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         ticks => new DateTimeOffset(ticks, TimeSpan.Zero));
 }
 
-/// <summary>A person who can sign in to Rigging. v0 has local admins only (design §10).</summary>
+/// <summary>
+/// A person who can sign in to Rigging: a local (break-glass) admin with a password, or an external admin linked to a
+/// sign-in provider by <see cref="AdminLink"/> rows (docs/design-signin.md §3). An admin with any link is external,
+/// whatever <see cref="Origin"/> says.
+/// </summary>
 public sealed class Admin
 {
     public int Id { get; set; }
     public required string UserName { get; set; }
-    /// <summary>A password hash (never the password), in the format the auth code chooses.</summary>
-    public required string PasswordHash { get; set; }
+    /// <summary>A password hash (never the password), in the format the auth code chooses. Null for external admins.</summary>
+    public string? PasswordHash { get; set; }
+    /// <summary>How the account came to be: <c>local</c>, <c>oidc:&lt;provider&gt;</c> or <c>ldap</c>. Display and audit only.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(64)]
+    public string Origin { get; set; } = AdminOrigins.Local;
+    /// <summary><c>active</c>, or <c>pending</c> until an existing admin approves a new external account.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(16)]
+    public string Status { get; set; } = AdminStatuses.Active;
+    /// <summary>
+    /// For an external admin, when its authorization at the provider must be checked again. Null means not authorized
+    /// (never "no deadline"). Unused for local admins.
+    /// </summary>
+    public DateTimeOffset? AuthorizedUntil { get; set; }
+    /// <summary>When access was last taken away (end-access, back-channel logout, SSO off); older attempts can't undo it.</summary>
+    public DateTimeOffset? DeauthorizedAt { get; set; }
+    /// <summary>When the one outage extension was used; cleared by a successful renewal or sign-in.</summary>
+    public DateTimeOffset? GraceUsedAt { get; set; }
+    /// <summary>Base64url SHA-256 of the one-time enrollment code a first authenticator setup needs, or null.</summary>
+    public string? EnrollmentCodeHash { get; set; }
+    public DateTimeOffset? EnrollmentCodeExpiresAt { get; set; }
     /// <summary>The TOTP secret, encrypted with Data Protection. Null until two-factor is set up.</summary>
     public string? TotpSecretProtected { get; set; }
     /// <summary>The last TOTP time step accepted, so a code can't be used twice.</summary>
@@ -85,6 +113,62 @@ public sealed class AdminSession
     public DateTimeOffset? RevokedAt { get; set; }
     public string? UserAgent { get; set; }
     public string? Address { get; set; }
+    /// <summary>How the session was signed in: <c>password</c>, <c>oidc:&lt;provider&gt;</c> or <c>ldap</c>.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(64)]
+    public string Method { get; set; } = SessionMethods.Password;
+    /// <summary>Who proved the second factor: <c>totp</c> (Rigging) or <c>provider</c>.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(16)]
+    public string SecondFactor { get; set; } = SecondFactors.Totp;
+    /// <summary>The provider's issuer and session id (<c>sid</c>), for back-channel logout.</summary>
+    public string? ProviderIssuer { get; set; }
+    public string? ProviderSid { get; set; }
+    /// <summary>The provider's last ID token, encrypted with Data Protection, only as the logout and renewal hint.</summary>
+    public string? IdTokenProtected { get; set; }
+    /// <summary>When the provider last confirmed this session's authorization.</summary>
+    public DateTimeOffset? CheckedAt { get; set; }
+}
+
+/// <summary>
+/// Links an admin to one identity at a sign-in provider: (provider, issuer, subject), for example Entra's tenant issuer and
+/// object id, SHIP's issuer and objectGUID, or <c>ldap</c> and the objectGUID. An admin has links to one provider at most.
+/// </summary>
+public sealed class AdminLink
+{
+    public int Id { get; set; }
+    public int AdminId { get; set; }
+    /// <summary>The provider's id in configuration (<c>entra</c>, <c>ship</c>, <c>ldap</c>).</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(32)]
+    public required string Provider { get; set; }
+    /// <summary>The token's <c>iss</c>, or <c>ldap</c> for LDAP. Never null, so the unique index holds.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(256)]
+    public required string Issuer { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(256)]
+    public required string Subject { get; set; }
+    /// <summary><c>cli</c> (made by <c>admin link</c>) or <c>jit</c> (made at a first sign-in).</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(8)]
+    public required string Grant { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
+}
+
+/// <summary>
+/// An identity whose access was taken away even if no admin or link exists for it (yet): a back-channel <c>logout</c>
+/// stops sign-ins that started before it; <c>deprovisioned</c> (the last link removed) stops new accounts for it until
+/// an admin links it again.
+/// </summary>
+public sealed class RevokedIdentity
+{
+    public int Id { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(32)]
+    public required string Provider { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(256)]
+    public required string Issuer { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(256)]
+    public required string Subject { get; set; }
+    public DateTimeOffset RevokedAt { get; set; }
+    /// <summary><c>logout</c> or <c>deprovisioned</c>.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(16)]
+    public required string Kind { get; set; }
 }
 
 /// <summary>A paired host, identified by its agent's pinned public key (design §4.1).</summary>

@@ -6,15 +6,28 @@
 
 <section class="rg-card rg-signin rg-signin-setup">
     <h1>Set up two-factor sign-in</h1>
-    <p class="rg-signin-intro">
-        Every Rigging admin signs in with a code from an authenticator app. Scan this with the app, then enter the code it shows.
-    </p>
     @if (_error is not null)
     {
         <p class="rg-signin-error" role="alert">@_error</p>
     }
-    @if (_secret is not null)
+    @if (_secret is null)
     {
+        @* First the one-time enrollment code an admin gave this person, so nobody else can set up an authenticator here. *@
+        <p class="rg-signin-intro">
+            Every Rigging admin signs in with a code from an authenticator app. To set yours up, enter the enrollment code
+            you were given (an admin gets it with <code>admin approve</code> or <code>admin reset-totp</code>).
+        </p>
+        <form method="post" @formname="signin-enroll" @onsubmit="CheckEnrollmentAsync" class="rg-signin-form">
+            <AntiforgeryToken />
+            <label for="enrollment-code">Enrollment code</label>
+            <input id="enrollment-code" name="EnrollmentCode" class="rg-signin-code" autocomplete="off" maxlength="16" required autofocus />
+            <button type="submit" class="rg-button">Continue</button>
+        </form>
+        <p class="rg-signin-links"><a href="@SignInPaths.SignIn">Start over</a></p>
+    }
+    else
+    {
+        <p class="rg-signin-intro">Scan this with your authenticator app, then enter the code it shows.</p>
         <div class="rg-qr">@((MarkupString)(_qrSvg ?? string.Empty))</div>
         <details class="rg-signin-manual">
             <summary>Can't scan it?</summary>
@@ -22,15 +35,16 @@
             <code class="rg-secret">@Grouped(Totp.ToBase32(_secret))</code>
         </details>
     }
-    <form method="post" @formname="signin-setup" @onsubmit="FinishAsync" class="rg-signin-form">
-        <AntiforgeryToken />
-        <input type="hidden" name="SetupKey" value="@_setupKey" />
-        <label for="setup-code">Code from your authenticator app</label>
-        <input id="setup-code" name="Code" class="rg-signin-code" inputmode="numeric" autocomplete="one-time-code"
-               maxlength="8" required autofocus />
-        <button type="submit" class="rg-button">Finish and sign in</button>
-    </form>
-    <p class="rg-signin-links"><a href="@SignInPaths.SignIn">Start over</a></p>
+        <form method="post" @formname="signin-setup" @onsubmit="FinishAsync" class="rg-signin-form">
+            <AntiforgeryToken />
+            <input type="hidden" name="SetupKey" value="@_setupKey" />
+            <label for="setup-code">Code from your authenticator app</label>
+            <input id="setup-code" name="Code" class="rg-signin-code" inputmode="numeric" autocomplete="one-time-code"
+                   maxlength="8" required autofocus />
+            <button type="submit" class="rg-button">Finish and sign in</button>
+        </form>
+        <p class="rg-signin-links"><a href="@SignInPaths.SignIn">Start over</a></p>
+    }
 </section>
 
 @code {
@@ -42,6 +56,9 @@
 
     [SupplyParameterFromForm(FormName = "signin-setup")]
     private string? Code { get; set; }
+
+    [SupplyParameterFromForm(FormName = "signin-enroll")]
+    private string? EnrollmentCode { get; set; }
 
     private SignInFlow.Pending? _pending;
     private string? _setupKey;
@@ -65,9 +82,39 @@
         }
 
         // After a wrong code, keep showing the same secret; it's already in the person's app.
-        _secret = Flow.ReadSetupKey(_pending, SetupKey);
-        _setupKey = _secret is null ? Flow.NewSetupKey(_pending, out _secret) : SetupKey;
-        _qrSvg = QrCode.Encode(Totp.OtpAuthUri(SignInFlow.Issuer, _pending.Admin.UserName, _secret)).ToSvg();
+        if (Flow.ReadSetupKey(_pending, SetupKey) is { } key)
+        {
+            Show(SetupKey!, key.Secret);
+        }
+    }
+
+    private async Task CheckEnrollmentAsync()
+    {
+        if (_pending is null)
+        {
+            return;
+        }
+
+        switch (await Flow.CheckEnrollmentCodeAsync(HttpContext, _pending, EnrollmentCode))
+        {
+            case (EnrollmentCheck.Accepted, { } codeHash):
+                var setupKey = Flow.NewSetupKey(_pending, codeHash, out var secret);
+                Show(setupKey, secret);
+                break;
+            case (EnrollmentCheck.Limited, _):
+                _error = SignInMessages.TooMany;
+                break;
+            default:
+                _error = SignInMessages.Failed;
+                break;
+        }
+    }
+
+    private void Show(string setupKey, byte[] secret)
+    {
+        _setupKey = setupKey;
+        _secret = secret;
+        _qrSvg = QrCode.Encode(Totp.OtpAuthUri(SignInFlow.Issuer, _pending!.Admin.UserName, secret)).ToSvg();
     }
 
     private async Task FinishAsync()

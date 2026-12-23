@@ -1,0 +1,1534 @@
+{
+  "profile": "suite-sign-in",
+  "version": "1.1",
+  "notes": "See sign-in-profile.md section 7. A case lists only what differs from its section's base; a claim set to null means remove it. Times are Unix seconds.",
+  "idToken": {
+    "context": {
+      "issuer": "https://ship.example.com",
+      "clientId": "rigging",
+      "nonce": "n-0S6_WzA2Mj",
+      "now": 1767000000,
+      "skewSeconds": 60,
+      "trustedAudiences": [
+        "api"
+      ]
+    },
+    "base": {
+      "header": {
+        "alg": "RS256"
+      },
+      "claims": {
+        "iss": "https://ship.example.com",
+        "aud": "rigging",
+        "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+        "exp": 1767000300,
+        "iat": 1766999990,
+        "nonce": "n-0S6_WzA2Mj",
+        "auth_time": 1766999970,
+        "acr": "mfa",
+        "amr": [
+          "pwd",
+          "mfa"
+        ]
+      },
+      "admin": false,
+      "maxAge": null
+    },
+    "cases": [
+      {
+        "name": "valid user sign-in",
+        "expect": "accept"
+      },
+      {
+        "name": "valid admin sign-in with acr mfa",
+        "admin": true,
+        "expect": "accept"
+      },
+      {
+        "name": "admin with amr mfa and no acr (Entra style)",
+        "admin": true,
+        "claims": {
+          "acr": null
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "admin without a second factor",
+        "admin": true,
+        "claims": {
+          "acr": "pwd",
+          "amr": [
+            "pwd"
+          ]
+        },
+        "expect": {
+          "reject": "mfa-required"
+        }
+      },
+      {
+        "name": "admin with acr pwd and no amr",
+        "admin": true,
+        "claims": {
+          "acr": "pwd",
+          "amr": null
+        },
+        "expect": {
+          "reject": "mfa-required"
+        }
+      },
+      {
+        "name": "non-admin without a second factor is fine",
+        "claims": {
+          "acr": "pwd",
+          "amr": [
+            "pwd"
+          ]
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "issuer from elsewhere",
+        "claims": {
+          "iss": "https://evil.example.com"
+        },
+        "expect": {
+          "reject": "issuer"
+        }
+      },
+      {
+        "name": "issuer with a trailing slash",
+        "claims": {
+          "iss": "https://ship.example.com/"
+        },
+        "expect": {
+          "reject": "issuer"
+        }
+      },
+      {
+        "name": "issuer in other case",
+        "claims": {
+          "iss": "https://SHIP.example.com"
+        },
+        "expect": {
+          "reject": "issuer"
+        }
+      },
+      {
+        "name": "audience is another client",
+        "claims": {
+          "aud": "other-app"
+        },
+        "expect": {
+          "reject": "audience"
+        }
+      },
+      {
+        "name": "audience array with a trusted extra audience and azp",
+        "claims": {
+          "aud": [
+            "rigging",
+            "api"
+          ],
+          "azp": "rigging"
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "audience array with an untrusted extra audience",
+        "claims": {
+          "aud": [
+            "rigging",
+            "unknown-app"
+          ],
+          "azp": "rigging"
+        },
+        "expect": {
+          "reject": "audience"
+        }
+      },
+      {
+        "name": "audience array without azp",
+        "claims": {
+          "aud": [
+            "rigging",
+            "api"
+          ]
+        },
+        "expect": {
+          "reject": "azp"
+        }
+      },
+      {
+        "name": "audience array with another azp",
+        "claims": {
+          "aud": [
+            "rigging",
+            "api"
+          ],
+          "azp": "api"
+        },
+        "expect": {
+          "reject": "azp"
+        }
+      },
+      {
+        "name": "audience array of one other client",
+        "claims": {
+          "aud": [
+            "other-app"
+          ]
+        },
+        "expect": {
+          "reject": "audience"
+        }
+      },
+      {
+        "name": "expired beyond the skew",
+        "claims": {
+          "exp": 1766999939
+        },
+        "expect": {
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "expired within the skew",
+        "claims": {
+          "exp": 1766999970
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "issued in the future",
+        "claims": {
+          "iat": 1767000120
+        },
+        "expect": {
+          "reject": "issued-in-future"
+        }
+      },
+      {
+        "name": "not valid yet",
+        "claims": {
+          "nbf": 1767000120
+        },
+        "expect": {
+          "reject": "not-yet-valid"
+        }
+      },
+      {
+        "name": "nbf in the past",
+        "claims": {
+          "nbf": 1766999990
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "nonce differs",
+        "claims": {
+          "nonce": "something-else"
+        },
+        "expect": {
+          "reject": "nonce"
+        }
+      },
+      {
+        "name": "nonce missing",
+        "claims": {
+          "nonce": null
+        },
+        "expect": {
+          "reject": "nonce"
+        }
+      },
+      {
+        "name": "sub missing",
+        "claims": {
+          "sub": null
+        },
+        "expect": {
+          "reject": "subject"
+        }
+      },
+      {
+        "name": "sub empty",
+        "claims": {
+          "sub": ""
+        },
+        "expect": {
+          "reject": "subject"
+        }
+      },
+      {
+        "name": "alg none",
+        "header": {
+          "alg": "none"
+        },
+        "expect": {
+          "reject": "algorithm"
+        }
+      },
+      {
+        "name": "alg HS256",
+        "header": {
+          "alg": "HS256"
+        },
+        "expect": {
+          "reject": "algorithm"
+        }
+      },
+      {
+        "name": "max_age met",
+        "maxAge": 300,
+        "claims": {
+          "auth_time": 1766999800
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "max_age met within the skew",
+        "maxAge": 300,
+        "claims": {
+          "auth_time": 1766999670
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "max_age exceeded",
+        "maxAge": 300,
+        "claims": {
+          "auth_time": 1766999600
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      },
+      {
+        "name": "max_age sent but no auth_time",
+        "maxAge": 300,
+        "claims": {
+          "auth_time": null
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      },
+      {
+        "name": "old auth_time is fine without max_age",
+        "claims": {
+          "auth_time": 1766900000
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "auth_time in the future",
+        "claims": {
+          "auth_time": 1767003600
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      },
+      {
+        "name": "auth_time in the future with max_age 0",
+        "maxAge": 0,
+        "claims": {
+          "auth_time": 1767003600
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      }
+    ]
+  },
+  "logoutToken": {
+    "context": {
+      "issuer": "https://ship.example.com",
+      "clientId": "rigging",
+      "now": 1767000000,
+      "skewSeconds": 60,
+      "maxAgeSeconds": 300,
+      "seenJti": [
+        "jti-already-used"
+      ]
+    },
+    "base": {
+      "header": {
+        "alg": "RS256"
+      },
+      "claims": {
+        "iss": "https://ship.example.com",
+        "aud": "rigging",
+        "iat": 1766999995,
+        "exp": 1767000120,
+        "jti": "jti-1",
+        "events": {
+          "http://schemas.openid.net/event/backchannel-logout": {}
+        },
+        "sid": "sid-123",
+        "sub": "04030201-0605-0807-090a-0b0c0d0e0f10"
+      }
+    },
+    "cases": [
+      {
+        "name": "valid with sid and sub",
+        "expect": "accept"
+      },
+      {
+        "name": "valid with sid only",
+        "claims": {
+          "sub": null
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "valid with sub only",
+        "claims": {
+          "sid": null
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "neither sid nor sub",
+        "claims": {
+          "sid": null,
+          "sub": null
+        },
+        "expect": {
+          "reject": "subject"
+        }
+      },
+      {
+        "name": "has a nonce",
+        "claims": {
+          "nonce": "n-0S6_WzA2Mj"
+        },
+        "expect": {
+          "reject": "nonce"
+        }
+      },
+      {
+        "name": "events missing",
+        "claims": {
+          "events": null
+        },
+        "expect": {
+          "reject": "events"
+        }
+      },
+      {
+        "name": "events without the logout event",
+        "claims": {
+          "events": {
+            "https://example.com/other": {}
+          }
+        },
+        "expect": {
+          "reject": "events"
+        }
+      },
+      {
+        "name": "logout event member is not an object",
+        "claims": {
+          "events": {
+            "http://schemas.openid.net/event/backchannel-logout": false
+          }
+        },
+        "expect": {
+          "reject": "events"
+        }
+      },
+      {
+        "name": "jti missing",
+        "claims": {
+          "jti": null
+        },
+        "expect": {
+          "reject": "replay"
+        }
+      },
+      {
+        "name": "jti seen before",
+        "claims": {
+          "jti": "jti-already-used"
+        },
+        "expect": {
+          "reject": "replay"
+        }
+      },
+      {
+        "name": "exp missing",
+        "claims": {
+          "exp": null
+        },
+        "expect": {
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "expired beyond the skew",
+        "claims": {
+          "exp": 1766999939
+        },
+        "expect": {
+          "reject": "expired"
+        }
+      },
+      {
+        "name": "too old",
+        "claims": {
+          "iat": 1766999600
+        },
+        "expect": {
+          "reject": "too-old"
+        }
+      },
+      {
+        "name": "issued in the future",
+        "claims": {
+          "iat": 1767000120
+        },
+        "expect": {
+          "reject": "issued-in-future"
+        }
+      },
+      {
+        "name": "another audience",
+        "claims": {
+          "aud": "other-app"
+        },
+        "expect": {
+          "reject": "audience"
+        }
+      },
+      {
+        "name": "another issuer",
+        "claims": {
+          "iss": "https://evil.example.com"
+        },
+        "expect": {
+          "reject": "issuer"
+        }
+      },
+      {
+        "name": "alg none",
+        "header": {
+          "alg": "none"
+        },
+        "expect": {
+          "reject": "algorithm"
+        }
+      }
+    ]
+  },
+  "groupMapping": {
+    "context": {
+      "roleOrder": [
+        "admin",
+        "operator"
+      ],
+      "defaultIssuer": "https://ship.example.com",
+      "maps": {
+        "https://ship.example.com": {
+          "Rigging-Admins": "admin",
+          "Rigging-Operators": "operator",
+          "Kiosk-Operators": "operator"
+        },
+        "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0": {
+          "6f2a1c3e-0b5d-4c7a-9e21-3d4f5a6b7c8d": "admin"
+        },
+        "ldap": {
+          "Rigging-Admins": "admin"
+        }
+      }
+    },
+    "cases": [
+      {
+        "name": "admin group",
+        "claims": {
+          "groups": [
+            "Rigging-Admins"
+          ]
+        },
+        "expect": {
+          "role": "admin",
+          "truncated": false
+        }
+      },
+      {
+        "name": "names compare case-insensitively",
+        "claims": {
+          "groups": [
+            "rigging-admins"
+          ]
+        },
+        "expect": {
+          "role": "admin",
+          "truncated": false
+        }
+      },
+      {
+        "name": "operator among others",
+        "claims": {
+          "groups": [
+            "Rigging-Operators",
+            "Domain Users"
+          ]
+        },
+        "expect": {
+          "role": "operator",
+          "truncated": false
+        }
+      },
+      {
+        "name": "highest role wins",
+        "claims": {
+          "groups": [
+            "Rigging-Operators",
+            "Rigging-Admins"
+          ]
+        },
+        "expect": {
+          "role": "admin",
+          "truncated": false
+        }
+      },
+      {
+        "name": "no mapped group",
+        "claims": {
+          "groups": [
+            "Domain Users"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "empty groups",
+        "claims": {
+          "groups": []
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "no groups claim",
+        "claims": {},
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "no trimming",
+        "claims": {
+          "groups": [
+            "Rigging-Admins "
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "Entra group id, other case",
+        "claims": {
+          "groups": [
+            "6F2A1C3E-0B5D-4C7A-9E21-3D4F5A6B7C8D"
+          ]
+        },
+        "expect": {
+          "role": "admin",
+          "truncated": false
+        },
+        "issuer": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0"
+      },
+      {
+        "name": "SHIP name does not match an Entra id entry",
+        "claims": {
+          "groups": [
+            "6f2a1c3e-0b5d-4c7a-9e21-3d4f5a6b7c8d"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "Entra value does not match a SHIP name entry",
+        "issuer": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0",
+        "claims": {
+          "groups": [
+            "Rigging-Admins"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "LDAP group from its own map",
+        "issuer": "ldap",
+        "claims": {
+          "groups": [
+            "Rigging-Admins"
+          ]
+        },
+        "expect": {
+          "role": "admin",
+          "truncated": false
+        }
+      },
+      {
+        "name": "soft hyphen is not ignored",
+        "claims": {
+          "groups": [
+            "Rigging-Admins\u00ad"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "zero-width space is not ignored",
+        "claims": {
+          "groups": [
+            "Rigging-\u200bAdmins"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "long s does not fold to s",
+        "claims": {
+          "groups": [
+            "Rigging-Admin\u017f"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "ASCII case is ignored",
+        "claims": {
+          "groups": [
+            "KIOSK-operators"
+          ]
+        },
+        "expect": {
+          "role": "operator",
+          "truncated": false
+        }
+      },
+      {
+        "name": "Kelvin sign does not fold to K",
+        "claims": {
+          "groups": [
+            "\u212aiosk-Operators"
+          ]
+        },
+        "expect": {
+          "role": null,
+          "truncated": false
+        }
+      },
+      {
+        "name": "SHIP truncation fails closed",
+        "claims": {
+          "_ship_groups_truncated": true
+        },
+        "expect": {
+          "role": null,
+          "truncated": true
+        }
+      },
+      {
+        "name": "SHIP truncation fails closed even with some groups",
+        "claims": {
+          "groups": [
+            "Rigging-Admins"
+          ],
+          "_ship_groups_truncated": true
+        },
+        "expect": {
+          "role": null,
+          "truncated": true
+        }
+      },
+      {
+        "name": "Entra overage fails closed",
+        "claims": {
+          "_claim_names": {
+            "groups": "src1"
+          },
+          "_claim_sources": {
+            "src1": {
+              "endpoint": "https://graph.microsoft.com/v1.0/users/x/getMemberObjects"
+            }
+          }
+        },
+        "expect": {
+          "role": null,
+          "truncated": true
+        },
+        "issuer": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0"
+      },
+      {
+        "name": "Entra hasgroups fails closed",
+        "claims": {
+          "hasgroups": true
+        },
+        "expect": {
+          "role": null,
+          "truncated": true
+        },
+        "issuer": "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0"
+      }
+    ]
+  },
+  "pkce": [
+    {
+      "name": "RFC 7636 appendix B",
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    }
+  ],
+  "objectGuid": [
+    {
+      "name": "byte order",
+      "bytes": "0102030405060708090a0b0c0d0e0f10",
+      "text": "04030201-0605-0807-090a-0b0c0d0e0f10"
+    },
+    {
+      "name": "the objectClass schemaIDGUID",
+      "bytes": "e57996bfe60dd011a28500aa003049e2",
+      "text": "bf9679e5-0de6-11d0-a285-00aa003049e2"
+    }
+  ],
+  "ldapFilterEscape": [
+    {
+      "input": "jdoe",
+      "output": "jdoe"
+    },
+    {
+      "input": "a*b",
+      "output": "a\\2ab"
+    },
+    {
+      "input": "Parens (x)",
+      "output": "Parens \\28x\\29"
+    },
+    {
+      "input": "back\\slash",
+      "output": "back\\5cslash"
+    },
+    {
+      "input": "nul\u0000",
+      "output": "nul\\00"
+    },
+    {
+      "input": "*)(uid=*))(|(uid=*",
+      "output": "\\2a\\29\\28uid=\\2a\\29\\29\\28|\\28uid=\\2a"
+    },
+    {
+      "input": "Jos\u00e9",
+      "output": "Jos\u00e9"
+    }
+  ],
+  "ldapDnEscape": [
+    {
+      "input": "Smith, John",
+      "output": "Smith\\, John"
+    },
+    {
+      "input": "#1 fan",
+      "output": "\\#1 fan"
+    },
+    {
+      "input": " leading",
+      "output": "\\ leading"
+    },
+    {
+      "input": "trailing ",
+      "output": "trailing\\ "
+    },
+    {
+      "input": "a+b;c",
+      "output": "a\\+b\\;c"
+    },
+    {
+      "input": "<x>",
+      "output": "\\<x\\>"
+    },
+    {
+      "input": "say \"hi\"",
+      "output": "say \\\"hi\\\""
+    },
+    {
+      "input": "back\\slash",
+      "output": "back\\\\slash"
+    },
+    {
+      "input": "middle # and space",
+      "output": "middle # and space"
+    }
+  ],
+  "ldapBind": [
+    {
+      "name": "empty password never reaches the server",
+      "password": "",
+      "expect": {
+        "reject": "empty-password"
+      }
+    },
+    {
+      "name": "a password is tried",
+      "password": "correct horse",
+      "expect": "attempt"
+    }
+  ],
+  "renewal": {
+    "context": {
+      "hintSub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+      "sessionRole": "admin",
+      "roleOrder": [
+        "admin",
+        "operator"
+      ]
+    },
+    "provider": [
+      {
+        "name": "all good",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": "code"
+      },
+      {
+        "name": "no hint",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": null,
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "invalid_request"
+        }
+      },
+      {
+        "name": "hint not signed by the provider",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": false
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "invalid_request"
+        }
+      },
+      {
+        "name": "hint for another client",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": false,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "invalid_request"
+        }
+      },
+      {
+        "name": "no session",
+        "session": null,
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "login_required"
+        }
+      },
+      {
+        "name": "someone else signed in",
+        "session": {
+          "sub": "14131211-1615-1817-191a-1b1c1d1e1f20",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "login_required"
+        }
+      },
+      {
+        "name": "someone else signed in, and they are disabled",
+        "session": {
+          "sub": "14131211-1615-1817-191a-1b1c1d1e1f20",
+          "account": "disabled",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "login_required"
+        }
+      },
+      {
+        "name": "hinted person status unreadable",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "unreadable",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "temporarily_unavailable"
+        }
+      },
+      {
+        "name": "group membership read cut short",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "groups-truncated",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "temporarily_unavailable"
+        }
+      },
+      {
+        "name": "hinted person disabled",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "disabled",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "access_denied"
+        }
+      },
+      {
+        "name": "hinted person expired",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "expired",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "access_denied"
+        }
+      },
+      {
+        "name": "hinted person paused",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "paused",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "access_denied"
+        }
+      },
+      {
+        "name": "hinted person no longer in the allowed groups",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "not-allowed",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "access_denied"
+        }
+      },
+      {
+        "name": "hinted person deleted",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "deleted",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "access_denied"
+        }
+      },
+      {
+        "name": "max_age exceeded",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": 300
+        },
+        "expect": {
+          "error": "login_required"
+        }
+      },
+      {
+        "name": "max_age met",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": true
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": 3600
+        },
+        "expect": "code"
+      },
+      {
+        "name": "no second factor in the session",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": false
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": "mfa",
+          "maxAge": null
+        },
+        "expect": {
+          "error": "interaction_required"
+        }
+      },
+      {
+        "name": "no second factor, mfa not asked",
+        "session": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "account": "active",
+          "authAgeSeconds": 600,
+          "secondFactor": false
+        },
+        "hint": {
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "audContainsClient": true,
+          "signedByProvider": true
+        },
+        "request": {
+          "acrValues": null,
+          "maxAge": null
+        },
+        "expect": "code"
+      }
+    ],
+    "client": [
+      {
+        "name": "renewed",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "role": "admin",
+          "secondFactor": true
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "renewed"
+      },
+      {
+        "name": "admin renewal without second-factor proof",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "role": "admin",
+          "secondFactor": false
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "code for another person",
+        "answer": {
+          "code": true,
+          "sub": "14131211-1615-1817-191a-1b1c1d1e1f20"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "same person, role lowered",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "role": "operator",
+          "secondFactor": false
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "renewed-lower-role"
+      },
+      {
+        "name": "operator session, groups now map to admin",
+        "sessionRole": "operator",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "role": "admin",
+          "secondFactor": false
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "renewed-same-role"
+      },
+      {
+        "name": "same person, no role any more",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "role": null
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "same person, groups cut short",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "groupsTruncated": true
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "same person, no groups claim",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "groupsMissing": true
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "code exchange gets invalid_grant",
+        "answer": {
+          "code": true,
+          "exchangeError": "invalid_grant"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "code exchange times out",
+        "answer": {
+          "code": true,
+          "exchangeError": "timeout"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "code exchange gets a 503",
+        "answer": {
+          "code": true,
+          "exchangeError": "http-503"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "code exchange gets a 429",
+        "answer": {
+          "code": true,
+          "exchangeError": "http-429"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "code exchange gets a 408",
+        "answer": {
+          "code": true,
+          "exchangeError": "http-408"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "code exchange gets temporarily_unavailable",
+        "answer": {
+          "code": true,
+          "exchangeError": "temporarily_unavailable"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "ID token fails the section 2.2 checks",
+        "answer": {
+          "code": true,
+          "sub": "04030201-0605-0807-090a-0b0c0d0e0f10",
+          "idTokenRejected": "nonce"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "access_denied from SHIP",
+        "answer": {
+          "error": "access_denied"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "end-access"
+      },
+      {
+        "name": "access_denied from a provider without rules 3 and 4",
+        "answer": {
+          "error": "access_denied"
+        },
+        "providerFollowsRules3And4": false,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "login_required",
+        "answer": {
+          "error": "login_required"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "interaction_required",
+        "answer": {
+          "error": "interaction_required"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "consent_required",
+        "answer": {
+          "error": "consent_required"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "account_selection_required",
+        "answer": {
+          "error": "account_selection_required"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "invalid_request",
+        "answer": {
+          "error": "invalid_request"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "server_error",
+        "answer": {
+          "error": "server_error"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "temporarily_unavailable",
+        "answer": {
+          "error": "temporarily_unavailable"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "no answer",
+        "answer": {
+          "timeout": true
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "outage"
+      },
+      {
+        "name": "no answer after the grace ran out",
+        "answer": {
+          "timeout": true,
+          "graceExpired": true
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "unauthorized_client",
+        "answer": {
+          "error": "unauthorized_client"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      },
+      {
+        "name": "an unknown error",
+        "answer": {
+          "error": "something_new"
+        },
+        "providerFollowsRules3And4": true,
+        "expect": "sign-in-again"
+      }
+    ]
+  }
+}

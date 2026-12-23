@@ -20,20 +20,32 @@ internal enum SignInResult
     /// <summary>The password was right; ask for the code.</summary>
     NeedsCode,
 
-    /// <summary>The password was right and the admin has no authenticator yet; set one up.</summary>
+    /// <summary>The password was right and the admin has no authenticator yet; set one up (with an enrollment code).</summary>
     NeedsSetup,
 
     SignedIn,
+}
+
+/// <summary>The enrollment code step before an authenticator setup.</summary>
+internal enum EnrollmentCheck
+{
+    Accepted,
+    Failed,
+    Limited,
 }
 
 /// <summary>
 /// Signing in: the password, then a TOTP code (or, the first time, setting up the authenticator). Between the two steps
 /// a short-lived encrypted cookie remembers who passed the password, so the password is never sent twice or stored.
 /// That state is bound to the admin's <see cref="Admin.CredentialStamp"/>, which every credential change replaces, and
-/// carries a random nonce that ties the authenticator setup to this one sign-in. Nothing here logs or audits a password
-/// or a code.
+/// carries a random nonce that ties the authenticator setup to this one sign-in. A first setup needs the admin's
+/// one-time enrollment code (<see cref="EnrollmentCodes"/>). The same code step finishes an external sign-in that needs
+/// Rigging's TOTP (<see cref="ExternalSignIn"/>); then the pending state also carries the sign-in method, when the
+/// attempt started and the SSO generation, which are checked again when the session is made. The local (break-glass)
+/// admin signs in only from <c>LocalNetworks</c>. Nothing here logs or audits a password or a code.
 /// </summary>
-internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protection, SignInThrottle throttle)
+internal sealed class SignInFlow(
+    RiggingDb db, IDataProtectionProvider protection, SignInThrottle throttle, SignInSettings settings, TimeProvider time)
 {
     public const string Issuer = "Rigging";
     public const string TotpPurpose = "Rigging.Auth.TotpSecret";
@@ -42,14 +54,20 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
     private static readonly TimeSpan SetupLifetime = TimeSpan.FromMinutes(15);
 
     /// <summary>
-    /// An admin who passed the password step, where to go after the code, the credential stamp the password was checked
-    /// against, and this sign-in's nonce.
+    /// An admin who passed the first step, where to go after the code, the credential stamp the first step was checked
+    /// against, this sign-in's nonce, how it signed in (<see cref="SessionMethods"/>), and for an external sign-in when the
+    /// attempt started and the SSO generation it started under.
     /// </summary>
-    public sealed record Pending(Admin Admin, string ReturnUrl, string Stamp, string Nonce)
+    public sealed record Pending(
+        Admin Admin, string ReturnUrl, string Stamp, string Nonce, string Method = SessionMethods.Password,
+        DateTimeOffset StartedAt = default, long Generation = 0)
     {
         // The nonce ties setup keys to this sign-in; it never goes in a log line.
-        public override string ToString() => $"Pending {{ Admin = {Admin.UserName}, ReturnUrl = {ReturnUrl} }}";
+        public override string ToString() => $"Pending {{ Admin = {Admin.UserName}, ReturnUrl = {ReturnUrl}, Method = {Method} }}";
     }
+
+    /// <summary>What a setup key carries: the new secret and the enrollment code it was opened with.</summary>
+    public sealed record SetupKey(byte[] Secret, string CodeHash);
 
     private ITimeLimitedDataProtector PendingProtector =>
         protection.CreateProtector("Rigging.Auth.PendingSignIn").ToTimeLimitedDataProtector();
@@ -64,6 +82,12 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
 
     public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl)
     {
+        // An empty password is refused before anything else, for every name: no lookup, no key derivation, no throttle.
+        if (string.IsNullOrEmpty(password))
+        {
+            return SignInResult.Failed;
+        }
+
         // Look the account up before the throttle decides, for every name, so neither the answer nor the time taken says
         // whether it exists; a name that isn't an account still pays for a full (decoy) password check below.
         var name = AdminNames.Normalize(userName);
@@ -73,22 +97,37 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
             return SignInResult.Limited;
         }
 
-        // Exactly one key derivation on every path, with a missing password treated as empty for known and unknown names.
-        password ??= string.Empty;
-        var passwordOk = admin is null ? AdminPasswords.VerifyDecoy(password) : AdminPasswords.Verify(password, admin.PasswordHash);
-        if (admin is null || !passwordOk || admin.Disabled)
+        // Exactly one key derivation on every path. Only a local admin has a password; from outside the local networks
+        // its password isn't even checked (a decoy derivation instead), so nothing there can confirm it.
+        var outside = admin?.PasswordHash is not null && !LocalAccess.Allows(http, settings);
+        var passwordOk = admin is null || outside ? AdminPasswords.VerifyDecoy(password) : AdminPasswords.Verify(password, admin.PasswordHash);
+        if (admin is null || outside || !passwordOk || admin.Disabled || admin.Status != AdminStatuses.Active)
         {
             // Only a known admin's name goes in the audit: a typed "name" could be someone's password.
-            var details = admin is null ? "unknown user name" : $"admin {admin.UserName}, {(passwordOk ? "account disabled" : "wrong password")}";
+            var details = admin is null ? "unknown user name"
+                : outside ? $"admin {admin.UserName}, break-glass sign-in from outside the local networks"
+                : $"admin {admin.UserName}, {(passwordOk ? "account disabled" : "wrong password")}";
             AuditLog.Add(db, http, "anonymous", "admin.signin.failed", details);
             await db.SaveChangesAsync(http.RequestAborted);
             return SignInResult.Failed;
         }
 
         attempt.Succeeded();
+        return StartSecondFactor(http, admin, returnUrl, SessionMethods.Password, default, 0);
+    }
+
+    /// <summary>
+    /// Remembers, in the short-lived pending cookie, that <paramref name="admin"/> passed the first step, and says which
+    /// second step comes next: the code, or (with no authenticator yet) the setup.
+    /// </summary>
+    internal SignInResult StartSecondFactor(
+        HttpContext http, Admin admin, string? returnUrl, string method, DateTimeOffset startedAt, long generation)
+    {
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
-        var payload = string.Join('\n', admin.Id.ToString(CultureInfo.InvariantCulture), admin.CredentialStamp, nonce, SignInPaths.LocalOrHome(returnUrl));
-        AuthCookies.Write(http, AuthCookies.Pending, PendingProtector.Protect(payload, PendingLifetime), DateTimeOffset.UtcNow + PendingLifetime);
+        var payload = string.Join('\n',
+            admin.Id.ToString(CultureInfo.InvariantCulture), admin.CredentialStamp, nonce, SignInPaths.LocalOrHome(returnUrl), method,
+            startedAt.UtcTicks.ToString(CultureInfo.InvariantCulture), generation.ToString(CultureInfo.InvariantCulture));
+        AuthCookies.Write(http, AuthCookies.Pending, PendingProtector.Protect(payload, PendingLifetime), time.GetUtcNow() + PendingLifetime);
         return admin.TotpSecretProtected is null ? SignInResult.NeedsSetup : SignInResult.NeedsCode;
     }
 
@@ -110,15 +149,18 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
             return null;
         }
 
-        if (parts is not [var idText, var stamp, var nonce, var returnUrl] ||
+        if (parts is not [var idText, var stamp, var nonce, var returnUrl, var method, var startedText, var generationText] ||
             !int.TryParse(idText, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
-            await db.Admins.FindAsync([id], http.RequestAborted) is not { Disabled: false } admin ||
+            !long.TryParse(startedText, NumberStyles.None, CultureInfo.InvariantCulture, out var startedTicks) ||
+            !long.TryParse(generationText, NumberStyles.None, CultureInfo.InvariantCulture, out var generation) ||
+            await db.Admins.FindAsync([id], http.RequestAborted) is not { Disabled: false, Status: AdminStatuses.Active } admin ||
             !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(admin.CredentialStamp), Encoding.UTF8.GetBytes(stamp)))
         {
             return null;
         }
 
-        return new Pending(admin, SignInPaths.LocalOrHome(returnUrl), stamp, nonce);
+        return new Pending(
+            admin, SignInPaths.LocalOrHome(returnUrl), stamp, nonce, method, new DateTimeOffset(startedTicks, TimeSpan.Zero), generation);
     }
 
     public async Task<SignInResult> VerifyCodeAsync(HttpContext http, Pending pending, string? code)
@@ -145,7 +187,7 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
         // Claim the step in one statement, so the same code can't win twice even when two requests race, and only while
         // the admin is enabled and no credential changed since the password was checked.
         if (step is null || !await CompleteAsync(http, pending, null, ct => db.Admins
-                .Where(a => a.Id == admin.Id && !a.Disabled && a.CredentialStamp == stamp &&
+                .Where(a => a.Id == admin.Id && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp &&
                             (a.LastTotpStep == null || a.LastTotpStep < step))
                 .ExecuteUpdateAsync(s => s.SetProperty(a => a.LastTotpStep, step), ct)))
         {
@@ -158,18 +200,49 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
         return SignInResult.SignedIn;
     }
 
-    /// <summary>A new authenticator secret, and the encrypted form the setup page carries until a code confirms it.</summary>
-    public string NewSetupKey(Pending pending, out byte[] secret)
+    /// <summary>
+    /// Checks the enrollment code typed before a first setup against the stored hash and expiry. A wrong code counts
+    /// against the code budget. On success, returns the stored form for <see cref="NewSetupKey"/>; the code is only used
+    /// up (cleared) when the setup finishes.
+    /// </summary>
+    public async Task<(EnrollmentCheck Result, string? CodeHash)> CheckEnrollmentCodeAsync(HttpContext http, Pending pending, string? typed)
     {
-        secret = Totp.NewSecret();
-        return SetupProtector(pending).Protect(Totp.ToBase32(secret), SetupLifetime);
+        var admin = pending.Admin;
+        if (throttle.StartCode(admin.UserName) is not { } attempt)
+        {
+            return (EnrollmentCheck.Limited, null);
+        }
+
+        var hash = EnrollmentCodes.HashTyped(typed);
+        var current = await db.Admins.AsNoTracking().Where(a => a.Id == admin.Id)
+            .Select(a => new { a.EnrollmentCodeHash, a.EnrollmentCodeExpiresAt }).FirstOrDefaultAsync(http.RequestAborted);
+        if (hash is null || current?.EnrollmentCodeHash is not { } stored || current.EnrollmentCodeExpiresAt <= time.GetUtcNow() ||
+            !CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(stored), Encoding.ASCII.GetBytes(hash)))
+        {
+            AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"admin {admin.UserName}, wrong or expired enrollment code");
+            await db.SaveChangesAsync(http.RequestAborted);
+            return (EnrollmentCheck.Failed, null);
+        }
+
+        attempt.Succeeded();
+        return (EnrollmentCheck.Accepted, hash);
     }
 
     /// <summary>
-    /// The secret inside a setup key, or null when it's expired, tampered with, or made for another admin, another
+    /// A new authenticator secret, and the encrypted form the setup page carries until a code confirms it, bound to the
+    /// enrollment code that opened it.
+    /// </summary>
+    public string NewSetupKey(Pending pending, string codeHash, out byte[] secret)
+    {
+        secret = Totp.NewSecret();
+        return SetupProtector(pending).Protect(Totp.ToBase32(secret) + "\n" + codeHash, SetupLifetime);
+    }
+
+    /// <summary>
+    /// What's inside a setup key, or null when it's expired, tampered with, or made for another admin, another
     /// credential stamp or another sign-in (a stale tab).
     /// </summary>
-    public byte[]? ReadSetupKey(Pending pending, string? setupKey)
+    public SetupKey? ReadSetupKey(Pending pending, string? setupKey)
     {
         if (string.IsNullOrEmpty(setupKey))
         {
@@ -178,7 +251,9 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
 
         try
         {
-            return Totp.FromBase32(SetupProtector(pending).Unprotect(setupKey));
+            return SetupProtector(pending).Unprotect(setupKey).Split('\n') is [var secret, var codeHash]
+                ? new SetupKey(Totp.FromBase32(secret), codeHash)
+                : null;
         }
         catch (Exception e) when (e is CryptographicException or FormatException)
         {
@@ -194,19 +269,25 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
             return SignInResult.Limited;
         }
 
-        var secret = ReadSetupKey(pending, setupKey);
-        var step = secret is null ? null : Totp.Match(secret, code, DateTimeOffset.UtcNow, null);
-        var protectedSecret = secret is null ? null : TotpProtector.Protect(Totp.ToBase32(secret));
+        var key = ReadSetupKey(pending, setupKey);
+        var now = time.GetUtcNow();
+        var step = key is null ? null : Totp.Match(key.Secret, code, now, null);
+        var protectedSecret = key is null ? null : TotpProtector.Protect(Totp.ToBase32(key.Secret));
+        var codeHash = key?.CodeHash;
         var stamp = pending.Stamp;
         var newStamp = CredentialStamps.New();
-        // Only while the admin is enabled, no credential changed since the password was checked (a disable or a reset
-        // during setup wins, even a reset that found no authenticator), and there's still no authenticator. Setting one
-        // up is a credential change itself.
+        // Only while the admin is enabled, no credential changed since the first step (a disable or a reset during setup
+        // wins, even a reset that found no authenticator), there's still no authenticator, and the enrollment code that
+        // opened this setup is still the admin's and unexpired: using it clears it, so it works once, and a code reissued
+        // meanwhile stops this setup. Setting up an authenticator is a credential change itself.
         if (step is null || !await CompleteAsync(http, pending, "admin.totp.setup", ct => db.Admins
-                .Where(a => a.Id == admin.Id && !a.Disabled && a.CredentialStamp == stamp && a.TotpSecretProtected == null)
+                .Where(a => a.Id == admin.Id && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp &&
+                            a.TotpSecretProtected == null && a.EnrollmentCodeHash == codeHash && a.EnrollmentCodeExpiresAt > now)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(a => a.TotpSecretProtected, protectedSecret)
                     .SetProperty(a => a.LastTotpStep, step)
+                    .SetProperty(a => a.EnrollmentCodeHash, (string?)null)
+                    .SetProperty(a => a.EnrollmentCodeExpiresAt, (DateTimeOffset?)null)
                     .SetProperty(a => a.CredentialStamp, newStamp), ct)))
         {
             AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"admin {admin.UserName}, wrong code while setting up two-factor");
@@ -220,8 +301,9 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
 
     /// <summary>
     /// In one transaction: <paramref name="claim"/> (a conditional update that re-checks the admin's state and returns how
-    /// many rows it changed), the audit entries and the new session. Nothing is kept, and no cookie is sent, when the
-    /// claim changes nothing. The cookie goes out only after the commit.
+    /// many rows it changed), for an external sign-in the authorization checks and its new deadline
+    /// (<see cref="ExternalSignIn.AuthorizeAsync"/>), the audit entries and the new session. Nothing is kept, and no cookie
+    /// is sent, when the claim changes nothing or the authorization is refused. The cookie goes out only after the commit.
     /// </summary>
     private async Task<bool> CompleteAsync(HttpContext http, Pending pending, string? extraAction, Func<CancellationToken, Task<int>> claim)
     {
@@ -234,15 +316,21 @@ internal sealed class SignInFlow(RiggingDb db, IDataProtectionProvider protectio
                 return false;
             }
 
+            if (pending.Method != SessionMethods.Password &&
+                !await ExternalSignIn.AuthorizeAsync(db, settings, pending.Admin.Id, pending.StartedAt, pending.Generation, time.GetUtcNow(), ct))
+            {
+                return false;
+            }
+
             var actor = $"admin {pending.Admin.UserName}";
             if (extraAction is not null)
             {
                 AuditLog.Add(db, http, actor, extraAction);
             }
 
-            pending.Admin.LastSignInAt = DateTimeOffset.UtcNow;
-            AuditLog.Add(db, http, actor, "admin.signin");
-            token = AdminSessions.Add(db, pending.Admin, http);
+            pending.Admin.LastSignInAt = time.GetUtcNow();
+            AuditLog.Add(db, http, actor, "admin.signin", pending.Method == SessionMethods.Password ? null : $"{pending.Method}, Rigging's two-factor code");
+            token = AdminSessions.Add(db, pending.Admin, http, pending.Method, SecondFactors.Totp);
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);
         }

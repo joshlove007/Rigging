@@ -5,6 +5,7 @@ using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Audit;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Hosting;
 
@@ -21,7 +22,8 @@ internal sealed partial class ApiTokenHandler(
     UrlEncoder encoder,
     RiggingDb db,
     ApiTokenThrottle throttle,
-    TimeProvider time)
+    TimeProvider time,
+    SignInSettings settings)
     : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
 {
     public const string SchemeName = "RiggingToken";
@@ -56,7 +58,7 @@ internal sealed partial class ApiTokenHandler(
 
         var now = time.GetUtcNow();
         var (valid, reason, prefix) = await ApiTokens.ValidateAsync(
-            db, header.Parameter, Context.Connection.RemoteIpAddress, now, Context.RequestAborted);
+            db, header.Parameter, Context.Connection.RemoteIpAddress, ClientAddress.IsVerified(Context), settings, now, Context.RequestAborted);
         if (valid is null)
         {
             throttle.Fail(client);

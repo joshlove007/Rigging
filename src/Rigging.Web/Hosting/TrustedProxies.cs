@@ -1,24 +1,31 @@
 using System.Net;
-using Microsoft.AspNetCore.HttpOverrides;
+using System.Net.Sockets;
+using Microsoft.Extensions.Primitives;
 
 namespace Rigging.Web.Hosting;
 
 /// <summary>
-/// <c>X-Forwarded-For</c> and <c>X-Forwarded-Proto</c> are honoured only from the proxies in <c>Rigging:TrustedProxies</c>:
-/// addresses or CIDR ranges, as a comma-separated list or an array (env <c>Rigging__TrustedProxies</c> or
-/// <c>Rigging__TrustedProxies__0</c>). By default none are trusted, not even loopback, and the middleware isn't added at
-/// all. This is the one place that reads the setting; <see cref="UseTrustedProxies"/> may be called more than once
-/// (the web UI and the agent endpoints both do) and only the first call does anything.
+/// The client address and scheme, found once per request (docs/design-signin.md §7). <c>X-Forwarded-For</c> and
+/// <c>X-Forwarded-Proto</c> count only from the proxies in <c>Rigging:TrustedProxies</c>: addresses or CIDR ranges, as a
+/// comma-separated list or an array (env <c>Rigging__TrustedProxies</c> or <c>Rigging__TrustedProxies__0</c>). By default
+/// none are trusted, not even loopback, and the headers are ignored. This replaces ASP.NET's forwarded-headers middleware
+/// (it isn't layered on it): one pass over the original headers sets <c>Connection.RemoteIpAddress</c> and the scheme,
+/// so the sign-in, sessions, API tokens, the audit and the agent endpoints all see the same client, and records whether
+/// that address was verified (<see cref="ClientAddress.IsVerified"/>). <see cref="UseTrustedProxies"/> may be called
+/// more than once (the web UI and the agent endpoints both do); only the first call does anything.
 /// </summary>
 internal static partial class TrustedProxies
 {
     public const string Setting = "Rigging:TrustedProxies";
     internal const string AppliedKey = "Rigging.TrustedProxiesApplied";
 
+    /// <summary>A longer <c>X-Forwarded-For</c> chain than this is never believed.</summary>
+    public const int MaxHops = 10;
+
     /// <summary>ASP.NET's own switch for forwarded headers (env <c>ASPNETCORE_FORWARDEDHEADERS_ENABLED</c>).</summary>
     public const string BuiltInSwitch = "FORWARDEDHEADERS_ENABLED";
 
-    /// <summary>Adds the middleware once; call it before anything that uses the client address or scheme.</summary>
+    /// <summary>Adds the resolver once; call it before anything that uses the client address or scheme.</summary>
     /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range, or ASP.NET's own switch is on.</exception>
     public static WebApplication UseTrustedProxies(this WebApplication app)
     {
@@ -29,15 +36,17 @@ internal static partial class TrustedProxies
             return app;
         }
 
-        if (Options(app.Configuration) is { } options)
-        {
-            app.UseForwardedHeaders(options);
-        }
-        else if (app.Configuration[PublicUrl.Setting]?.Trim().StartsWith("https:", StringComparison.OrdinalIgnoreCase) == true)
+        var proxies = Networks(app.Configuration);
+        if (proxies.Count == 0 && app.Configuration[PublicUrl.Setting]?.Trim().StartsWith("https:", StringComparison.OrdinalIgnoreCase) == true)
         {
             LogNoTrustedProxies(app.Logger);
         }
 
+        app.Use((context, next) =>
+        {
+            Resolve(context, proxies);
+            return next(context);
+        });
         return app;
     }
 
@@ -67,32 +76,21 @@ internal static partial class TrustedProxies
         ];
     }
 
-    /// <summary>The middleware options, or null when no proxy is trusted (the middleware would then trust every sender).</summary>
+    /// <summary>The trusted proxies as networks (a bare address is a /32 or /128); empty when none is trusted.</summary>
     /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range.</exception>
-    internal static ForwardedHeadersOptions? Options(IConfiguration config)
+    internal static IReadOnlyList<IPNetwork> Networks(IConfiguration config)
     {
-        var entries = Entries(config);
-        if (entries.Length == 0)
+        var networks = new List<IPNetwork>();
+        foreach (var entry in Entries(config))
         {
-            return null;
-        }
-
-        var options = new ForwardedHeadersOptions
-        {
-            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
-            ForwardLimit = null,
-        };
-        options.KnownIPNetworks.Clear();
-        options.KnownProxies.Clear();
-        foreach (var entry in entries)
-        {
-            if (entry.Contains('/', StringComparison.Ordinal) && System.Net.IPNetwork.TryParse(entry, out var network))
+            if (entry.Contains('/', StringComparison.Ordinal) && IPNetwork.TryParse(entry, out var network))
             {
-                options.KnownIPNetworks.Add(network);
+                networks.Add(network);
             }
             else if (IPAddress.TryParse(entry, out var address))
             {
-                options.KnownProxies.Add(address);
+                address = Plain(address);
+                networks.Add(new IPNetwork(address, address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128));
             }
             else
             {
@@ -100,8 +98,90 @@ internal static partial class TrustedProxies
             }
         }
 
-        return options;
+        return networks;
     }
+
+    /// <summary>
+    /// The single pass. The TCP peer is the client unless it's a trusted proxy; then <c>X-Forwarded-For</c> is read right
+    /// to left, each entry believable only while the hop to its right is a trusted proxy, and the first entry that isn't
+    /// one is the client (verified). Entries further left are never read. The scheme comes from the
+    /// <c>X-Forwarded-Proto</c> entry of that same hop. A missing, unparsable or over-long chain, or one naming only
+    /// proxies, leaves the peer's address in place, unverified.
+    /// </summary>
+    internal static void Resolve(HttpContext context, IReadOnlyList<IPNetwork> proxies)
+    {
+        var peer = context.Connection.RemoteIpAddress is { } remote ? Plain(remote) : null;
+        if (peer is null || proxies.Count == 0 || !IsProxy(peer, proxies))
+        {
+            ClientAddress.Set(context, peer, verified: peer is not null);
+            return;
+        }
+
+        var forwardedFor = Split(context.Request.Headers["X-Forwarded-For"]);
+        if (forwardedFor.Count is 0 or > MaxHops)
+        {
+            ClientAddress.Set(context, peer, verified: false);
+            return;
+        }
+
+        for (var i = forwardedFor.Count - 1; i >= 0; i--)
+        {
+            if (Parse(forwardedFor[i]) is not { } entry)
+            {
+                break;
+            }
+
+            if (IsProxy(entry, proxies))
+            {
+                continue;
+            }
+
+            context.Connection.RemoteIpAddress = entry;
+            var proto = Split(context.Request.Headers["X-Forwarded-Proto"]);
+            var hop = forwardedFor.Count - 1 - i;
+            if (proto.Count > hop && proto[proto.Count - 1 - hop] is var scheme &&
+                (string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase) || string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase)))
+            {
+                context.Request.Scheme = scheme.ToLowerInvariant();
+            }
+
+            ClientAddress.Set(context, entry, verified: true);
+            return;
+        }
+
+        ClientAddress.Set(context, peer, verified: false);
+    }
+
+    private static bool IsProxy(IPAddress address, IReadOnlyList<IPNetwork> proxies) => proxies.Any(p => p.Contains(address));
+
+    private static List<string> Split(StringValues values) =>
+    [
+        .. values.SelectMany(value => (value ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)),
+    ];
+
+    // An address, or an IPv4 address with a port, or a bracketed IPv6 address with or without a port.
+    private static IPAddress? Parse(string entry)
+    {
+        if (entry.Length is 0 or > 64)
+        {
+            return null;
+        }
+
+        if (entry.StartsWith('['))
+        {
+            var close = entry.IndexOf(']', StringComparison.Ordinal);
+            return close > 0 && IPAddress.TryParse(entry.AsSpan(1, close - 1), out var v6) ? Plain(v6) : null;
+        }
+
+        if (entry.Count(c => c == ':') == 1)
+        {
+            entry = entry[..entry.IndexOf(':', StringComparison.Ordinal)];
+        }
+
+        return IPAddress.TryParse(entry, out var address) && !entry.Contains('%', StringComparison.Ordinal) ? Plain(address) : null;
+    }
+
+    private static IPAddress Plain(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
     [LoggerMessage(Level = LogLevel.Warning, Message =
         "Rigging:PublicUrl is https but Rigging:TrustedProxies is empty. If a proxy in front of Rigging ends TLS, requests look like plain HTTP: the session cookie isn't a Secure __Host- cookie and addresses are the proxy's. Set Rigging:TrustedProxies to the proxy's address or range.")]
