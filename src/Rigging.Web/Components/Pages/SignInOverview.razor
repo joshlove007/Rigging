@@ -2,6 +2,7 @@
 @using Rigging.Web.Data
 @inject IServiceScopeFactory Scopes
 @inject SignInSettings SignIn
+@inject OidcKeyNotes KeyNotes
 
 @* Read only: who can become an admin through each provider, who came from where, and who waits for approval
    (docs/design-signin.md §3). Changes are made with the admin command on the server. *@
@@ -15,6 +16,22 @@
     @if (_ssoOff)
     {
         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">External sign-in is switched off.</MudAlert>
+    }
+
+    @foreach (var provider in SignIn.Providers.Values.Where(p => p.Enabled && p.TwoFactor == TwoFactorRule.TrustProvider))
+    {
+        @* A declared difference from the sign-in profile (docs/design-signin.md §7): say it where it's set. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
+            @provider.Name is set to trust-provider: every sign-in through it counts as two-factor, and renewals don't ask
+            for proof again. Keep this only while the provider itself requires MFA for Rigging (an Entra Conditional Access policy).
+        </MudAlert>
+    }
+    @foreach (var (id, keys) in KeyNotes.Unpinned)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
+            Provider @id lists signing keys that aren't pinned: @string.Join(", ", keys). Add them to PinnedKeys before they
+            start signing; tokens signed by them are refused until then.
+        </MudAlert>
     }
 
     <MudSimpleTable Dense="true" Class="mb-4">
@@ -79,6 +96,9 @@
             .ToDictionary(g => g.Key, g => admins.Where(a => g.Any(l => l.AdminId == a.Id)).Select(a => Label(a.UserName, a.Disabled)).ToList());
         _pending = [.. admins.Where(a => a.Status == AdminStatuses.Pending && !a.Disabled).Select(a => a.UserName)];
         _ssoOff = (await SsoSwitch.ReadAsync(db, CancellationToken.None)).Off;
+        // A provider's keys as they are now, so a new key shows even before (or without) a successful sign-in.
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await KeyNotes.NoteAllAsync(SignIn, timeout.Token);
     }
 
     private static string Label(string name, bool disabled) => disabled ? $"{name} (disabled)" : name;

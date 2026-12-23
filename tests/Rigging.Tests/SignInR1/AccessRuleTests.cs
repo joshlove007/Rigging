@@ -24,8 +24,12 @@ public sealed class LanFixture : IAsyncDisposable
     public LanFixture() =>
         App = Root.WithWebHostBuilder(builder => builder
             .UseSetting("Rigging:SignIn:LocalNetworks", "192.168.0.0/16")
+            .UseSetting("Rigging:PublicUrl", "http://localhost")
             .UseSetting("Rigging:SignIn:Providers:entra:Preset", "entra")
             .UseSetting("Rigging:SignIn:Providers:entra:Enabled", "true")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientId", "entra-client")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientAuth", "secret")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientSecretFile", "/run/secrets/unused")
             .UseSetting("Rigging:SignIn:Providers:entra:TenantId", "00000000-0000-0000-0000-000000000001")
             .ConfigureTestServices(services => services.AddSingleton<IStartupFilter, TestPeer>()));
 
@@ -37,23 +41,6 @@ public sealed class LanFixture : IAsyncDisposable
     {
         await App.DisposeAsync();
         await Root.DisposeAsync();
-    }
-
-    private sealed class TestPeer : IStartupFilter
-    {
-        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
-        {
-            app.Use((http, nextMiddleware) =>
-            {
-                if (IPAddress.TryParse(http.Request.Headers["X-Test-Client"].ToString(), out var address))
-                {
-                    http.Connection.RemoteIpAddress = address;
-                }
-
-                return nextMiddleware(http);
-            });
-            next(app);
-        };
     }
 }
 

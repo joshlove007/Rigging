@@ -1,0 +1,376 @@
+using System.Buffers.Text;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Rigging.Web.Audit;
+
+namespace Rigging.Web.Auth;
+
+/// <summary>
+/// What Rigging does at each step of an OIDC sign-in (docs/design-signin.md §7), on top of ASP.NET's OpenIdConnect
+/// handler (code flow, PKCE S256, <c>state</c>, <c>nonce</c>, signature and lifetime checks): asks SHIP for MFA, refuses a
+/// <c>state</c> seen before, redeems the code with the provider's client authentication, applies the profile's ID token
+/// rules and Entra's tenant check (key pins are the handler's signing key check, see OidcSetup), and then finishes the sign-in itself (<see cref="ExternalSignIn"/>) instead
+/// of the handler's cookie sign-in. Every failure is audited and lands on the sign-in page with one plain sentence.
+/// </summary>
+internal sealed partial class OidcEvents(
+    SignInSettings settings,
+    ExternalSignIn externalSignIn,
+    ConsumedStates consumedStates,
+    OidcKeyNotes keyNotes,
+    Data.RiggingDb db,
+    TimeProvider time,
+    Hosting.PublicUrl publicUrl,
+    ILogger<OidcEvents> logger) : OpenIdConnectEvents
+{
+    public const string ReturnUrlItem = "rigging.returnUrl";
+    public const string StartedItem = "rigging.started";
+    public const string GenerationItem = "rigging.generation";
+    public const string AttemptItem = "rigging.attempt";
+
+    private const int MaxTokenResponseBytes = 256 * 1024;
+
+    public override Task RedirectToIdentityProvider(RedirectContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        // SHIP (and any provider with an acr value configured) is asked for a second factor up front.
+        if (ProviderOf(context.Scheme.Name)?.TwoFactorAcr is { } acr)
+        {
+            context.ProtocolMessage.AcrValues = acr;
+        }
+
+        // The browser goes to the provider's sign-in page only over https, whatever discovery says. Thrown, so the
+        // challenge endpoint answers it like an unreachable provider.
+        if (!Uri.TryCreate(context.ProtocolMessage.IssuerAddress, UriKind.Absolute, out var authorize) || authorize.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new InvalidOperationException("The provider's authorization endpoint isn't an https address.");
+        }
+
+        // Said explicitly, so the provider answers with a top-level GET whatever its own default.
+        context.ProtocolMessage.ResponseMode = OpenIdConnectResponseMode.Query;
+
+        // The callback address comes from Rigging:PublicUrl (port included), never from the request's Host header. The
+        // handler keeps this value for the code redemption, so both say the same.
+        context.ProtocolMessage.RedirectUri = publicUrl.For(context.Options.CallbackPath).AbsoluteUri;
+
+        return Task.CompletedTask;
+    }
+
+    public override Task MessageReceived(MessageReceivedContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        // Rigging asks for response_mode=query, so a callback is a GET; a form post is someone else's.
+        if (!HttpMethods.IsGet(context.Request.Method))
+        {
+            context.Fail("the callback wasn't a GET");
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public override async Task AuthorizationCodeReceived(AuthorizationCodeReceivedContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var provider = ProviderOf(context.Scheme.Name)!;
+        var http = context.HttpContext;
+        var ct = http.RequestAborted;
+        var attempt = Attempt(context.Properties);
+        // Neither the handler nor the cookies bound an attempt's age on the server, so Rigging does: an attempt is
+        // good for RemoteAuthenticationTimeout, shorter than ConsumedStates remembers it, so a replay is always caught.
+        var started = context.Properties is null ? null : Ticks(context.Properties.Items, StartedItem);
+        var age = started is null ? TimeSpan.MaxValue : time.GetUtcNow() - new DateTimeOffset(started.Value, TimeSpan.Zero);
+        if (age < TimeSpan.Zero || age > context.Options.RemoteAuthenticationTimeout)
+        {
+            context.HandleResponse();
+            await FailAsync(http, provider, "sign-in attempt expired", attempt);
+            return;
+        }
+
+        // The handler has checked the state and its correlation cookie by now. Each attempt redeems a code once, even if
+        // its cookies were somehow kept and the provider would take the code twice.
+        if (!consumedStates.TryConsume(attempt))
+        {
+            context.HandleResponse();
+            await FailAsync(http, provider, "sign-in attempt used before", attempt);
+            return;
+        }
+
+        string? failure = null;
+        try
+        {
+            var configuration = await context.Options.ConfigurationManager!.GetConfigurationAsync(ct);
+            // The credentials, the code and the PKCE verifier only ever go over https, whatever discovery says.
+            if (!Uri.TryCreate(configuration.TokenEndpoint, UriKind.Absolute, out var tokenEndpoint) || tokenEndpoint.Scheme != Uri.UriSchemeHttps)
+            {
+                throw new InvalidOperationException("The provider's token endpoint isn't an https address.");
+            }
+
+            var form = context.TokenEndpointRequest!.Parameters.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+            using var request = new HttpRequestMessage(HttpMethod.Post, tokenEndpoint);
+            ClientCredentials.Apply(provider, configuration.TokenEndpoint, request, form, time.GetUtcNow());
+            request.Content = new FormUrlEncodedContent(form);
+            // One deadline for the whole exchange: the handler's timeout stops counting once the headers are in.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(OidcBackchannel.Timeout);
+            using var response = await context.Backchannel.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            var body = await ReadLimitedAsync(response, deadline.Token);
+            var message = body is null ? null : TryMessage(body);
+            if (!response.IsSuccessStatusCode || message is null || message.Error is not null || message.IdToken is null)
+            {
+                failure = $"token endpoint answered {(int)response.StatusCode} {Code(message?.Error)}";
+            }
+            else
+            {
+                context.HandleCodeRedemption(message);
+            }
+        }
+        catch (Exception e) when (e is HttpRequestException or InvalidOperationException or IOException or System.Security.Cryptography.CryptographicException ||
+                                  (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            LogTokenEndpoint(logger, provider.Id, e);
+            failure = "token endpoint unreachable or client credentials unreadable";
+        }
+
+        // Answered here rather than with Fail, which would lose the attempt (and so the audit) on the way.
+        if (failure is not null)
+        {
+            context.HandleResponse();
+            await FailAsync(http, provider, failure, attempt);
+        }
+    }
+
+    public override async Task TokenValidated(TokenValidatedContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var http = context.HttpContext;
+        var provider = ProviderOf(context.Scheme.Name)!;
+        context.HandleResponse();
+        var items = context.Properties?.Items ?? new Dictionary<string, string?>();
+
+        // The code flow handler doesn't insist on a signature (a token straight from the token endpoint), but the profile
+        // does: an ID token without one is refused here, and one with one had it checked by the handler.
+        if (!HasSignature(context.TokenEndpointResponse?.IdToken))
+        {
+            await FailAsync(http, provider, "the ID token isn't signed", Attempt(context.Properties));
+            return;
+        }
+
+        if (Decode(context.SecurityToken) is not var (header, claims))
+        {
+            await FailAsync(http, provider, "the ID token couldn't be read", Attempt(context.Properties));
+            return;
+        }
+
+        var now = time.GetUtcNow();
+        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now);
+        if (IdTokenRules.Refusal(header, claims, expect) is { } rule)
+        {
+            await FailAsync(http, provider, $"ID token refused ({rule})", Attempt(context.Properties));
+            return;
+        }
+
+        await keyNotes.NoteAsync(provider, context.Options, http.RequestAborted);
+
+        string subject;
+        if (provider.LinksByObjectId)
+        {
+            // Entra: only the configured tenant, and the person by object id, since Entra's sub differs per application.
+            if (!Guid.TryParse(IdTokenRules.String(claims, "tid"), out var tid) || tid.ToString("D") != provider.TenantId ||
+                !Guid.TryParse(IdTokenRules.String(claims, "oid"), out var oid))
+            {
+                await FailAsync(http, provider, "ID token from another tenant, or without an object id", Attempt(context.Properties));
+                return;
+            }
+
+            subject = oid.ToString("D");
+        }
+        else
+        {
+            subject = IdTokenRules.String(claims, "sub")!;
+        }
+
+        var person = new ExternalIdentity(
+            provider.Id,
+            provider.Issuer!,
+            subject,
+            IdTokenRules.String(claims, "preferred_username") ?? IdTokenRules.String(claims, "upn"),
+            GroupMapping.FromClaims(claims.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal), provider.GroupClaim),
+            IdTokenRules.ProvesMfa(claims, provider.TwoFactorAcr),
+            Ticks(items, StartedItem) is { } started ? new DateTimeOffset(started, TimeSpan.Zero) : now,
+            Ticks(items, GenerationItem) ?? -1,
+            SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var back) ? back : null),
+            IdTokenRules.String(claims, "sid"),
+            context.TokenEndpointResponse?.IdToken);
+
+        ExternalOutcome outcome;
+        try
+        {
+            outcome = await externalSignIn.CompleteAsync(http, person);
+        }
+        catch (DbUpdateException)
+        {
+            // Another sign-in of the same person got there first (two tabs creating one account, say).
+            await FailAsync(http, provider, "the sign-in couldn't be saved", Attempt(context.Properties));
+            return;
+        }
+
+        var (target, message) = outcome switch
+        {
+            ExternalOutcome.SignedIn => (person.ReturnUrl!, "Signed in."),
+            ExternalOutcome.NeedsCode => (SignInPaths.Code, "One more step: the code from your authenticator app."),
+            ExternalOutcome.NeedsSetup => (SignInPaths.Setup, "One more step: set up two-factor sign-in."),
+            ExternalOutcome.AwaitingApproval => (SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Pending, "Your account waits for an admin's approval."),
+            _ => (SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Refused, "That didn't work."),
+        };
+
+        // A page, not a redirect: the next request must count as same-site to carry Rigging's Strict cookies.
+        await NavigationPage.WriteAsync(http, target, message);
+    }
+
+    public override async Task RemoteFailure(RemoteFailureContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.HandleResponse();
+        var provider = ProviderOf(context.Scheme.Name);
+        // The provider's own error code if it sent one (access_denied, ...), else what Rigging refused; never a token.
+        var reason = context.Request.Query["error"].ToString() is { Length: > 0 } error
+            ? $"the provider answered {Code(error)}"
+            : Short(context.Failure?.Message);
+        await RecordFailureAsync(context.HttpContext, provider?.Id ?? context.Scheme.Name, reason, Attempt(context.Properties));
+        context.Response.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
+    }
+
+    private static bool HasSignature(string? jwt) =>
+        jwt?.Split('.') is [{ Length: > 0 }, { Length: > 0 }, { Length: > 0 }];
+
+    private static string? Attempt(AuthenticationProperties? properties) =>
+        properties?.Items.TryGetValue(AttemptItem, out var attempt) == true ? attempt : null;
+
+    private SignInProvider? ProviderOf(string scheme) =>
+        settings.Providers.Values.FirstOrDefault(p => p.Scheme == scheme);
+
+    private async Task FailAsync(HttpContext http, SignInProvider provider, string reason, string? attempt)
+    {
+        await RecordFailureAsync(http, provider.Id, reason, attempt);
+        http.Response.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
+    }
+
+    /// <summary>
+    /// Logs a failed sign-in, and audits it once per attempt Rigging started (its state decrypted): anyone can make up a
+    /// callback, or send one again, and starting attempts is rate limited.
+    /// </summary>
+    private async Task RecordFailureAsync(HttpContext http, string provider, string reason, string? attempt)
+    {
+        LogRemoteFailure(logger, provider, reason);
+        if (attempt is not null && consumedStates.TryConsume("failed:" + attempt))
+        {
+            // Whatever a failed sign-in left unsaved must not ride along with its audit entry.
+            db.ChangeTracker.Clear();
+            AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"{provider}: {reason}");
+            try
+            {
+                await db.SaveChangesAsync(http.RequestAborted);
+            }
+            catch (DbUpdateException e)
+            {
+                LogAuditFailed(logger, provider, e);
+            }
+        }
+    }
+
+    private static (JsonElement Header, JsonElement Claims)? Decode(Microsoft.IdentityModel.Tokens.SecurityToken? token)
+    {
+        try
+        {
+            return token switch
+            {
+                JsonWebToken jwt => (Json(jwt.EncodedHeader), Json(jwt.EncodedPayload)),
+                // What the handler hands to TokenValidated, whichever validator it used.
+                System.IdentityModel.Tokens.Jwt.JwtSecurityToken jwt => (Json(jwt.RawHeader), Json(jwt.RawPayload)),
+                _ => null,
+            };
+        }
+        catch (Exception e) when (e is JsonException or FormatException)
+        {
+            return null;
+        }
+
+        static JsonElement Json(string part) => JsonElement.Parse(Base64Url.DecodeFromChars(part));
+    }
+
+    private static long? Ticks(IDictionary<string, string?> items, string key) =>
+        long.TryParse(items.TryGetValue(key, out var text) ? text : null, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : null;
+
+    private static OpenIdConnectMessage? TryMessage(string body)
+    {
+        try
+        {
+            return new OpenIdConnectMessage(body);
+        }
+        catch (Exception e) when (e is ArgumentException or JsonException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<string?> ReadLimitedAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength > MaxTokenResponseBytes)
+        {
+            return null;
+        }
+
+        var buffer = new byte[MaxTokenResponseBytes + 1];
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var read = 0;
+        int n;
+        while (read < buffer.Length && (n = await stream.ReadAsync(buffer.AsMemory(read), ct)) > 0)
+        {
+            read += n;
+        }
+
+        return read > MaxTokenResponseBytes ? null : System.Text.Encoding.UTF8.GetString(buffer, 0, read);
+    }
+
+    // A provider's error code in the audit; anything that isn't a plain code is cut short.
+    private static string Code(string? value) => value is { Length: > 0 and <= 40 } && SafeCode().IsMatch(value) ? value : "an unexpected error";
+
+    private static string Short(string? message) =>
+        message is null ? "the callback didn't check out" : message.Length <= 120 ? message : message[..120];
+
+    [GeneratedRegex("^[A-Za-z0-9_.-]+$")]
+    private static partial Regex SafeCode();
+
+    [LoggerMessage(LogLevel.Warning, "Token request to sign-in provider {Provider} failed")]
+    private static partial void LogTokenEndpoint(ILogger logger, string provider, Exception exception);
+
+    [LoggerMessage(LogLevel.Warning, "The audit entry for a failed sign-in through {Provider} couldn't be saved")]
+    private static partial void LogAuditFailed(ILogger logger, string provider, Exception exception);
+
+    [LoggerMessage(LogLevel.Information, "Sign-in through {Provider} failed: {Reason}")]
+    private static partial void LogRemoteFailure(ILogger logger, string provider, string reason);
+}
+
+/// <summary>Why the sign-in page was opened again after a provider: shown as one plain sentence.</summary>
+internal static class SignInStatus
+{
+    public const string Parameter = "status";
+    public const string Pending = "pending";
+    public const string Refused = "refused";
+    public const string Failed = "failed";
+    public const string Off = "off";
+
+    public static string? Message(string? status) => status switch
+    {
+        Pending => "Your account was created and waits for an admin's approval (admin approve <name>).",
+        Refused => "That didn't work. Your account at the provider isn't allowed into Rigging, or isn't linked to an admin here.",
+        Failed => "That didn't work. Try again; if it keeps failing, an admin can see why in the audit trail.",
+        Off => "Sign-in through providers is switched off. Use a local admin from the local network.",
+        _ => null,
+    };
+}

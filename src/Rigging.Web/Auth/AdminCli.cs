@@ -329,7 +329,7 @@ internal static class AdminCli
                 return 1;
             }
 
-            var issuer = issuerOption?.Trim() is { Length: > 0 } given ? given : provider.Issuer;
+            var issuer = SignInSettings.CanonicalIssuer(provider.Preset, issuerOption?.Trim() is { Length: > 0 } given ? given : provider.Issuer);
             if (issuer is null)
             {
                 await error.WriteLineAsync($"Give the provider's issuer with --issuer (or set Rigging:SignIn:Providers:{providerId}:Issuer).");
@@ -341,6 +341,18 @@ internal static class AdminCli
             {
                 await error.WriteLineAsync("The subject and issuer must be 1 to 256 characters.");
                 return 2;
+            }
+
+            if (provider.LinksByObjectId)
+            {
+                // Written the way sign-in writes Entra's oid (lower case, with dashes), so the link is found.
+                if (!Guid.TryParse(subject, out var objectId))
+                {
+                    await error.WriteLineAsync("Entra links people by their Object ID: give it as a GUID (Entra admin center, Users, the user, Overview).");
+                    return 2;
+                }
+
+                subject = objectId.ToString("D");
             }
 
             var now = DateTimeOffset.UtcNow;

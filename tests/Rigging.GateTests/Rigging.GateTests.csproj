@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Sign-in through HomePort's gate in a real browser (docs/design-signin.md §9). Needs Docker: HomePort and a Playwright
+    browser run in throwaway rigging-test-* containers. Skipped unless RIGGING_GATE_TESTS=1; CI runs it in its own job.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Rigging.GateTests</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.Playwright" />
+    <PackageReference Include="xunit.v3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Rigging.Web\Rigging.Web.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Rigging.Tests\SignInR2\FakeOidcProvider.cs" Link="FakeOidcProvider.cs" />
+  </ItemGroup>
+
+</Project>

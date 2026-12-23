@@ -166,13 +166,14 @@ public sealed class ClientAddressPassTests
     [Fact]
     public void The_sign_in_policy_changes_with_the_mapping_and_the_mfa_rule()
     {
-        (string, string?)[] base_ = [("Rigging:SignIn:Providers:x:Enabled", "true"), ("Rigging:SignIn:Providers:x:GroupMappings:Admins", "admin")];
+        (string, string?)[] base_ = [("Rigging:SignIn:Providers:x:Enabled", "true"), ("Rigging:SignIn:Providers:x:GroupMappings:Admins", "admin"),
+            ("Rigging:SignIn:Providers:x:Issuer", "https://x.test"), ("Rigging:SignIn:Providers:x:ClientId", "x"), ("Rigging:SignIn:Providers:x:ClientSecretFile", "/s")];
         var policy = SignInSettings.Read(Config(base_)).PolicyFor("x");
 
         Assert.Equal(policy, SignInSettings.Read(Config(base_)).PolicyFor("x"));
         Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:GroupMappings:Others", "admin")])).PolicyFor("x"));
         Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:TwoFactor", "provider-or-totp")])).PolicyFor("x"));
-        Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:Issuer", "https://other.example.com")])).PolicyFor("x"));
+        Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_.Where(s => !s.Item1.EndsWith(":Issuer", StringComparison.Ordinal)), ("Rigging:SignIn:Providers:x:Issuer", "https://other.example.com")])).PolicyFor("x"));
         Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:GroupClaim", "roles")])).PolicyFor("x"));
     }
 

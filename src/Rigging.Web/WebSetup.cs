@@ -51,14 +51,21 @@ internal static class WebSetup
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
         services.AddScoped<ExternalSignIn>();
+        services.AddRiggingOidc();
         services.AddSingleton<PublicUrl>();
     }
 
     public static void UseRiggingWeb(this WebApplication app)
     {
         // Read the settings now, so a mistake in them stops the start instead of the first request.
-        _ = app.Services.GetRequiredService<PublicUrl>();
-        _ = app.Services.GetRequiredService<SignInSettings>();
+        var publicUrl = app.Services.GetRequiredService<PublicUrl>();
+        var signIn = app.Services.GetRequiredService<SignInSettings>();
+        if (!publicUrl.IsConfigured && signIn.Providers.Values.FirstOrDefault(p => p.Enabled) is { } provider)
+        {
+            throw new InvalidOperationException(
+                $"{SignInSettings.Section}:Providers:{provider.Id} is enabled, but {PublicUrl.Setting} isn't set. Sign-in through a provider sends it Rigging's callback address, which comes from {PublicUrl.Setting}.");
+        }
+
         var frameAncestors = SecurityHeaders.FrameAncestors(app.Configuration);
         app.UseTrustedProxies();
 
@@ -75,5 +82,6 @@ internal static class WebSetup
             // frame-ancestors comes from SecurityHeaders; Blazor's own 'self' would block HomePort's frame.
             .AddInteractiveServerRenderMode(options => options.ContentSecurityFrameAncestorsPolicy = null);
         app.MapSignOut();
+        app.MapRiggingOidc();
     }
 }

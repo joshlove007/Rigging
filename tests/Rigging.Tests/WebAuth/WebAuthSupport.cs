@@ -125,7 +125,7 @@ internal static partial class WebAuthSupport
     }
 
     /// <summary>Posts to a minimal API form endpoint as the given session, with a valid antiforgery token for it.</summary>
-    public static async Task<HttpResponseMessage> PostAsAdminAsync(RiggingFactory factory, HttpClient client, string path, Admin admin, string token)
+    public static async Task<HttpResponseMessage> PostAsAdminAsync(WebApplicationFactory<Program> factory, HttpClient client, string path, Admin admin, string token)
     {
         var antiforgery = factory.Services.GetRequiredService<IAntiforgery>();
         var cookieName = factory.Services.GetRequiredService<IOptions<AntiforgeryOptions>>().Value.Cookie.Name;

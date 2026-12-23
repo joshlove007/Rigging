@@ -13,7 +13,7 @@ connection, is set in the web UI.
 | `Rigging:SignIn:LocalNetworks` | loopback, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | Where local (break-glass) admins may be used: addresses or CIDR ranges, or `any`. Checked at sign-in and on every request of their sessions and API tokens |
 | `Rigging:SignIn:ClientAddressFrom` | `proxy` when `Rigging:TrustedProxies` is set, otherwise `connection` | Where the client address comes from: `connection` (the TCP peer, no proxy) or `proxy` (the forwarded-for chain from the trusted proxies). Startup refuses a setting that doesn't match `Rigging:TrustedProxies` |
 | `Rigging:SignIn:OutageGraceMinutes` | `60` | The one extension an external admin's authorization gets while their provider can't answer, 0 to 60 |
-| `Rigging:SignIn:Providers:<id>:...` | none | External sign-in providers (Entra ID, SHIP), see docs/design-signin.md §8. The sign-in itself comes in a later release; links and the settings are read now |
+| `Rigging:SignIn:Providers:<id>:...` | none | Sign-in providers (Entra ID, another OpenID Connect provider, later SHIP), see [Signing in with a provider](#signing-in-with-a-provider-oidc) |
 
 ## Public address
 
@@ -88,8 +88,10 @@ local admin, set `Rigging:SignIn:LocalNetworks` to include where you come from, 
 
 ### External admins
 
-These commands prepare external sign-in (Entra ID, later SHIP; docs/design-signin.md). An external admin has no
-Rigging password and works only while their provider's authorization is fresh.
+External admins sign in with a provider ([below](#signing-in-with-a-provider-oidc)). An external admin has no
+Rigging password and works only while their provider's authorization is fresh: for `RecheckHours` (8 by default) after
+they signed in. Then their sessions and API tokens stop until they sign in again (automatic renewal comes in a later
+release).
 
 ```sh
 docker exec rigging dotnet Rigging.Web.dll admin link josh entra <object id>          # issuer from the provider's settings, or --issuer
@@ -103,6 +105,83 @@ docker exec rigging dotnet Rigging.Web.dll admin sso on
 there's always a way in when the provider is down. `reset-password` refuses a linked account. `admin sso off` signs
 every external admin out, stops their API tokens, and shows a banner on every page until `admin sso on`.
 
+## Signing in with a provider (OIDC)
+
+Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).
+Each provider is a block under `Rigging:SignIn:Providers:<id>`, and the sign-in page shows a "Sign in with <Name>"
+button for every enabled one. Rigging uses the authorization code flow with PKCE (S256), `state` and `nonce`, checks
+the ID token against the OwnWaters sign-in profile and creates its own session, as a password sign-in does. It needs
+`Rigging:PublicUrl`: the callback address it sends the provider comes from there, so startup stops when a provider is
+enabled without it.
+
+```json
+{
+  "Rigging": {
+    "PublicUrl": "https://rigging.example.com",
+    "SignIn": {
+      "Providers": {
+        "entra": {
+          "Enabled": true, "Preset": "entra", "Name": "Microsoft",
+          "TenantId": "<your tenant's GUID>", "ClientId": "<application (client) id>",
+          "ClientAuth": "certificate", "CertificateFile": "/run/secrets/rigging-entra.pfx",
+          "GroupMappings": { "Rigging.Admin": "admin" }
+        }
+      }
+    }
+  }
+}
+```
+
+| Setting | Default | |
+| --- | --- | --- |
+| `Enabled` | `false` | Off keeps the settings without a button. An enabled provider must be complete, or startup stops and says what's missing |
+| `Preset` | none | `entra` or `ship`: fills in the defaults this table names |
+| `Name` | the id | The button's text, "Sign in with <Name>" |
+| `Issuer` | Entra: `https://login.microsoftonline.com/<TenantId>/v2.0` | The provider's issuer, an https address. Its discovery document (`<Issuer>/.well-known/openid-configuration`) is read from there, and every ID token must name exactly this issuer |
+| `TenantId` | none | Entra only, required: the tenant's GUID. `common`, `organizations`, `consumers` and domain names are refused, and each token's `tid` must be this tenant |
+| `ClientId` | none | Required: Rigging's client id at the provider |
+| `ClientAuth` | `certificate` for Entra, `secret` otherwise | `secret`: the client secret in an HTTP Basic header. `certificate` or `private_key_jwt`: a client assertion signed with the certificate's key |
+| `ClientSecretFile` | none | A file with the client secret (its first line), for `secret`. Read at each sign-in, so a new secret needs no restart |
+| `CertificateFile`, `CertificatePasswordFile` | none | A PKCS#12 (`.pfx`) file with the certificate and its private key, and an optional file with its password |
+| `Scopes` | `openid profile email` | What Rigging asks for (`openid` always) |
+| `GroupClaim` | `roles` for Entra, `groups` otherwise | The ID token claim whose values `GroupMappings` looks at |
+| `GroupMappings:<value>` | none | `admin` for an app role or group whose members may be admins. A first sign-in by a member creates their admin account (named after `preferred_username`). Without any mapping, only admins linked with `admin link` sign in |
+| `TwoFactor` | `provider-or-totp` for Entra, `provider` otherwise | Who proves the second factor. `provider`: the provider must (its `amr` has `mfa`, or its `acr` is `TwoFactorAcr`), or the sign-in is refused. `provider-or-totp`: without the provider's proof, the admin enters a code from Rigging's authenticator too. `trust-provider`: every sign-in counts as two-factor, and Settings warns about it |
+| `TwoFactorAcr` | `mfa` for SHIP | Asked for with `acr_values`; an `acr` with this value proves a second factor |
+| `PinnedKeys` | none | RFC 7638 thumbprints of the keys allowed to sign ID tokens. Empty allows any key in the provider's JWKS. Settings lists keys the JWKS has that aren't pinned, and any key a refused sign-in was signed with, so a provider's next key can be pinned before it's used |
+| `TrustedAudiences` | none | Other audiences an ID token may name besides `ClientId` |
+| `RecheckHours` | `8` | How long a sign-in keeps an external admin authorized, 1 to 8 |
+| `SignOutAtProvider` | `true` | Signing out of Rigging goes on to the provider's sign-out page, which comes back to Rigging's sign-in page |
+
+A first sign-in creates an active admin only when the provider proved a second factor. Otherwise the account waits for
+`admin approve <name>`, and then sets up Rigging's authenticator with the enrollment code that command prints.
+
+### Registering Rigging at the provider
+
+- **Redirect URI:** `<PublicUrl>/signin/oidc/<id>/callback`, exactly as `Rigging:PublicUrl` writes it, port included
+  (`https://rigging.example.com/signin/oidc/entra/callback`). For Entra, on the **Web** platform.
+- **Sign-out:** `<PublicUrl>/signin` as the post-logout redirect URI.
+- **Entra:** an app registration in your tenant, with an app role `Rigging.Admin` assigned to the people or a group
+  that may be admins. A certificate credential is better than a secret: upload the certificate (`.cer`) to the
+  registration and give Rigging the `.pfx`. Entra proves a second factor with `amr` only when the registration lets it
+  (docs/design-signin.md §8); without that, `provider-or-totp` asks for Rigging's own code too. To have Entra ask for
+  the second factor again on a schedule, set a sign-in frequency on the Conditional Access policy that covers Rigging.
+
+### Behind HomePort's gate
+
+The provider sends the browser back with a cross-site link to the callback. With **Host-only cookie** on for Rigging's
+app on the gate (the default for new apps), the gate's own cookie comes along and the callback gets through. With it
+off, the gate has only the shared Organizr cookie, which it ignores on cross-site requests, so it turns the callback
+away: then give the app a **Public** path rule with the prefix `/signin/oidc`. HomePort's rules match whole path
+segments, not globs, so `/signin/oidc/*` would match nothing. The path is safe to open: `state`, PKCE and `nonce`
+protect it. HomePort raises its "a path was made public" alert for it, which is expected.
+
+Inside HomePort's frame, Rigging's sign-in page is a short notice with a link that opens sign-in in its own tab:
+sign-in pages never show inside another site.
+
+`tests/Rigging.GateTests` checks this in a real browser, with HomePort in a container in front of Rigging and both
+cookie settings. It runs with `RIGGING_GATE_TESTS=1` and Docker; CI runs it on every pull request.
+
 ## Sign-in limits
 
 Failed sign-ins are limited; successful ones don't count. A password may fail 5 times per address and user name, 50
@@ -114,6 +193,9 @@ it ends. So "5 per address and user name" means up to 5 failures per window that
 worst case, about 10 in any 15 minutes (one at the start of a window, 4 more just before it ends and 5 just after). The
 other limits behave the same way. When a user name has reached its limit, an address with no recent failures for it
 may still try once every 30 seconds, so the real admin can't be locked out.
+
+Sign-ins with a provider are limited too: one address may start 20 a minute. Each attempt can redeem one code, and a
+failed one is audited once, however often its callback is sent again.
 
 ## HomePort connection
 

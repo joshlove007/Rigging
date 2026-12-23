@@ -68,6 +68,16 @@ identity headers from a proxy, and only believes `X-Forwarded-*` headers from pr
 `Rigging:TrustedProxies`, read once per request from the right so a client can't put an address of its choosing in
 front.
 
+Admins can also sign in with a provider (Entra ID, or another OpenID Connect provider; see
+[configuration.md](configuration.md#signing-in-with-a-provider-oidc)). Rigging uses the authorization code flow with
+PKCE, `state` and `nonce`; a `state` works once. It checks each ID token against the OwnWaters sign-in profile (one
+issuer, its own audience, RS256 with a key from the provider's JWKS or a pinned one, fresh times) and, for Entra, the
+tenant. Someone becomes an admin only through a mapped app role or group, or a link made with `admin link`. A new
+account is active straight away only when the provider proved a second factor; otherwise it waits for
+`admin approve`, and then signs in with Rigging's own authenticator code as well. An external admin's sessions and API
+tokens stop when their authorization runs out (`RecheckHours`, at most 8), so someone removed at the provider is out
+of Rigging within that time.
+
 ### Guessing is throttled
 
 Only failed attempts count. An "address" is an IPv4 address or an IPv6 /64.

@@ -40,7 +40,7 @@ public sealed class AdminCliSignInTests : IDisposable
     [Fact]
     public async Task Link_makes_an_external_account_and_reset_password_refuses_it()
     {
-        Assert.Equal(0, await RunAsync(["link", "bob", "entra", "object-id-1"]));
+        Assert.Equal(0, await RunAsync(["link", "bob", "entra", "0F4E2A77-0000-4000-8000-000000000001"]));
         Assert.NotNull(LastCode());
 
         Assert.Equal(1, await RunAsync(["reset-password", "bob"], "a new long password"));
@@ -54,8 +54,21 @@ public sealed class AdminCliSignInTests : IDisposable
         // Only sign-ins that start after the link may use it.
         Assert.NotNull(bob.DeauthorizedAt);
         var link = await db.AdminLinks.SingleAsync(Ct);
-        Assert.Equal((EntraIssuer, "object-id-1", LinkGrants.Cli), (link.Issuer, link.Subject, link.Grant));
+        Assert.Equal((EntraIssuer, "0f4e2a77-0000-4000-8000-000000000001", LinkGrants.Cli), (link.Issuer, link.Subject, link.Grant));
         Assert.False(await db.Audit.AnyAsync(a => a.Action == "admin.password.reset", Ct));
+    }
+
+    [Fact]
+    public async Task An_entra_link_takes_an_object_id_only()
+    {
+        Assert.Equal(2, await RunAsync(["link", "kim", "entra", "kim@josh-nas.com"]));
+        Assert.Contains("Object ID", _error.ToString(), StringComparison.Ordinal);
+
+        // An issuer given by hand is stored the way sign-in writes Entra's, so the link is found.
+        Assert.Equal(0, await RunAsync(["link", "kim", "entra", "0F4E2A77-0000-4000-8000-0000000000AB", "--issuer", "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0".Replace("login", "LOGIN", StringComparison.Ordinal)]));
+        await using var db = OpenDb();
+        var link = await db.AdminLinks.SingleAsync(l => l.Subject == "0f4e2a77-0000-4000-8000-0000000000ab", Ct);
+        Assert.Equal(EntraIssuer, link.Issuer);
     }
 
     [Fact]
@@ -65,10 +78,10 @@ public sealed class AdminCliSignInTests : IDisposable
         await SetTotpAsync("carol");
         await RunAsync(["create", "dave"], "a long enough password");
 
-        Assert.Equal(1, await RunAsync(["link", "carol", "entra", "object-id-2"]));
+        Assert.Equal(1, await RunAsync(["link", "carol", "entra", "0f4e2a77-0000-4000-8000-000000000002"]));
         Assert.Contains("last local admin", _error.ToString(), StringComparison.Ordinal);
 
-        Assert.Equal(0, await RunAsync(["link", "dave", "entra", "object-id-3"]));
+        Assert.Equal(0, await RunAsync(["link", "dave", "entra", "0f4e2a77-0000-4000-8000-000000000003"]));
         Assert.Equal(1, await RunAsync(["link", "dave", "ship", "guid-3", "--issuer", "https://ship.example.com"]));
         Assert.Contains("--replace", _error.ToString(), StringComparison.Ordinal);
         await using (var db = OpenDb())
@@ -85,14 +98,14 @@ public sealed class AdminCliSignInTests : IDisposable
         Assert.NotNull(dave.DeauthorizedAt);
         // A sign-in from the old identity that's already under way can't finish, even as a new account.
         var old = await after.RevokedIdentities.SingleAsync(Ct);
-        Assert.Equal(("entra", "object-id-3", RevocationKinds.Logout), (old.Provider, old.Subject, old.Kind));
+        Assert.Equal(("entra", "0f4e2a77-0000-4000-8000-000000000003", RevocationKinds.Logout), (old.Provider, old.Subject, old.Kind));
         Assert.NotNull((await after.Admins.SingleAsync(a => a.UserName == "carol", Ct)).PasswordHash);
     }
 
     [Fact]
     public async Task Unlinking_the_last_way_in_needs_force_and_deprovisions()
     {
-        await RunAsync(["link", "erin", "entra", "object-id-4"]);
+        await RunAsync(["link", "erin", "entra", "0f4e2a77-0000-4000-8000-000000000004"]);
         await using (var db = OpenDb())
         {
             var erin = await db.Admins.SingleAsync(Ct);
@@ -113,7 +126,7 @@ public sealed class AdminCliSignInTests : IDisposable
         Assert.NotNull((await after.AdminSessions.SingleAsync(Ct)).RevokedAt);
         Assert.NotNull((await after.ApiTokens.SingleAsync(Ct)).RevokedAt);
         var revoked = await after.RevokedIdentities.SingleAsync(Ct);
-        Assert.Equal((EntraIssuer, "object-id-4", RevocationKinds.Deprovisioned), (revoked.Issuer, revoked.Subject, revoked.Kind));
+        Assert.Equal((EntraIssuer, "0f4e2a77-0000-4000-8000-000000000004", RevocationKinds.Deprovisioned), (revoked.Issuer, revoked.Subject, revoked.Kind));
 
         // Made local again on purpose: a password makes it an active local admin, even one that was pending.
         await using (var db = OpenDb())
@@ -130,7 +143,7 @@ public sealed class AdminCliSignInTests : IDisposable
         }
 
         // Only linking it again by hand clears the identity.
-        Assert.Equal(0, await RunAsync(["link", "frank", "entra", "object-id-4"]));
+        Assert.Equal(0, await RunAsync(["link", "frank", "entra", "0f4e2a77-0000-4000-8000-000000000004"]));
         await using var relinked = OpenDb();
         Assert.Empty(await relinked.RevokedIdentities.ToListAsync(Ct));
     }
@@ -182,7 +195,7 @@ public sealed class AdminCliSignInTests : IDisposable
     [Fact]
     public async Task Disable_revokes_tokens_and_clears_the_deadline()
     {
-        await RunAsync(["link", "gina", "entra", "object-id-5"]);
+        await RunAsync(["link", "gina", "entra", "0f4e2a77-0000-4000-8000-000000000005"]);
         await using (var db = OpenDb())
         {
             var gina = await db.Admins.SingleAsync(Ct);
@@ -203,7 +216,7 @@ public sealed class AdminCliSignInTests : IDisposable
     [Fact]
     public async Task Approve_activates_a_pending_account_with_a_code()
     {
-        await RunAsync(["link", "hana", "entra", "object-id-6"]);
+        await RunAsync(["link", "hana", "entra", "0f4e2a77-0000-4000-8000-000000000006"]);
         await using (var db = OpenDb())
         {
             await db.Admins.ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AdminStatuses.Pending).SetProperty(a => a.EnrollmentCodeHash, (string?)null), Ct);
@@ -225,7 +238,7 @@ public sealed class AdminCliSignInTests : IDisposable
     public async Task Sso_off_signs_out_external_admins_and_moves_the_generation()
     {
         await RunAsync(["create", "ivy"], "a long enough password");
-        await RunAsync(["link", "jack", "entra", "object-id-7"]);
+        await RunAsync(["link", "jack", "entra", "0f4e2a77-0000-4000-8000-000000000007"]);
         await using (var db = OpenDb())
         {
             await db.Admins.ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, DateTimeOffset.UtcNow.AddHours(1)), Ct);

@@ -77,6 +77,34 @@ jobs:
       - name: Test
         run: dotnet test --solution Rigging.slnx -c Release --no-build
 
+  # Sign-in through HomePort's gate in a real browser (docs/design-signin.md §9): HomePort and a Playwright browser in
+  # throwaway containers, Rigging and a fake OIDC provider on the runner.
+  gate:
+    name: Sign-in through the gate
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            Directory.Packages.props
+            **/*.csproj
+            global.json
+      - name: Pull HomePort and the browser
+        run: |
+          docker pull -q docker.io/joshlove007/homeport:latest
+          docker pull -q mcr.microsoft.com/playwright:v1.66.1-noble
+      - name: Gate tests
+        env:
+          RIGGING_GATE_TESTS: '1'
+        run: dotnet test --project tests/Rigging.GateTests -c Release
+
   docker:
     name: Docker image
     needs: changes
@@ -156,8 +184,8 @@ jobs:
 
   publish:
     name: Publish images
-    needs: [build, docker]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' }}
+    needs: [build, docker, gate]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
