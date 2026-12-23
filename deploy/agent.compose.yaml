@@ -35,7 +35,8 @@ services:
       - /var/lib/rigging-agent:/state  # where the pair command saved the keys
 
       # Optional: DNS records in one Azure DNS zone (docs/configuration.md). The secret file is readable by uid 1654
-      # only, and nothing is written without "rigging-agent plans approve <code>" on this host.
+      # only, and nothing is written until you approve it here:
+      # docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
       # - /var/lib/rigging-agent-secrets/azure-dns:/secrets/azure-dns:ro
     # environment:
     #   RIGGING_DNS_TENANT_ID: ""

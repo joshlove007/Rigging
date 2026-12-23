@@ -363,8 +363,10 @@ CNAME record, or an A record for an IPv4 target, in one Azure DNS zone. Nothing 
 runs:
 
 ```sh
-docker exec -it rigging-agent rigging-agent plans approve <code>
+docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
 ```
+
+The other `plans` commands are run the same way.
 
 | Variable | What it is |
 | --- | --- |
