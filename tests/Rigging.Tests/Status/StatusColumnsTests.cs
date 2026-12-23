@@ -234,6 +234,22 @@ public sealed class StatusColumnsTests
     }
 
     [Fact]
+    public void A_failed_hook_runner_is_no_replica_of_its_service()
+    {
+        // Compose doesn't wait for seed's pre_start hook runner, so its failure doesn't stop seed vouching for migrate.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));
+        var seed = Container("seed", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0, labels: WaitsFor("migrate"));
+        var hook = Container("app-seed-pre_start-1", project: "app", service: "seed", state: ContainerState.Exited, restartPolicy: "no", exitCode: 1,
+            labels: new(WaitsFor("migrate")) { ["com.docker.compose.hook"] = "pre_start" });
+        var migrate = Container("migrate", project: "app", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0);
+
+        var health = StatusColumns.Health([web, seed, hook, migrate], [], NoRoutes);
+
+        Assert.Equal("finished", StatusChips.ContainerState(migrate, health));
+        Assert.Equal("exited", StatusChips.ContainerState(hook, health));
+    }
+
+    [Fact]
     public void A_cycle_of_completion_dependencies_ends_the_walk()
     {
         var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));

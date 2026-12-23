@@ -338,11 +338,12 @@ internal static class StatusColumns
     /// chain of steps that each look finished themselves. Each service is visited once, so a cycle ends the walk.
     /// A <c>docker compose run</c> one-off is no step in a chain: Compose ignores one-offs when it waits for a service.
     /// A service only extends the chain when every one of its replicas looks finished, since Compose fails the wait
-    /// as soon as any replica exits nonzero.
+    /// as soon as any replica exits nonzero. Compose's lifecycle-hook runners (<c>com.docker.compose.hook</c>) carry
+    /// the service label too, but Compose doesn't wait for them, so they aren't replicas.
     /// </summary>
     private static HashSet<string> AwaitedServices(List<ContainerInfo> project, IReadOnlySet<string> upstreamHosts)
     {
-        var steps = project.Where(c => !IsOneOff(c)).GroupBy(c => c.Compose!.Service, StringComparer.Ordinal)
+        var steps = project.Where(c => !IsOneOff(c) && !IsHook(c)).GroupBy(c => c.Compose!.Service, StringComparer.Ordinal)
             .Where(g => g.All(c => CouldBeFinished(c, upstreamHosts)))
             .SelectMany(g => g).ToLookup(c => c.Compose!.Service, StringComparer.Ordinal);
         var awaited = new HashSet<string>(StringComparer.Ordinal);
@@ -369,7 +370,10 @@ internal static class StatusColumns
     private static bool IsOneOff(ContainerInfo container) =>
         string.Equals(container.AllowedLabels.GetValueOrDefault(OneOffLabel), "true", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsHook(ContainerInfo container) => container.LabelKeys.Contains(HookLabel, StringComparer.Ordinal);
+
     private const string DependsOnLabel = "com.docker.compose.depends_on";
+    private const string HookLabel = "com.docker.compose.hook";
     private const string OneOffLabel = "com.docker.compose.oneoff";
 
     /// <param name="upstreamHosts">
