@@ -106,15 +106,37 @@ internal sealed partial class PlanStore(string stateDirectory, TimeProvider time
         }
     }
 
-    public void Save(HostPlan plan) =>
+    public void Save(HostPlan plan)
+    {
+        CreateFolder();
         KeyFiles.WriteOwnerOnly(Path.Combine(_folder, plan.Code + ".json"), JsonSerializer.Serialize(plan, RiggingJson.Options));
+    }
 
     /// <summary>Held while a CLI command decides and writes, so two approvals can't both run.</summary>
     /// <exception cref="IOException">Another command holds it.</exception>
     public FileStream LockForDecision()
     {
-        Directory.CreateDirectory(_folder);
-        return new FileStream(Path.Combine(_folder, ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        CreateFolder();
+        var options = new FileStreamOptions { Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        return new FileStream(Path.Combine(_folder, ".lock"), options);
+    }
+
+    /// <summary>Owner-only, whatever the umask: the agent won't start if others can write here.</summary>
+    private void CreateFolder()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(_folder);
+        }
+        else
+        {
+            Directory.CreateDirectory(_folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     private HostPlan? Read(string path)

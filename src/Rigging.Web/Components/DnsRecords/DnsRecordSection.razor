@@ -107,7 +107,13 @@
     {
         if (_hostId is { } hostId)
         {
-            (_requests, _problem) = await DnsRecordRequests.ListAsync(Connections, hostId, CancellationToken.None);
+            var (requests, problem) = await DnsRecordRequests.ListAsync(Connections, hostId, CancellationToken.None);
+
+            // Another host may have been picked while this one answered.
+            if (hostId == _hostId)
+            {
+                (_requests, _problem) = (requests, problem);
+            }
         }
     }
 
@@ -134,7 +140,10 @@
             await RefreshAsync();
 
             // A pending request shows in the list; a refusal, or nothing to do, needs saying.
-            _problem = problem ?? (request!.State == "pending" ? null : request.Message);
+            if (host.Id == _hostId)
+            {
+                _problem = problem ?? (request!.State == "pending" ? null : request.Message);
+            }
         }
         finally
         {

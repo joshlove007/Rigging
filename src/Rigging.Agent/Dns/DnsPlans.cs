@@ -108,7 +108,7 @@ internal sealed class DnsPlans(DnsSettings? settings, string? problem, AzureDnsC
                 return new(["Already gone from Azure:", .. lines], plan.Payload, _ => Task.CompletedTask);
             }
 
-            if (written.Tag != plan.Code || written.Target != record.Target)
+            if (written.Tag != plan.Code || written.Target != record.Target || written.Ttl != record.Ttl)
             {
                 throw new PlanException($"{Fqdn(record)} isn't the record this plan wrote any more, so it's left alone.");
             }
@@ -151,6 +151,7 @@ internal sealed class DnsPlans(DnsSettings? settings, string? problem, AzureDnsC
         return owner is { State: PlanStates.Applied or PlanStates.Approved or PlanStates.Failed }
             && owner.Op == Op && Read(owner) is { } wrote
             && (wrote.Zone, wrote.Name, wrote.Type, wrote.Target) == (record.Zone, record.Name, record.Type, current.Target)
+            && wrote.Ttl == current.Ttl
                 ? current
                 : throw new PlanException(
                     $"{Fqdn(record)} already has a {record.Type} record that Rigging didn't create (or that was changed since), so it won't be overwritten.");

@@ -117,12 +117,18 @@ public sealed class DnsPlanTests : IDisposable
     }
 
     [Fact]
-    public async Task Undo_leaves_a_record_someone_changed_since()
+    public async Task A_record_edited_by_hand_is_neither_overwritten_nor_undone()
     {
         var request = await RequestAsync("photos", "edge.example.com");
         await CliAsync("approve", request.Code!, "approve");
-        _azure.Records["CNAME/photos"].Properties["CNAMERecord"]!["cname"] = "moved.example.com";
+        _azure.Records["CNAME/photos"].Properties["TTL"] = 30;
 
+        Assert.Null((await RequestAsync("photos", "other.example.com")).Code);
+        await CliAsync("undo", request.Code!, "undo");
+        Assert.Single(_azure.Records);
+
+        _azure.Records["CNAME/photos"].Properties["TTL"] = 300;
+        _azure.Records["CNAME/photos"].Properties["CNAMERecord"]!["cname"] = "moved.example.com";
         await CliAsync("undo", request.Code!, "undo");
 
         Assert.Single(_azure.Records);
