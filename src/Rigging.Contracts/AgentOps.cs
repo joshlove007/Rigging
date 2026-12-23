@@ -1,8 +1,9 @@
 namespace Rigging.Contracts;
 
 /// <summary>
-/// The agent's named operations (docs/design.md §4.3). The agent's Docker client can't send anything but GET requests.
-/// The one op that leads to a change, <see cref="LibraryDeploy"/>, only records a plan for the host to approve.
+/// The agent's named operations (docs/design.md §4.3). The control plane can read, and can ask for a change that
+/// then waits for approval on the host; no operation changes anything by being called. The agent's Docker client
+/// can't send anything but GET requests.
 /// </summary>
 public static class AgentOps
 {
@@ -10,17 +11,26 @@ public static class AgentOps
     public const string InventoryList = "inventory.list";
     public const string InventoryGet = "inventory.get";
     public const string CertStatus = "cert.status";
+    public const string DnsStatus = "dns.status";
+    public const string DnsUpsert = "dns.upsert";
 
     /// <summary>
-    /// Asks the agent for a Library install plan, or how one is doing. It changes nothing on the host by itself: only
-    /// the host's <c>plans approve</c> deploys.
+    /// Asks for a Library install plan, or how one is doing. Only the host's <c>plans approve</c> deploys.
     /// </summary>
     public const string LibraryDeploy = "library.deploy";
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        HostFacts, InventoryList, InventoryGet, CertStatus,
+        HostFacts, InventoryList, InventoryGet, CertStatus, DnsStatus,
     };
+
+    /// <summary>Operations that only record a plan for <c>rigging-agent plans approve</c> on the host.</summary>
+    public static readonly IReadOnlySet<string> Requests = new HashSet<string>(StringComparer.Ordinal)
+    {
+        DnsUpsert, LibraryDeploy,
+    };
+
+    public static bool IsCallable(string op) => ReadOnly.Contains(op) || Requests.Contains(op);
 }
 
 /// <summary>

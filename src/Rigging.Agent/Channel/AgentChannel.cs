@@ -4,7 +4,9 @@ using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Rigging.Agent.Certificates;
+using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
+using Rigging.Agent.Library;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -12,12 +14,12 @@ namespace Rigging.Agent.Channel;
 
 /// <summary>
 /// <c>rigging-agent run</c>'s connection to the control plane (docs/design.md §4.2): outbound only, a signed hello,
-/// then signed answers to signed requests. Only <see cref="AgentOps.ReadOnly"/> operations are ever run, plus
-/// <see cref="AgentOps.LibraryDeploy"/>, which only records a plan for the host to approve. When the connection drops it reconnects with backoff (1 s doubling to 60 s, with jitter).
+/// then signed answers to signed requests. Only <see cref="AgentOps.ReadOnly"/> operations are run, plus
+/// <see cref="AgentOps.Requests"/>, which only record a plan for approval on the host. When the connection drops it
+/// reconnects with backoff (1 s doubling to 60 s, with jitter).
 /// </summary>
 internal sealed class AgentChannel(
-    PairingInfo pairing, SigningKey key, PeerKey controlPlane, IAgentOperations operations, TimeProvider time, TextWriter log,
-    Library.LibraryDeploy? library = null)
+    PairingInfo pairing, SigningKey key, PeerKey controlPlane, IAgentOperations operations, TimeProvider time, TextWriter log)
 {
     private const int MaxMessageBytes = 1024 * 1024;
 
@@ -34,6 +36,12 @@ internal sealed class AgentChannel(
     /// never answers the upgrade then counts as a failed attempt and the backoff takes over.
     /// </summary>
     internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>The DNS ops; without it they're refused like any unknown op.</summary>
+    internal DnsPlans? Dns { get; init; }
+
+    /// <summary>The Library op; without it it's refused like any unknown op.</summary>
+    internal LibraryPlans? Library { get; init; }
 
     public Uri SocketUri
     {
@@ -193,7 +201,7 @@ internal sealed class AgentChannel(
         }
     }
 
-    /// <summary>Runs one request and builds its signed response. Never runs an op outside the allowed ones.</summary>
+    /// <summary>Runs one request and builds its signed response. Never changes anything.</summary>
     internal async Task<ChannelEnvelope> HandleAsync(ChannelEnvelope request, CancellationToken ct)
     {
         ChannelResponse response;
@@ -212,14 +220,7 @@ internal sealed class AgentChannel(
 
     private async Task<ChannelResponse> DispatchAsync(string? op, JsonElement args, CancellationToken ct)
     {
-        if (op == AgentOps.LibraryDeploy && library is not null)
-        {
-            return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy
-                ? library.Handle(deploy)
-                : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
-        }
-
-        if (op is null || !AgentOps.ReadOnly.Contains(op))
+        if (op is null || !AgentOps.IsCallable(op))
         {
             return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);
         }
@@ -239,6 +240,17 @@ internal sealed class AgentChannel(
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.DnsStatus when Dns is not null:
+                return Ok(Dns.Status());
+            case AgentOps.DnsUpsert when Dns is not null:
+                var dns = ChannelMessages.ReadBody<DnsUpsertArgs>(args);
+                return dns is { Name.Length: > 0 and <= 253, Target.Length: > 0 and <= 253 }
+                    ? Ok(await Dns.RequestAsync(dns, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.LibraryDeploy when Library is not null:
+                return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
+                    ? Ok(result)
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

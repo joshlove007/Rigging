@@ -25,13 +25,15 @@ public static class LibraryStates
     public const string Running = "running";
     public const string Failed = "failed";
     public const string Expired = "expired";
+    public const string Rejected = "rejected";
+
+    /// <summary>No plan was made; the message says why.</summary>
+    public const string Refused = "refused";
 }
 
 /// <summary>What both sides require of a plan.</summary>
 public static partial class LibraryRules
 {
-    public const string HashMismatch = "hash-mismatch";
-
     // The inventory drops a project name that looks like a credential, so the deploy's containers couldn't be found.
     public static bool IsProjectName(string? name) =>
         name is not null && ProjectName().IsMatch(name) && LabelPolicy.Allows("com.docker.compose.project", name);

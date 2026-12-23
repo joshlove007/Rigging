@@ -93,8 +93,8 @@ else
                 {
                     <MudAlert Severity="Severity.Info" Class="mt-4">
                         Waiting for approval. On @_hostName, run
-                        <code>sudo docker exec -it rigging-agent dotnet rigging-agent.dll plans approve @_code</code>,
-                        check the compose text it shows and answer y.
+                        <code>docker exec -it rigging-agent dotnet rigging-agent.dll plans approve @_code</code>,
+                        check the compose text it shows and type approve.
                     </MudAlert>
                 }
                 else if (_state == LibraryStates.Deploying)
@@ -113,6 +113,10 @@ else
                 else if (_state == LibraryStates.Failed)
                 {
                     <MudAlert Severity="Severity.Error" Class="mt-4">Failed: @_message</MudAlert>
+                }
+                else if (_state == LibraryStates.Rejected)
+                {
+                    <MudAlert Severity="Severity.Warning" Class="mt-4">The plan was rejected on the host.</MudAlert>
                 }
                 else
                 {

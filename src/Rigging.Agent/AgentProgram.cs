@@ -6,7 +6,7 @@ namespace Rigging.Agent;
 
 /// <summary>
 /// The Rigging agent: the small process on each host that holds the Docker socket and the DNS and certificate
-/// credentials. It only reads, except for a Library install the host's admin approves (docs/design.md §12).
+/// credentials. It only reads, except for changes approved on this host (<c>plans approve</c>).
 /// </summary>
 internal static class AgentProgram
 {
@@ -17,7 +17,7 @@ internal static class AgentProgram
           rigging-agent cert <host> [port]   Check the TLS certificate at host:port (default 443)
           rigging-agent pair --url <url> --code <code> [--state <dir>]   Pair this host with a Rigging control plane
           rigging-agent run [--state <dir>]  Connect to the paired control plane and answer its requests
-          rigging-agent plans approve <code> [--state <dir>]   Show a Library install plan and, on "y", deploy it
+          rigging-agent plans list | approve <code> | reject <code> | undo <code>   Decide on changes on this host
         """;
 
     public static async Task<int> Main(string[] args)
@@ -36,8 +36,7 @@ internal static class AgentProgram
                 ["cert", var host, var port] => await ReadCommands.CertAsync(host, port, Console.Out, ct),
                 ["pair", .. var rest] => await Channel.ChannelCommands.PairAsync(rest, ct),
                 ["run", .. var rest] => await Channel.ChannelCommands.RunAsync(rest),
-                ["plans", "approve", var code, .. var rest] => await Channel.ChannelCommands.ApproveAsync(
-                    code, rest, run => WithOperations(run), ct),
+                ["plans", .. var rest] => await Approvals.PlanCommands.RunAsync(rest, ct),
                 ["--version"] => Print(AgentOperations.AgentVersion),
                 _ => await PrintUsageAsync(),
             };

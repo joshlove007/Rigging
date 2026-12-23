@@ -333,7 +333,8 @@ address from `ASPNETCORE_URLS`, then `ASPNETCORE_HTTP_PORTS`, then port 8080. If
 
 ## The agent
 
-The agent (`joshlove007/rigging-agent`) takes these environment variables; everything else is a command-line argument.
+The agent (`joshlove007/rigging-agent`) takes these environment variables, plus the [DNS ones](#dns-records-azure-dns)
+and the [Arcane ones](#library-installs-through-arcane); everything else is a command-line argument.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -344,7 +345,10 @@ The agent (`joshlove007/rigging-agent`) takes these environment variables; every
 | --- | --- |
 | `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
 | `run [--state <folder>]` | Connects to the paired control plane and answers its requests |
-| `plans approve <code> [--state <folder>]` | Shows a Library install plan and, on `y`, deploys it through Arcane |
+| `plans list` | Lists the changes asked for on this host, with their codes |
+| `plans approve <code>` | Shows one change and makes it once you type `approve`. A request waits 30 minutes |
+| `plans reject <code>` | Drops a waiting request |
+| `plans undo <code>` | Shows and, once you type `undo`, takes back a change this agent made |
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
@@ -352,11 +356,45 @@ The agent (`joshlove007/rigging-agent`) takes these environment variables; every
 
 How to run it is in [deploy/README.md](../deploy/README.md).
 
+## DNS records (Azure DNS)
+
+Optional. With these set on the **agent** (never on Rigging), an admin can ask under **Settings > DNS record** for a
+CNAME record, or an A record for an IPv4 target, in one Azure DNS zone. Nothing is written until someone on that host
+runs:
+
+```sh
+docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
+```
+
+The other `plans` commands are run the same way.
+
+| Variable | What it is |
+| --- | --- |
+| `RIGGING_DNS_TENANT_ID` | The Entra tenant of the app registration |
+| `RIGGING_DNS_SUBSCRIPTION_ID` | The subscription holding the zone |
+| `RIGGING_DNS_RESOURCE_GROUP` | The zone's resource group |
+| `RIGGING_DNS_ZONE` | The one zone Rigging may write, such as `lab.example.com` |
+| `RIGGING_DNS_CLIENT_ID` | The app registration's client id |
+| `RIGGING_DNS_CLIENT_SECRET_FILE` | A file whose first line is the client secret. Or use the next one |
+| `RIGGING_DNS_CERTIFICATE_FILE` | A PEM file with the certificate and its unencrypted RSA key |
+| `RIGGING_DNS_TTL` | Seconds, `3600` by default |
+
+The secret or certificate file must be readable by uid 1654 and by nobody else; mount it read-only.
+
+**Azure role.** Assign the app's service principal a role **on the zone only**. The narrowest is a custom role with
+`Microsoft.Network/dnsZones/CNAME/read`, `write` and `delete`, and the same three for `.../A/`. The built-in
+**DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to record names, so use a
+separate subzone that nothing else depends on (design-v1.md §4.2).
+
+**What Rigging won't do:** write outside the zone, the zone's own name, wildcard or underscore names (such as
+`_acme-challenge`), or over a record it didn't create. It marks its records with `rigging` metadata and keeps the
+matching plan in the state folder (`plans/`); a record changed by hand since is left alone.
+
 ## Library installs through Arcane
 
-The *Library* page installs Uptime Kuma or whoami as a new Arcane project. It needs Arcane 3, and the Arcane environment
-must be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that the
-container runs.
+Optional. The *Library* page installs Uptime Kuma or whoami as a new Arcane project. It needs Arcane 3, and the Arcane
+environment must be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that
+the container runs.
 
 1. In Arcane, make an API key with only `projects:create` and `projects:deploy`, on that one environment (a dedicated
    user with a custom role is best). Treat it as root on the host: whoever holds it can deploy any compose project.
@@ -366,10 +404,8 @@ container runs.
    `RIGGING_ARCANE_ENVIRONMENT` if it isn't `0`) and recreate its container. Over plain `http` the key crosses the
    network in clear, so use `https` or a Docker network only the two share.
 4. On *Library*, choose an app, a project name and a port, check the compose text, and send it to the host.
-5. On the host, run `sudo docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>`, check the text
-   it shows and answer `y`. A plan waits 30 minutes and is approved once.
-
-The variables:
+5. On the host, run `docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>`, check the text it
+   shows and type `approve`. A request waits 30 minutes.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -377,5 +413,5 @@ The variables:
 | `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654. The key stays on the host: Rigging never sees it |
 | `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to deploy to (`0` is Arcane's local one) |
 
-Plans are kept in `plans/` in the state folder. Rigging can't remove or update what it installed yet; use Arcane for
-that. A failed install can leave the project in Arcane: delete it there before trying the same name again.
+Rigging can't remove or update what it installed yet (`plans undo` refuses), so use Arcane for that. A failed install
+can leave the project in Arcane: delete it there before trying the same name again.

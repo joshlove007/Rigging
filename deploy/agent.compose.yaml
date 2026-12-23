@@ -19,11 +19,6 @@ services:
     # stat -c %g /var/run/docker.sock (often 999 or 998).
     group_add:
       - "0"  # the Docker socket's group, from: stat -c %g /var/run/docker.sock
-    # Library installs through Arcane (docs/configuration.md). Save the API key as
-    # /var/lib/rigging-agent/arcane-api-key (owner 1654, mode 400), then uncomment:
-    # environment:
-    #   RIGGING_ARCANE_URL: http://192.168.1.10:3552
-    #   RIGGING_ARCANE_API_KEY_FILE: /state/arcane-api-key
     volumes:
       # The Docker socket. ":ro" only stops the agent replacing the socket file. It can still talk to Docker through
       # it, and anything that can talk to Docker is root on this host. That's why the agent is small and only reads it.
@@ -38,3 +33,20 @@ services:
       # (sudo install -d -o 1654 -m 700 /var/lib/rigging-agent) and saves the keys in.
       # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
       - /var/lib/rigging-agent:/state  # where the pair command saved the keys
+
+      # Optional: DNS records in one Azure DNS zone (docs/configuration.md). The secret file is readable by uid 1654
+      # only, and nothing is written until you approve it here:
+      # docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
+      # - /var/lib/rigging-agent-secrets/azure-dns:/secrets/azure-dns:ro
+    # environment:
+    #   RIGGING_DNS_TENANT_ID: ""
+    #   RIGGING_DNS_SUBSCRIPTION_ID: ""
+    #   RIGGING_DNS_RESOURCE_GROUP: ""
+    #   RIGGING_DNS_ZONE: "lab.example.com"
+    #   RIGGING_DNS_CLIENT_ID: ""
+    #   RIGGING_DNS_CLIENT_SECRET_FILE: /secrets/azure-dns/client-secret
+    #
+    #   Optional: Library installs through Arcane (docs/configuration.md). Save the API key as
+    #   /var/lib/rigging-agent/arcane-api-key (owner 1654, mode 400), then set:
+    #   RIGGING_ARCANE_URL: http://192.168.1.10:3552
+    #   RIGGING_ARCANE_API_KEY_FILE: /state/arcane-api-key

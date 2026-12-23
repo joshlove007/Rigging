@@ -1,9 +1,8 @@
 # Security model (v0)
 
-This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built in v0. **v0 reads, with one
-exception:** a [Library install through Arcane](configuration.md#library-installs-through-arcane), which only happens
-after you approve it on the host. It can't change a DNS record or a route. The rest of plans and approvals (design §5)
-comes in v1.
+This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
+with two opt-in exceptions, each approved on the host:** [DNS records](#dns-writes-optional) and
+[Library installs](#library-installs-optional). It can't change a route. Wiring plans (design §5) come in v1.
 
 ## The parts
 
@@ -16,14 +15,10 @@ comes in v1.
 
 ## The rules v0 follows
 
-1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. The one change it can make is
-   a Library install: `plans approve`, typed on the host, shows the compose text and deploys exactly that text through
-   Arcane, if you gave the agent an Arcane key. Without the key, v0 can't change a host through Rigging.
+1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. The one way it can change a
+   container is a [Library install](#library-installs-optional) through Arcane.
 2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
-   `library.deploy`. The last only records a plan, bound to the hash of its compose text, and reports how it's doing:
-   the control plane can't approve or deploy it. The agent takes only the exact text of a built-in recipe, so the control
-   plane chooses no more than the recipe, the project name and the port. It never passes Docker's or Arcane's API
-   through, and the Arcane key never leaves the host.
+   `dns.status`, and records `dns.upsert` and `library.deploy` requests. It never passes Docker's API through.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
@@ -57,10 +52,26 @@ which is acceptable because the channel never carries secret values.
 
 - The agent runs as a non-root user (uid 1654). It gets the Docker socket's **group**, not root.
 - The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
-  on that host**, so the agent is kept small, has no third-party packages, and in v0 only reads.
+  on that host**, so the agent is kept small, has no third-party packages, and only reads from Docker.
 - The agent's keys live in its state folder (`/state`), in files only its own user can read.
-- The host policy file (`policy.yaml`, design §5.4) isn't used in v0: there's nothing to allow or refuse when nothing
-  is written. The read-only mount of the host's root (`/:/host:ro`) is also left out until a version needs it.
+- The host policy file (`policy.yaml`, design §5.4) isn't used yet. The read-only mount of the host's root
+  (`/:/host:ro`) is also left out until a version needs it.
+
+## DNS writes (optional)
+
+The one thing an agent can change is a record in one Azure DNS zone, and only if its host sets that up
+([configuration.md](configuration.md#dns-records-azure-dns)). The control plane can ask (`dns.upsert`) and read the
+outcome (`dns.status`); it can't approve. The write happens when someone runs `rigging-agent plans approve <code>` on
+the host, which prints the exact record first. The zone and credential never leave the host.
+
+## Library installs (optional)
+
+An agent given an Arcane key can install Uptime Kuma or whoami as a new Arcane project
+([configuration.md](configuration.md#library-installs-through-arcane)). The control plane can ask (`library.deploy`)
+and read the outcome; it can't approve. The deploy happens when someone runs `rigging-agent plans approve <code>` on
+the host, which prints the compose text first and deploys exactly that text. The agent takes only the exact text of a
+built-in recipe, so the control plane chooses no more than the recipe, the project name and the port. The Arcane key
+never leaves the host. Arcane, and any key that can deploy through it, are as powerful as root on that host.
 
 ## Signing in to Rigging
 

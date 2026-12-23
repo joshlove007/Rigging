@@ -15,9 +15,10 @@ Rigging doesn't run your apps and isn't a container manager. Keep using the tool
 Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
 
 > **Status: v0, a discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
-> to and what's missing. It can't wire anything yet: that comes in v1. The one change it can make is installing Uptime
-> Kuma or whoami [through Arcane](docs/configuration.md#library-installs-through-arcane), after you approve it on the
-> host. The design is in [docs/design.md](docs/design.md).
+> to and what's missing. It can't wire anything yet: that comes in v1. It can change two things, only if you set them
+> up and approve each change on the host: an [Azure DNS record](docs/configuration.md#dns-records-azure-dns), and a
+> Library install of Uptime Kuma or whoami [through Arcane](docs/configuration.md#library-installs-through-arcane). The
+> design is in [docs/design.md](docs/design.md).
 
 ## Quick start
 

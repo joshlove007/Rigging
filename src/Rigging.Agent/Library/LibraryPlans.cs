@@ -1,152 +1,203 @@
-using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
+using Rigging.Agent.Approvals;
 using Rigging.Contracts;
 
 namespace Rigging.Agent.Library;
 
-/// <summary>One install waiting for, or past, the host's approval.</summary>
-internal sealed record LibraryPlan(
-    string Code, string Project, string Compose, string ComposeSha256, DateTimeOffset CreatedAt,
-    string State, DateTimeOffset UpdatedAt, string? Message = null);
+/// <summary>What one <c>library.deploy</c> plan deploys. <see cref="StartedAt"/> is set once it's approved.</summary>
+internal sealed record LibraryPlan(string Project, string Compose, string ComposeSha256, DateTimeOffset? StartedAt = null);
 
 /// <summary>
-/// The plans, one owner-only file each in <c>plans/</c> of the state folder, shared by <c>run</c> (which makes them) and
-/// <c>plans approve</c> (which deploys them).
+/// <c>library.deploy</c>. A request only records a plan bound to its compose text; <c>plans approve</c> on the host
+/// deploys exactly that text through Arcane.
 /// </summary>
-internal sealed partial class LibraryPlans(string stateDirectory, TimeProvider time)
+internal sealed class LibraryPlans(
+    ArcaneSettings arcane, PlanStore store, Func<IAgentOperations> docker, HttpMessageHandler handler, TextWriter output,
+    TimeProvider time)
+    : IPlanHandler, IDisposable
 {
-    public static readonly TimeSpan ApprovalWindow = TimeSpan.FromMinutes(30);
-
-    /// <summary>The longest a deploy may take; one still "deploying" well after this was interrupted.</summary>
+    /// <summary>The longest a deploy may take; one still unfinished well after this was interrupted.</summary>
     internal static readonly TimeSpan DeployLimit = TimeSpan.FromMinutes(15);
 
-    private const int MaxPending = 5;
-    private const string CodeAlphabet = "23456789ACDEFGHJKLMNPQRSTUVWXYZ";
+    private const string Interrupted = "The deploy was interrupted. Check the project in Arcane.";
 
-    private readonly string _folder = Path.Combine(stateDirectory, "plans");
-    private readonly Lock _lock = new();
+    public string Op => AgentOps.LibraryDeploy;
 
-    public DateTimeOffset Now => time.GetUtcNow();
+    /// <summary>How long to wait between looks at Docker after Arcane says it's done.</summary>
+    internal TimeSpan VerifyDelay { get; init; } = TimeSpan.FromSeconds(2);
 
-    /// <summary>The plan with this code, or null. A plan left waiting or deploying too long reads as such.</summary>
-    public LibraryPlan? Read(string code)
-    {
-        if (!Code().IsMatch(code))
-        {
-            return null;
-        }
-
-        try
-        {
-            var plan = JsonSerializer.Deserialize<LibraryPlan>(File.ReadAllText(PathOf(code)), RiggingJson.Options);
-            return plan?.State switch
-            {
-                LibraryStates.Pending when Now - plan.CreatedAt > ApprovalWindow => plan with { State = LibraryStates.Expired },
-                LibraryStates.Deploying when Now - plan.UpdatedAt > DeployLimit + TimeSpan.FromMinutes(1) =>
-                    plan with { State = LibraryStates.Failed, Message = "The deploy was interrupted. Check the project in Arcane." },
-                _ => plan,
-            };
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
-    }
+    public void Dispose() => handler.Dispose();
 
     /// <summary>
-    /// The waiting plan for this exact project and compose text, making one if there's none. Only the newest few wait at
-    /// once, and day-old plans are deleted.
+    /// Says whether Arcane is configured, records a plan, or reports how one is doing. Nothing is sent to Arcane.
+    /// Null when the arguments aren't a built-in recipe.
     /// </summary>
-    public LibraryPlan Request(string project, string compose, string composeSha256)
+    public LibraryDeployResult? Request(LibraryDeployArgs args)
     {
-        lock (_lock)
+        var problem = arcane.Problem();
+        if (args.Code is { } code)
         {
-            CreateFolder();
-            var pending = new List<LibraryPlan>();
-            foreach (var path in Directory.GetFiles(_folder, "rp_*.json"))
+            return Status(code, problem is null);
+        }
+
+        if (args is { Project: null, Compose: null, ComposeSha256: null })
+        {
+            return new(problem is null, Message: problem);
+        }
+
+        if (args.Project is null || args.Compose is null || !Recipe.IsBuiltIn(args.Project, args.Compose))
+        {
+            return null;
+        }
+
+        if (LibraryRules.Hash(args.Compose) != args.ComposeSha256)
+        {
+            return new(problem is null, LibraryStates.Refused, Message: "The compose text doesn't match its hash.");
+        }
+
+        if (problem is not null)
+        {
+            return new(false, Message: problem);
+        }
+
+        var plan = new LibraryPlan(args.Project, args.Compose, args.ComposeSha256);
+        return store.Add(Op, JsonSerializer.SerializeToElement(plan, RiggingJson.Options)) is { } added
+            ? new(true, LibraryStates.Pending, added.Code)
+            : new(true, Message: "Too many requests are waiting for approval on this host. Approve or reject some first.");
+    }
+
+    public Task<PreparedPlan> PrepareAsync(HostPlan plan, bool undo, CancellationToken ct)
+    {
+        if (undo)
+        {
+            throw new PlanException("Rigging can't remove a Library install yet. Remove the project in Arcane.");
+        }
+
+        if (Read(plan) is not { Project: not null, Compose: not null } install
+            || !Recipe.IsBuiltIn(install.Project, install.Compose)
+            || LibraryRules.Hash(install.Compose) != install.ComposeSha256)
+        {
+            throw new PlanException("The plan's compose text doesn't match its hash or a built-in recipe, so it's refused.");
+        }
+
+        if (arcane.Problem() is { } problem)
+        {
+            throw new PlanException(problem);
+        }
+
+        string[] lines =
+        [
+            $"Deploy the new project \"{install.Project}\" through Arcane at {arcane.Url} (environment {arcane.Environment}).",
+            $"Compose text ({install.ComposeSha256}):",
+            "",
+            .. install.Compose.TrimEnd('\n').Split('\n'),
+            "",
+        ];
+        return Task.FromResult(new PreparedPlan(lines, plan.Payload, c => RunAsync(plan.Code, install, c)));
+    }
+
+    private LibraryDeployResult Status(string code, bool configured)
+    {
+        var plan = store.Get(code) is { } found && found.Op == Op ? found : null;
+        var (state, message) = plan?.State switch
+        {
+            PlanStates.Pending => (LibraryStates.Pending, null),
+            PlanStates.Approved when time.GetUtcNow() - (Read(plan)?.StartedAt ?? plan.CreatedAt + PlanStore.PendingLifetime)
+                > DeployLimit + TimeSpan.FromMinutes(1) => (LibraryStates.Failed, Interrupted),
+            PlanStates.Approved => (LibraryStates.Deploying, null),
+            PlanStates.Applied => (LibraryStates.Running, null),
+            PlanStates.Failed => (LibraryStates.Failed, plan.Message),
+            PlanStates.Rejected => (LibraryStates.Rejected, null),
+            _ => (LibraryStates.Expired, (string?)null),
+        };
+        return new(configured, state, code, message);
+    }
+
+    // Only fixed sentences leave as a PlanException, since they're recorded and go to the control plane.
+    private async Task RunAsync(string code, LibraryPlan install, CancellationToken ct)
+    {
+        var approved = store.Get(code)!;
+        store.Save(approved with
+        {
+            Payload = JsonSerializer.SerializeToElement(install with { StartedAt = time.GetUtcNow() }, RiggingJson.Options),
+        });
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(DeployLimit);
+            await DeployAsync(install, limit.Token);
+        }
+        catch (Exception e)
+        {
+            var message = e switch
             {
-                var plan = Read(Path.GetFileNameWithoutExtension(path));
-                if (plan is null || Now - plan.UpdatedAt > TimeSpan.FromDays(1))
-                {
-                    File.Delete(path);
-                    File.Delete(Path.ChangeExtension(path, ".claim"));
-                }
-                else if (plan.State == LibraryStates.Pending)
-                {
-                    pending.Add(plan);
-                }
+                ArcaneException => e.Message,
+                OperationCanceledException => ct.IsCancellationRequested
+                    ? Interrupted
+                    : "The deploy took too long. Check the project in Arcane.",
+                _ => "The agent couldn't reach Arcane or Docker.",
+            };
+            if ((e is ArcaneException arcaneError ? arcaneError.Detail : e.Message) is { } detail)
+            {
+                await SayAsync(ReadCommands.TerminalSafe(detail));
             }
 
-            if (pending.FirstOrDefault(p => p.Project == project && p.ComposeSha256 == composeSha256) is { } same)
+            throw new PlanException(message, e);
+        }
+
+        await SayAsync($"{install.Project} is running. It shows up in Rigging's Apps list within a minute or so.");
+    }
+
+    private async Task DeployAsync(LibraryPlan install, CancellationToken ct)
+    {
+        // Compose would adopt, and could replace, containers of a project by this name that Arcane doesn't know.
+        if ((await ContainersAsync(install.Project, ct)).Count > 0)
+        {
+            throw new ArcaneException("This host already has containers of a compose project with that name.");
+        }
+
+        using var http = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        var client = new ArcaneClient(http, new Uri(arcane.Url!), arcane.Environment, arcane.ReadApiKey()!);
+        await SayAsync("Creating the project in Arcane...");
+        var id = await client.CreateProjectAsync(install.Project, install.Compose, ct);
+        await SayAsync("Deploying (pulling the image can take a while)...");
+        await client.UpAsync(id, output, ct);
+
+        // Arcane's word isn't enough: Docker must show the containers running.
+        for (var attempt = 0; ; attempt++)
+        {
+            var containers = await ContainersAsync(install.Project, ct);
+            if (containers.Count > 0 && containers.All(c => c.State == ContainerState.Running))
             {
-                return same;
+                return;
             }
 
-            foreach (var old in pending.OrderByDescending(p => p.CreatedAt).Skip(MaxPending - 1))
+            if (attempt == 5)
             {
-                File.Delete(PathOf(old.Code));
+                throw new ArcaneException(containers.Count == 0
+                    ? "Arcane said it deployed, but this host has no containers for it. Is the Arcane environment this host?"
+                    : "Deployed, but the container isn't running. Check its log in Arcane.");
             }
 
-            string code;
-            do
-            {
-                code = "rp_" + RandomNumberGenerator.GetString(CodeAlphabet, 6);
-            }
-            while (File.Exists(PathOf(code)));
-
-            var made = new LibraryPlan(code, project, compose, composeSha256, Now, LibraryStates.Pending, Now);
-            Save(made);
-            return made;
+            await Task.Delay(VerifyDelay, ct);
         }
     }
 
-    /// <summary>Takes a plan for deploying. Only one caller ever gets true for a code, so an approval is used once.</summary>
-    public bool TryClaim(string code)
+    private async Task<List<ContainerInfo>> ContainersAsync(string project, CancellationToken ct) =>
+        [.. (await docker().InventoryListAsync(ct)).Containers.Where(c => c.Compose?.Project == project)];
+
+    // Never cancelled: what happened is worth printing even after Ctrl+C.
+    private Task SayAsync(string line) => output.WriteLineAsync(line.AsMemory(), CancellationToken.None);
+
+    private static LibraryPlan? Read(HostPlan plan)
     {
         try
         {
-            using var claim = new FileStream(Path.Combine(_folder, code + ".claim"), FileMode.CreateNew, FileAccess.Write);
-            return true;
+            return plan.Payload.Deserialize<LibraryPlan>(RiggingJson.Options);
         }
-        catch (IOException)
+        catch (JsonException)
         {
-            return false;
+            return null;
         }
     }
-
-    public void Save(LibraryPlan plan)
-    {
-        CreateFolder();
-        var temp = Path.Combine(_folder, $".{Guid.NewGuid():N}.tmp");
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-
-        using (var stream = new FileStream(temp, options))
-        {
-            JsonSerializer.Serialize(stream, plan, RiggingJson.Options);
-        }
-
-        File.Move(temp, PathOf(plan.Code), overwrite: true);
-    }
-
-    private void CreateFolder()
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(_folder);
-        }
-        else
-        {
-            Directory.CreateDirectory(_folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-    }
-
-    private string PathOf(string code) => Path.Combine(_folder, code + ".json");
-
-    [GeneratedRegex(@"^rp_[0-9A-Z]{6}\z")]
-    private static partial Regex Code();
 }

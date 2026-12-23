@@ -1,10 +1,10 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Rigging.Agent.Approvals;
 using Rigging.Agent.Channel;
 using Rigging.Agent.Library;
 using Rigging.Contracts;
-using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
 
 namespace Rigging.Tests.Library;
@@ -17,20 +17,21 @@ public sealed class LibraryInstallTests : IDisposable
     private readonly ManualTime _time = new();
     private readonly FakeArcane _arcane = new();
     private readonly StringWriter _output = new();
-    private readonly LibraryPlans _plans;
-    private readonly ArcaneSettings _settings;
+    private readonly PlanStore _store;
+    private readonly LibraryPlans _library;
     private readonly string _compose = Recipe.All.Single(r => r.Id == "whoami").Compose("who", 8123);
 
     public LibraryInstallTests()
     {
-        _plans = new LibraryPlans(_state, _time);
+        _store = new PlanStore(_state, _time);
         var keyFile = Path.Combine(_state, "arcane-api-key");
         File.WriteAllText(keyFile, ApiKey + "\n");
-        _settings = new ArcaneSettings("http://arcane.test:3552", keyFile);
+        _library = Library(new ArcaneSettings("http://arcane.test:3552", keyFile));
     }
 
     public void Dispose()
     {
+        _library.Dispose();
         _arcane.Dispose();
         _output.Dispose();
         Directory.Delete(_state, recursive: true);
@@ -43,19 +44,21 @@ public sealed class LibraryInstallTests : IDisposable
         Assert.Equal(LibraryStates.Pending, made.State);
         Assert.Empty(_arcane.Requests);
 
-        Assert.Equal(0, await ApproveAsync(made.Code!, "y"));
+        Assert.Equal(0, await PlansAsync("approve", made.Code!, "approve"));
 
         Assert.Equal(
             ["POST /api/agents/0/projects", "POST /api/agents/0/projects/p1/deploy?action=up"],
             _arcane.Requests.Select(r => r.Line));
         Assert.All(_arcane.Requests, r => Assert.Equal(ApiKey, r.Key));
         Assert.Contains(JsonSerializer.Serialize(new { name = "who", composeContent = _compose }), _arcane.Requests[0].Body, StringComparison.Ordinal);
-        Assert.Contains(_compose, _output.ToString(), StringComparison.Ordinal);
+        Assert.Contains(_compose, _output.ToString().ReplaceLineEndings("\n"), StringComparison.Ordinal);
         Assert.DoesNotContain(ApiKey, _output.ToString(), StringComparison.Ordinal);
         Assert.Equal(LibraryStates.Running, Ask(new(Code: made.Code)).State);
 
-        Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
+        Assert.Equal(1, await PlansAsync("approve", made.Code!, "approve"));
+        Assert.Equal(1, await PlansAsync("undo", made.Code!, "undo"));
         Assert.Equal(2, _arcane.Requests.Count);
+        Assert.Equal(LibraryStates.Running, Ask(new(Code: made.Code)).State);
     }
 
     [Fact]
@@ -63,47 +66,41 @@ public sealed class LibraryInstallTests : IDisposable
     {
         var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
 
-        Assert.Equal(1, await ApproveAsync(made.Code!, ""));
+        Assert.Equal(1, await PlansAsync("approve", made.Code!, "y"));
         Assert.Equal(LibraryStates.Pending, Ask(new(Code: made.Code)).State);
 
-        _time.Advance(LibraryPlans.ApprovalWindow + TimeSpan.FromSeconds(1));
-        Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
+        _time.Advance(PlanStore.PendingLifetime + TimeSpan.FromSeconds(1));
+        Assert.Equal(1, await PlansAsync("approve", made.Code!, "approve"));
         Assert.Equal(LibraryStates.Expired, Ask(new(Code: made.Code)).State);
         Assert.Empty(_arcane.Requests);
     }
 
     [Fact]
-    public async Task A_compose_text_that_doesnt_match_its_hash_is_refused()
+    public async Task A_compose_text_that_doesnt_match_its_hash_or_a_recipe_is_refused()
     {
         var other = _compose.Replace("8123", "9999", StringComparison.Ordinal);
-        var response = Handler().Handle(new("who", other, LibraryRules.Hash(_compose)));
-        Assert.Equal(LibraryRules.HashMismatch, response.Error);
+        var mismatch = Ask(new("who", other, LibraryRules.Hash(_compose)));
+        Assert.Equal((LibraryStates.Refused, null), (mismatch.State, mismatch.Code));
 
-        // Changed on disk after the plan was made.
-        var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
-        _plans.Save(_plans.Read(made.Code!)! with { Compose = other });
-        Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
-        Assert.Empty(_arcane.Requests);
-    }
-
-    [Fact]
-    public async Task Only_the_built_in_text_for_that_project_is_accepted()
-    {
-        string[] others =
+        string[] notRecipes =
         [
             _compose.Replace("name: \"who\"", "name: \"other\"", StringComparison.Ordinal),
             _compose.Replace("services:", "services:" + new string('\n', 3000), StringComparison.Ordinal),
             _compose + "    privileged: true\n",
         ];
-        Assert.All(others, text => Assert.Equal(
-            ChannelErrors.BadArgs, Handler().Handle(new("who", text, LibraryRules.Hash(text))).Error));
-
+        Assert.All(notRecipes, text => Assert.Null(_library.Request(new("who", text, LibraryRules.Hash(text)))));
         Assert.False(LibraryRules.IsProjectName("sk-status-monitoring-prod"));
+        Assert.Empty(_store.List());
 
-        // A plan file rewritten on disk, hash and all.
+        // A plan file rewritten on disk after the request.
         var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
-        _plans.Save(_plans.Read(made.Code!)! with { Compose = others[2], ComposeSha256 = LibraryRules.Hash(others[2]) });
-        Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
+        var plan = _store.Get(made.Code!)!;
+        foreach (var (text, hash) in new[] { (other, LibraryRules.Hash(_compose)), (notRecipes[2], LibraryRules.Hash(notRecipes[2])) })
+        {
+            _store.Save(plan with { Payload = JsonSerializer.SerializeToElement(new LibraryPlan("who", text, hash), RiggingJson.Options) });
+            Assert.Equal(1, await PlansAsync("approve", made.Code!, "approve"));
+        }
+
         Assert.Empty(_arcane.Requests);
     }
 
@@ -113,7 +110,7 @@ public sealed class LibraryInstallTests : IDisposable
         _arcane.Stream = """{"type":"activity","activityId":"a"}""" + "\n" + """{"error":"pull failed for secret-path"}""" + "\n";
         var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
 
-        Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
+        Assert.Equal(1, await PlansAsync("approve", made.Code!, "approve"));
 
         var status = Ask(new(Code: made.Code));
         Assert.Equal(LibraryStates.Failed, status.State);
@@ -124,28 +121,25 @@ public sealed class LibraryInstallTests : IDisposable
     [Fact]
     public void Without_Arcane_configured_no_plan_is_made()
     {
-        var handler = new LibraryDeploy(_plans, new ArcaneSettings(null, null));
+        using var library = Library(new ArcaneSettings(null, null));
 
-        var response = handler.Handle(new("who", _compose, LibraryRules.Hash(_compose)));
+        var result = library.Request(new("who", _compose, LibraryRules.Hash(_compose)))!;
 
-        var result = response.Result!.Value.Deserialize<LibraryDeployResult>(RiggingJson.Options)!;
         Assert.False(result.Configured);
         Assert.Null(result.Code);
+        Assert.Empty(_store.List());
     }
 
-    private LibraryDeploy Handler() => new(_plans, _settings);
+    private LibraryPlans Library(ArcaneSettings settings) =>
+        new(settings, _store, () => new FakeDocker(_arcane), _arcane, _output, _time) { VerifyDelay = TimeSpan.Zero };
 
-    private LibraryDeployResult Ask(LibraryDeployArgs args) =>
-        Handler().Handle(args).Result!.Value.Deserialize<LibraryDeployResult>(RiggingJson.Options)!;
+    private LibraryDeployResult Ask(LibraryDeployArgs args) => _library.Request(args)!;
 
-    private async Task<int> ApproveAsync(string code, string answer)
+    private async Task<int> PlansAsync(string verb, string code, string answer)
     {
         using var input = new StringReader(answer);
-        var approval = new PlanApproval(_plans, _settings, new FakeDocker(_arcane), _arcane, input, _output)
-        {
-            VerifyDelay = TimeSpan.Zero,
-        };
-        return await approval.RunAsync(code, TestContext.Current.CancellationToken);
+        return await PlanCommands.RunAsync(
+            [verb, code], _store, [_library], input, _output, TestContext.Current.CancellationToken);
     }
 
     private sealed class FakeArcane : HttpMessageHandler

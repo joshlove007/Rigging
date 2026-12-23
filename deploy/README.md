@@ -1,8 +1,9 @@
 # Running Rigging
 
-Rigging v0 is a discovery preview. It shows what each app on a host is wired to. The one change it can make is a
-[Library install through Arcane](../docs/configuration.md#library-installs-through-arcane), which you set up and
-approve on the host. Two parts run here:
+Rigging v0 is a discovery preview. It shows what each app on a host is wired to. It can change two things, only if you
+set them up and approve each change on the host: an
+[Azure DNS record](../docs/configuration.md#dns-records-azure-dns) and a
+[Library install through Arcane](../docs/configuration.md#library-installs-through-arcane). Two parts run here:
 
 - **The control plane** (`joshlove007/rigging`, [`compose.yaml`](compose.yaml)): the web UI. It has no Docker socket
   and no infrastructure credentials.
