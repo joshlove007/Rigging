@@ -168,6 +168,37 @@ public sealed class ContainerMappingTests
     }
 
     [Fact]
+    public void Exposed_ports_come_from_the_container_and_only_valid_ones_are_kept()
+    {
+        var container = Parse("""
+            {
+              "Id": "abc", "Name": "/web",
+              "Config": { "ExposedPorts": { "8080/tcp": {}, "53/udp": {}, "80": {}, "0/tcp": {}, "70000/tcp": {}, "x/tcp": {}, "9/foo": {} } }
+            }
+            """);
+
+        var info = ContainerMapper.Map(container, SonarrVolumes, null, imageExposedPorts: ["1234/tcp"]);
+
+        Assert.Equal([new ExposedPort(53, "udp"), new ExposedPort(80, "tcp"), new ExposedPort(8080, "tcp")], info.ExposedPorts);
+        Assert.Empty(info.Ports);
+    }
+
+    [Fact]
+    public async Task The_image_exposed_ports_are_used_only_when_the_container_lists_none()
+    {
+        var (operations, _) = Samples.Operations();
+        using (operations)
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var appV2 = await operations.InventoryGetAsync("app..v2", ct);
+            var sonarr = await operations.InventoryGetAsync("sonarr", ct);
+
+            Assert.Equal([new ExposedPort(3000, "tcp"), new ExposedPort(3000, "udp")], appV2?.ExposedPorts);
+            Assert.Equal([new ExposedPort(8989, "tcp"), new ExposedPort(9898, "tcp")], sonarr?.ExposedPorts);
+        }
+    }
+
+    [Fact]
     public void Local_volume_devices_that_look_like_credentials_are_dropped()
     {
         var container = Parse("""

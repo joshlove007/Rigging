@@ -264,8 +264,8 @@ apply and again at every container start:
 | --- | --- |
 | Containers: id, name, state, health, restart policy, created, image reference and digest | Environment variables |
 | Compose project, service, working folder, config files, config hash | Command and entrypoint arguments |
-| Published ports (address, host port, container port, protocol) | File contents, including compose files |
-| Networks and aliases; whether a container is on the default `bridge`. The host's Docker networks with their IPAM subnets (IPv4 and IPv6), not their options or labels | Values of labels not on the allow list |
+| Published ports (address, host port, container port, protocol), and exposed ports (port, protocol: the container's, or its image's when it lists none) | File contents, including compose files |
+| Networks, the container's address and aliases on each; whether a container is on the default `bridge`. The host's Docker networks with their IPAM subnets (IPv4 and IPv6), not their options or labels | Values of labels not on the allow list |
 | Mounts: type, destination, named volume (with its driver and, for `local` volumes with options, the `type` and device path), bind source path, read-only | Secrets, Docker secret contents |
 | Label **keys**, and values only for named keys, each with its own check: `com.docker.compose.project`, `.service`, `.config-hash`, `.project.working_dir` and `.project.config_files` (paths), `.depends_on` (service names and Compose's conditions, to tell one-shot steps from stopped services) and `.oneoff` (True or False), `org.opencontainers.image.title` and `.version`, and Rigging's own `io.rigging.managed`, `.app` and `.plan` (fixed formats). A value that fails its check is dropped | Anything from inside a container; URLs with credentials (for example in `org.opencontainers.image.source`) |
 | Risk flags: privileged, host network, socket mounted, devices, `cap_add` | |
@@ -280,8 +280,8 @@ An **app** is a compose project, or a standalone container. For each, the contro
 
 | Column | How it's found (v0) | Shown as |
 | --- | --- | --- |
-| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name or alias on a network the edge shares, plus port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. A container Docker couldn't inspect could be behind any route, so its app's address is "unknown" and so is every route it could be. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
-| DNS | Public resolve of the address (v1 adds an Azure DNS read through the agent, `dns.list`) | ✅ / ⚠️ wrong IP / ❌ |
+| Address | HomePort gate apps whose upstream matches one endpoint of this app exactly: host address and published port, or container name, alias or address on a network the edge shares, plus a published or exposed port. Anything ambiguous (two candidates) is shown as "unknown", never guessed. A container Docker couldn't inspect could be behind any route, so its app's address is "unknown" and so is every route it could be. The built-in index only suggests a name | `photos.josh-nas.com`, "none" or "unknown" |
+| DNS | Public resolve of the address, compared with the expected public addresses when they're set (v1 adds an Azure DNS read through the agent, `dns.list`) | ✅ / ⚠️ wrong IP / ❌ |
 | Certificate | TLS probe of the address: issuer, names, expiry | ✅ expires in 61 days / ⚠️ < 14 days / ❌ |
 | Route and gate | HomePort `GET /api/admin/v1/gate/apps` | Gate rule summary ("Admins, and anyone on the LAN") |
 | Tab | HomePort `GET /api/admin/v1/tabs` | Tab name and category |

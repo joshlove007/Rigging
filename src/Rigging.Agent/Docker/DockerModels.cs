@@ -65,6 +65,10 @@ internal sealed class DockerConfig
 
     [JsonConverter(typeof(ContainerLabelsConverter))]
     public ContainerLabels? Labels { get; init; }
+
+    /// <summary>The keys of <c>ExposedPorts</c> ("8989/tcp"); their values are always empty objects.</summary>
+    [JsonConverter(typeof(PropertyNamesConverter))]
+    public IReadOnlyList<string>? ExposedPorts { get; init; }
 }
 
 internal sealed class DockerHostConfig
@@ -151,6 +155,14 @@ internal sealed class DockerVolumeOptions
 internal sealed class DockerImage
 {
     public IReadOnlyList<string>? RepoDigests { get; init; }
+    public DockerImageConfig? Config { get; init; }
+}
+
+/// <summary>Only the image's exposed ports; its environment, command and labels are skipped.</summary>
+internal sealed class DockerImageConfig
+{
+    [JsonConverter(typeof(PropertyNamesConverter))]
+    public IReadOnlyList<string>? ExposedPorts { get; init; }
 }
 
 /// <summary>From <c>/networks</c>: a network's name and its IPAM subnets. Its options and labels are never read.</summary>
@@ -255,6 +267,31 @@ internal sealed class NonEmptyArrayConverter : JsonConverter<bool>
     }
 
     public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) =>
+        throw new NotSupportedException("Docker answers are only read.");
+}
+
+/// <summary>Reads only an object's property names; the values are skipped, never parsed. Null reads as null.</summary>
+internal sealed class PropertyNamesConverter : JsonConverter<IReadOnlyList<string>>
+{
+    public override IReadOnlyList<string> Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new JsonException("Expected an object.");
+
+        var names = new List<string>();
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            names.Add(reader.GetString()!);
+            reader.Read();
+            reader.Skip();
+        }
+
+        if (reader.TokenType != JsonTokenType.EndObject)
+            throw new JsonException("Expected an object.");
+        return names;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<string> value, JsonSerializerOptions options) =>
         throw new NotSupportedException("Docker answers are only read.");
 }
 

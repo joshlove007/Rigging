@@ -32,6 +32,7 @@ public static class SnapshotCheck
             Risk.CapAdd: not null,
         }
         && c.Ports.All(p => p is { HostIp: not null, Protocol: not null })
+        && c.ExposedPorts.All(p => p is { Protocol: not null })
         && c.Networks.All(n => n is { Name: not null, Aliases: not null } && n.Aliases.All(a => a is not null))
         && c.Mounts.All(m => m is { Destination: not null })
         && c.LabelKeys.All(k => k is not null)

@@ -109,7 +109,7 @@ public static class HomePortSettings
     /// Looks the setting up, changes it and audits the change in one write transaction (SQLite's BEGIN IMMEDIATE), so two
     /// first saves of the same key, from two tabs, run one after the other instead of both inserting it.
     /// </summary>
-    private static async Task WriteAsync(
+    internal static async Task WriteAsync(
         RiggingDb db, string key, Action<Setting> change, string actor, string? address, string action, string details,
         CancellationToken cancellationToken)
     {

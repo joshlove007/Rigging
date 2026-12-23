@@ -29,6 +29,21 @@ public sealed class ContractsTests
         Assert.True(back.Networks[0].IsDefaultBridge);
     }
 
+    [Fact]
+    public void Exposed_ports_round_trip_and_an_older_agents_snapshot_reads_as_none()
+    {
+        var container = new ContainerInfo(
+            "abc", "sonarr", ContainerState.Running, HealthState.None, "no", DateTimeOffset.UnixEpoch, new ImageInfo("sonarr", null),
+            null, [], [], [], [], new Dictionary<string, string>(), new RiskFlags(false, false, false, false, false, []),
+            ExposedPorts: [new ExposedPort(8989, "tcp")]);
+        var json = JsonSerializer.Serialize(container, RiggingJson.Options);
+        var older = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        older.Remove("exposedPorts");
+
+        Assert.Equal([new ExposedPort(8989, "tcp")], JsonSerializer.Deserialize<ContainerInfo>(json, RiggingJson.Options)!.ExposedPorts);
+        Assert.Empty(JsonSerializer.Deserialize<ContainerInfo>(older.ToJsonString(), RiggingJson.Options)!.ExposedPorts);
+    }
+
     [Theory]
     [InlineData("127.0.0.1", true)]
     [InlineData("127.0.0.53", true)]

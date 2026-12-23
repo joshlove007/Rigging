@@ -11,6 +11,9 @@
     "Env": [
       "BUILD_SECRET=CANARY-IMGENV-6f6f"
     ],
+    "ExposedPorts": {
+      "1234/tcp": {}
+    },
     "Cmd": null,
     "Labels": {
       "org.opencontainers.image.source": "https://user:tok3n@github.com/x"
