@@ -1,7 +1,7 @@
 # Rigging Library design: one-click installs
 
-**Status: agreed design, 2026-12-22.** The suite-scope questions were signed off by the Suite chat the same day
-(Library §10). It builds on the agreed v0 design ([design.md](design.md)) and on the v1 "Wire this app" design
+**Status: Proposed, 2026-12-22.** The suite-scope questions were signed off by the Suite chat the same day
+(Library §10); the rest is proposed for Josh's review. It builds on the agreed v0 design ([design.md](design.md)) and on the v1 "Wire this app" design
 ([design-v1.md](design-v1.md), PR #38; this design merges after it).
 "§5.3" points into design.md, "v1 §3" into design-v1.md, and "Library §3" here. The scope is "Rigging scope v2"
 (approved by Josh 2026-12-22) with its trims of the same day, plus the gate split in #49: the Library starts now, in
