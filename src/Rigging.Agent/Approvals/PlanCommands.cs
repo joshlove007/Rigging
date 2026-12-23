@@ -1,5 +1,7 @@
 using Rigging.Agent.Channel;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Library;
+using Rigging.Contracts;
 
 namespace Rigging.Agent.Approvals;
 
@@ -28,7 +30,11 @@ internal static class PlanCommands
 
         var store = new PlanStore(state.Directory, TimeProvider.System);
         using var dns = DnsPlans.FromEnvironment(store, TimeProvider.System);
-        return await RunAsync(args, store, [dns], Console.In, Console.Out, ct);
+        var docker = new Lazy<IAgentOperations>(AgentComposition.CreateOperations);
+        using var library = new LibraryPlans(
+            ArcaneSettings.FromEnvironment(), store, () => docker.Value, ArcaneClient.CreateHandler(), Console.Out,
+            TimeProvider.System);
+        return await RunAsync(args, store, [dns, library], Console.In, Console.Out, ct);
     }
 
     internal static async Task<int> RunAsync(

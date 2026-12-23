@@ -349,8 +349,8 @@ address from `ASPNETCORE_URLS`, then `ASPNETCORE_HTTP_PORTS`, then port 8080. If
 
 ## The agent
 
-The agent (`joshlove007/rigging-agent`) takes these environment variables, plus the [DNS ones](#dns-records-azure-dns);
-everything else is a command-line argument.
+The agent (`joshlove007/rigging-agent`) takes these environment variables, plus the [DNS ones](#dns-records-azure-dns)
+and the [Arcane ones](#library-installs-through-arcane); everything else is a command-line argument.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -405,3 +405,29 @@ separate subzone that nothing else depends on (design-v1.md §4.2).
 **What Rigging won't do:** write outside the zone, the zone's own name, wildcard or underscore names (such as
 `_acme-challenge`), or over a record it didn't create. It marks its records with `rigging` metadata and keeps the
 matching plan in the state folder (`plans/`); a record changed by hand since is left alone.
+
+## Library installs through Arcane
+
+Optional. The *Library* page installs Uptime Kuma or whoami as a new Arcane project. It needs Arcane 3, and the Arcane
+environment must be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that
+the container runs.
+
+1. In Arcane, make an API key with only `projects:create` and `projects:deploy`, on that one environment (a dedicated
+   user with a custom role is best). Treat it as root on the host: whoever holds it can deploy any compose project.
+2. Save it on the host: `sudo install -o 1654 -m 400 /dev/null /var/lib/rigging-agent/arcane-api-key`, then
+   `sudo nano /var/lib/rigging-agent/arcane-api-key` and paste the key.
+3. Set `RIGGING_ARCANE_URL` and `RIGGING_ARCANE_API_KEY_FILE=/state/arcane-api-key` on the agent (plus
+   `RIGGING_ARCANE_ENVIRONMENT` if it isn't `0`) and recreate its container. Over plain `http` the key crosses the
+   network in clear, so use `https` or a Docker network only the two share.
+4. On *Library*, choose an app, a project name and a port, check the compose text, and send it to the host.
+5. On the host, run `docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>`, check the text it
+   shows and type `approve`. A request waits 30 minutes.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `RIGGING_ARCANE_URL` | not set | Arcane's `http` or `https` address. Redirects and proxies aren't followed |
+| `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654. The key stays on the host: Rigging never sees it |
+| `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to deploy to (`0` is Arcane's local one) |
+
+Rigging can't remove or update what it installed yet (`plans undo` refuses), so use Arcane for that. A failed install
+can leave the project in Arcane: delete it there before trying the same name again.
