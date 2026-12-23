@@ -1,13 +1,15 @@
 using Microsoft.EntityFrameworkCore;
+using Rigging.Web.Auth;
 
 namespace Rigging.Web.Data;
 
 /// <summary>
 /// Finishes what the NormalizeEntraSubjects migration starts. The migration brings the object id spellings SQL can read
 /// (dashed, without dashes, in braces or parentheses) into sign-in's form; any other spelling .NET reads as a GUID (the
-/// <c>{0x...}</c> form, say), which R1's <c>admin link</c> also stored as typed, is brought into it here, with the same
-/// rules: one row per identity, a link already in sign-in's form wins, the strongest and latest revocation stays, and an
-/// admin left without a link is shut out. Runs at every start; with nothing left to do it only reads two small tables.
+/// <c>{0x...}</c> form, say), which R1's <c>admin link</c> also stored as typed, is brought into it here, as is a tenant
+/// in the issuer typed without dashes or in braces, with the same rules: one row per identity, a link already in
+/// sign-in's form wins, the strongest and latest revocation stays, and an admin left without a link is shut out. Runs at
+/// every start; with nothing left to do it only reads two small tables.
 /// </summary>
 internal static class EntraSubjects
 {
@@ -91,7 +93,7 @@ internal static class EntraSubjects
 
     /// <summary>Sign-in's form of an object-id row, or null when the subject isn't a GUID (a provider matching Entra's sub).</summary>
     private static (string Issuer, string Subject)? Canonical(string issuer, string subject) =>
-        Guid.TryParse(subject, out var objectId) ? (issuer.ToLowerInvariant(), objectId.ToString("D")) : null;
+        Guid.TryParse(subject, out var objectId) ? (SignInSettings.CanonicalIssuer("entra", issuer), objectId.ToString("D")) : null;
 
     private static (int, DateTimeOffset) Strength(RevokedIdentity revocation) =>
         (revocation.Kind == RevocationKinds.Deprovisioned ? 1 : 0, revocation.RevokedAt);
