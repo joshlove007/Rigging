@@ -45,15 +45,16 @@ Logbook-Signature: keyid="k7Vq2xN4pL8sR1tY6wZ0aA", sig="<86 base64url characters
 | `data` | a JSON object with exactly the members its type lists (section 4) |
 
 **Strict form** (C5 §2.4). Receivers parse strictly, on the verified bytes: one JSON object with nothing but whitespace
-after it; member names of 1-64 ASCII letters and digits, with no escapes and none repeated anywhere; no unlisted or
-missing member; no `null` anywhere (an optional member is left out); every value in its exact form; every number an
-integer written with no sign, fraction, exponent or leading zero, at most 2,147,483,647; no lone surrogate; `data` at
-most 8 levels deep; `critical` only with `"severity": "alert"` (for any type); and for a known type, `severity`,
-`subject`, `critical` (its value, or absent) and `delivered` (a channel-change type never allows it) as the type
-defines. A type's `severity`, `subject`, `critical` and `delivered` rules are part of its version, so moving a type into
-the A/B lists, or marking or unmarking it as a channel-change type, means a new `v<n>`. A type the receiver doesn't
-know, or a newer version of a known one, skips only the per-type member check. Rigging runs the same strict parser over
-every body it builds before signing it.
+after it; member names of 1-64 ASCII letters and digits, with no escapes, and no name twice in the same object (the same
+name in different objects, such as the envelope's `id` and `data.container.id`, is fine); no unlisted or missing member;
+no `null` anywhere (an optional member is left out); every value in its exact form; every number an integer written with
+no sign, fraction, exponent or leading zero, at most 2,147,483,647; no lone surrogate; `data` at most 8 levels deep;
+`critical` only with `"severity": "alert"` (for any type); and for a known type, `severity`, `subject`, `critical` (its
+value, or absent) and `delivered` (a channel-change type never allows it) as the type defines. A type's `severity`,
+`subject`, `critical` and `delivered` rules are part of its version, so moving a type into the A/B lists, or marking or
+unmarking it as a channel-change type, means a new `v<n>`. A type the receiver doesn't know, or a newer version of a
+known one, skips only the per-type member check. Rigging runs the same strict parser over every body it builds before
+signing it.
 
 **Signature** (C5 §2.3). ECDSA P-256 with SHA-256, IEEE P1363 (64 bytes), over `logbook/event/v1\n` followed by the
 body bytes exactly as sent; nothing is re-serialised. The header is exactly
@@ -184,15 +185,18 @@ encrypted, like the read token, and registers. The page shows:
 - the six words, to compare with HomePort's approval page;
 - the registration's state (pending, approved or revoked);
 - any problem: a token problem (any `401`, `403 auth.scope`, or a `403` with an unlisted code), a pairing problem
-  (`source-unregistered`, `already-registered`, `key-reused` or `source-taken`), a source or key disagreement, the
-  clock-health warning, and "HomePort unreachable" (section 3);
+  (`source-unregistered`, `already-registered`, `key-reused` or `source-taken`), a source or key disagreement, a
+  request-format problem (`415`), the clock-health warning, and "HomePort unreachable" (section 3);
 - "Disconnect" (C5 §6.3), which deletes the keys, the token and the outbox, but only after the critical events are dealt
   with. First Rigging releases any held A/B events without `delivered`, queues its own `io.rigging.logbook.changed.v1`
   (`change: "disconnected"`, exception A), and sends every queued `critical` event before anything else. It deletes once
   HomePort has accepted or refused each of them for good. If HomePort doesn't take them within about a minute (no
   answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
   after the admin confirms; those count as losses and the confirmation is audited. This is the only way Rigging gives up
-  a `critical` event other than a refusal for good.
+  a `critical` event other than a refusal for good. Deleting the local token doesn't end the registration at HomePort,
+  and Rigging can't revoke its own token there yet (that needs the token's id, which no Logbook answer carries; open for
+  C5). So after a Disconnect, Settings tells the admin to revoke the source (or its token) on HomePort's sources page
+  before pairing again, since a live registration would answer `source-taken`.
 
 **Keys.** Rigging makes a fresh event key for every registration and every rotation: one file per key,
 `<data>/keys/events/<keyid>.key`, PKCS#8, owner-only (`0600` on Unix), separate from the agent channel key, and never
@@ -230,14 +234,18 @@ re-signs the queued events with the new key.
 ## 3. Delivery from Rigging
 
 **Outbox** (C5 §7.3). Events go into a SQLite outbox in the same transaction as the change that caused them. Each entry
-keeps the exact body bytes, the current signature header and a local `enqueuedAt`. Retries resend the same bytes and the
-same `id`; a new key changes only the header. The only change ever made to a queued body is adding `delivered`
-(fallback, below), which keeps the `id`; an A/B event's body is fixed only when it's released after its hold-back
-(fallback, below). The age limit uses `enqueuedAt`, never the event's `time`. One sender drains the outbox, one request
-at a time, with C5 §4's backoff: from 2 s, doubling up to 5 minutes, each wait a random time between half and all of the
-step, and a longer `Retry-After` honoured. "No answer" means a connection failure, or no complete answer within 30
-seconds. "Paused" means Rigging sends no events, heartbeats or rotations, keeps everything queued, and shows the problem
-in Settings.
+keeps the exact body bytes, the current signature header and a local `enqueuedAt` on Rigging's outbox clock: a count of
+elapsed seconds that only moves forward, driven by the monotonic clock and saved every minute. After a restart it
+resumes from the saved value plus the wall-clock gap since, counted as 0 if the wall clock went backwards and at most 1
+hour, and it never resumes below the largest `enqueuedAt` already stored. So a wall-clock jump can age an entry out at
+most 1 hour early, or hold a fallback back by at most 10 minutes after a restart, instead of by the size of the jump.
+Retries resend the same bytes and the same `id`; a new key changes only the header. The only change ever made to a
+queued body is adding `delivered` (fallback, below), which keeps the `id`; an A/B event's body is fixed only when it's
+released after its hold-back (fallback, below). The age limit and the 10-minute fallback use `enqueuedAt` on that clock,
+never the wall clock or the event's `time`. One sender drains the outbox, one request at a time, with C5 §4's backoff:
+from 2 s, doubling up to 5 minutes, each wait a random time between half and all of the step, and a longer `Retry-After`
+honoured. "No answer" means a connection failure, or no complete answer within 30 seconds. "Paused" means Rigging sends
+no events, heartbeats or rotations, keeps everything queued, and shows the problem in Settings.
 
 - Capacity: 2,000 entries; age limit: 7 days by `enqueuedAt`, removed oldest first. Both apply to ordinary events only:
   an event that carries or will carry `critical` (C5 §7.3) is never dropped, evicted or aged out; it stays until
@@ -255,9 +263,14 @@ in Settings.
   state (today only `firewall.unverified`) are damped where they're made: one is raised only after the bad state holds
   for 3 checks in a row, and not again for the same `(type, subject)` until the state has been good for an hour, with a
   hard cap of 24 per subject a day, so a flapping state can't grow the outbox without limit. A new state-driven A/B type
-  must state its damping. Each was also delivered directly when it happened. Once any critical event has waited 10
-  minutes without a `202`, Settings shows a banner with how many are waiting; at 100 waiting it raises a health alarm in
-  its own UI and audit. The admin's ways out are fixing the path to HomePort, or a Disconnect that confirms the loss.
+  must state its damping. On top of that, a hard ceiling keeps storage finite through a long outage: while 1,000 or more
+  critical events wait, Rigging raises no new state-driven A/B event: like the damping, this decides whether an event
+  exists at all, so no body is built, signed or queued (the state change is still alerted directly and audited, and one
+  is raised again when the backlog falls below 1,000 and the state is still bad). Admin-made A/B changes are always
+  raised and queued, bounded by people. At about 1 KB a body that's a few megabytes at most. Each was also delivered
+  directly when it happened. Once any critical event has waited 10 minutes without a `202`, Settings shows a banner with
+  how many are waiting; at 100 waiting it raises a health alarm in its own UI and audit. The admin's ways out are fixing
+  the path to HomePort, or a Disconnect that confirms the loss.
 - **Order.** Once released (section 3, fallback), ready `critical` events are sent before any ordinary ones, including
   ordinary entries set aside on `time-ahead`. A critical entry that is itself set aside on `time-ahead` waits for its
   probe like any other and doesn't hold up the rest.
@@ -265,18 +278,21 @@ in Settings.
   Disconnect) adds to durable counters per severity, in a settings row outside the outbox. A `critical` event can only
   be lost by a refusal for good or a confirmed Disconnect. When the outbox has room and no loss report is queued,
   Rigging queues one `io.logbook.events.dropped.v1` with the counts so far and resets them in the same transaction; if
-  that report is itself lost, its counts go back into the counters. Reports are coalesced, never one per loss.
+  that report is itself lost, its counts go back into the counters, and the next report waits: at least 1 hour after a
+  report is refused for good, doubling up to 24 hours, and reset by any `202`. So a slow clock that makes every report
+  `too-old` can't start a stream of reports. Reports are coalesced, never one per loss.
 - Delivery is **at least once, for retained events only**, with no ordering; HomePort sorts by `time`.
 
 | Answer | Rigging does |
 | --- | --- |
 | `202` (`accepted` or `duplicate`) | removes the entry |
-| `400 invalid-envelope` or `too-old`, any `413` | drops it, counts the loss, logs the code (the event itself can never succeed) |
+| `400 invalid-envelope` or `too-old`, any `413` | drops it, counts the loss, logs the code (the event itself can never succeed). A `too-old` on a retry may follow a lost `202`: HomePort checks the window before its records, so an event it recorded near the 7-day edge can come back `too-old`. Rigging counts it as a loss anyway, so a loss count may include an event HomePort did record |
 | any `401`, `403 auth.scope`, or a `403` with a code not listed here | keeps it, pauses and shows a token problem in Settings ("HomePort refused the events token"); reads the status every 15 minutes and resumes if it answers `approved` with a current `keyId` Rigging holds (so a locked-out address, a briefly disabled Admin or a forged `401` can't stall it for good); otherwise a new token means pairing again |
 | `403 source-unregistered` | pauses; if Rigging holds this token but never registered, it registers (resending its saved registration body); otherwise it shows a pairing problem and, as for `401`, reads the status every 15 minutes |
 | `403 source-pending` | pauses, reads the status every minute, and resumes once it says `approved` with a current `keyId` Rigging holds |
 | `403 source-revoked` | pauses and asks for pairing again (a new token, a fresh key, new words); meanwhile, as for `401`, it reads the status every 15 minutes, so a forged `source-revoked` can't stop it for good |
-| `400 bad-signature` or `source-mismatch`, any `415` | keeps it, pauses, shows the problem in Settings, and reads the status every minute; it resumes once the status shows `approved` and its current `keyId` is a key Rigging holds, re-signs the queued events with that key (a new header only) and signs new ones with it (these mean Rigging and HomePort disagree about the source, the key or the request, not that the event is bad) |
+| `400 bad-signature` or `source-mismatch` | keeps it, pauses, shows the problem in Settings, and reads the status every minute; it resumes once the status shows `approved` and its current `keyId` is a key Rigging holds, re-signs the queued events with that key (a new header only) and signs new ones with it (these mean Rigging and HomePort disagree about the source or the key, not that the event is bad) |
+| any `415` | keeps it, pauses and shows a request-format problem in Settings (a bug in Rigging, or a proxy changing the request; re-signing can't fix it). Every 15 minutes it sends the oldest queued event once as a probe, and resumes when an answer isn't `415`. This departs from C5 §4, which treats `415` like `bad-signature` (resume once the status reads `approved`), which would just loop; to be raised with HomePort |
 | `409 time-ahead` | keeps it but sets that entry aside (the others keep going) and shows the clock-health warning. As C5 §7.4 recommends, all set-aside entries share one retry budget: one probe every 5 minutes, the set-aside entry with the earliest `time`, critical or not, so at most 12 requests an hour however many wait, and ready events keep the rest of the per-source limit. When a probe comes back `202`, the set-aside entries go back to the normal queue in `time` order, earliest first (once ready, critical ones are sent first); the first one that gets `time-ahead` again stops the release and becomes the next probe. A set-aside ordinary entry still ages out; a critical one waits until HomePort's clock reaches it |
 | `429 rate-limited` | keeps it and sends no further event before `Retry-After` (heartbeats keep their own schedule) |
 | `503 store-full` | keeps it and retries after `Retry-After` (600 seconds) |
@@ -295,10 +311,10 @@ A fixed clock lets new events through at once. While any of this happens, Riggin
 its clock is from HomePort's (from the `Date` header of HomePort's answers, for display only), how many events are
 waiting on `time-ahead`, and how many were lost as `too-old`; lost events are also delivered directly (fallback, below).
 
-**Heartbeat.** Every 15 minutes Rigging sends `io.logbook.source.heartbeat.v1`, signed like any event but sent
-directly, never through the outbox and never counted as a loss; while sending is paused, the status reads take its
-place. When a heartbeat gets no answer, Rigging sends a fresh one (a new `id` and `time`) every minute until one is
-answered. A heartbeat answered `too-old` or `time-ahead` shows the clock-health warning.
+**Heartbeat.** Every 15 minutes Rigging sends `io.logbook.source.heartbeat.v1`, signed like any event but sent directly,
+never through the outbox and never counted as a loss; while sending is paused, the status reads take its place. When a
+heartbeat gets no answer, or a `500`, `502` or `504`, Rigging sends a fresh one (a new `id` and `time`) every minute
+until one is answered. A heartbeat answered `too-old` or `time-ahead` shows the clock-health warning.
 
 **Fallback** (a Suite-wide rule). Rigging also delivers events itself ("directly"). Until Rigging has email or webhook
 delivery, "directly" means its alert banner plus its audit log.
@@ -414,8 +430,8 @@ each of the four goes through the same explicit check: 1-128 code points, C5's c
 (no controls, separators, private use or lone surrogates; leaving text out is always allowed), no `://` with user info,
 and not `LabelPolicy.LooksLikeCredential`. One that passes is sent as `{"untrusted": "..."}`; one that fails is left
 out, never sent empty or cut short (the `kind` and ids stay, so a `plan.failed` alert still says which app by id).
-HomePort shows these as text only, marked as coming from the source, in the UI **and** in email (plain text, or
-HTML-escaped in an HTML template), and hides any that fail its own character or credential check.
+HomePort shows these as text only, marked as coming from the source, in its Logbook UI only, and hides any that fail its
+own character or credential check. Its notifications, email included, carry nothing from `data` (section 1).
 
 ## 5. Threat model (Rigging's view)
 
@@ -441,7 +457,8 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
   repeats, and only a new heartbeat moves "last heard". A draining key works for 15 minutes and only for older
   events.
 - **Untrusted content**: Rigging checks container text at the event boundary (section 4), and HomePort treats all of
-  `data` as untrusted, renders it as text in the UI and in email, and links only by the rule in section 1.
+  `data` as untrusted, renders it as text in its Logbook UI only (notifications, email included, carry nothing from
+  `data`), and links only by the rule in section 1.
 - **Privacy**: sign-in bursts carry a client address and, only for real admins, the name.
 
 ## 6. Test plan
@@ -461,7 +478,11 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
     critical entry set aside on `time-ahead` doesn't block earlier set-aside entries (probes go in `time` order); an A/B
     change raises one event, not one per check, and `firewall.unverified` flapping every check for a day stays within 24
     events for that host; the banner shows after 10 minutes and the alarm at 100 waiting; loss counters survive a
-    restart; one coalesced loss report; the age limit uses `enqueuedAt`;
+    restart; one coalesced loss report; the age limit and the 10-minute fallback use `enqueuedAt` on the outbox clock,
+    so a wall-clock jump of 30 days forward or back moves neither, and across a restart an entry ages out at most 1 hour
+    early and a fallback is at most 10 minutes late; at 1,000 waiting critical events no new state-driven A/B event is
+    raised (the change is still alerted directly), while an admin-made one is; a loss report refused as `too-old` isn't
+    followed by another for at least an hour, doubling to 24 hours, and a `202` resets that;
   - retries send byte-identical bodies with the same `id`; a rotation changes only the header of queued events; a crash
     mid-rotation keeps the new key; a lost `200` retried after the 15-minute drain gets the stored `200`; a refusal is
     settled by the status read, and "old key current" only after `expires` plus 5 minutes; no answer ever deletes a key,
@@ -473,10 +494,12 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
   - each answer in the table leads to its action; any `401`, `403 auth.scope` or unlisted `403` pauses, shows a token
     problem and reads the status every 15 minutes, resuming when it shows `approved` with a key Rigging holds;
     `source-unregistered` resends the saved registration if Rigging never registered, else polls as for `401`;
-    `source-revoked` asks for pairing again and polls every 15 minutes; `bad-signature`, `source-mismatch` and `415`
-    pause and keep everything (nothing is dropped) until a status read shows `approved` with a current key Rigging
-    holds; a forged status, then `bad-signature`, then an honest status names the new key: Rigging resumes with it; no
-    answer within 30 seconds, `500`, `502`, `503` and `504` keep the event; `429` holds every event until `Retry-After`;
+    `source-revoked` asks for pairing again and polls every 15 minutes; `bad-signature` and `source-mismatch` pause and
+    keep everything (nothing is dropped) until a status read shows `approved` with a current key Rigging holds; `415`
+    pauses, keeps everything and probes with one event every 15 minutes, even while the status reads `approved`,
+    resuming only on an answer that isn't `415`; a `too-old` on a retry near the 7-day edge counts as a loss; a forged
+    status, then `bad-signature`, then an honest status names the new key: Rigging resumes with it; no answer within 30
+    seconds, `500`, `502`, `503` and `504` keep the event; `429` holds every event until `Retry-After`;
   - a `time-ahead` entry waits on its own without holding up the others; a backlog of 500 set-aside entries sends one
     probe every 5 minutes (earliest `time` first) while ready events keep flowing with no `429`, and once a probe is
     accepted the entries drain through the normal queue in `time` order until one gets `time-ahead` again; after a
@@ -484,9 +507,10 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
     warning shows the offset and the waiting and lost counts;
   - a new pairing waits on `source-pending`, reads the status every minute and resumes once approved;
   - HomePort commits but the answer is lost: the retry comes back `duplicate` and HomePort holds one record;
-  - heartbeats every 15 minutes and every minute after a failure; on a quiet, healthy system "HomePort unreachable"
-    never shows, and one failed heartbeat doesn't show it; it shows 10 minutes after the first unanswered request and
-    goes on the next answer; `429` and `503` never show it; a heartbeat answered `too-old` shows the clock warning;
+  - heartbeats every 15 minutes and every minute after no answer or a `500`, `502` or `504`; on a quiet, healthy system
+    "HomePort unreachable" never shows, and one failed heartbeat doesn't show it; it shows 10 minutes after the first
+    unanswered request and goes on the next answer; `429` and `503` never show it; a heartbeat answered `too-old` shows
+    the clock warning;
   - any event without a `202` for 10 minutes, or dropped, evicted, aged out or refused, is delivered directly as
     "Logbook didn't confirm", and a later `202` doesn't recall it; each **direct + Logbook** type is severity `alert`
     and carries the `critical` value its row gives (`"integration"` or `"tier0"`), while no other type ever carries it,
@@ -509,16 +533,17 @@ HTML-escaped in an HTML template), and hides any that fail its own character or 
     all refused by Rigging's parser;
   - "Disconnect" releases held A/B events, queues `logbook.changed` (`disconnected`), sends every critical event first
     and deletes once each is accepted or refused; with HomePort down it asks the admin, keeps everything until
-    confirmed, and counts the confirmed ones as losses;
+    confirmed, and counts the confirmed ones as losses; afterwards Settings tells the admin to revoke the source on
+    HomePort before pairing again;
   - the shared types go out without `subject` or `link`, with their fixed severities; the six words match the vector
     registration's (with the `logbook/pairing/v1\n` tag), and HomePort's `pairing-words.txt` matches Rigging's
     agent-pairing list;
   - every `data.link` Rigging sends passes the link rule;
-  - the untrusted check drops credential-shaped names and image references (`postgres://user:pass@db`, a GitHub
-    token, an AWS key id), a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`) and a standalone
-    container named `postgres://user:pass@db` reaching `plan.failed` as its `app` (the event and its email keep
-    `app.id` and carry no name, and `data.link` doesn't contain it either), keeping the ids and the exposure
-    `kind`; env values never appear; the exposure diff per `kind`; typed user names never appear.
+  - the untrusted check drops credential-shaped names and image references (`postgres://user:pass@db`, a GitHub token,
+    an AWS key id), a credential-shaped mount destination (`/run/AKIAIOSFODNN7EXAMPLE`) and a standalone container named
+    `postgres://user:pass@db` reaching `plan.failed` as its `app` (the stored event keeps `app.id` and carries no name,
+    `data.link` doesn't contain it either, and HomePort's email has neither the app's id nor its name), keeping the ids
+    and the exposure `kind`; env values never appear; the exposure diff per `kind`; typed user names never appear.
 - **HomePort:** its intake tests are in C5.
 - **End to end:** pair Rigging with a HomePort in Docker, compare the words, mount the Docker socket into a test
   container, and see one `alert` arrive and one email (to a test mailbox); stop HomePort and see the fallback, then
