@@ -116,14 +116,17 @@ internal sealed partial class SignInSettings
     public SignInProvider? Provider(string id) => Providers.GetValueOrDefault(id);
 
     /// <summary>
-    /// A fingerprint of what decides a sign-in through this provider: whether it's on, its group mapping and its MFA
-    /// rule. A sign-in that started under one policy can't finish under another.
+    /// A fingerprint of what decides a sign-in through this provider: whether it's on, who it is (issuer, tenant, client),
+    /// where the groups come from, its group mapping and its MFA rule. A sign-in that started under one policy can't
+    /// finish under another.
     /// </summary>
     public string PolicyFor(string provider)
     {
         var text = provider == Data.AdminOrigins.Ldap
-            ? $"ldap|{Ldap.Enabled}"
-            : Provider(provider) is { } p ? $"{p.Id}|{p.Enabled}|{p.TwoFactor}|{p.TwoFactorAcr}" : "none";
+            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}"
+            : Provider(provider) is { } p
+                ? $"{p.Id}|{p.Enabled}|{p.Issuer}|{p.TenantId}|{p.ClientId}|{p.GroupClaim}|{p.TwoFactor}|{p.TwoFactorAcr}"
+                : "none";
         text += string.Concat(MappingFor(provider).OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => $"|{m.Key}={m.Value}"));
         return System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];
     }

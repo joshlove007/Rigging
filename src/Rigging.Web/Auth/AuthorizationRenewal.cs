@@ -43,11 +43,12 @@ internal interface IAccountCheck
 
 /// <summary>
 /// One renewal attempt, as it was when it started: whose deadline, which session (null for a background check), when it
-/// started, the deadline and credential stamp it saw, and the SSO generation then. Applying it later checks that none
-/// of that moved.
+/// started, the deadline and credential stamp it saw, the SSO generation then, and the linked identity it asked about.
+/// Applying it later checks that none of that moved.
 /// </summary>
 internal sealed record RenewalAttempt(
-    int AdminId, string? SessionId, DateTimeOffset StartedAt, DateTimeOffset? AuthorizedUntilSeen, string StampSeen, long Generation);
+    int AdminId, string? SessionId, DateTimeOffset StartedAt, DateTimeOffset? AuthorizedUntilSeen, string StampSeen, long Generation,
+    string Provider, string Issuer, string Subject);
 
 /// <summary>
 /// Applies a renewal result (docs/design-signin.md §4). A renewal and the outage extension are compare-and-set writes in
@@ -68,7 +69,10 @@ internal static class AuthorizationRenewal
         ArgumentNullException.ThrowIfNull(answer);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var admin = await db.Admins.AsNoTracking().FirstOrDefaultAsync(a => a.Id == attempt.AdminId, ct);
-        if (admin is null)
+        // An answer about an identity no longer linked to this admin (moved with link --replace, or unlinked) applies to
+        // nothing, not even a "no": it's about someone else's access now.
+        if (admin is null || !await db.AdminLinks.AnyAsync(
+                l => l.AdminId == attempt.AdminId && l.Provider == attempt.Provider && l.Issuer == attempt.Issuer && l.Subject == attempt.Subject, ct))
         {
             return false;
         }

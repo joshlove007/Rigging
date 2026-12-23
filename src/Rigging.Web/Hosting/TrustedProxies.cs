@@ -162,27 +162,53 @@ internal static partial class TrustedProxies
         .. values.SelectMany(value => (value ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)),
     ];
 
-    // An address, or an IPv4 address with a port, or a bracketed IPv6 address with or without a port.
+    // The whole entry must be one of: a dotted-quad IPv4 address, optionally with :port; a bare IPv6 address; or a
+    // bracketed IPv6 address, optionally with :port. Anything else (trailing junk, a bad port, a zone id, IPv4 shorthand
+    // such as "10") is unparsable, which leaves the request unverified.
     private static IPAddress? Parse(string entry)
     {
-        if (entry.Length is 0 or > 64)
+        if (entry.Length is 0 or > 64 || entry.Contains('%', StringComparison.Ordinal))
         {
             return null;
         }
 
+        string host;
         if (entry.StartsWith('['))
         {
             var close = entry.IndexOf(']', StringComparison.Ordinal);
-            return close > 0 && IPAddress.TryParse(entry.AsSpan(1, close - 1), out var v6) ? Plain(v6) : null;
+            if (close < 0 || !IsPortSuffix(entry.AsSpan(close + 1)))
+            {
+                return null;
+            }
+
+            host = entry[1..close];
+            return IPAddress.TryParse(host, out var v6) && v6.AddressFamily == AddressFamily.InterNetworkV6 ? Plain(v6) : null;
         }
 
-        if (entry.Count(c => c == ':') == 1)
+        var colons = entry.Count(c => c == ':');
+        if (colons > 1)
         {
-            entry = entry[..entry.IndexOf(':', StringComparison.Ordinal)];
+            return IPAddress.TryParse(entry, out var bare) && bare.AddressFamily == AddressFamily.InterNetworkV6 ? Plain(bare) : null;
         }
 
-        return IPAddress.TryParse(entry, out var address) && !entry.Contains('%', StringComparison.Ordinal) ? Plain(address) : null;
+        var colon = entry.IndexOf(':', StringComparison.Ordinal);
+        host = colon < 0 ? entry : entry[..colon];
+        if (colon >= 0 && !IsPortSuffix(entry.AsSpan(colon)))
+        {
+            return null;
+        }
+
+        return IPAddress.TryParse(host, out var v4) && v4.AddressFamily == AddressFamily.InterNetwork &&
+               string.Equals(v4.ToString(), host, StringComparison.Ordinal)
+            ? v4
+            : null;
     }
+
+    // Nothing, or ':' and a port from 1 to 65535 in plain digits.
+    private static bool IsPortSuffix(ReadOnlySpan<char> rest) =>
+        rest.IsEmpty ||
+        (rest.Length is >= 2 and <= 6 && rest[0] == ':' && rest[1..].IndexOfAnyExceptInRange('0', '9') < 0 &&
+         int.Parse(rest[1..], System.Globalization.CultureInfo.InvariantCulture) is >= 1 and <= 65535);
 
     private static IPAddress Plain(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 

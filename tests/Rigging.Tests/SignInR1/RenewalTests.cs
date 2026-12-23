@@ -166,6 +166,23 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     }
 
     [Fact]
+    public async Task A_no_about_an_identity_no_longer_linked_changes_nothing()
+    {
+        var (admin, session, seen) = await ExternalAdminAsync("end-moved");
+        var attempt = await AttemptAsync(admin, session, seen);
+        // Moved to another provider meanwhile (admin link --replace).
+        await WithDbAsync(fixture.Root, db => db.AdminLinks.Where(l => l.AdminId == admin.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(l => l.Provider, "entra").SetProperty(l => l.Issuer, ProvidersFixture.EntraIssuer), Ct));
+
+        Assert.False(await ApplyAsync(attempt, RenewalResult.EndAccess));
+
+        var after = await AdminAsync(admin.Id);
+        Assert.Equal(seen, after.AuthorizedUntil);
+        Assert.Null(after.DeauthorizedAt);
+        Assert.Null(await SessionRevokedAtAsync(session));
+    }
+
+    [Fact]
     public async Task Sign_in_again_ends_only_that_session()
     {
         var (admin, session, seen) = await ExternalAdminAsync("again");
@@ -251,7 +268,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
 
     private async Task<RenewalAttempt> AttemptAsync(Admin admin, string? session, DateTimeOffset? seen) =>
         new(admin.Id, session is null ? null : AdminSessionsHash(session), DateTimeOffset.UtcNow.AddSeconds(-1), seen, admin.CredentialStamp,
-            (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation);
+            (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation, "ship", ProvidersFixture.ShipIssuer, admin.UserName);
 
     private async Task<bool> ApplyAsync(RenewalAttempt attempt, RenewalResult result, DateTimeOffset? now = null)
     {

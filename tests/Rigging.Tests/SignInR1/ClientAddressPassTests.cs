@@ -46,6 +46,21 @@ public sealed class ClientAddressPassTests
         Assert.Equal("https", http.Request.Scheme);
     }
 
+    [Theory]
+    [InlineData("203.0.113.7:4711", "203.0.113.7")]
+    [InlineData("[2001:db8::7]:443", "2001:db8::7")]
+    [InlineData("[2001:db8::7]", "2001:db8::7")]
+    [InlineData("2001:db8::7", "2001:db8::7")]
+    public void Forwarded_entries_with_ports_are_read(string entry, string client)
+    {
+        var http = Request("10.0.0.2", entry);
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.Equal(IPAddress.Parse(client), http.Connection.RemoteIpAddress);
+        Assert.True(ClientAddress.IsVerified(http));
+    }
+
     [Fact]
     public void A_chain_of_trusted_proxies_is_walked_from_the_right()
     {
@@ -63,6 +78,11 @@ public sealed class ClientAddressPassTests
     [InlineData("not-an-address")]
     [InlineData("203.0.113.7, banana, 10.0.0.9")]
     [InlineData("10.0.0.3, 10.0.0.4")]
+    [InlineData("192.168.1.5:garbage")]
+    [InlineData("[::1]:not-a-port")]
+    [InlineData("192.168.1.5:70000")]
+    [InlineData("192.168.1.5 trailing")]
+    [InlineData("10")]
     [InlineData("203.0.113.7,10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5,10.0.0.6,10.0.0.7,10.0.0.8,10.0.0.9,10.0.0.10,10.0.0.11")]
     public void Missing_malformed_long_or_proxy_only_chains_leave_the_address_unverified(string? forwardedFor)
     {
@@ -152,6 +172,8 @@ public sealed class ClientAddressPassTests
         Assert.Equal(policy, SignInSettings.Read(Config(base_)).PolicyFor("x"));
         Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:GroupMappings:Others", "admin")])).PolicyFor("x"));
         Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:TwoFactor", "provider-or-totp")])).PolicyFor("x"));
+        Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:Issuer", "https://other.example.com")])).PolicyFor("x"));
+        Assert.NotEqual(policy, SignInSettings.Read(Config([.. base_, ("Rigging:SignIn:Providers:x:GroupClaim", "roles")])).PolicyFor("x"));
     }
 
     [Fact]
