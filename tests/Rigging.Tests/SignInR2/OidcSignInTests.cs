@@ -415,7 +415,7 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         fixture.Rotating.JwksKeys = [fixture.Rotating.SigningKey, next];
 
         // Opening Settings reads them afresh: at most once a minute, so past any page another test opened.
-        fixture.Time.Shift = OidcKeyNotes.FreshReadInterval;
+        fixture.Time.Shift = fixture.NextFreshReadShift();
         try
         {
             await notes.NoteAllAsync(settings, Ct);
@@ -433,7 +433,7 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
     {
         var services = fixture.App.Services;
         fixture.Rotating.HtmlDiscovery = true;
-        fixture.Time.Shift = OidcKeyNotes.FreshReadInterval * 3;
+        fixture.Time.Shift = fixture.NextFreshReadShift();
         try
         {
             await services.GetRequiredService<OidcKeyNotes>().NoteAllAsync(services.GetRequiredService<SignInSettings>(), Ct);

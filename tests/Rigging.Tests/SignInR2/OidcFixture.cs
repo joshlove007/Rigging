@@ -62,6 +62,11 @@ public sealed partial class OidcFixture : IAsyncDisposable
     /// <summary>Rigging's clock; a test may move it on, and must put it back.</summary>
     public ShiftedTime Time { get; } = new();
 
+    private int _freshReads;
+
+    /// <summary>A clock shift past every earlier fresh key read (each at most once a minute), whatever order tests run in.</summary>
+    public TimeSpan NextFreshReadShift() => OidcKeyNotes.FreshReadInterval * 2 * Interlocked.Increment(ref _freshReads);
+
     public WebApplicationFactory<Program> App { get; }
 
     public FakeOidcProvider Ship { get; }

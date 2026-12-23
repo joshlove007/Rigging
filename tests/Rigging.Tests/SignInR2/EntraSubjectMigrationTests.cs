@@ -32,18 +32,27 @@ public sealed class EntraSubjectMigrationTests
             $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'entra', '{Entra}', 'AaAaAaAa-0000-4000-8000-00000000000A', 'cli', 0);" +
             // Another provider's subjects keep their case.
             "INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'ship', 'https://ship.test', 'CaseMatters', 'cli', 0);" +
+            // A provider without the Entra preset matches Entra's case-sensitive sub: not an object id, left alone.
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (1, 'generic', '{Entra}', 'AAAAAAAAAAAAAAAAAAAAAIkzqFVrSaSaFHy782bbtaQ', 'cli', 0);" +
+            // Linked again (in another case) after it was deprovisioned: that link wins over the old revocation.
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'entra', '{Entra}', 'dddddddd-0000-4000-8000-00000000000d', 'cli', 20);" +
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'BBBBBBBB-0000-4000-8000-00000000000B', 'logout', 10);" +
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'bbbbbbbb-0000-4000-8000-00000000000b', 'deprovisioned', 5);" +
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'CCCCCCCC-0000-4000-8000-00000000000C', 'logout', 10);" +
-            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'cccccccc-0000-4000-8000-00000000000c', 'logout', 20);",
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'cccccccc-0000-4000-8000-00000000000c', 'logout', 20);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', 'DDDDDDDD-0000-4000-8000-00000000000D', 'deprovisioned', 10);",
             Ct);
         await db.Database.MigrateAsync(Ct);
 
         var links = await db.AdminLinks.OrderBy(l => l.Id).Select(l => new { l.AdminId, l.Subject }).ToListAsync(Ct);
         Assert.Equal(
-            [new { AdminId = 2, Subject = "0f4e2a77-0000-4000-8000-000000000001" }, new { AdminId = 1, Subject = "aaaaaaaa-0000-4000-8000-00000000000a" }, new { AdminId = 2, Subject = "CaseMatters" }],
+            [
+                new { AdminId = 2, Subject = "0f4e2a77-0000-4000-8000-000000000001" }, new { AdminId = 1, Subject = "aaaaaaaa-0000-4000-8000-00000000000a" },
+                new { AdminId = 2, Subject = "CaseMatters" }, new { AdminId = 1, Subject = "AAAAAAAAAAAAAAAAAAAAAIkzqFVrSaSaFHy782bbtaQ" },
+                new { AdminId = 2, Subject = "dddddddd-0000-4000-8000-00000000000d" },
+            ],
             links);
-        // The deprovisioning (row 2) over the later logout, and the later of two logouts (row 4).
+        // The deprovisioning (row 2) over the later logout, the later of two logouts (row 4), and none for the relinked one.
         var revoked = await db.RevokedIdentities.OrderBy(r => r.Id).Select(r => new { r.Id, r.Subject, r.Kind }).ToListAsync(Ct);
         Assert.Equal(
             [new { Id = 2, Subject = "bbbbbbbb-0000-4000-8000-00000000000b", Kind = RevocationKinds.Deprovisioned }, new { Id = 4, Subject = "cccccccc-0000-4000-8000-00000000000c", Kind = RevocationKinds.Logout }],
