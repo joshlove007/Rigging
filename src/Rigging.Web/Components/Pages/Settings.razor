@@ -60,6 +60,21 @@
     </div>
 </MudPaper>
 
+<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+    <MudText Typo="Typo.h6" HtmlTag="h2">Public address</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        The public IP addresses your apps' host names should resolve to, IPv4, IPv6 or both. With them, the DNS column
+        says "wrong IP" when a name resolves somewhere else (each address family is compared on its own). Leave it empty
+        to only check that names resolve.
+    </MudText>
+
+    <div class="rg-field-row">
+        <MudTextField @bind-Value="_expected" Label="Expected public addresses" Placeholder="203.0.113.7, 2001:db8::7" Variant="Variant.Outlined"
+                      Error="@(_expectedError is not null)" ErrorText="@_expectedError" autocomplete="off" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveExpectedAsync">Save addresses</MudButton>
+    </div>
+</MudPaper>
+
 <Rigging.Web.Components.Tokens.ApiTokensLink />
 
 @code {
@@ -68,6 +83,8 @@
 
     private string? _url;
     private string? _urlError;
+    private string? _expected;
+    private string? _expectedError;
     private string? _newToken;
     private bool _hasToken;
     private bool _testing;
@@ -79,6 +96,7 @@
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _url = await HomePortSettings.GetUrlTextAsync(db);
         _hasToken = await HomePortSettings.HasTokenAsync(db);
+        _expected = await PublicAddressSettings.GetTextAsync(db);
     }
 
     // Every write checks the session in the database first, not just the sign-in this page started with.
@@ -117,6 +135,28 @@
     }
 
     private Task SaveTokenAsync() => StoreTokenAsync(_newToken, "Token saved.");
+
+    private async Task SaveExpectedAsync()
+    {
+        if (PublicAddressSettings.TryParse(_expected, out var addresses) is { } problem)
+        {
+            _expectedError = problem;
+            return;
+        }
+
+        _expectedError = null;
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        if (await ActorAsync(db) is not { } actor)
+        {
+            return;
+        }
+
+        await PublicAddressSettings.SetAsync(db, addresses, actor, Client.Address);
+        _expected = await PublicAddressSettings.GetTextAsync(db);
+        Status.MarkStale();
+        Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared." : "Public addresses saved.", Severity.Success);
+    }
 
     private Task RemoveTokenAsync() => StoreTokenAsync(null, "Token removed.");
 

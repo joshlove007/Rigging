@@ -1,0 +1,38 @@
+[
+  {
+    "Name": "vpn_bridge",
+    "Id": "9a8b7c6d5e4f",
+    "Driver": "bridge",
+    "IPAM": {
+      "Driver": "default",
+      "Options": { "secret": "CANARY-OPT-net-1a1a" },
+      "Config": [ { "Subnet": "172.10.0.0/16", "Gateway": "172.10.0.1" }, { "Subnet": "fd12:3456:789a::/64" } ]
+    },
+    "Options": { "com.docker.network.bridge.name": "br-vpn", "password": "CANARY-OPT-net-2b2b" },
+    "Labels": { "maintainer": "CANARY-LABEL-net-3c3c" }
+  },
+  {
+    "Name": "bridge",
+    "Id": "1a2b3c4d5e6f",
+    "Driver": "bridge",
+    "IPAM": { "Driver": "default", "Config": [ { "Subnet": "172.17.0.0/16", "Gateway": "172.17.0.1" } ] }
+  },
+  {
+    "Name": "host",
+    "Id": "2b3c4d5e6f7a",
+    "Driver": "host",
+    "IPAM": { "Driver": "default", "Config": [] }
+  },
+  {
+    "Name": "odd",
+    "Id": "3c4d5e6f7a8b",
+    "Driver": "macvlan",
+    "IPAM": { "Config": [ { "Subnet": "192.168.1.77/24" }, { "Subnet": "not-a-subnet" }, { "Subnet": "10.0.0.0/33" } ] }
+  },
+  {
+    "Name": "none",
+    "Id": "4d5e6f7a8b9c",
+    "Driver": "null",
+    "IPAM": null
+  }
+]

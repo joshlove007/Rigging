@@ -141,6 +141,21 @@ public sealed class NotInspectedTests
         Assert.Equal(AddressState.Unknown, statuses.App("container:mystery", "h2").Address.State);
     }
 
+    [Fact]
+    public void A_container_address_on_the_edge_host_is_doubted_by_a_container_there_rigging_could_not_inspect()
+    {
+        // The uninspected container's addresses are unknown, so a container address on the edge's host may be its.
+        var app = Container("app", exposed: [new ExposedPort(8080, "tcp")], networks: [Net("proxy") with { IpAddress = "172.18.0.5" }]);
+        var edgeHost = Host("h1", Snapshot(app, Edge("proxy"), Uninspected("mystery")), ["10.0.0.5"], edge: true);
+        var other = Host("h2", Snapshot(Uninspected("elsewhere")), ["10.0.0.6"]);
+
+        var statuses = Compute(HomePort(Gate("app.example.com", "http://172.18.0.5:8080")), edgeHost, other);
+
+        Assert.Equal(AddressState.Unknown, statuses.App("container:app", "h1").Address.State);
+        Assert.Contains("Rigging couldn't inspect mystery", statuses.App("container:app", "h1").Address.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("elsewhere", statuses.App("container:app", "h1").Address.Text, StringComparison.Ordinal);
+    }
+
     /// <summary>A container as the agent reports it when Docker lists it but won't inspect it.</summary>
     private static ContainerInfo Uninspected(string name, string? project = null, string? service = null)
     {

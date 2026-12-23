@@ -207,6 +207,7 @@ public static partial class StatusChips
             ExposureKind.RiggingAgentSocket => new StatusChip("Rigging agent (reads Docker)", ChipTone.Neutral, w.Text),
             ExposureKind.Devices => new StatusChip("devices", ChipTone.Warning, w.Text),
             ExposureKind.NotInspected => new StatusChip("not inspected", ChipTone.Warning, w.Text),
+            ExposureKind.PublicSubnet => new StatusChip("public subnet", ChipTone.Warning, w.Text),
             _ => new StatusChip("added capabilities", ChipTone.Warning, w.Text),
         })];
     }

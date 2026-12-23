@@ -13,7 +13,9 @@ public static class SnapshotCheck
     public static bool IsComplete(InventorySnapshot? snapshot) =>
         snapshot?.Containers is { } containers
         && containers.All(IsComplete)
-        && containers.Select(AppGrouping.ContainerName).Distinct(StringComparer.Ordinal).Count() == containers.Count;
+        && containers.Select(AppGrouping.ContainerName).Distinct(StringComparer.Ordinal).Count() == containers.Count
+        && (snapshot.Networks is null
+            || snapshot.Networks.All(n => n is { Name: not null, Subnets: not null } && n.Subnets.All(s => s is not null)));
 
     private static bool IsComplete(ContainerInfo? c) =>
         c is
@@ -30,6 +32,7 @@ public static class SnapshotCheck
             Risk.CapAdd: not null,
         }
         && c.Ports.All(p => p is { HostIp: not null, Protocol: not null })
+        && c.ExposedPorts.All(p => p is { Protocol: not null })
         && c.Networks.All(n => n is { Name: not null, Aliases: not null } && n.Aliases.All(a => a is not null))
         && c.Mounts.All(m => m is { Destination: not null })
         && c.LabelKeys.All(k => k is not null)

@@ -41,6 +41,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     public async Task<InventorySnapshot> InventoryListAsync(CancellationToken ct)
     {
         var at = time.GetUtcNow();
+        var started = time.GetTimestamp();
         var summaries = await docker.GetJsonAsync("/containers/json?all=1", DockerJson.Default.IReadOnlyListDockerContainerSummary, ct) ?? [];
         var lookups = new Lookups(docker);
         var containers = new List<ContainerInfo>();
@@ -59,7 +60,37 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             }
         }
 
-        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)]);
+        var budget = InventoryDeadline - time.GetElapsedTime(started);
+        var networks = await NetworksAsync(budget < NetworksTimeout ? budget : NetworksTimeout, ct);
+        return new InventorySnapshot(at, [.. containers.OrderBy(c => c.Name, StringComparer.Ordinal)], networks);
+    }
+
+    /// <summary>
+    /// How long a whole inventory may take before the optional parts are skipped. The control plane gives up on the
+    /// call after 30 seconds by default, so this leaves room to send the containers already read.
+    /// </summary>
+    internal TimeSpan InventoryDeadline { get; init; } = TimeSpan.FromSeconds(25);
+
+    /// <summary>The most the optional network list may take, whatever is left of <see cref="InventoryDeadline"/>.</summary>
+    internal TimeSpan NetworksTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    // The networks never fail the inventory either: if Docker won't list them in time, answers oddly or drops the
+    // connection, they're just not known (null). Only the caller's cancellation ends the inventory here.
+    private async Task<IReadOnlyList<NetworkInfo>?> NetworksAsync(TimeSpan timeout, CancellationToken ct)
+    {
+        if (timeout <= TimeSpan.Zero)
+            return null;
+
+        using var local = new CancellationTokenSource(timeout, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, local.Token);
+        try
+        {
+            return ContainerMapper.MapHostNetworks(await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, linked.Token));
+        }
+        catch (Exception e) when (IsItemFailure(e) || e is HttpRequestException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return null;
+        }
     }
 
     public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct)
@@ -93,10 +124,13 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         }
 
         var reference = container.Config?.Image ?? "";
-        var digest = ImageDigests.FromReference(reference) is null && container.Image is { } imageId
-            ? ImageDigests.FromRepoDigests(reference, await lookups.RepoDigestsAsync(imageId, ct))
+        var needsDigest = ImageDigests.FromReference(reference) is null;
+        // The image is asked only when the reference pins no digest or the container lists no exposed ports of its own.
+        var image = container.Image is { } imageId && (needsDigest || container.Config?.ExposedPorts is not { Count: > 0 })
+            ? await lookups.ImageAsync(imageId, ct)
             : null;
-        return ContainerMapper.Map(container, volumes, digest, daemonSockets);
+        var digest = needsDigest ? ImageDigests.FromRepoDigests(reference, image?.RepoDigests) : null;
+        return ContainerMapper.Map(container, volumes, digest, daemonSockets, image?.Config?.ExposedPorts);
     }
 
     // Docker answered, but not usefully for this one item (an error status, a hang, an oversized or malformed body).
@@ -124,7 +158,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     private sealed class Lookups(DockerClient docker)
     {
         private readonly Dictionary<string, DockerVolume?> volumes = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, IReadOnlyList<string>?> images = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, DockerImage?> images = new(StringComparer.Ordinal);
 
         public DockerClient Docker => docker;
 
@@ -144,22 +178,22 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             return volumes[name] = volume;
         }
 
-        public async Task<IReadOnlyList<string>?> RepoDigestsAsync(string imageId, CancellationToken ct)
+        public async Task<DockerImage?> ImageAsync(string imageId, CancellationToken ct)
         {
             if (!ImageId().IsMatch(imageId))
                 return null;
-            if (images.TryGetValue(imageId, out var digests))
-                return digests;
+            if (images.TryGetValue(imageId, out var image))
+                return image;
             try
             {
-                digests = (await docker.GetJsonAsync($"/images/{imageId}/json", DockerJson.Default.DockerImage, ct))?.RepoDigests;
+                image = await docker.GetJsonAsync($"/images/{imageId}/json", DockerJson.Default.DockerImage, ct);
             }
             catch (Exception e) when (IsItemFailure(e))
             {
-                digests = null; // reported without a digest
+                image = null; // reported without a digest, and without the image's exposed ports
             }
 
-            return images[imageId] = digests;
+            return images[imageId] = image;
         }
     }
 

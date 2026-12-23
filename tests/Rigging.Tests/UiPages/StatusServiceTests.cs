@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Rigging.Contracts;
+using Rigging.Web.Settings;
 using Rigging.Web.Status;
 using static Rigging.Tests.Status.Inv;
 using static Rigging.Tests.UiPages.StatusHarness;
@@ -87,6 +88,37 @@ public sealed class StatusServiceTests
 
         Assert.All(harness.HomePortRequests, r => Assert.Equal(HomePortToken, r.Headers.Authorization?.Parameter));
         Assert.DoesNotContain(HomePortToken, JsonSerializer.Serialize(report, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Dns_says_wrong_ip_only_once_expected_public_addresses_are_set()
+    {
+        await using var harness = await CreateAsync(HomePort);
+        await harness.AddHostAsync("h1", "nas", Nas);
+        await harness.SetWiringAsync("h1", edge: true, container: "homeport", addresses: "192.168.0.10");
+        await harness.ConnectHomePortAsync();
+        harness.Dns = (_, _) => Task.FromResult(new[] { IPAddress.Parse("203.0.113.5"), IPAddress.Parse("2001:db8::5") });
+        var service = harness.CreateService();
+
+        static DnsCheck SonarrDns(StatusReport report) =>
+            Assert.Single(report.Apps.Single(r => r.Status.AppId == "compose:media").Status.Dns);
+
+        Assert.Equal(DnsState.Resolves, SonarrDns(await service.RefreshAsync(Ct)).State);
+
+        await harness.WithDbAsync(async (db, _) =>
+        {
+            Assert.Null(PublicAddressSettings.TryParse("203.0.113.7, 2001:db8::5", out var expected));
+            await PublicAddressSettings.SetAsync(db, expected, "admin test", null, Ct);
+        });
+        service.MarkStale();
+        var wrong = SonarrDns(await service.GetAsync(Ct));
+
+        Assert.Equal(DnsState.WrongIp, wrong.State);
+        Assert.Equal("sonarr.example.com resolves to 203.0.113.5, 2001:db8::5, expected 203.0.113.7, 2001:db8::5", wrong.Text);
+
+        await harness.WithDbAsync((db, _) => PublicAddressSettings.SetAsync(db, [], "admin test", null, Ct));
+        service.MarkStale();
+        Assert.Equal(DnsState.Resolves, SonarrDns(await service.GetAsync(Ct)).State);
     }
 
     [Fact]
@@ -227,6 +259,23 @@ public sealed class StatusServiceTests
         await service.TickAsync(Ct);
         Assert.NotSame(asked, service.Latest);
         Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task A_public_network_no_container_is_on_is_a_note_and_one_in_use_is_app_exposure()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", new InventorySnapshot(Now,
+            [Container("gluetun", networks: [Net("vpn_bridge")])],
+            [new NetworkInfo("vpn_bridge", ["172.10.0.0/16"]), new NetworkInfo("psrunner_bridge", ["172.72.0.0/16"])]));
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        var note = Assert.Single(report.Notes, n => n.Contains("public internet address space", StringComparison.Ordinal));
+        Assert.StartsWith("On nas, Docker network psrunner_bridge uses 172.72.0.0/16", note, StringComparison.Ordinal);
+        Assert.Contains("such as 172.16.0.0/16", note, StringComparison.Ordinal);
+        var app = Assert.Single(report.Apps);
+        Assert.Contains(app.Status.Exposure, w => w is { Kind: ExposureKind.PublicSubnet, Network: "vpn_bridge", SuggestedSubnet: "172.17.0.0/16" });
     }
 
     [Fact]
