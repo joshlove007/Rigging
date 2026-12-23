@@ -63,7 +63,7 @@ public sealed class ClientAddressPassTests
     [InlineData("not-an-address")]
     [InlineData("203.0.113.7, banana, 10.0.0.9")]
     [InlineData("10.0.0.3, 10.0.0.4")]
-    [InlineData("1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4,5.5.5.5,6.6.6.6,7.7.7.7,8.8.8.8,9.9.9.9,10.1.1.1,10.1.1.2")]
+    [InlineData("203.0.113.7,10.0.0.1,10.0.0.2,10.0.0.3,10.0.0.4,10.0.0.5,10.0.0.6,10.0.0.7,10.0.0.8,10.0.0.9,10.0.0.10,10.0.0.11")]
     public void Missing_malformed_long_or_proxy_only_chains_leave_the_address_unverified(string? forwardedFor)
     {
         var http = Request("10.0.0.2", forwardedFor);
@@ -74,6 +74,18 @@ public sealed class ClientAddressPassTests
         // The proxy's own address stays, and is never taken for a local client.
         Assert.Equal(IPAddress.Parse("10.0.0.2"), http.Connection.RemoteIpAddress);
         Assert.False(LocalAccess.Allows(http, SignInSettings.Read(Config())));
+    }
+
+    [Fact]
+    public void Padding_on_the_left_does_not_hide_the_client_the_proxy_saw()
+    {
+        var padding = string.Join(",", Enumerable.Range(1, 40).Select(i => $"198.51.100.{i}"));
+        var http = Request("10.0.0.2", padding + ", garbage, 203.0.113.7");
+
+        TrustedProxies.Resolve(http, Proxies);
+
+        Assert.Equal(IPAddress.Parse("203.0.113.7"), http.Connection.RemoteIpAddress);
+        Assert.True(ClientAddress.IsVerified(http));
     }
 
     [Fact]

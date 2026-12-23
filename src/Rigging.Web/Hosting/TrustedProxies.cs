@@ -19,7 +19,7 @@ internal static partial class TrustedProxies
     public const string Setting = "Rigging:TrustedProxies";
     internal const string AppliedKey = "Rigging.TrustedProxiesApplied";
 
-    /// <summary>A longer <c>X-Forwarded-For</c> chain than this is never believed.</summary>
+    /// <summary>More trusted proxies than this in one chain is never believed.</summary>
     public const int MaxHops = 10;
 
     /// <summary>ASP.NET's own switch for forwarded headers (env <c>ASPNETCORE_FORWARDEDHEADERS_ENABLED</c>).</summary>
@@ -105,8 +105,9 @@ internal static partial class TrustedProxies
     /// The single pass. The TCP peer is the client unless it's a trusted proxy; then <c>X-Forwarded-For</c> is read right
     /// to left, each entry believable only while the hop to its right is a trusted proxy, and the first entry that isn't
     /// one is the client (verified). Entries further left are never read. The scheme comes from the
-    /// <c>X-Forwarded-Proto</c> entry of that same hop. A missing, unparsable or over-long chain, or one naming only
-    /// proxies, leaves the peer's address in place, unverified.
+    /// <c>X-Forwarded-Proto</c> entry of that same hop. A missing header, an unparsable entry on the walk, more than
+    /// <see cref="MaxHops"/> proxies, or a chain naming only proxies leaves the peer's address in place, unverified. Only
+    /// the entries walked count: a client padding the header on the left can't make its own request unverified.
     /// </summary>
     internal static void Resolve(HttpContext context, IReadOnlyList<IPNetwork> proxies)
     {
@@ -118,13 +119,7 @@ internal static partial class TrustedProxies
         }
 
         var forwardedFor = Split(context.Request.Headers["X-Forwarded-For"]);
-        if (forwardedFor.Count is 0 or > MaxHops)
-        {
-            ClientAddress.Set(context, peer, verified: false);
-            return;
-        }
-
-        for (var i = forwardedFor.Count - 1; i >= 0; i--)
+        for (var i = forwardedFor.Count - 1; i >= 0 && forwardedFor.Count - 1 - i <= MaxHops; i--)
         {
             if (Parse(forwardedFor[i]) is not { } entry)
             {
