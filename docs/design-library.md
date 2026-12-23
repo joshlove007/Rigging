@@ -271,12 +271,19 @@ Unknown fields are errors at every level (the Cosmos `AuthAdmin`/`AdminOnly` les
 | `security` | What the app asks for. Anything in the §5.2 Exception class is refused unless the host's `policy.yaml` names an exception for this app. An app that wants to read Docker gets a read-only socket proxy sidecar, never the socket. `socket: ro` gets that proxy. `socket: rw`, the real socket, is allowed only for a container manager (Arcane, Library §3.6) on the catalog's reviewed allowlist; it needs a named policy exception on the host, and its plan says the manager becomes root-equivalent there | Agent |
 
 **Variables** a recipe may use: `${APP}`, `${PUBLIC_URL}` (from `publicBase`, port included), `${HOSTNAME}`,
-`${APPS_ROOT}` (policy `library.dataRoot`), `${SECRETS}`, `${TZ}` and its own question ids. Rendering is plain
-substitution, then a full parse; the result must be valid compose, name only listed images, and pass the agent's
-policy checks on the resolved config. No conditionals, loops or expressions.
+`${APPS_ROOT}` (policy `library.dataRoot`), `${SECRETS}`, `${TZ}` and its own question ids. **Rendering never
+treats an answer as YAML.** The recipe is parsed first; variables may appear only inside string scalars (never as
+keys, and never as a whole value that could change its type); each value is then substituted into its scalar as data,
+with `$` written as `$$` so Compose can't interpolate it, and the result is serialized again, never re-parsed from
+text. Answers are also checked by type before that: `path` answers must be absolute, normalized and free of quotes,
+`:`, `$`, newlines and control characters; `text` answers must match the question's `pattern`. The rendered compose
+must be valid, name only listed images, and pass the agent's policy checks on the resolved config. No conditionals,
+loops or expressions.
 
 **What Rigging adds at render,** each shown in the plan and covered by its compose hash: `rigging-<app>` (external) on
-the `http` service with the alias `rg-<app>`; for **every** network the project creates, a free /24 from
+the `http` service with the alias `rg-<app>`, after first writing out the networks the service had implicitly (a
+service with no `networks:` key is on `default`, so it gets `default: {}` before `rigging-<app>` is added, as v1's
+override does; otherwise it would lose its database); for **every** network the project creates, a free /24 from
 `docker.subnetPool` as its `ipam` subnet, the matching bridge name `rg-s<n>` through
 `driver_opts: { com.docker.network.bridge.name: ... }` and an `io.rigging.app` label, so the host rule's pool lines
 already cover it and let in only its own bridge's traffic (Library §1.1; check 4 needs every subnet in the component
