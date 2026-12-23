@@ -26,7 +26,7 @@ public partial class _20261223050923_NormalizeEntraSubjects : Migration
         // One row per identity: a link already in sign-in's form, else the oldest; a revocation's deprovisioning over a
         // logout, then the latest, so no revocation is weakened.
         var losingLinks = Outranked("AdminLinks",
-            "CASE WHEN {0}.\"Subject\" = lower({0}.\"Subject\") AND {0}.\"Issuer\" = lower({0}.\"Issuer\") THEN 0 ELSE 1 END", "{0}.\"Id\"");
+            "CASE WHEN {0}.\"Subject\" = " + Canonical("{0}.\"Subject\"") + " AND {0}.\"Issuer\" = lower({0}.\"Issuer\") THEN 0 ELSE 1 END", "{0}.\"Id\"");
         // An admin whose only link goes this way never signed in with it, but must not be left as a local admin with
         // whatever session or token it had: disabled, signed out, its tokens revoked.
         migrationBuilder.Sql($"CREATE TEMP TABLE \"rigging_unlinked\" AS SELECT DISTINCT \"AdminId\" FROM \"AdminLinks\" WHERE {losingLinks};");
@@ -47,18 +47,30 @@ public partial class _20261223050923_NormalizeEntraSubjects : Migration
         foreach (var table in new[] { "AdminLinks", "RevokedIdentities" })
         {
             migrationBuilder.Sql(
-                $"UPDATE \"{table}\" SET \"Subject\" = lower(\"Subject\"), \"Issuer\" = lower(\"Issuer\") WHERE {ObjectId($"\"{table}\"")} " +
-                "AND (\"Subject\" <> lower(\"Subject\") OR \"Issuer\" <> lower(\"Issuer\"));");
+                $"UPDATE \"{table}\" SET \"Subject\" = {Canonical("\"Subject\"")}, \"Issuer\" = lower(\"Issuer\") WHERE {ObjectId($"\"{table}\"")} " +
+                $"AND (\"Subject\" <> {Canonical("\"Subject\"")} OR \"Issuer\" <> lower(\"Issuer\"));");
         }
     }
 
-    private static string ObjectId(string row) =>
-        $"{row}.\"Issuer\" LIKE 'https://login.microsoftonline.com/%' AND length({row}.\"Subject\") = 36 " +
-        $"AND {row}.\"Subject\" NOT GLOB '*[^0-9A-Fa-f-]*'";
+    // An object id in any spelling R1's `admin link` took: dashed, without dashes, or in braces or parentheses.
+    private static string ObjectId(string row)
+    {
+        var s = $"{row}.\"Subject\"";
+        return $"{row}.\"Issuer\" LIKE 'https://login.microsoftonline.com/%' AND (" +
+            $"(length({s}) = 36 AND {s} NOT GLOB '*[^0-9A-Fa-f-]*') " +
+            $"OR (length({s}) = 32 AND {s} NOT GLOB '*[^0-9A-Fa-f]*') " +
+            $"OR (length({s}) = 38 AND ({s} GLOB '{{*}}' OR {s} GLOB '(*)') AND substr({s}, 2, 36) NOT GLOB '*[^0-9A-Fa-f-]*'))";
+    }
+
+    // The object id the way sign-in writes Entra's oid: lower case, with dashes, no braces.
+    private static string Canonical(string subject) =>
+        $"lower(CASE WHEN length({subject}) = 38 THEN substr({subject}, 2, 36) " +
+        $"WHEN length({subject}) = 32 THEN substr({subject}, 1, 8) || '-' || substr({subject}, 9, 4) || '-' || substr({subject}, 13, 4) " +
+        $"|| '-' || substr({subject}, 17, 4) || '-' || substr({subject}, 21, 12) ELSE {subject} END)";
 
     private static string Same(string other, string row) =>
         $"{other}.\"Provider\" = {row}.\"Provider\" AND lower({other}.\"Issuer\") = lower({row}.\"Issuer\") " +
-        $"AND lower({other}.\"Subject\") = lower({row}.\"Subject\")";
+        $"AND {Canonical($"{other}.\"Subject\"")} = {Canonical($"{row}.\"Subject\"")}";
 
     /// <summary>The object-id rows of <paramref name="table"/> another row of the same identity outranks (lower ranks win, in order).</summary>
     private static string Outranked(string table, params string[] ranks)

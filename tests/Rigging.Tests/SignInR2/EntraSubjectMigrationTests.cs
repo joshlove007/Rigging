@@ -76,20 +76,27 @@ public sealed class EntraSubjectMigrationTests
             $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (2, 'entra', '{upperTenant}', 'EEEEEEEE-0000-4000-8000-00000000000E', 'cli', 0);" +
             $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{upperTenant}', 'FFFFFFFF-0000-4000-8000-00000000000F', 'deprovisioned', 5);" +
             "INSERT INTO AdminSessions (Id, AdminId, CreatedAt, LastSeenAt, ExpiresAt, Method, SecondFactor) VALUES ('lost-session', 2, 0, 0, 0, 'password', 'totp');" +
-            "INSERT INTO ApiTokens (Name, Prefix, Hash, Scopes, CreatedAt, CreatedByAdminId, ExpiresAt) VALUES ('lost-token', 'rg_x', 'h', 'read', 0, 2, 0);",
+            "INSERT INTO ApiTokens (Name, Prefix, Hash, Scopes, CreatedAt, CreatedByAdminId, ExpiresAt) VALUES ('lost-token', 'rg_x', 'h', 'read', 0, 2, 0);" +
+            // Other spellings R1 took for an object id: in braces (doubled once for the string, once for ExecuteSqlRaw), and without dashes.
+            $"INSERT INTO AdminLinks (AdminId, Provider, Issuer, Subject, \"Grant\", CreatedAt) VALUES (1, 'entra', '{upperTenant}', '{{{{11111111-0000-4000-8000-0000000000AA}}}}', 'cli', 0);" +
+            $"INSERT INTO RevokedIdentities (Provider, Issuer, Subject, Kind, RevokedAt) VALUES ('entra', '{Entra}', '222222220000400080000000000000BB', 'deprovisioned', 5);",
             Ct);
         await db.Database.MigrateAsync(Ct);
 
         // The identity stays with the admin holding sign-in's form of it; the other, now without a link, is shut out.
-        var link = await db.AdminLinks.SingleAsync(Ct);
-        Assert.Equal((1, Entra, "eeeeeeee-0000-4000-8000-00000000000e"), (link.AdminId, link.Issuer, link.Subject));
+        var links = await db.AdminLinks.OrderBy(l => l.Id).Select(l => new { l.AdminId, l.Issuer, l.Subject }).ToListAsync(Ct);
+        Assert.Equal(
+            [new { AdminId = 1, Issuer = Entra, Subject = "eeeeeeee-0000-4000-8000-00000000000e" }, new { AdminId = 1, Issuer = Entra, Subject = "11111111-0000-4000-8000-0000000000aa" }],
+            links);
         var lost = await db.Admins.SingleAsync(a => a.UserName == "lost", Ct);
         Assert.True(lost.Disabled);
         Assert.NotNull((await db.AdminSessions.SingleAsync(Ct)).RevokedAt);
         Assert.NotNull((await db.ApiTokens.SingleAsync(Ct)).RevokedAt);
         Assert.False((await db.Admins.SingleAsync(a => a.UserName == "kept", Ct)).Disabled);
-        var revoked = await db.RevokedIdentities.SingleAsync(Ct);
-        Assert.Equal((Entra, "ffffffff-0000-4000-8000-00000000000f"), (revoked.Issuer, revoked.Subject));
+        var revoked = await db.RevokedIdentities.OrderBy(r => r.Id).Select(r => new { r.Issuer, r.Subject }).ToListAsync(Ct);
+        Assert.Equal(
+            [new { Issuer = Entra, Subject = "ffffffff-0000-4000-8000-00000000000f" }, new { Issuer = Entra, Subject = "22222222-0000-4000-8000-0000000000bb" }],
+            revoked);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
