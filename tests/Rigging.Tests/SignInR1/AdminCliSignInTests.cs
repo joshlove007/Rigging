@@ -63,6 +63,12 @@ public sealed class AdminCliSignInTests : IDisposable
     {
         Assert.Equal(2, await RunAsync(["link", "kim", "entra", "kim@josh-nas.com"]));
         Assert.Contains("Object ID", _error.ToString(), StringComparison.Ordinal);
+
+        // An issuer given by hand is stored the way sign-in writes Entra's, so the link is found.
+        Assert.Equal(0, await RunAsync(["link", "kim", "entra", "0F4E2A77-0000-4000-8000-0000000000AB", "--issuer", "https://login.microsoftonline.com/00000000-0000-0000-0000-000000000001/v2.0".Replace("login", "LOGIN", StringComparison.Ordinal)]));
+        await using var db = OpenDb();
+        var link = await db.AdminLinks.SingleAsync(l => l.Subject == "0f4e2a77-0000-4000-8000-0000000000ab", Ct);
+        Assert.Equal(EntraIssuer, link.Issuer);
     }
 
     [Fact]

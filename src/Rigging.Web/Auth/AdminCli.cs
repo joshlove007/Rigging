@@ -329,7 +329,7 @@ internal static class AdminCli
                 return 1;
             }
 
-            var issuer = issuerOption?.Trim() is { Length: > 0 } given ? given : provider.Issuer;
+            var issuer = SignInSettings.CanonicalIssuer(provider.Preset, issuerOption?.Trim() is { Length: > 0 } given ? given : provider.Issuer);
             if (issuer is null)
             {
                 await error.WriteLineAsync($"Give the provider's issuer with --issuer (or set Rigging:SignIn:Providers:{providerId}:Issuer).");

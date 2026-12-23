@@ -277,11 +277,7 @@ internal sealed partial class SignInSettings
         var issuer = Text(section, "Issuer") ?? (preset == "entra" && tenant is not null
             ? $"https://login.microsoftonline.com/{tenant}/v2.0"
             : null);
-        if (preset == "entra" && issuer is not null && issuer.StartsWith("https://login.microsoftonline.com/", StringComparison.OrdinalIgnoreCase))
-        {
-            // Entra writes its issuer in lower case, tenant included; so do the stored links (see NormalizeEntraSubjects).
-            issuer = issuer.ToLowerInvariant();
-        }
+        issuer = CanonicalIssuer(preset, issuer);
         var clientAuth = (Text(section, "ClientAuth") ?? (preset == "entra" ? "certificate" : "secret")).ToLowerInvariant();
         if (clientAuth is not ("secret" or "certificate" or "private_key_jwt"))
         {
@@ -330,6 +326,16 @@ internal sealed partial class SignInSettings
             DeniedMeansDeprovision: Bool(section, "DeniedMeansDeprovision", false),
             CertificatePasswordFile: Text(section, "CertificatePasswordFile"));
     }
+
+    /// <summary>
+    /// An issuer the way it's compared and stored: Entra writes its own in lower case, tenant included, and so do the
+    /// stored links (see the NormalizeEntraSubjects migration). Every other issuer stays exactly as given.
+    /// </summary>
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(issuer))]
+    public static string? CanonicalIssuer(string? preset, string? issuer) =>
+        preset == "entra" && issuer is not null && issuer.StartsWith("https://login.microsoftonline.com/", StringComparison.OrdinalIgnoreCase)
+            ? issuer.ToLowerInvariant()
+            : issuer;
 
     private static LdapSignIn ReadLdap(IConfigurationSection section) => new(
         Enabled: Bool(section, "Enabled", false),
