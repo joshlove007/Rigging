@@ -1,8 +1,9 @@
 namespace Rigging.Contracts;
 
 /// <summary>
-/// The agent's named operations (docs/design.md §4.3). v0 has read operations only; the agent's Docker client can't
-/// send anything but GET requests.
+/// The agent's named operations (docs/design.md §4.3). The control plane can read, and can ask for a change that
+/// then waits for approval on the host; no operation changes anything by being called. The agent's Docker client
+/// can't send anything but GET requests.
 /// </summary>
 public static class AgentOps
 {
@@ -10,11 +11,21 @@ public static class AgentOps
     public const string InventoryList = "inventory.list";
     public const string InventoryGet = "inventory.get";
     public const string CertStatus = "cert.status";
+    public const string DnsStatus = "dns.status";
+    public const string DnsUpsert = "dns.upsert";
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        HostFacts, InventoryList, InventoryGet, CertStatus,
+        HostFacts, InventoryList, InventoryGet, CertStatus, DnsStatus,
     };
+
+    /// <summary>Operations that only record a plan for <c>rigging-agent plans approve</c> on the host.</summary>
+    public static readonly IReadOnlySet<string> Requests = new HashSet<string>(StringComparer.Ordinal)
+    {
+        DnsUpsert,
+    };
+
+    public static bool IsCallable(string op) => ReadOnly.Contains(op) || Requests.Contains(op);
 }
 
 /// <summary>

@@ -1,5 +1,7 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Agent.Approvals;
+using Rigging.Agent.Dns;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -72,7 +74,11 @@ internal static class ChannelCommands
         using (controlPlane)
         using (var key = state.LoadSigningKey())
         {
-            var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out);
+            using var dns = DnsPlans.FromEnvironment(new PlanStore(state.Directory, TimeProvider.System), TimeProvider.System);
+            var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
+            {
+                Dns = dns,
+            };
             await channel.RunAsync(ConnectAsync, stop.Token);
         }
 

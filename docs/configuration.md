@@ -349,7 +349,8 @@ address from `ASPNETCORE_URLS`, then `ASPNETCORE_HTTP_PORTS`, then port 8080. If
 
 ## The agent
 
-The agent (`joshlove007/rigging-agent`) takes two environment variables; everything else is a command-line argument.
+The agent (`joshlove007/rigging-agent`) takes these environment variables, plus the [DNS ones](#dns-records-azure-dns);
+everything else is a command-line argument.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -359,10 +360,48 @@ The agent (`joshlove007/rigging-agent`) takes two environment variables; everyth
 | Command | What it does |
 | --- | --- |
 | `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
-| `run [--state <folder>]` | Connects to the paired control plane and answers its read requests |
+| `run [--state <folder>]` | Connects to the paired control plane and answers its requests |
+| `plans list` | Lists the changes asked for on this host, with their codes |
+| `plans approve <code>` | Shows one change and makes it once you type `approve`. A request waits 30 minutes |
+| `plans reject <code>` | Drops a waiting request |
+| `plans undo <code>` | Shows and, once you type `undo`, takes back a change this agent made |
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
 | `--version` | Prints the agent's version |
 
 How to run it is in [deploy/README.md](../deploy/README.md).
+
+## DNS records (Azure DNS)
+
+Optional. With these set on the **agent** (never on Rigging), an admin can ask under **Settings > DNS record** for a
+CNAME record, or an A record for an IPv4 target, in one Azure DNS zone. Nothing is written until someone on that host
+runs:
+
+```sh
+docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
+```
+
+The other `plans` commands are run the same way.
+
+| Variable | What it is |
+| --- | --- |
+| `RIGGING_DNS_TENANT_ID` | The Entra tenant of the app registration |
+| `RIGGING_DNS_SUBSCRIPTION_ID` | The subscription holding the zone |
+| `RIGGING_DNS_RESOURCE_GROUP` | The zone's resource group |
+| `RIGGING_DNS_ZONE` | The one zone Rigging may write, such as `lab.example.com` |
+| `RIGGING_DNS_CLIENT_ID` | The app registration's client id |
+| `RIGGING_DNS_CLIENT_SECRET_FILE` | A file whose first line is the client secret. Or use the next one |
+| `RIGGING_DNS_CERTIFICATE_FILE` | A PEM file with the certificate and its unencrypted RSA key |
+| `RIGGING_DNS_TTL` | Seconds, `3600` by default |
+
+The secret or certificate file must be readable by uid 1654 and by nobody else; mount it read-only.
+
+**Azure role.** Assign the app's service principal a role **on the zone only**. The narrowest is a custom role with
+`Microsoft.Network/dnsZones/CNAME/read`, `write` and `delete`, and the same three for `.../A/`. The built-in
+**DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to record names, so use a
+separate subzone that nothing else depends on (design-v1.md §4.2).
+
+**What Rigging won't do:** write outside the zone, the zone's own name, wildcard or underscore names (such as
+`_acme-challenge`), or over a record it didn't create. It marks its records with `rigging` metadata and keeps the
+matching plan in the state folder (`plans/`); a record changed by hand since is left alone.
