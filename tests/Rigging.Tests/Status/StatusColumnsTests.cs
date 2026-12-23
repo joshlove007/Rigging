@@ -250,6 +250,20 @@ public sealed class StatusColumnsTests
     }
 
     [Fact]
+    public void A_hook_runner_left_behind_is_not_a_finished_step()
+    {
+        // web waits for migrate, but migrate's container is gone: Compose never waited for the hook runner that remains.
+        var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("migrate"));
+        var hook = Container("app-migrate-pre_start-1", project: "app", service: "migrate", state: ContainerState.Exited, restartPolicy: "no", exitCode: 0,
+            labels: new() { ["com.docker.compose.hook"] = "pre_start" });
+
+        var health = StatusColumns.Health([web, hook], [], NoRoutes);
+
+        Assert.Equal((HealthVerdict.PartlyRunning, "Partly running (1 of 2 running)"), (health.Overall, health.Text));
+        Assert.Equal("exited", StatusChips.ContainerState(hook, health));
+    }
+
+    [Fact]
     public void A_cycle_of_completion_dependencies_ends_the_walk()
     {
         var web = Container("web", project: "app", health: HealthState.Healthy, labels: WaitsFor("seed"));

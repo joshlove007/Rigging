@@ -323,7 +323,7 @@ internal static class StatusColumns
             g => (Running: g.Any(c => c.State == ContainerState.Running), Awaited: AwaitedServices([.. g], upstreamHosts)),
             StringComparer.Ordinal);
         return [.. app.Where(c => c.Compose is { } compose && CouldBeFinished(c, upstreamHosts) && projects[compose.Project] is var project
-            && ((IsOneOff(c) && project.Running) || project.Awaited.Contains(compose.Service)))];
+            && ((IsOneOff(c) && project.Running) || (!IsHook(c) && project.Awaited.Contains(compose.Service))))];
     }
 
     /// <summary>A compose container that stopped the way a finished one-shot step does, whether or not anything waits for it.</summary>
