@@ -54,6 +54,7 @@ public sealed class EndpointMatchingTests
         var host = Host("h1", Snapshot(Container("app", ports: [Port("192.168.0.10", 8080, 80)])), ["192.168.0.10", "192.168.0.11"]);
 
         Assert.Equal(AddressState.Known, Compute(HomePort(Gate("a.example.com", "192.168.0.10:8080")), host).App("container:app").Address.State);
+        Assert.Equal(AddressState.Known, Compute(HomePort(Gate("a.example.com", "http://[::ffff:192.168.0.10]:8080")), host).App("container:app").Address.State);
         Assert.Equal(AddressState.None, Compute(HomePort(Gate("a.example.com", "192.168.0.11:8080")), host).App("container:app").Address.State);
     }
 
@@ -325,7 +326,7 @@ public sealed class EndpointMatchingTests
                 networks: [Net("homeport") with { IpAddress = "10.250.80.11", Ipv6Address = "fd00:80::11" }]),
             Edge("homeport")), Lan, edge: true);
 
-        foreach (var upstream in new[] { "http://10.250.80.11:8080", "http://[fd00:80::11]:8080" })
+        foreach (var upstream in new[] { "http://10.250.80.11:8080", "http://[::ffff:10.250.80.11]:8080", "http://[fd00:80::11]:8080" })
         {
             var rigging = Compute(HomePort(Gate("rigging.example.com", upstream)), host).App("container:rigging");
             Assert.Equal(AddressState.Known, rigging.Address.State);

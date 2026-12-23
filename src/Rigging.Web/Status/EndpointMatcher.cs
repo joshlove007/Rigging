@@ -116,11 +116,14 @@ internal static class EndpointMatcher
         return new Endpoint(NormalizeAddress(uri.IdnHost), uri.Port);
     }
 
-    /// <summary>Lower case, no brackets or trailing dot; IP addresses in their canonical form.</summary>
+    /// <summary>
+    /// Lower case, no brackets or trailing dot; IP addresses in their canonical form, with an IPv4-mapped IPv6 address
+    /// (<c>::ffff:10.0.0.5</c>) as the IPv4 address it reaches.
+    /// </summary>
     public static string NormalizeAddress(string address)
     {
         var text = address.Trim().Trim('[', ']').TrimEnd('.');
-        return IPAddress.TryParse(text, out var ip) ? ip.ToString() : text.ToLowerInvariant();
+        return IPAddress.TryParse(text, out var ip) ? (ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip).ToString() : text.ToLowerInvariant();
     }
 
     internal static string FormatEndpoint(string host, int port) =>
