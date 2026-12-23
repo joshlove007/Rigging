@@ -457,6 +457,23 @@ public sealed class ContainerMappingTests
 
     private static DockerContainer Parse(string json) => JsonSerializer.Deserialize(json, DockerJson.Default.DockerContainer)!;
 
+    [Fact]
+    public async Task The_inventory_lists_the_hosts_networks_with_their_subnets()
+    {
+        var (operations, _) = Samples.Operations();
+        using (operations)
+        {
+            var snapshot = await operations.InventoryListAsync(TestContext.Current.CancellationToken);
+
+            Assert.NotNull(snapshot.Networks);
+            Assert.Equal(["bridge", "host", "none", "odd", "vpn_bridge"], snapshot.Networks.Select(n => n.Name));
+            Assert.Equal(["172.10.0.0/16", "fd12:3456:789a::/64"], snapshot.Networks.Single(n => n.Name == "vpn_bridge").Subnets);
+            // Host bits are cleared and anything that isn't a subnet is dropped.
+            Assert.Equal(["192.168.1.0/24"], snapshot.Networks.Single(n => n.Name == "odd").Subnets);
+            Assert.Empty(snapshot.Networks.Single(n => n.Name == "none").Subnets);
+        }
+    }
+
     private static DockerContainer BindOf(string source, string destination) => Parse(JsonSerializer.Serialize(new
     {
         Id = "abc",
