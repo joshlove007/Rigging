@@ -96,6 +96,11 @@ one address can spend all 50 of its tries on one name. The address limit can be 
 failing from about 50,000 other addresses. None of this lifts the per-name limit: a user name still gets at most 200
 wrong passwords per window, plus one try every 30 seconds per address with no recent failures for it.
 
+Whether an address has recent failures for a name is kept in a separate list of the last 50,000 (address, name) pairs
+that failed, not read from the (address, name) counts, so a dropped or unstored count doesn't make an address look
+clean. An address that failed gets no 30-second try at that name until its window ends, or until 50,000 newer pairs
+have failed, which takes at least 1,000 addresses' whole allowance.
+
 What it can't stop: when every address entry is at its limit (about 2.5 million failures from 50,000 addresses or /64s
 within one window), a new address only gets the 30-second attempts, for any name, and the 1,000-key reserve for those
 can be used up too, from 1,000 more addresses. Then a sign-in from a new address is refused while the flood lasts, and

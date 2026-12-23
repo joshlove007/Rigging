@@ -64,13 +64,13 @@ public sealed class ThrottleBoundsTests
             throttle.StartPassword("198.51.100." + i, "josh");
         }
 
-        // An address and an (address, name) pair each; the per-name count is in fixed slots.
-        Assert.Equal(200, throttle.KeyCount);
+        // An address, an (address, name) count and its failure record each; the per-name count is in fixed slots.
+        Assert.Equal(300, throttle.KeyCount);
 
         time.Now += TimeSpan.FromMinutes(16);
         throttle.StartPassword("203.0.113.1", "other");
 
-        Assert.Equal(2, throttle.KeyCount);
+        Assert.Equal(3, throttle.KeyCount);
     }
 
     [Fact]
@@ -131,7 +131,8 @@ public sealed class ThrottleBoundsTests
             }
         }
 
-        Assert.True(throttle.KeyCount <= 2000 + SignInThrottle.PairCapacity, $"{throttle.KeyCount} keys");
+        // The addresses, the (address, name) counts, and the record of which pairs failed, at most one per address entry.
+        Assert.True(throttle.KeyCount <= 2000 + SignInThrottle.PairCapacity + SignInThrottle.DefaultCapacity, $"{throttle.KeyCount} keys");
         Assert.NotNull(throttle.StartPassword("198.51.100.4", "josh"));
     }
 
@@ -202,6 +203,58 @@ public sealed class ThrottleBoundsTests
     }
 
     [Fact]
+    public void An_address_whose_pair_count_was_dropped_gets_no_30_second_try_at_that_name()
+    {
+        var time = new ManualTime();
+        var throttle = new SignInThrottle(time, pairCapacity: 41);
+        Fail(throttle, "198.51.100.9", "josh", SignInThrottle.AddressAndUserLimit - 1);
+        for (var i = 0; i < 39; i++)
+        {
+            Fail(throttle, "10.0.0." + i, "josh", SignInThrottle.AddressAndUserLimit);
+        }
+
+        Fail(throttle, "10.0.0.39", "josh", 1);
+
+        // josh is at 200 and the table is full, so a failure for another name pushes out the oldest entry under the
+        // limit: 198.51.100.9's.
+        Fail(throttle, "203.0.113.1", "other", 1);
+        Assert.Equal(41, throttle.PairCount);
+
+        time.Now += TimeSpan.FromSeconds(31);
+        Assert.Null(throttle.StartPassword("198.51.100.9", "josh"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.10", "josh"));
+    }
+
+    [Fact]
+    public void An_address_whose_failures_found_no_room_in_the_pair_table_gets_no_30_second_try_at_that_name()
+    {
+        var time = new ManualTime();
+        var throttle = new SignInThrottle(time, pairCapacity: 1);
+        Fail(throttle, "203.0.113.1", "filler", SignInThrottle.AddressAndUserLimit);
+
+        // Every pair entry is at its limit, so none of josh's failures get one.
+        Fail(throttle, "198.51.100.9", "josh", 2);
+        for (var i = 0; i < 3; i++)
+        {
+            Fail(throttle, "10.0.0." + i, "josh", SignInThrottle.AddressLimit);
+        }
+
+        Fail(throttle, "10.0.0.3", "josh", SignInThrottle.AddressLimit - 2);
+        Assert.Equal(1, throttle.PairCount);
+
+        // A fresh address gets one try. Once it has failed, neither it nor the address that failed earlier gets another.
+        Assert.NotNull(throttle.StartPassword("198.51.100.10", "josh"));
+        for (var i = 0; i < 3; i++)
+        {
+            time.Now += TimeSpan.FromSeconds(31);
+            Assert.Null(throttle.StartPassword("198.51.100.9", "josh"));
+            Assert.Null(throttle.StartPassword("198.51.100.10", "josh"));
+        }
+
+        Assert.NotNull(throttle.StartPassword("198.51.100.11", "josh"));
+    }
+
+    [Fact]
     public void A_late_success_gives_back_only_to_the_window_it_counted_in()
     {
         var time = new ManualTime();
@@ -250,15 +303,15 @@ public sealed class ThrottleBoundsTests
         }
 
         // No address can be dropped, so a new address gets only the 30-second tries, for any name: one now...
-        Assert.NotNull(throttle.StartPassword("198.51.100.4", "someone"));
+        throttle.StartPassword("198.51.100.4", "someone")!.Succeeded();
         Assert.Null(throttle.StartPassword("198.51.100.4", "someone"));
         Assert.NotNull(throttle.StartPassword("198.51.100.5", "josh"));
         Assert.Null(throttle.StartPassword("198.51.100.5", "josh"));
 
-        // ...and the next 30 seconds later.
+        // ...and the next 30 seconds later, but only for a pair that hasn't failed since.
         time.Now += TimeSpan.FromSeconds(31);
         Assert.NotNull(throttle.StartPassword("198.51.100.4", "someone"));
-        Assert.NotNull(throttle.StartPassword("198.51.100.5", "josh"));
+        Assert.Null(throttle.StartPassword("198.51.100.5", "josh"));
         Assert.Equal(7, throttle.AddressCount);
     }
 

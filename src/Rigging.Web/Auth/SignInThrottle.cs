@@ -26,6 +26,9 @@ namespace Rigging.Web.Auth;
 /// <item>If every (address, name) entry is at the limit (about 50,000 failures), a new pair is counted only against its
 /// address and its name. If every address entry is at the limit (about 2.5 million failures), a new address may only
 /// make the 30-second attempts below, whatever the name.</item>
+/// <item>Which (address, name) pairs have failed lately is kept apart, as many as the address table holds, for the
+/// 30-second attempts below. It always has room: when full it forgets the pair whose window started first, so an
+/// address only looks clean again once 50,000 newer pairs have failed, or its window has ended.</item>
 /// </list>
 /// <para>
 /// So nobody can lock an admin out: when a name has reached its limit, or every address has, an address with no recent
@@ -63,6 +66,11 @@ internal sealed class SignInThrottle(
     private readonly Counter _address = new(capacity);
     private readonly Counter _pairs = new(pairCapacity);
 
+    // Which (address, name) pairs failed in their current window, for the 30-second attempts only. It's kept apart from
+    // _pairs, whose entries can be dropped or never stored in a flood, and always has room: when full it forgets the
+    // pair whose window started first.
+    private readonly FailureHistory _failed = new(capacity);
+
     // The per-name limit, in slots that are never dropped.
     private readonly (DateTimeOffset Start, int Count, long Generation)[] _names = new (DateTimeOffset, int, long)[NameSlots];
     private long _nameGeneration;
@@ -79,7 +87,7 @@ internal sealed class SignInThrottle(
         {
             lock (_gate)
             {
-                return _address.Count + _pairs.Count + _code.Count + _graceUsed.Count;
+                return _address.Count + _pairs.Count + _failed.Count + _code.Count + _graceUsed.Count;
             }
         }
     }
@@ -158,6 +166,7 @@ internal sealed class SignInThrottle(
             // Each place remembers which window's bucket it took, so a late success can't give back to a newer one.
             var addressBucket = _address.Add(address, now);
             var pairBucket = recordPair ? _pairs.Add(pair, now) : Counter.NoBucket;
+            var failedBucket = _failed.Add(pair, now);
             var nameBucket = AddName(user, now);
 
             if (grace)
@@ -169,6 +178,7 @@ internal sealed class SignInThrottle(
             {
                 _address.Remove(address, addressBucket);
                 _pairs.Remove(pair, pairBucket);
+                _failed.Remove(pair, failedBucket);
                 RemoveName(user, nameBucket);
             });
         }
@@ -194,10 +204,12 @@ internal sealed class SignInThrottle(
 
     /// <summary>
     /// Whether a 30-second attempt is allowed for <paramref name="pair"/>: only from an address with no recent failures
-    /// for the name, at most once every 30 seconds, and while the record of them has room.
+    /// for the name, at most once every 30 seconds, and while the record of them has room. Recent failures are looked up
+    /// in <see cref="_failed"/> as well as the pair counts, so a pair entry that was dropped or never stored doesn't make
+    /// an address look clean.
     /// </summary>
     private bool GraceAllowed(string pair, int forThisName, DateTimeOffset now) =>
-        forThisName == 0 &&
+        forThisName == 0 && !_failed.HasFailed(pair, now) &&
         !(_graceUsed.TryGetValue(pair, out var last) && now - last < GraceInterval) &&
         (_graceUsed.ContainsKey(pair) || _graceUsed.Count < _capacity);
 
@@ -254,6 +266,7 @@ internal sealed class SignInThrottle(
         _lastPrune = now;
         _address.Prune(now);
         _pairs.Prune(now);
+        _failed.Prune(now);
         _code.Prune(now);
         foreach (var (key, last) in _graceUsed)
         {
@@ -379,5 +392,86 @@ internal sealed class SignInThrottle(
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Keys with a failure in their current window (fixed, from the first failure, like <see cref="Counter"/>), in the
+    /// order their windows started. It always records a failure: when full it forgets the key whose window started
+    /// first, so pushing one out takes as many newer failing keys as it holds. Not thread-safe; the throttle's lock
+    /// guards it.
+    /// </summary>
+    private sealed class FailureHistory(int capacity)
+    {
+        private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
+        private readonly LinkedList<Entry> _order = new();
+        private long _generation;
+
+        public int Count => _entries.Count;
+
+        public bool HasFailed(string key, DateTimeOffset now) =>
+            _entries.TryGetValue(key, out var node) && now - node.Value.Start < Window;
+
+        /// <summary>Records one failure and returns the generation of the window it went into.</summary>
+        public long Add(string key, DateTimeOffset now)
+        {
+            if (_entries.TryGetValue(key, out var node))
+            {
+                if (now - node.Value.Start < Window)
+                {
+                    node.Value = node.Value with { Count = node.Value.Count + 1 };
+                    return node.Value.Generation;
+                }
+
+                Drop(node);
+            }
+
+            if (_entries.Count >= capacity && _order.First is { } oldest)
+            {
+                Drop(oldest);
+            }
+
+            _entries[key] = _order.AddLast(new Entry(key, now, 1, ++_generation));
+            return _generation;
+        }
+
+        /// <summary>Gives one back, but only to the window of <paramref name="generation"/>.</summary>
+        public void Remove(string key, long generation)
+        {
+            if (!_entries.TryGetValue(key, out var node) || node.Value.Generation != generation)
+            {
+                return;
+            }
+
+            if (node.Value.Count <= 1)
+            {
+                Drop(node);
+            }
+            else
+            {
+                node.Value = node.Value with { Count = node.Value.Count - 1 };
+            }
+        }
+
+        public void Prune(DateTimeOffset now)
+        {
+            for (var node = _order.First; node is not null;)
+            {
+                var next = node.Next;
+                if (now - node.Value.Start >= Window)
+                {
+                    Drop(node);
+                }
+
+                node = next;
+            }
+        }
+
+        private void Drop(LinkedListNode<Entry> node)
+        {
+            _order.Remove(node);
+            _entries.Remove(node.Value.Key);
+        }
+
+        private readonly record struct Entry(string Key, DateTimeOffset Start, int Count, long Generation);
     }
 }
