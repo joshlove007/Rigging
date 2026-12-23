@@ -397,6 +397,11 @@ The ID token checks are the OwnWaters sign-in profile's §2.2, with its reason t
 
 ### LDAP
 
+**What's built** (a first version, adapted from HomePort; the rest of this section is the fuller plan): LDAPS only with
+the CA pin, search account then bind as the person, groups by sAMAccountName or DN, a cap of 3 wrong passwords per
+account in 30 minutes, settings in the database, and 8-hour sessions until a background recheck exists. Not built yet:
+`tokenGroups` and SIDs, the lockout-policy and decoy-DN checks, equal-cost routing and `admin link-ldap`.
+
 - `ldaps://` only. The profile also allows StartTLS; Rigging doesn't, so a downgrade can never leave a plain
   connection. The CA is pinned with the same checks as HomePort's
   `LdapCertificateAuthority`: PEM in `<data>/certs/ldap-ca.pem`, chain to it only, host name checked. For Josh: the

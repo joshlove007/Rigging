@@ -1,0 +1,242 @@
+@page "/settings/sign-in/ldap"
+@attribute [Authorize]
+@using Rigging.Web.Auth.Ldap
+@inject IServiceScopeFactory Scopes
+@inject SignInProviderStore Store
+@inject SignInSettings Settings
+@inject LdapCertificateAuthority Authority
+@inject LdapGateway Gateway
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+
+<PageTitle>LDAP · Sign-in · Rigging</PageTitle>
+
+<MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">LDAP / Active Directory</MudText>
+
+<Rigging.Web.Components.Tokens.TopLevelOnly>
+    <ChildContent>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                People sign in on the sign-in page with their directory name and password, then Rigging's authenticator code.
+                A new account waits for <code>admin approve &lt;name&gt;</code>. LDAPS only. Local admin passwords are never
+                sent to the directory.
+            </MudText>
+            <MudSwitch @bind-Value="_enabled" Color="Color.Primary" Label="Allow signing in with a directory account" />
+            <MudTextField @bind-Value="_hosts" Label="Servers" Placeholder="ldaps://dc.example.com" HelperText="Space-separated; tried in order." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudTextField @bind-Value="_baseDn" Label="Base DN" Placeholder="DC=example,DC=com" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudTextField @bind-Value="_bindUser" Label="Search account" Placeholder="svc-ldap-read@@example.com" HelperText="A read-only account that looks people and their groups up." Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
+            <MudTextField @bind-Value="_password" Label="Search account password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off"
+                          HelperText="@PasswordHelp" />
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">CA certificate</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted">
+                @(_ca.State switch
+                {
+                    LdapTrustState.Ready => "A CA certificate is uploaded: the server must chain to it.",
+                    LdapTrustState.Error => $"The uploaded CA certificate can't be read ({_ca.Error}); LDAPS is refused.",
+                    _ => "None: the system's trusted CAs apply. Upload your domain's root CA for AD CS.",
+                })
+            </MudText>
+            <div class="rg-field-row mt-2">
+                <MudFileUpload T="IBrowserFile" Accept=".pem,.crt,.cer,.der" FilesChanged="UploadCaAsync">
+                    <CustomContent>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Upload CA certificate</MudButton>
+                    </CustomContent>
+                </MudFileUpload>
+                @if (_ca.State != LdapTrustState.None)
+                {
+                    <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveCaAsync">Remove</MudButton>
+                }
+            </div>
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Groups that make an admin</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted">The group's sign-in name (sAMAccountName) or full DN; nested membership counts.</MudText>
+            @foreach (var row in _groups)
+            {
+                <div class="rg-field-row mt-2">
+                    <MudTextField @bind-Value="row.Name" Label="Group" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                    <MudText Typo="Typo.body2">→ Admin</MudText>
+                    <MudIconButton Icon="@Icons.Material.Outlined.Delete" OnClick="() => _groups.Remove(row)" aria-label="Remove this group" />
+                </div>
+            }
+            <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _groups.Add(new())" Class="mt-1">Add group</MudButton>
+
+            @if (_message is { } message)
+            {
+                <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4">@message.Text</MudAlert>
+            }
+            <div class="rg-field-row mt-4">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton>
+                <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Test connection</MudButton>
+            </div>
+        </MudPaper>
+    </ChildContent>
+    <Otherwise>
+        <a class="rg-button rg-button-link" href="/settings/sign-in/ldap" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
+
+@code {
+    private sealed class GroupRow
+    {
+        public string? Name { get; set; }
+    }
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private bool _enabled;
+    private string? _hosts;
+    private string? _baseDn;
+    private string? _bindUser;
+    private string? _password;
+    private List<GroupRow> _groups = [];
+    private LdapTrust _ca = LdapTrust.None;
+    private (bool Ok, string Text)? _message;
+    private bool _busy;
+
+    private string PasswordHelp => Settings.Ldap switch
+    {
+        { BindPasswordProtected: not null } => "A password is stored (encrypted). Leave empty to keep it.",
+        { BindPasswordFile: { } file } => $"Read from {file}. Type one to store it here instead.",
+        _ => "Stored encrypted and never shown again.",
+    };
+
+    protected override void OnInitialized() => Load();
+
+    private void Load()
+    {
+        var ldap = Settings.Ldap;
+        _enabled = ldap.Enabled;
+        _hosts = string.Join(' ', ldap.Hosts);
+        _baseDn = ldap.BaseDn;
+        _bindUser = ldap.BindUsername;
+        _password = null;
+        _groups = [.. ldap.GroupMappings.Keys.Select(g => new GroupRow { Name = g })];
+        _ca = Authority.GetConnectionTrust();
+    }
+
+    private LdapSignIn Draft()
+    {
+        static string? Text(string? value) => value?.Trim() is { Length: > 0 } text ? text : null;
+        var groups = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in _groups)
+        {
+            if (Text(row.Name) is { } group)
+            {
+                groups[group] = SignInSettings.AdminRole;
+            }
+        }
+
+        return Settings.Ldap with
+        {
+            Enabled = _enabled,
+            Hosts = [.. (_hosts ?? string.Empty).Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
+            BaseDn = Text(_baseDn),
+            BindUsername = Text(_bindUser),
+            GroupMappings = groups,
+        };
+    }
+
+    private async Task<string?> ActorAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        if (await LiveSession.ActorAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(SignInPaths.SignInFor("/settings/sign-in/ldap"), forceLoad: true);
+        return null;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not { } actor)
+            {
+                return;
+            }
+
+            if (await Store.SaveLdapAsync(Draft(), _password, actor, Client.Address) is { } refused)
+            {
+                _message = (false, refused);
+                return;
+            }
+
+            _message = null;
+            Load();
+            Snackbar.Add("Saved.", Severity.Success);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task TestAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not null)
+            {
+                var result = await Store.TestLdapAsync(Draft(), _password, Gateway, CancellationToken.None);
+                _message = (result.Ok, result.Message);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task UploadCaAsync(IBrowserFile? file)
+    {
+        if (file is null || await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        if (file.Size > CustomCertificateAuthority.MaxFileBytes)
+        {
+            _message = (false, "That file is too large for a CA certificate.");
+            return;
+        }
+
+        using var buffer = new MemoryStream();
+        await using (var stream = file.OpenReadStream(CustomCertificateAuthority.MaxFileBytes))
+        {
+            await stream.CopyToAsync(buffer);
+        }
+
+        var (saved, error) = await Authority.SaveAsync(buffer.ToArray(), CancellationToken.None);
+        _message = error is null ? (true, "CA certificate saved.") : (false, error);
+        if (saved)
+        {
+            await AuditAsync(actor, "uploaded");
+        }
+    }
+
+    private async Task RemoveCaAsync()
+    {
+        if (await ActorAsync() is { } actor)
+        {
+            Authority.Remove();
+            await AuditAsync(actor, "removed");
+        }
+    }
+
+    private async Task AuditAsync(string actor, string what)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        Rigging.Web.Audit.AuditLog.Add(db, actor, "settings.signin.ldap-ca", what, Client.Address);
+        await db.SaveChangesAsync();
+        _ca = Authority.GetConnectionTrust();
+    }
+}

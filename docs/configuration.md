@@ -105,6 +105,17 @@ docker exec rigging dotnet Rigging.Web.dll admin sso on
 there's always a way in when the provider is down. `reset-password` refuses a linked account. `admin sso off` signs
 every external admin out, stops their API tokens, and shows a banner on every page until `admin sso on`.
 
+## Signing in with a directory account (LDAP)
+
+Off by default; set it up in **Settings > Sign-in > Set up LDAP**: the `ldaps://` servers, the base DN, a read-only
+search account, your domain's root CA (when the system doesn't already trust it), and the groups (sAMAccountName or DN,
+nested membership counts) whose members may be admins. Active Directory only.
+
+People use the normal sign-in form, then Rigging's authenticator code. A first sign-in by a group member leaves the
+account waiting for `admin approve <name>`, which prints the enrollment code. A sign-in lasts 8 hours. Three wrong
+passwords for one account in 30 minutes stop further tries from Rigging, so the form can't lock the account in the
+domain (keep the domain's lockout threshold above 3).
+
 ## Signing in with a provider (OIDC)
 
 Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).

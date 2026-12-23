@@ -14,6 +14,7 @@
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
     <PackageVersion Include="Microsoft.Playwright" Version="1.66.1" />
     <PackageVersion Include="MudBlazor" Version="9.16.0" />
+    <PackageVersion Include="System.DirectoryServices.Protocols" Version="11.0.1" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <PackageVersion Include="ZXing.Net" Version="0.16.11" />
   </ItemGroup>

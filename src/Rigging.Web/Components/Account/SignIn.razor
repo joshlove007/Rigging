@@ -1,5 +1,5 @@
 @page "/signin"
-@inject SignInFlow Flow
+@inject Rigging.Web.Auth.Ldap.DirectorySignIn Directory
 @inject NavigationManager Navigation
 @inject SignInSettings Settings
 @inject SignInProviderStore Store
@@ -22,7 +22,7 @@
                 <a class="rg-button rg-button-link" href="@ChallengeUrl(provider)">Sign in with @provider.Name</a>
             }
         </div>
-        <p class="rg-signin-or">or with a local admin account</p>
+        <p class="rg-signin-or">@(Settings.Ldap.Enabled ? "or with your directory or local admin account" : "or with a local admin account")</p>
     }
     <form method="post" @formname="signin" @onsubmit="SignInAsync" class="rg-signin-form">
         <AntiforgeryToken />
@@ -91,7 +91,7 @@
 
     private async Task SignInAsync()
     {
-        switch (await Flow.CheckPasswordAsync(HttpContext, UserName, Password, _returnUrl))
+        switch (await Directory.CheckPasswordAsync(HttpContext, UserName, Password, _returnUrl))
         {
             case SignInResult.NeedsCode:
                 Navigation.NavigateTo(SignInPaths.Code);
