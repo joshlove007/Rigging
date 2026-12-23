@@ -63,9 +63,14 @@ internal static class AdminCli
 
         var builder = WebApplication.CreateBuilder(settingArgs);
         builder.Logging.ClearProviders();
-        var settings = SignInSettings.Read(builder.Configuration);
+        var settings = SignInSettings.Read(builder.Configuration, deferProviderErrors: true);
         // Without a database yet, only the configured providers exist: a bad link stops before one is made.
         var existing = File.Exists(Path.Combine(DataSetup.DataPath(builder.Configuration, builder.Environment), "rigging.db"));
+        if (!existing)
+        {
+            settings.ThrowIfProvidersWrong();
+        }
+
         if (command == "link" && !existing && await CheckLinkAsync(settings, words, error) is { } early)
         {
             return early;
@@ -80,6 +85,10 @@ internal static class AdminCli
         if (await SignInProviderStore.ReadAsync(db, CancellationToken.None) is { } stored)
         {
             settings.UseProviders(stored);
+        }
+        else
+        {
+            settings.ThrowIfProvidersWrong();
         }
 
         if (command == "link" && existing && await CheckLinkAsync(settings, words, error) is { } refused)

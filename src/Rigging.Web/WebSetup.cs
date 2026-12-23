@@ -46,7 +46,7 @@ internal static class WebSetup
         services.AddScoped<CircuitHandler, CircuitClientHandler>();
 
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>()));
+        services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();

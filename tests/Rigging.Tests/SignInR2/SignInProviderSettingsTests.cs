@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,8 +32,9 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
         Assert.Contains("down", Settings.Providers.Keys);
         Assert.Null(await Store.DeleteAsync("down", "admin test", null, Ct));
 
-        // A restart with the same settings: the deleted provider stays deleted, the imported certificate file still works.
-        await using var restarted = _fixture.App.WithWebHostBuilder(_ => { });
+        // A restart with the same settings, one of them now broken: the deleted provider stays deleted, the broken one no
+        // longer matters, and the imported certificate file still works.
+        await using var restarted = _fixture.App.WithWebHostBuilder(b => b.UseSetting("Rigging:SignIn:Providers:ship:RecheckHours", "99"));
         using var client = restarted.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
         _fixture.Entra.Claims = c => { c["roles"] = new[] { "Rigging.Admin" }; c["tid"] = Tenant; c["oid"] = "0f4e2a77-0000-4000-8000-0000000000aa"; c["amr"] = new[] { "mfa" }; };
 
@@ -75,7 +77,10 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
             "Enter the client secret again: the provider's address changed.",
             await Store.SaveAsync(saved with { Issuer = "https://elsewhere.test" }, null, create: false, "admin test", null, Ct));
 
+        var generation = (await DbAsync(db => SsoSwitch.ReadAsync(db, Ct))).Generation;
         Assert.Null(await Store.SaveAsync(saved with { Enabled = false }, null, create: false, "admin test", null, Ct));
+        // Attempts under way, first-time ones too, can't finish.
+        Assert.True((await DbAsync(db => SsoSwitch.ReadAsync(db, Ct))).Generation > generation);
         using var challenge = await client.GetAsync(new Uri("/signin/oidc/added", UriKind.Relative), Ct);
         Assert.DoesNotContain("ship.test", challenge.Headers.Location?.OriginalString ?? string.Empty, StringComparison.Ordinal);
         using var after = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct);

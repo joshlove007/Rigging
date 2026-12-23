@@ -79,7 +79,9 @@ internal sealed partial class OidcEvents(
         ArgumentNullException.ThrowIfNull(context);
         var http = context.HttpContext;
         var ct = http.RequestAborted;
-        if (ProviderOf(context.Scheme.Name) is not { Enabled: true } provider)
+        if (ProviderOf(context.Scheme.Name) is not { Enabled: true } provider ||
+            // Changed while this request ran: the new secret never goes to the old provider's token endpoint.
+            context.Options.MetadataAddress != provider.MetadataAddress || context.Options.ClientId != provider.ClientId)
         {
             context.Fail("the provider was changed or removed during this sign-in");
             return;

@@ -162,8 +162,23 @@ internal sealed partial class SignInSettings
     public IReadOnlyDictionary<string, string> MappingFor(string provider) =>
         provider == Data.AdminOrigins.Ldap ? Ldap.GroupMappings : Provider(provider)?.GroupMappings ?? new Dictionary<string, string>();
 
+    /// <summary>
+    /// What's wrong in <c>Rigging:SignIn:Providers</c>, kept for <see cref="ThrowIfProvidersWrong"/>: once the providers are
+    /// in the database, the configured ones no longer matter.
+    /// </summary>
+    private InvalidOperationException? ProviderError { get; init; }
+
+    /// <exception cref="InvalidOperationException">A configured provider is wrong.</exception>
+    public void ThrowIfProvidersWrong()
+    {
+        if (ProviderError is { } error)
+        {
+            throw new InvalidOperationException(error.Message, error);
+        }
+    }
+
     /// <exception cref="InvalidOperationException">A setting is wrong; the message says which and how to fix it.</exception>
-    public static SignInSettings Read(IConfiguration config)
+    public static SignInSettings Read(IConfiguration config, bool deferProviderErrors = false)
     {
         ArgumentNullException.ThrowIfNull(config);
         var section = config.GetSection(Section);
@@ -191,14 +206,24 @@ internal sealed partial class SignInSettings
         }
 
         var providers = new Dictionary<string, SignInProvider>(StringComparer.Ordinal);
-        foreach (var child in section.GetSection("Providers").GetChildren())
+        InvalidOperationException? providerError = null;
+        try
         {
-            var provider = ReadProvider(child);
-            providers[provider.Id] = provider;
+            foreach (var child in section.GetSection("Providers").GetChildren())
+            {
+                var provider = ReadProvider(child);
+                providers[provider.Id] = provider;
+            }
+        }
+        catch (InvalidOperationException e) when (deferProviderErrors)
+        {
+            providers.Clear();
+            providerError = e;
         }
 
         return new SignInSettings
         {
+            ProviderError = providerError,
             LocalNetworks = ReadLocalNetworks(section),
             ClientAddressFrom = addressFrom,
             Providers = providers,

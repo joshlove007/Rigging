@@ -66,6 +66,7 @@ internal sealed partial class SignInProviderStore(
         var configured = settings.Providers;
         if (await ReadAsync(db, ct) is not { } stored)
         {
+            settings.ThrowIfProvidersWrong();
             if (configured.Count > 0)
             {
                 foreach (var provider in configured.Values)
@@ -320,10 +321,12 @@ internal sealed partial class SignInProviderStore(
         row.UpdatedAt = time.GetUtcNow();
     }
 
-    // Sessions through the provider end at once, and attempts already under way can't finish.
+    // Sessions through the provider end at once, and attempts already under way can't finish: the SSO generation moves on,
+    // which also covers people with no account yet and survives the provider being deleted.
     private async Task EndAccessAsync(RiggingDb db, string id, CancellationToken ct)
     {
         var now = time.GetUtcNow();
+        await SsoSwitch.SetAsync(db, (await SsoSwitch.ReadAsync(db, ct)).Off, now, ct);
         var method = SessionMethods.Oidc(id);
         await db.AdminSessions.Where(s => s.Method == method && s.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), ct);
