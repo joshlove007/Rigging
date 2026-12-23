@@ -46,7 +46,7 @@ internal static class WebSetup
         services.AddScoped<CircuitHandler, CircuitClientHandler>();
 
         services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>()));
+        services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
@@ -54,6 +54,20 @@ internal static class WebSetup
         services.AddRiggingOidc();
         services.AddSingleton<PublicUrl>();
     }
+
+    /// <summary>The providers from the database, imported from the settings the first time (needs the database migrated).</summary>
+    public static Task LoadSignInProvidersAsync(this WebApplication app) =>
+        app.Services.GetRequiredService<SignInProviderStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+
+    /// <summary>The public certificate of a provider that signs in with one, to upload to it. Signed-in admins only.</summary>
+    public static void MapSignInCertificate(this IEndpointRouteBuilder app) =>
+        app.MapGet("/settings/sign-in/{id}/certificate.cer", (string id, SignInSettings settings, SignInProviderStore store) =>
+        {
+            using var certificate = settings.Provider(id) is { ClientAuth: not "secret" } provider ? store.Certificate(provider) : null;
+            return certificate is null
+                ? Results.NotFound()
+                : Results.File(EntraCertificate.PublicCertificate(certificate), "application/pkix-cert", $"rigging-{id}.cer");
+        });
 
     public static void UseRiggingWeb(this WebApplication app)
     {
@@ -63,7 +77,7 @@ internal static class WebSetup
         if (!publicUrl.IsConfigured && signIn.Providers.Values.FirstOrDefault(p => p.Enabled) is { } provider)
         {
             throw new InvalidOperationException(
-                $"{SignInSettings.Section}:Providers:{provider.Id} is enabled, but {PublicUrl.Setting} isn't set. Sign-in through a provider sends it Rigging's callback address, which comes from {PublicUrl.Setting}.");
+                $"Sign-in provider {provider.Id} is on, but {PublicUrl.Setting} isn't set. Sign-in through a provider sends it Rigging's callback address, which comes from {PublicUrl.Setting}.");
         }
 
         var frameAncestors = SecurityHeaders.FrameAncestors(app.Configuration);
@@ -83,5 +97,6 @@ internal static class WebSetup
             .AddInteractiveServerRenderMode(options => options.ContentSecurityFrameAncestorsPolicy = null);
         app.MapSignOut();
         app.MapRiggingOidc();
+        app.MapSignInCertificate();
     }
 }

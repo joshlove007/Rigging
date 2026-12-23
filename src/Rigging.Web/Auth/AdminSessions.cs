@@ -50,8 +50,11 @@ internal static class AdminSessions
         return token;
     }
 
-    public static void WriteCookie(HttpContext http, string token) =>
+    public static void WriteCookie(HttpContext http, string token)
+    {
         AuthCookies.Write(http, AuthCookies.Session, token, DateTimeOffset.UtcNow + MaxLifetime);
+        AutoSignIn.SignedIn(http);
+    }
 
     public static bool IsValid(AdminSession session, Admin admin, bool external, DateTimeOffset now) =>
         session.RevokedAt is null && session.ExpiresAt > now && session.CreatedAt + MaxLifetime > now &&

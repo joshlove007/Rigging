@@ -49,6 +49,7 @@ internal static class SignOutEndpoints
         AuditLog.Add(db, http, http.User.AuditActor(), "admin.signout", everywhere ? "everywhere" : providerLogout is null ? null : "and at the provider");
         await db.SaveChangesAsync(http.RequestAborted);
         AuthCookies.Delete(http, AuthCookies.Session);
+        AutoSignIn.SignedOut(http);
         if (providerLogout is not null)
         {
             await NavigationPage.WriteAsync(http, providerLogout, "Signed out of Rigging. Signing you out at your provider too.");

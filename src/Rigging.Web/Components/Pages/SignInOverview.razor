@@ -9,9 +9,17 @@
 <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
     <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in</MudText>
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Who can become a Rigging admin is set in Rigging:SignIn on the server; links, approvals and the emergency switch
+        Who can become a Rigging admin is set up per provider on the sign-in page; links, approvals and the emergency switch
         are made with the admin command (<code>admin link</code>, <code>admin approve</code>, <code>admin sso off</code>).
     </MudText>
+    <Rigging.Web.Components.Tokens.TopLevelOnly>
+        <ChildContent>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/settings/sign-in" Class="mb-4">Manage sign-in</MudButton>
+        </ChildContent>
+        <Otherwise>
+            <a class="rg-button rg-button-link" href="/settings/sign-in" target="_blank" rel="noopener">Open sign-in settings in a new tab</a>
+        </Otherwise>
+    </Rigging.Web.Components.Tokens.TopLevelOnly>
 
     @if (_ssoOff)
     {

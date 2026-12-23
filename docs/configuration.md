@@ -13,7 +13,7 @@ connection, is set in the web UI.
 | `Rigging:SignIn:LocalNetworks` | loopback, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | Where local (break-glass) admins may be used: addresses or CIDR ranges, or `any`. Checked at sign-in and on every request of their sessions and API tokens |
 | `Rigging:SignIn:ClientAddressFrom` | `proxy` when `Rigging:TrustedProxies` is set, otherwise `connection` | Where the client address comes from: `connection` (the TCP peer, no proxy) or `proxy` (the forwarded-for chain from the trusted proxies). Startup refuses a setting that doesn't match `Rigging:TrustedProxies` |
 | `Rigging:SignIn:OutageGraceMinutes` | `60` | The one extension an external admin's authorization gets while their provider can't answer, 0 to 60 |
-| `Rigging:SignIn:Providers:<id>:...` | none | Sign-in providers (Entra ID, another OpenID Connect provider, later SHIP), see [Signing in with a provider](#signing-in-with-a-provider-oidc) |
+| `Rigging:SignIn:Providers:<id>:...` | none | Sign-in providers, imported into the database on first start; then set up in Settings > Sign-in. See [Signing in with a provider](#signing-in-with-a-provider-oidc) |
 
 ## Public address
 
@@ -108,8 +108,14 @@ every external admin out, stops their API tokens, and shows a banner on every pa
 ## Signing in with a provider (OIDC)
 
 Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).
-Each provider is a block under `Rigging:SignIn:Providers:<id>`, and the sign-in page shows a "Sign in with <Name>"
-button for every enabled one. Rigging uses the authorization code flow with PKCE (S256), `state` and `nonce`, checks
+
+Providers are set up in **Settings > Sign-in**: add, change, turn on or off and delete them without a restart. Client
+secrets are stored encrypted, and for Entra Rigging can make a certificate and give you its public `.cer` to upload.
+**Sign in automatically with** sends `/signin` straight to a provider; `/signin?local=1` always shows the local form.
+
+The `Rigging:SignIn:Providers:<id>` settings below still work for the first start: they're imported once, and from then
+on the database wins (changing or removing them does nothing). The sign-in page shows a "Sign in with <Name>"
+button for every enabled provider. Rigging uses the authorization code flow with PKCE (S256), `state` and `nonce`, checks
 the ID token against the OwnWaters sign-in profile and creates its own session, as a password sign-in does. It needs
 `Rigging:PublicUrl`: the callback address it sends the provider comes from there, so startup stops when a provider is
 enabled without it.

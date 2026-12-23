@@ -23,6 +23,7 @@ builder.AddRiggingApi();
 
 var app = builder.Build();
 await app.MigrateAsync();
+await app.LoadSignInProvidersAsync();
 app.UseRiggingWeb();
 app.MapAgents();
 app.MapRiggingApi();

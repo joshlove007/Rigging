@@ -1,0 +1,169 @@
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+using Rigging.Tests.WebAuth;
+using Rigging.Web.Auth;
+using Rigging.Web.Data;
+using static Rigging.Tests.SignInR2.OidcFixture;
+
+namespace Rigging.Tests.SignInR2;
+
+/// <summary>Providers set up in Settings: imported once, changed without a restart, and automatic sign-in.</summary>
+public sealed class SignInProviderSettingsTests : IAsyncLifetime
+{
+    private readonly OidcFixture _fixture = new();
+
+    private SignInProviderStore Store => _fixture.App.Services.GetRequiredService<SignInProviderStore>();
+
+    private SignInSettings Settings => _fixture.App.Services.GetRequiredService<SignInSettings>();
+
+    public ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public ValueTask DisposeAsync() => _fixture.DisposeAsync();
+
+    [Fact]
+    public async Task Configured_providers_are_imported_once_and_then_the_database_wins()
+    {
+        Assert.Contains("down", Settings.Providers.Keys);
+        Assert.Null(await Store.DeleteAsync("down", "admin test", null, Ct));
+
+        // A restart with the same settings, one of them now broken: the deleted provider stays deleted, the broken one no
+        // longer matters, and the imported certificate file still works.
+        await using var restarted = _fixture.App.WithWebHostBuilder(b => b.UseSetting("Rigging:SignIn:Providers:ship:RecheckHours", "99"));
+        using var client = restarted.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        _fixture.Entra.Claims = c => { c["roles"] = new[] { "Rigging.Admin" }; c["tid"] = Tenant; c["oid"] = "0f4e2a77-0000-4000-8000-0000000000aa"; c["amr"] = new[] { "mfa" }; };
+
+        using var callback = await SignInAsync(client, "entra", _fixture.Entra, "entra-sub");
+
+        Assert.DoesNotContain("down", restarted.Services.GetRequiredService<SignInSettings>().Providers.Keys);
+        Assert.Equal("/settings", await NavigationTargetAsync(callback));
+    }
+
+    [Fact]
+    public async Task A_provider_saved_in_settings_signs_people_in_at_once_and_disabling_it_ends_access()
+    {
+        var added = SignInSettings.NewProvider("added", null) with
+        {
+            Enabled = true,
+            Issuer = "https://ship.test",
+            ClientId = "rigging",
+            GroupMappings = new Dictionary<string, string> { ["Rigging-Admins"] = "admin" },
+        };
+        Assert.Null(await Store.SaveAsync(added, Secret, create: true, "admin test", null, Ct));
+        var row = await DbAsync(db => db.Settings.SingleAsync(s => s.Key == "signin.provider.added", Ct));
+        Assert.DoesNotContain(Secret, row.Value, StringComparison.Ordinal);
+
+        _fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["amr"] = new[] { "mfa" }; };
+        using var client = _fixture.Client();
+        using var callback = await SignInAsync(client, "added", _fixture.Ship, "guid-added");
+        Assert.Equal("/settings", await NavigationTargetAsync(callback));
+        using (var request = new HttpRequestMessage(HttpMethod.Get, "/settings/sign-in/added"))
+        {
+            request.Headers.Add("Sec-Fetch-Dest", "document");
+            using var page = await client.SendAsync(request, Ct);
+            var html = await page.Content.ReadAsStringAsync(Ct);
+            Assert.Contains("https://localhost/signin/oidc/added/callback", html, StringComparison.Ordinal);
+            Assert.DoesNotContain(Secret, html, StringComparison.Ordinal);
+        }
+
+        var saved = Settings.Provider("added")!;
+        // The stored secret never goes to a different address.
+        Assert.Equal(
+            "Enter the client secret again: the provider's address changed.",
+            await Store.SaveAsync(saved with { Issuer = "https://elsewhere.test" }, null, create: false, "admin test", null, Ct));
+
+        var generation = (await DbAsync(db => SsoSwitch.ReadAsync(db, Ct))).Generation;
+        Assert.Null(await Store.SaveAsync(saved with { Enabled = false }, null, create: false, "admin test", null, Ct));
+        // Attempts under way, first-time ones too, can't finish.
+        Assert.True((await DbAsync(db => SsoSwitch.ReadAsync(db, Ct))).Generation > generation);
+        using var challenge = await client.GetAsync(new Uri("/signin/oidc/added", UriKind.Relative), Ct);
+        Assert.DoesNotContain("ship.test", challenge.Headers.Location?.OriginalString ?? string.Empty, StringComparison.Ordinal);
+        using var after = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+    }
+
+    [Fact]
+    public async Task Automatic_sign_in_redirects_except_for_the_local_form_a_failure_or_a_sign_out()
+    {
+        await Store.SetAutoAsync("ship", "admin test", null, Ct);
+        using var signedIn = _fixture.CookielessClient();
+        var admin = new Admin { UserName = "josh", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "s" };
+        var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        await using (var scope = _fixture.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            db.Admins.Add(admin);
+            await db.SaveChangesAsync(Ct);
+            db.AdminSessions.Add(new AdminSession
+            {
+                Id = AdminSessions.HashToken(token), AdminId = admin.Id, CreatedAt = DateTimeOffset.UtcNow,
+                LastSeenAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1),
+            });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        using (var client = _fixture.Client())
+        {
+            using var first = await client.GetAsync(new Uri("/signin?returnUrl=%2Faudit", UriKind.Relative), Ct);
+            Assert.Equal("/signin/oidc/ship?returnUrl=%2Faudit", Path(first.Headers.Location));
+            // Straight back (a failure that didn't say so, or Back in the browser): the page, not another redirect.
+            using var again = await client.GetAsync(new Uri("/signin", UriKind.Relative), Ct);
+            Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        }
+
+        foreach (var path in new[] { "/signin?local=1", "/signin?status=failed" })
+        {
+            using var client = _fixture.Client();
+            using var page = await client.GetAsync(new Uri(path, UriKind.Relative), Ct);
+            Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        }
+
+        using var signOut = await WebAuthSupport.PostAsAdminAsync(_fixture.App, signedIn, "/signout", admin, token);
+        var cookie = signOut.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith(AutoSignIn.SignedOutCookie, StringComparison.Ordinal));
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/signin");
+        request.Headers.Add("Cookie", cookie.Split(';')[0]);
+        using var afterSignOut = await signedIn.SendAsync(request, Ct);
+        Assert.Equal(HttpStatusCode.OK, afterSignOut.StatusCode);
+    }
+
+    [Fact]
+    public async Task A_certificate_made_in_settings_signs_the_token_request()
+    {
+        Assert.Null(await Store.CreateCertificateAsync("entra", "admin test", null, Ct));
+        _fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; };
+        using var client = _fixture.Client();
+        using (var callback = await SignInAsync(client, "ship", _fixture.Ship, "guid-cert"))
+        {
+            await NavigationTargetAsync(callback);
+        }
+
+        var cer = await client.GetByteArrayAsync(new Uri("/settings/sign-in/entra/certificate.cer", UriKind.Relative), Ct);
+        using var certificate = X509CertificateLoader.LoadCertificate(cer);
+        Assert.False(certificate.HasPrivateKey);
+        _fixture.Entra.CheckAssertion = (assertion, endpoint) => new JsonWebTokenHandler().ValidateTokenAsync(assertion, new TokenValidationParameters
+        {
+            ValidIssuer = "entra-client",
+            ValidAudience = endpoint,
+            IssuerSigningKey = new X509SecurityKey(certificate),
+        }).GetAwaiter().GetResult().IsValid;
+        _fixture.Entra.Claims = c => { c["roles"] = new[] { "Rigging.Admin" }; c["tid"] = Tenant; c["oid"] = "0f4e2a77-0000-4000-8000-0000000000bb"; c["amr"] = new[] { "mfa" }; };
+
+        using var entraClient = _fixture.Client();
+        using var entra = await SignInAsync(entraClient, "entra", _fixture.Entra, "entra-cert");
+        Assert.Equal("/settings", await NavigationTargetAsync(entra));
+    }
+
+    private async Task<T> DbAsync<T>(Func<RiggingDb, Task<T>> read)
+    {
+        await using var scope = _fixture.App.Services.CreateAsyncScope();
+        return await read(scope.ServiceProvider.GetRequiredService<RiggingDb>());
+    }
+
+    private static string? Path(Uri? location) => location is null ? null
+        : location.IsAbsoluteUri ? location.PathAndQuery : location.OriginalString;
+}

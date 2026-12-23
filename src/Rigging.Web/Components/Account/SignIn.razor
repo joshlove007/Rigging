@@ -2,6 +2,7 @@
 @inject SignInFlow Flow
 @inject NavigationManager Navigation
 @inject SignInSettings Settings
+@inject SignInProviderStore Store
 @inject IServiceScopeFactory Scopes
 
 <PageTitle>Sign in · Rigging</PageTitle>
@@ -72,8 +73,17 @@
 
         _error ??= SignInStatus.Message(Status);
         await using var scope = Scopes.CreateAsyncScope();
-        var sso = await SsoSwitch.ReadAsync(scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>(), HttpContext.RequestAborted);
+        var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
+        var sso = await SsoSwitch.ReadAsync(db, HttpContext.RequestAborted);
         _providers = sso.Off ? [] : [.. Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Name, StringComparer.Ordinal)];
+
+        if (HttpMethods.IsGet(HttpContext.Request.Method) && !sso.Off && AutoSignIn.Allowed(HttpContext.Request) &&
+            await Store.AutoProviderAsync(db, HttpContext.RequestAborted) is { } auto &&
+            _providers.FirstOrDefault(p => p.Id == auto) is { } chosen)
+        {
+            AutoSignIn.Tried(HttpContext);
+            Navigation.NavigateTo(ChallengeUrl(chosen));
+        }
     }
 
     private string ChallengeUrl(SignInProvider provider) =>

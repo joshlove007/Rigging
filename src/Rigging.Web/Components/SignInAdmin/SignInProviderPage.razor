@@ -1,0 +1,332 @@
+@page "/settings/sign-in/{Id}"
+@attribute [Authorize]
+@using System.Globalization
+@inject IServiceScopeFactory Scopes
+@inject SignInProviderStore Store
+@inject SignInSettings Settings
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+@inject Rigging.Web.Hosting.PublicUrl PublicUrl
+
+<PageTitle>@(_stored?.Name ?? "Provider") · Sign-in · Rigging</PageTitle>
+
+<MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
+
+@if (_stored is null)
+{
+    <MudAlert Severity="Severity.Warning">There's no sign-in provider called "@Id".</MudAlert>
+}
+else
+{
+    <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">@_stored.Name <span class="rg-muted">(@SignInSettingsPage.Kind(_stored.Preset))</span></MudText>
+
+    <Rigging.Web.Components.Tokens.TopLevelOnly>
+        <ChildContent>
+            <MudPaper Outlined="true" Class="pa-6 rg-settings">
+                <MudSwitch @bind-Value="_enabled" Color="Color.Primary" Label="On: show it on the sign-in page" />
+                <MudTextField @bind-Value="_name" Label="Button name" HelperText="Shown as: Sign in with this name." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+                @if (IsEntra)
+                {
+                    <MudTextField @bind-Value="_tenant" Label="Tenant ID" HelperText="Directory (tenant) ID, a GUID from the Entra admin center's overview page." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+                }
+                <MudTextField @bind-Value="_issuer" Label="@(IsEntra ? "Issuer (leave empty to use the tenant's)" : "Issuer")" Variant="Variant.Outlined" Class="mt-4" Immediate="true"
+                              Placeholder="@(IsEntra ? "https://login.microsoftonline.com/<tenant>/v2.0" : "https://idp.example.com")"
+                              HelperText="Exactly as the provider states it, not the discovery document's address." />
+                <MudTextField @bind-Value="_clientId" Label="Client ID" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
+
+                <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Register these at the provider</MudText>
+                @if (PublicUrl.IsConfigured)
+                {
+                    <MudTextField T="string" Value="@PublicUrl.For(_stored.CallbackPath).AbsoluteUri" Label="Redirect URI (web platform)" ReadOnly="true" Variant="Variant.Outlined" Class="mt-2" />
+                    <MudTextField T="string" Value="@PublicUrl.For(SignInPaths.SignIn).AbsoluteUri" Label="Post-logout redirect URI" ReadOnly="true" Variant="Variant.Outlined" Class="mt-4" />
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="rg-muted">Set Rigging:PublicUrl on the server to see the redirect URI.</MudText>
+                }
+
+                <MudSelect T="string" @bind-Value="_clientAuth" Label="Rigging proves itself with" Variant="Variant.Outlined" Class="mt-4">
+                    <MudSelectItem Value="@("secret")">A client secret</MudSelectItem>
+                    @if (IsEntra || _stored.ClientAuth != "secret")
+                    {
+                        <MudSelectItem Value="@("certificate")">A certificate Rigging makes (no secret to copy or leak)</MudSelectItem>
+                    }
+                    @if (_stored.ClientAuth == "private_key_jwt")
+                    {
+                        <MudSelectItem Value="@("private_key_jwt")">A signed key (private_key_jwt)</MudSelectItem>
+                    }
+                </MudSelect>
+                @if (_clientAuth == "secret")
+                {
+                    <MudTextField @bind-Value="_secret" Label="Client secret" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" autocomplete="off" Immediate="true"
+                                  HelperText="@SecretHelp" />
+                }
+                else
+                {
+                    <div class="mt-4">
+                        @if (_thumbprint is not null)
+                        {
+                            <MudText Typo="Typo.body2">
+                                Certificate <code>@_thumbprint</code>, valid until @_expires
+                                @(_stored.CertificateFile is { } file ? $"(read from {file})" : "(made by Rigging)").
+                            </MudText>
+                            <MudText Typo="Typo.body2" Class="rg-muted">
+                                Upload its public part to the app registration under Certificates &amp; secrets.
+                            </MudText>
+                            <a class="rg-button rg-button-link" href="@($"{SignInSettingsPage.Path}/{_stored.Id}/certificate.cer")" download>Download public certificate (.cer)</a>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="rg-muted">No certificate yet. Create one, then upload its public part to the app registration.</MudText>
+                        }
+                        <div class="mt-2">
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="CreateCertificateAsync" Disabled="_busy">
+                                @(_thumbprint is null ? "Create certificate" : "Replace certificate")
+                            </MudButton>
+                        </div>
+                    </div>
+                }
+            </MudPaper>
+
+            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Who becomes an admin</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                    People in any of these groups (or app roles) become Rigging admins at their first sign-in. With none, only
+                    admins linked with <code>admin link</code> can use this provider.
+                </MudText>
+                <MudTextField @bind-Value="_groupClaim" Label="Group claim" HelperText="@($"The ID token claim that lists someone's groups; empty means {(IsEntra ? "roles (app roles)" : "groups")}.")" Variant="Variant.Outlined" Immediate="true" />
+                @foreach (var row in _groups)
+                {
+                    <div class="rg-field-row mt-2">
+                        <MudTextField @bind-Value="row.Name" Label="Group name or ID" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+                        <MudText Typo="Typo.body2">→ Admin</MudText>
+                        <MudIconButton Icon="@Icons.Material.Outlined.Delete" OnClick="() => _groups.Remove(row)" aria-label="Remove this group" />
+                    </div>
+                }
+                <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _groups.Add(new())" Class="mt-1">Add group</MudButton>
+
+                <MudSelect T="TwoFactorRule" @bind-Value="_twoFactor" Label="Two-factor" Variant="Variant.Outlined" Class="mt-4">
+                    <MudSelectItem Value="TwoFactorRule.ProviderOrTotp">Accept the provider's proof of MFA, else ask for Rigging's code</MudSelectItem>
+                    <MudSelectItem Value="TwoFactorRule.Provider">Require proof of MFA from the provider</MudSelectItem>
+                    <MudSelectItem Value="TwoFactorRule.TrustProvider">Trust provider MFA: every sign-in counts as two-factor</MudSelectItem>
+                </MudSelect>
+                @if (_twoFactor == TwoFactorRule.TrustProvider)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">
+                        Only while the provider itself requires MFA for Rigging (for Entra, a Conditional Access policy).
+                    </MudAlert>
+                }
+            </MudPaper>
+
+            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+                <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-4">Advanced</MudText>
+                <MudTextField @bind-Value="_scopes" Label="Scopes" HelperText="Space-separated; openid is always asked for." Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_pins" Label="Pinned signing keys (optional)" HelperText="RFC 7638 thumbprints, space-separated. Settings lists keys that aren't pinned." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+                <MudSwitch @bind-Value="_signOut" Color="Color.Primary" Label="Signing out of Rigging signs out at the provider too" Class="mt-4" />
+            </MudPaper>
+
+            @if (_message is { } message)
+            {
+                <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
+            }
+            <div class="rg-field-row mt-4">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton>
+                <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Test discovery</MudButton>
+            </div>
+        </ChildContent>
+        <Otherwise>
+            <a class="rg-button rg-button-link" href="@SignInSettingsPage.EditPath(Id)" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
+        </Otherwise>
+    </Rigging.Web.Components.Tokens.TopLevelOnly>
+}
+
+@code {
+    private sealed class GroupRow
+    {
+        public string? Name { get; set; }
+    }
+
+    [Parameter]
+    public string Id { get; set; } = string.Empty;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private SignInProvider? _stored;
+    private bool _enabled;
+    private string? _name;
+    private string? _tenant;
+    private string? _issuer;
+    private string? _clientId;
+    private string _clientAuth = "secret";
+    private string? _secret;
+    private string? _groupClaim;
+    private List<GroupRow> _groups = [];
+    private TwoFactorRule _twoFactor;
+    private string? _scopes;
+    private string? _pins;
+    private bool _signOut;
+    private string? _thumbprint;
+    private string? _expires;
+    private (bool Ok, string Text)? _message;
+    private bool _busy;
+
+    private bool IsEntra => _stored?.Preset == "entra";
+
+    private string SecretHelp => _stored switch
+    {
+        { SecretProtected: not null } => "A secret is stored (encrypted). Leave empty to keep it.",
+        { ClientSecretFile: { } file } => $"Read from {file}. Type one to store it here instead.",
+        _ => "Stored encrypted and never shown again.",
+    };
+
+    protected override void OnParametersSet() => Load();
+
+    private void Load()
+    {
+        _stored = Settings.Provider(Id);
+        _secret = null;
+        _message = null;
+        if (_stored is not { } p)
+        {
+            return;
+        }
+
+        (_enabled, _name, _tenant, _clientId, _clientAuth, _twoFactor, _signOut) =
+            (p.Enabled, p.Name, p.TenantId, p.ClientId, p.ClientAuth, p.TwoFactor, p.SignOutAtProvider);
+        // Entra's issuer is its tenant's; only show one that was set otherwise.
+        _issuer = IsEntra && p.TenantId is not null && p.Issuer == SignInSettings.Normalize(p with { Issuer = null }).Issuer ? null : p.Issuer;
+        _groupClaim = p.GroupClaim;
+        _groups = [.. p.GroupMappings.Keys.Select(g => new GroupRow { Name = g })];
+        _scopes = string.Join(' ', p.Scopes);
+        _pins = string.Join(' ', p.PinnedKeys);
+        using var certificate = p.ClientAuth == "secret" ? null : Store.Certificate(p);
+        _thumbprint = certificate?.Thumbprint;
+        _expires = certificate?.NotAfter.ToUniversalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+    }
+
+    private SignInProvider Draft()
+    {
+        static string? Text(string? value) => value?.Trim() is { Length: > 0 } text ? text : null;
+        static List<string> Words(string? value) => [.. (value ?? string.Empty).Split([' ', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+
+        var groups = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in _groups)
+        {
+            if (Text(row.Name) is { } group)
+            {
+                groups[group] = SignInSettings.AdminRole;
+            }
+        }
+
+        return _stored! with
+        {
+            Enabled = _enabled,
+            Name = Text(_name) ?? Id,
+            TenantId = IsEntra ? Text(_tenant) : null,
+            Issuer = Text(_issuer),
+            ClientId = Text(_clientId),
+            ClientAuth = _clientAuth,
+            GroupClaim = Text(_groupClaim) ?? (IsEntra ? "roles" : "groups"),
+            GroupMappings = groups,
+            TwoFactor = _twoFactor,
+            Scopes = Words(_scopes) is { Count: > 0 } scopes ? scopes : ["openid", "profile", "email"],
+            PinnedKeys = Words(_pins),
+            SignOutAtProvider = _signOut,
+        };
+    }
+
+    private async Task<string?> ActorAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        if (await LiveSession.ActorAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(SignInPaths.SignInFor(SignInSettingsPage.EditPath(Id)), forceLoad: true);
+        return null;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not { } actor)
+            {
+                return;
+            }
+
+            if (await Store.SaveAsync(Draft(), _clientAuth == "secret" ? _secret : null, create: false, actor, Client.Address) is { } refused)
+            {
+                _message = (false, refused);
+                return;
+            }
+
+            Load();
+            Snackbar.Add("Saved.", Severity.Success);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task TestAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not null)
+            {
+                var result = await Store.TestAsync(Draft(), CancellationToken.None);
+                _message = (result.Ok, result.Message);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task CreateCertificateAsync()
+    {
+        if ((_thumbprint is not null || _stored?.Enabled == true) && await Dialogs.ShowMessageBoxAsync(
+                "Use a new certificate?",
+                "It's used at once: sign-in with this provider stops working until the new certificate is uploaded to it.",
+                yesText: "Create", cancelText: "Cancel") != true)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not { } actor)
+            {
+                return;
+            }
+
+            if (await Store.CreateCertificateAsync(Id, actor, Client.Address) is { } refused)
+            {
+                _message = (false, refused);
+                return;
+            }
+
+            var created = Settings.Provider(Id)!;
+            _stored = created;
+            _clientAuth = created.ClientAuth;
+            using var certificate = Store.Certificate(created);
+            _thumbprint = certificate?.Thumbprint;
+            _expires = certificate?.NotAfter.ToUniversalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+            Snackbar.Add("Certificate created. Download it and upload it to the provider.", Severity.Success);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}
