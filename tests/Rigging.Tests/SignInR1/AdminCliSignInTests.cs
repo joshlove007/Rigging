@@ -143,12 +143,22 @@ public sealed class AdminCliSignInTests : IDisposable
     [InlineData("link", "alice", "entra", "subject", "--issuer=")]
     [InlineData("unlink", "--force", "alice", "entra")]
     [InlineData("disable", "--force")]
+    [InlineData("link", "alice", "entra", " ")]
+    [InlineData("unlink", "alice", "")]
     public async Task Words_a_command_does_not_take_stop_it_before_anything_runs(params string[] words)
     {
-        var exit = await AdminCli.RunAsync(["admin", .. words], TextReader.Null, _output, _error);
+        var exit = await AdminCli.RunAsync(["admin", .. words, $"--Rigging:DataPath={_dataPath}"], TextReader.Null, _output, _error);
 
         Assert.Equal(2, exit);
         Assert.Contains("Usage:", _error.ToString(), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(_dataPath));
+    }
+
+    [Fact]
+    public async Task Linking_to_an_unknown_provider_stops_before_the_database_is_opened()
+    {
+        Assert.Equal(1, await AdminCli.RunAsync(["admin", "link", "alice", "typo", "sub", $"--Rigging:DataPath={_dataPath}"], TextReader.Null, _output, _error));
+        Assert.False(Directory.Exists(_dataPath));
     }
 
     [Fact]

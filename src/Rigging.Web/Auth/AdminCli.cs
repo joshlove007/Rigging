@@ -63,8 +63,14 @@ internal static class AdminCli
 
         var builder = WebApplication.CreateBuilder(settingArgs);
         builder.Logging.ClearProviders();
-        builder.AddRiggingData();
         var settings = SignInSettings.Read(builder.Configuration);
+        if (command == "link" && settings.Provider(words.Positional[0]) is null)
+        {
+            await error.WriteLineAsync($"There's no sign-in provider '{words.Positional[0]}' in Rigging:SignIn:Providers.");
+            return 1;
+        }
+
+        builder.AddRiggingData();
         await using var app = builder.Build();
         await app.MigrateAsync();
         await using var scope = app.Services.CreateAsyncScope();
@@ -121,7 +127,8 @@ internal static class AdminCli
                 if (word == "--issuer" || word.StartsWith("--issuer=", StringComparison.Ordinal))
                 {
                     var value = word == "--issuer" ? (++i < words.Count ? words[i] : null) : word["--issuer=".Length..];
-                    if (command != "link" || issuerSeen || string.IsNullOrWhiteSpace(value) || value.StartsWith("--", StringComparison.Ordinal))
+                    if (command != "link" || issuerSeen || string.IsNullOrWhiteSpace(value) || value.Trim().Length > 256 ||
+                        value.StartsWith("--", StringComparison.Ordinal))
                     {
                         return null;
                     }
@@ -153,7 +160,12 @@ internal static class AdminCli
                 "unlink" => 1,
                 _ => 0,
             };
-            return positional.Count == expected ? new Words(name, positional, issuer, replace, force) : null;
+            // A provider id and a subject must be usable as written (1 to 32 and 1 to 256 characters, trimmed).
+            return positional.Count == expected &&
+                   (expected == 0 || positional[0].Trim() is { Length: > 0 and <= 32 }) &&
+                   (expected < 2 || positional[1].Trim() is { Length: > 0 and <= 256 })
+                ? new Words(name, positional, issuer?.Trim(), replace, force)
+                : null;
         }
     }
     private sealed class Session(RiggingDb db, SignInSettings settings, TextWriter output, TextWriter error)
