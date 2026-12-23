@@ -33,3 +33,14 @@ services:
       # (sudo install -d -o 1654 -m 700 /var/lib/rigging-agent) and saves the keys in.
       # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
       - /var/lib/rigging-agent:/state  # where the pair command saved the keys
+
+      # Optional: DNS records in one Azure DNS zone (docs/configuration.md). The secret file is readable by uid 1654
+      # only, and nothing is written without "rigging-agent plans approve <code>" on this host.
+      # - /var/lib/rigging-agent-secrets/azure-dns:/secrets/azure-dns:ro
+    # environment:
+    #   RIGGING_DNS_TENANT_ID: ""
+    #   RIGGING_DNS_SUBSCRIPTION_ID: ""
+    #   RIGGING_DNS_RESOURCE_GROUP: ""
+    #   RIGGING_DNS_ZONE: "lab.example.com"
+    #   RIGGING_DNS_CLIENT_ID: ""
+    #   RIGGING_DNS_CLIENT_SECRET_FILE: /secrets/azure-dns/client-secret
