@@ -84,6 +84,9 @@ LDAP JIT refuses a taken name and `admin link-ldap` refuses a `sAMAccountName` t
 - `AdminSessions` (exists): add `Method` (`password`, `oidc:<provider>`, `ldap`), `SecondFactor` (`totp`,
   `provider`), `ProviderIssuer` and `ProviderSid` (for back-channel logout), `IdTokenProtected` (encrypted, only for the logout hint),
   `CheckedAt` (the last group recheck).
+- `RevokedIdentities` (new): `Provider`, `Issuer`, `Subject`, `RevokedAt`, `Kind` (`logout` or
+  `deprovisioned`). It keeps a revocation even when no admin row or link exists (sections 4 and 6).
+- `SsoGeneration` (a setting): a counter that `admin sso off` and `admin sso on` increment (section 4).
 - `ConsumedStates` (new, or in memory with a TTL): hashes of OIDC `state` values already used, kept 15 minutes.
 
 ### What identifies a person
@@ -153,6 +156,12 @@ A removed admin must lose access in bounded time on every path, not only when th
   if `DeauthorizedAt` isn't later than the moment the attempt started (when its `state` was created). A renewal also
   needs the session still live and the `CredentialStamp` unchanged. Otherwise it's discarded, so a code SHIP issued
   just before it disabled the account can't undo that.
+- **Checks that don't need an admin row:** a first JIT sign-in has no admin to carry `DeauthorizedAt`, so every
+  attempt also records `SsoGeneration` and its start time in its state. The transaction that creates the account,
+  link and session (and every renewal) refuses it if `SsoGeneration` changed since, or if `RevokedIdentities` has
+  the identity with a `logout` later than the attempt's start, or any `deprovisioned` entry. So a code issued
+  before `sso off` can't create an admin after `sso on`, and a logout that lands mid-way through a first sign-in
+  wins.
 - **Enforced everywhere:** past the deadline the admin isn't authorized, whatever the session or token says. The
   session handler checks it on every request, the live-page check (`SessionRevalidation`, and `LiveSession` before
   every write) checks it on Blazor operations, and the API token handler checks it on every call.
@@ -315,8 +324,9 @@ that race. **Decision: provider-proven MFA activates; otherwise an existing admi
   It ends the sessions matching **(`iss`, `sid`)**, or every session of **(`iss`, `sub`)** when there's no `sid`; never
   `sid` alone, since `sid` and `sub` are only unique within an issuer. It then finds the admin: from the
   (`iss`, `sub`) link when `sub` is present, even if no session matched (an admin who only uses API tokens), and
-  otherwise from the sessions the (`iss`, `sid`) match found. For that admin it clears `AuthorizedUntil` and records
-  `DeauthorizedAt`, so API tokens and other sessions pause until a later renewal or sign-in succeeds: SHIP sends the same logout when it
+  otherwise from the sessions the (`iss`, `sid`) match found. With `sub`, it also records (`iss`, `sub`) in
+  `RevokedIdentities` as `logout`, even when no admin or link exists yet, so a first sign-in in flight can't finish
+  (section 4). For that admin it clears `AuthorizedUntil` and records `DeauthorizedAt`, so API tokens and other sessions pause until a later renewal or sign-in succeeds: SHIP sends the same logout when it
   disables or pauses an account, and Rigging can't tell that apart from an ordinary sign-out. Worth doing as soon as
   SHIP's provider ships.
 
@@ -421,7 +431,9 @@ The ID token checks are the OwnWaters sign-in profile's §2.2, with its reason t
   plus the observation window is in the past, since AD only resets it on the next failure or success, and the
   threshold and window come from the account's resultant policy: the domain's, or a fine-grained policy (PSO) looked up
   in a cache Rigging fills at startup and at the daily check, so there's no per-attempt lookup. An account whose
-  policy points at a PSO that isn't in the cache gets no real bind (the decoy instead) and the cache is refreshed. `badPasswordTime` comparisons allow
+  policy points at a PSO that isn't in the cache gets no real bind (the decoy instead) and the cache is refreshed.
+  When PSOs exist, an empty `msDS-ResultantPSO` is ambiguous (a hidden attribute looks the same as "no PSO"), so
+  that account's budget uses the lowest threshold among the domain policy and every PSO. `badPasswordTime` comparisons allow
   60 s of clock skew, counted against the user. **A real bind needs a known budget:** the
   remaining failures are the threshold minus 1, minus `badPwdCount`, minus Rigging's own binds for that `objectGUID`
   that are still in flight or that failed after this attempt's search was sent (its `badPwdCount` can't include
@@ -502,13 +514,16 @@ signed in; a security alert follows once Rigging has an alert channel. The addre
 | `admin approve <user>` | Activates a pending external admin and prints a one-time enrollment code for their TOTP setup. For an active admin who has never enrolled, issues a fresh code (the old one stops working) |
 | `admin unlink <user> <provider> [--force]` | Removes a link and ends that admin's sessions from it. Refused when it's their last way in, unless `--force`, and then it's deprovisioning (below) |
 | `admin disable <user>` | As today, and also clears `AuthorizedUntil` and revokes the admin's API tokens, all in one transaction |
-| `admin sso off` / `admin sso on` | Emergency switch: refuses every OIDC and LDAP sign-in, ends their sessions, clears `AuthorizedUntil` and records `DeauthorizedAt` for every external admin (so their API tokens stop), and stops all renewals and outage extensions while it's on; break-glass still works from the LAN. Stored as a setting and shown on every page while on |
+| `admin sso off` / `admin sso on` | Emergency switch: refuses every OIDC and LDAP sign-in, ends their sessions, clears `AuthorizedUntil` and records `DeauthorizedAt` for every external admin (so their API tokens stop), increments `SsoGeneration` (so sign-ins already in flight, including first JIT sign-ins, can't finish), and stops all renewals and outage extensions while it's on; break-glass still works from the LAN. Stored as a setting and shown on every page while on |
 
 Every command is one transaction with its audit entry and the stamp change, as today.
 
 **Removing the last link is deprovisioning.** `unlink --force` on an admin's last way in runs `admin disable` in the
 same transaction: the account is disabled, the stamp replaced, every session ended, `AuthorizedUntil` cleared and
-every API token revoked. There's no state where an admin has no way in but still holds live sessions or tokens.
+every API token revoked. The removed identity is kept in `RevokedIdentities` as `deprovisioned`, so JIT never
+creates a new admin for it, even after a rename gives it an unused user name; only an explicit `admin link` of
+that identity clears the entry. There's no state where an admin has no way in but still holds live sessions or
+tokens.
 
 ## 8. Configuration for Josh's NAS
 
@@ -573,6 +588,10 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   - MFA proof present, absent with `provider-or-totp`, absent with `provider`, and `trust-provider` (at sign-in,
     and a renewal without proof that renews, the declared deviation);
   - the banners: break-glass signed in, and SSO off, on every page; the Settings warning for `trust-provider`;
+  - a first JIT sign-in whose code was issued before `sso off` and returns after `sso on` (refused); a back-channel
+    logout with `sub` landing between a first sign-in's token exchange and its account transaction (refused, the
+    identity recorded); `unlink --force` of the last link, then a rename at the provider and a JIT sign-in (refused
+    until `admin link`); an LDAP account with an empty `msDS-ResultantPSO` while PSOs exist (lowest threshold);
   - JIT with and without a mapping, a `jit` link after its mapping is removed (refused; only `cli` links fall back), a taken user name, Entra overage, `_ship_groups_truncated`;
   - first sign-in with and without MFA proof (active or pending), approval, a wrong or expired enrollment code (expired by
     its stored `EnrollmentCodeExpiresAt` across a restart), a reissued code (the old one refused) a used code
@@ -690,7 +709,7 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
 
 | WP | Content | Depends on |
 | --- | --- | --- |
-| R1 | Shared core: the vendored vector copy with the `groupMapping` and `objectGuid` sections, schema (links with their `Grant`, `Origin`, `Status`, `AuthorizedUntil`, `DeauthorizedAt`, `GraceUsedAt`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, the **renewal interfaces** (an account-status check per provider returning the profile's results: renewed, sign-in-again, outage or end-access, and the `prompt=none` contract of profile 1.1 §2.7) with fakes, `admin link/approve/unlink/disable/sso`, `reset-password` refusing linked accounts, enrollment codes for local `admin create` and `reset-totp`, the single-pass client address that replaces the forwarded-headers middleware (also feeding `ApiTokenHandler`), the break-glass topology with `LocalNetworks` on every local-admin request and token, password-form routing without LDAP, the break-glass and "SSO off" banners on every page, the Settings views of mapped groups, pending accounts and each provider's admins | |
+| R1 | Shared core: the vendored vector copy with the `groupMapping` and `objectGuid` sections, schema (links with their `Grant`, `RevokedIdentities`, `SsoGeneration`, `Origin`, `Status`, `AuthorizedUntil`, `DeauthorizedAt`, `GraceUsedAt`, enrollment codes, session columns, nullable password), the providers config model, sign-in completion shared by OIDC and LDAP (JIT, the MFA policy, approval and enrollment codes, session creation), `AuthorizedUntil` enforcement in the session, live-page and token checks, the **renewal interfaces** (an account-status check per provider returning the profile's results: renewed, sign-in-again, outage or end-access, and the `prompt=none` contract of profile 1.1 §2.7) with fakes, `admin link/approve/unlink/disable/sso`, `reset-password` refusing linked accounts, enrollment codes for local `admin create` and `reset-totp`, the single-pass client address that replaces the forwarded-headers middleware (also feeding `ApiTokenHandler`), the break-glass topology with `LocalNetworks` on every local-admin request and token, password-form routing without LDAP, the break-glass and "SSO off" banners on every page, the Settings views of mapped groups, pending accounts and each provider's admins | |
 | R2 | OIDC: handler per provider, Entra preset with the tenant checks, the `ship` preset (`acr_values=mfa`, `DeniedMeansDeprovision` off), callback and continue page, consumed states, key pins (a list), switchable `ClientAuth`, RP logout, the `idToken` and `pkce` vectors, the Settings warning for `trust-provider`, the real-browser gate test, and the Public `/signin/oidc/` rule on gate app 23 if its Host-only cookie is off (section 7) | R1 |
 | R3 | Renewal, implementing R1's interfaces: `prompt=none` for OIDC with the profile 1.1 `renewal.client` vectors, the LDAP background recheck with the account state, the bounded outage grace, the optional Entra Graph check, the gate recheck test | R1, R2 (OIDC part), R4 (LDAP part) |
 | R4 | LDAP: `ILdapDirectory`, LDAPS with a CA pin, `admin set-ldap-ca`, `admin link-ldap`, group and account-state reads, throttle, admission and lockout protection, the decoy DN check, password-form routing with equal cost and the off-LAN decoy, uniform answers after a bind, Settings showing why LDAP is off, the `ldapFilterEscape`, `ldapDnEscape` and `ldapBind` vectors, Linux LDAPS tests | R1 |
