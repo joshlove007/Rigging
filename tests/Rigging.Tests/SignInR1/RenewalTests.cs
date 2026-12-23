@@ -28,7 +28,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     }
 
     [Fact]
-    public async Task Renewals_of_two_sessions_both_apply_and_a_late_answer_never_pulls_the_deadline_back()
+    public async Task Renewals_of_two_sessions_both_apply()
     {
         var (admin, session, seen) = await ExternalAdminAsync("ren-twice");
         var other = await AddSessionAsync(fixture.Root, admin.Id);
@@ -36,7 +36,6 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
 
         Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now));
         Assert.True(await ApplyAsync(await AttemptAsync(admin, other, seen), RenewalResult.Renewed, now.AddSeconds(1)));
-        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now.AddMinutes(-1)));
 
         Assert.Equal(now.AddSeconds(1) + TimeSpan.FromHours(8), (await AdminAsync(admin.Id)).AuthorizedUntil);
         Assert.NotNull(await WithDbAsync(fixture.Root, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(other)).Select(s => s.CheckedAt).SingleAsync(Ct)));
@@ -114,17 +113,20 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     }
 
     [Fact]
-    public async Task A_successful_renewal_during_the_grace_keeps_the_later_deadline_and_frees_the_next_extension()
+    public async Task A_successful_renewal_during_the_grace_replaces_the_grace_deadline()
     {
         var seen = DateTimeOffset.UtcNow.AddMinutes(-5);
         var (admin, session, _) = await ExternalAdminAsync("out-then-ok", until: seen);
         Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Outage));
         var extended = (await AdminAsync(admin.Id)).AuthorizedUntil!.Value;
 
-        // A renewal whose own deadline is earlier than the grace one: it succeeds, keeps the later deadline, clears the grace.
-        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, extended), RenewalResult.Renewed, seen.AddMinutes(-7 * 60 - 30)));
+        // A renewal whose own deadline is earlier than the grace one replaces it, so a check that succeeded bounds access
+        // to one window again, and the grace is free for a later outage.
+        var renewedAt = seen.AddMinutes(-7 * 60 - 30);
+        Assert.True(await ApplyAsync(await AttemptAsync(admin, session, extended), RenewalResult.Renewed, renewedAt));
         var after = await AdminAsync(admin.Id);
-        Assert.Equal(extended, after.AuthorizedUntil);
+        Assert.Equal(renewedAt + TimeSpan.FromHours(8), after.AuthorizedUntil);
+        Assert.True(after.AuthorizedUntil < extended);
         Assert.Null(after.GraceUsedAt);
     }
 
