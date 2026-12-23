@@ -18,9 +18,10 @@
 <MudPaper Outlined="true" Class="pa-6 rg-settings">
     <MudText Typo="Typo.h6" HtmlTag="h2">HomePort</MudText>
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Rigging reads HomePort's gate apps and tabs from its admin API to show what each app is wired to, and changes
-        nothing there. Give it a HomePort service token owned by Rigging with only the <code>read</code> and
-        <code>gate:read</code> scopes (see docs/configuration.md).
+        Rigging reads HomePort's gate apps and tabs from its admin API to show what each app is wired to. Give it a
+        HomePort service token owned by Rigging with the <code>read</code> and <code>gate:read</code> scopes. To wire
+        apps, add <code>config:plan</code> and <code>gate:write</code>: Rigging then proposes plans that an Admin
+        approves in HomePort (see docs/configuration.md).
     </MudText>
 
     <div class="rg-field-row">

@@ -118,6 +118,8 @@ else
                             <div class="rg-strong">@app.Name</div>
                             <div class="rg-muted rg-small">@Subtitle(app)</div>
                         </div>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" aria-label="@($"Wire {app.Name}")"
+                                   Href="@($"/wire?host={Uri.EscapeDataString(app.HostId)}&app={Uri.EscapeDataString(app.AppId)}")">Wire</MudButton>
                     </div>
                 </MudTd>
                 <MudTd Class="rg-nowrap">@context.HostName</MudTd>
