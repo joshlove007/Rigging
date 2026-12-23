@@ -29,10 +29,9 @@ internal sealed class PlanApproval(
                 : $"That plan was already approved; it's {plan.State}.");
         }
 
-        if (!LibraryRules.IsProjectName(plan.Project) || !LibraryRules.IsShowable(plan.Compose)
-            || LibraryRules.Hash(plan.Compose) != plan.ComposeSha256)
+        if (LibraryRules.Hash(plan.Compose) != plan.ComposeSha256 || !Recipe.IsBuiltIn(plan.Project, plan.Compose))
         {
-            return await RefuseAsync("The plan's compose text doesn't match its hash, so it's refused.");
+            return await RefuseAsync("The plan's compose text doesn't match its hash or a built-in recipe, so it's refused.");
         }
 
         if (arcane.Problem() is { } problem)

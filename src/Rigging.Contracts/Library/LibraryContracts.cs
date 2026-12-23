@@ -30,21 +30,12 @@ public static class LibraryStates
 /// <summary>What both sides require of a plan.</summary>
 public static partial class LibraryRules
 {
-    public const int MaxComposeBytes = 16 * 1024;
-
     public const string HashMismatch = "hash-mismatch";
 
     public static bool IsProjectName(string? name) => name is not null && ProjectName().IsMatch(name);
 
     public static string Hash(string compose) =>
         "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(compose)));
-
-    /// <summary>
-    /// Plain printable ASCII and newlines only, so the text the admin reads in a terminal is exactly what's deployed: no
-    /// escape sequences, bidi overrides or look-alike characters.
-    /// </summary>
-    public static bool IsShowable(string compose) =>
-        compose is { Length: > 0 and <= MaxComposeBytes } && compose.All(c => c is '\n' or (>= ' ' and <= '~'));
 
     [GeneratedRegex(@"^[a-z][a-z0-9_-]{0,39}\z")]
     private static partial Regex ProjectName();

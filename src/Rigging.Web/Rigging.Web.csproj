@@ -28,7 +28,6 @@
 
   <ItemGroup>
     <Content Remove="Status\Catalog\known-apps.json" />
-    <EmbeddedResource Include="Library\Recipes\*.yaml" LogicalName="Rigging.Web.Library.Recipes.%(Filename).yaml" />
     <EmbeddedResource Include="Status\Catalog\known-apps.json" LogicalName="Rigging.Web.Status.Catalog.known-apps.json" />
     <EmbeddedResource Include="wwwroot\rigging-logo.svg" LogicalName="Rigging.Web.Dock.icon.svg" />
   </ItemGroup>

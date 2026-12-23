@@ -24,7 +24,7 @@ internal sealed class LibraryDeploy(LibraryPlans plans, ArcaneSettings arcane)
             return Ok(new LibraryDeployResult(problem is null, Message: problem));
         }
 
-        if (!LibraryRules.IsProjectName(args.Project) || args.Compose is null || !LibraryRules.IsShowable(args.Compose))
+        if (args.Project is null || args.Compose is null || !Recipe.IsBuiltIn(args.Project, args.Compose))
         {
             return new ChannelResponse(false, Error: ChannelErrors.BadArgs);
         }
@@ -39,7 +39,7 @@ internal sealed class LibraryDeploy(LibraryPlans plans, ArcaneSettings arcane)
             return Ok(new LibraryDeployResult(false, Message: problem));
         }
 
-        var made = plans.Request(args.Project!, args.Compose, args.ComposeSha256);
+        var made = plans.Request(args.Project, args.Compose, args.ComposeSha256);
         return Ok(new LibraryDeployResult(true, made.State, made.Code));
     }
 

@@ -5,7 +5,6 @@
 @using Rigging.Contracts
 @using Rigging.Contracts.Channel
 @using Rigging.Web.Agents
-@using Rigging.Web.Library
 @implements IDisposable
 @inject IServiceScopeFactory Scopes
 @inject AgentConnections Agents
@@ -266,7 +265,9 @@ else
         }
         catch (AgentCallException e)
         {
-            _error = $"The agent didn't answer ({e.Code}).";
+            _error = e.Code == ChannelErrors.BadArgs
+                ? "The agent doesn't have this recipe. Update Rigging and the agent to the same version."
+                : $"The agent didn't answer ({e.Code}).";
         }
         finally
         {

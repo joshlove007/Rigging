@@ -6,7 +6,6 @@ using Rigging.Agent.Library;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
-using Rigging.Web.Library;
 
 namespace Rigging.Tests.Library;
 
@@ -83,6 +82,25 @@ public sealed class LibraryInstallTests : IDisposable
         // Changed on disk after the plan was made.
         var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
         _plans.Save(_plans.Read(made.Code!)! with { Compose = other });
+        Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
+        Assert.Empty(_arcane.Requests);
+    }
+
+    [Fact]
+    public async Task Only_the_built_in_text_for_that_project_is_accepted()
+    {
+        string[] others =
+        [
+            _compose.Replace("name: \"who\"", "name: \"other\"", StringComparison.Ordinal),
+            _compose.Replace("services:", "services:" + new string('\n', 3000), StringComparison.Ordinal),
+            _compose + "    privileged: true\n",
+        ];
+        Assert.All(others, text => Assert.Equal(
+            ChannelErrors.BadArgs, Handler().Handle(new("who", text, LibraryRules.Hash(text))).Error));
+
+        // A plan file rewritten on disk, hash and all.
+        var made = Ask(new("who", _compose, LibraryRules.Hash(_compose)));
+        _plans.Save(_plans.Read(made.Code!)! with { Compose = others[2], ComposeSha256 = LibraryRules.Hash(others[2]) });
         Assert.Equal(1, await ApproveAsync(made.Code!, "y"));
         Assert.Empty(_arcane.Requests);
     }

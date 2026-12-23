@@ -21,8 +21,9 @@ comes in v1.
    Arcane, if you gave the agent an Arcane key. Without the key, v0 can't change a host through Rigging.
 2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
    `library.deploy`. The last only records a plan, bound to the hash of its compose text, and reports how it's doing:
-   the control plane can't approve or deploy it. It never passes Docker's or Arcane's API through, and the Arcane key
-   never leaves the host.
+   the control plane can't approve or deploy it. The agent takes only the exact text of a built-in recipe, so the control
+   plane chooses no more than the recipe, the project name and the port. It never passes Docker's or Arcane's API
+   through, and the Arcane key never leaves the host.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
