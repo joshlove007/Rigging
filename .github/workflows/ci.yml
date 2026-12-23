@@ -96,8 +96,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: rigging:smoke
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=rigging-smoke
+            type=gha
+          cache-to: type=gha,mode=max,scope=rigging-smoke
       - name: Smoke test the image
         run: |
           docker run -d --name rigging-smoke -p 18080:8080 rigging:smoke
@@ -137,8 +139,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: rigging-agent:smoke
-          cache-from: type=gha,scope=agent
-          cache-to: type=gha,mode=max,scope=agent
+          cache-from: |
+            type=gha,scope=agent-smoke
+            type=gha,scope=agent
+          cache-to: type=gha,mode=max,scope=agent-smoke
       - name: Smoke test the agent image
         run: |
           version=$(docker run --rm rigging-agent:smoke --version)
