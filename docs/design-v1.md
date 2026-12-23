@@ -27,7 +27,7 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
 | D7 | **v1 always isolates**, and only wires projects whose compose files are on the host. Isolation uses a **compose override kept in the agent's protected state**, applied with a pinned, bundled `docker compose`. It **replaces** the service's networks (`!override`) and keeps only private bridge networks, **pins the image digest** from the approved plan, never builds or pulls, and **creates every container without starting it**, inspects it, then starts that exact container | "No file edited"; what was approved is exactly what runs, and nothing unapproved ever starts. A wiring that keeps the side door open is a different plan shape, so it waits (v1 §4.4) |
 | D8 | Recipes in v1 are **only the built-in index**, in the `x-rigging` schema with nine fields | v1 wires existing apps; nothing else is needed |
 | D9 | v1 **depends on HomePort** for a `gate.app.delete` plan op (HP-1), a returned, searchable `clientRef` on plans (HP-2), a per-app `identityHeaders` switch (HP-6) and plans shared across `rigging` tokens (HP-7), all **merged (HomePort d1d2395 and bc69860)** and contract-tested against the pinned HomePort release before the NAS pilot | Without HP-1, Unwire leaves a disabled gate app behind; without HP-2, a lost answer can't be recovered; without HP-7, a replaced token strands attempts |
-| D10 | Rigging calls HomePort's API at `http://homeport:8080` on the `homeport` network, and uses HomePort's public address only for links. Rigging's UI stays **behind HomePort's gate** (app 23, `identityHeaders` off) and is **docked there through Dock 1.2.0 "gated docking"** (v1 §6.2; decided, HomePort's Dock 1.2.0 draft is HomePort #187) | The gate is the second sign-in layer §13.3 asked for, and gated docking keeps it while Rigging lives inside HomePort |
+| D10 | Rigging calls HomePort's API at `http://homeport:8080` on the `homeport` network, and uses HomePort's public address only for links. Rigging's UI stays **behind HomePort's gate** (app 23, `identityHeaders` off) and is **docked there through Dock 1.2.0 "gated docking"** (v1 §6.2; decided, Dock 1.2.0 merged in HomePort #187, 04e7342) | The gate is the second sign-in layer §13.3 asked for, and gated docking keeps it while Rigging lives inside HomePort |
 | D11 | **Unwire restarts the app once.** The network attach and detach around it are live | One restart to budget and one to fail (v1 §7) |
 
 ## 2. The flow, with Immich
@@ -765,22 +765,28 @@ The tab's group follows the gate group (User for `open` and `lan-only`). Later, 
   Parked plans offer **Finish wiring** and **Undo**.
 - **Plans** (`/plans`): pending, running, stuck and recent plans.
 - **Settings > HomePort:** API address and public address, the scopes v1 needs, and a warning about too many.
-- **Dock: gated docking (Dock 1.2.0, decided; HomePort's draft is HomePort #187, reviewed from Rigging's side).**
+- **Dock: gated docking (Dock 1.2.0, merged in HomePort #187, 04e7342; the spec is moving unchanged to
+  joshlove007/OwnWaters-Dock, and this link moves with it).**
   Rigging stays behind the gate (app 23) and is docked anyway:
   - the manifest sets `embed.hostGate: "allowed"` and adds the `badge` and `surfaces` capabilities; the admin
     acknowledges the trust level at pairing, both sides record `gated: true`, and Rigging also treats a pairing as
     gated when HomePort's gate lists its own public host name. It shows "Docked in HomePort (proxied)" in its list of
     paired hosts and as a chip in its docked header;
-  - **gate app 23's settings.** HomePort requires these before it pairs and while it docks (§13.7 of its draft):
-    send the public host name on, HomePort bar off, "Showing inside HomePort" on "Let the app decide", "Fix http://
-    redirects" off, "Pass the Organizr cookie" off. It recommends, and Rigging has asked it to require: host-only
-    cookie on, "Cookies the app gets" limited to Rigging's own (`__Host-rigging*`, `rigging_theme` and
-    `.AspNetCore.Antiforgery.*`, or sign-in and sign-out fail), and HomePort's "Where the Organizr cookie signs
-    people in" on "Only for forward auth". Rigging also keeps `identityHeaders` off, and `Rigging:TrustedProxies`
-    lists the gate's address on the `homeport` network;
+  - **gate app 23's settings.** HomePort requires these before it pairs and while it docks (§13.7 of the spec): send the
+    public host name on, HomePort bar off, "Showing inside HomePort" on "Let the app decide", "Fix http:// redirects"
+    off, "Pass the Organizr cookie" off, host-only cookie on, "Where the Organizr cookie signs people in" in effect only
+    for forward auth, and the legacy `homeport_session` cookie fallback turned off or every such ticket retired. It
+    recommends, and shows at pairing, "Cookies the app gets" limited to Rigging's own (`__Host-rigging*`,
+    `rigging_theme` and `.AspNetCore.Antiforgery.*`, or sign-in and sign-out fail). Rigging also keeps `identityHeaders`
+    off, and `Rigging:TrustedProxies` lists the gate's address on the `homeport` network;
   - the gate passes Rigging's own headers through untouched, and the host fetches the manifest and runs the framing
     and surface checks through its proxy path;
-  - the gate's handshake, refusal and maintenance pages are framable by the host only and never take credentials;
+  - the gate's handshake, refusal and maintenance pages are framable by the host only and never take credentials. A
+    page the gate generates itself (unavailable, maintenance, refusal) never counts as Rigging allowing HomePort: at
+    pairing the check fails, and on a re-check it's inconclusive and docking pauses;
+  - the icon copies HomePort makes when Rigging connects go through the same proxy path as the manifest;
+  - Rigging and HomePort share a site (`josh-nas.com`). A host that pairs apps on another site keeps its session
+    cookie `Lax` (§13.5 of the spec); Rigging's own stays `Strict`;
   - `badges: { path }` under the `badge` grant ("1 plan waiting"), read by the browser with the admin's session, with
     credentialed CORS for the host's origin only, `no-store`, and the badge's `tone` (Rigging asked for one word,
     matching `dock:badge`);
@@ -982,7 +988,7 @@ real HomePort image (not the fake) before the NAS pilot, and again whenever the 
 3. **Immich's address and access?** *Recommended: `photos.josh-nas.com`, `open` (Immich's own sign-in; the mobile app
    keeps working). Keeping `immich.josh-nas.com` means removing its DSM rule by hand first.*
 4. **Rigging's own address?** *Decided: Rigging stays behind the gate (app 23, Admins only, `identityHeaders` off)
-   and is docked through Dock 1.2.0 gated docking (D10, v1 §6.2), pending HomePort #187 (the Dock 1.2.0 draft).*
+   and is docked through Dock 1.2.0 gated docking (D10, v1 §6.2), merged in HomePort #187 (04e7342).*
 5. **How does the agent get write access to Docker on the NAS (v1 §2.4)?** *Recommended: widen the wollomatic
    allowlist to exactly v1's calls, keeping exec, build, pull, volume create, plugins and swarm refused. It keeps one
    Docker path and an outside layer, and says plainly that the agent's own checks are the real guard.*
