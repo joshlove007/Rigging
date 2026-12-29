@@ -242,7 +242,8 @@ else
                     await InvokeAsync(async () =>
                     {
                         await LoadAsync();
-                        _report = Status.Latest ?? _report;
+                        // Asking (not just reading the last one) keeps the report recomputed while the page is open.
+                        _report = await Status.GetAsync(ct);
                         if (_hosts!.Any(h => h.Connected && !_facts.ContainsKey(h.Id)))
                         {
                             await LoadFactsAsync();

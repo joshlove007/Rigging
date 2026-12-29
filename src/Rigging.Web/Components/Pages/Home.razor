@@ -192,6 +192,7 @@ else
     private IReadOnlyList<HostSummary>? _hosts;
     private IReadOnlyDictionary<string, HostFacts> _facts = new Dictionary<string, HostFacts>();
     private IReadOnlyList<Issue> _strays = [];
+    private DateTimeOffset? _extrasFor;
 
     protected override async Task OnReportAsync()
     {
@@ -200,14 +201,17 @@ else
         _hosts = await HostList.ListAsync(db, Closed);
     }
 
-    // Host facts and HomePort's stray routes come from calls that can wait, so only once the page is live.
+    // Host facts and HomePort's stray routes come from calls that can wait, so only once the page is live, and again
+    // for each new report (the hosts may not be known yet on the first render).
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _hosts is null)
+        await base.OnAfterRenderAsync(firstRender);
+        if (_hosts is null || Report is null || _extrasFor == Report.ComputedAt)
         {
             return;
         }
 
+        _extrasFor = Report.ComputedAt;
         try
         {
             _facts = await Format.HostFactsAsync(Agents, _hosts.Select(h => h.Id), Closed);

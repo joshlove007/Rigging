@@ -9,7 +9,7 @@
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
 @* Everything here from containers, labels and HomePort is untrusted text: shown as text only. *@
-@if (Report is null && Error is null)
+@if (_row is null && Loading)
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
 }

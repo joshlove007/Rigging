@@ -20,12 +20,22 @@ public abstract class ReportPage : ComponentBase, IDisposable
 
     protected bool Refreshing { get; private set; }
 
+    /// <summary>True until the first fresh report (or failure) is in.</summary>
+    protected bool Loading { get; private set; } = true;
+
     protected CancellationToken Closed => _cts.Token;
 
     protected override async Task OnInitializedAsync()
     {
         Report = Status.Latest;
+        if (Report is not null)
+        {
+            // What's shown while a fresh report is worked out needs the same lookups.
+            await OnReportAsync();
+        }
+
         await LoadAsync(Status.GetAsync);
+        Loading = false;
     }
 
     protected override void OnAfterRender(bool firstRender)

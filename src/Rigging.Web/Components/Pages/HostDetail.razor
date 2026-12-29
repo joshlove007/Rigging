@@ -156,27 +156,42 @@ else
     private string? _edgeContainer;
     private string? _editError;
     private string? _suggested;
+    private string? _loadedId;
+    private string? _factsFor;
 
     [Parameter]
     public string HostId { get; set; } = "";
 
-    protected override async Task OnInitializedAsync()
+    // Going from one host to another reuses the page, so everything is loaded again when the id changes.
+    protected override async Task OnParametersSetAsync()
     {
+        if (_loadedId == HostId)
+        {
+            return;
+        }
+
+        var id = _loadedId = HostId;
+        (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
         _report = Status.Latest;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        _host = await HostList.GetAsync(db, HostId, _cts.Token);
-        if (_host is not null)
+        var host = await HostList.GetAsync(db, id, _cts.Token);
+        if (host is not null)
         {
-            var wiring = await HostWirings.GetAsync(db, HostId, _cts.Token);
+            var wiring = await HostWirings.GetAsync(db, id, _cts.Token);
+            var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == id).Select(i => i.SnapshotJson).FirstOrDefaultAsync(_cts.Token);
+            var report = await Status.GetAsync(_cts.Token);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            (_host, _report) = (host, report);
             (_addresses, _edge, _edgeContainer) = (string.Join(", ", wiring.Addresses), wiring.RunsEdge, wiring.EdgeContainer);
-            var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == HostId).Select(i => i.SnapshotJson).FirstOrDefaultAsync(_cts.Token);
             if (json is not null && ReadSnapshot(json) is { } snapshot)
             {
                 (_networks, _containers) = (snapshot.Networks, snapshot.Containers ?? []);
             }
-
-            _report = await Status.GetAsync(_cts.Token);
         }
 
         _loaded = true;
@@ -184,19 +199,30 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _host is null)
+        if (_host is null || _factsFor == _host.Id)
         {
             return;
         }
 
+        var id = _factsFor = _host.Id;
         try
         {
-            _facts = (await Format.HostFactsAsync(Agents, [HostId], _cts.Token)).GetValueOrDefault(HostId);
+            var facts = (await Format.HostFactsAsync(Agents, [id], _cts.Token)).GetValueOrDefault(id);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            _facts = facts;
             StateHasChanged();
             if (string.IsNullOrWhiteSpace(_addresses))
             {
-                _suggested = await SuggestAddressAsync();
-                StateHasChanged();
+                var suggested = await SuggestAddressAsync();
+                if (id == HostId)
+                {
+                    _suggested = suggested;
+                    StateHasChanged();
+                }
             }
         }
         catch (OperationCanceledException)
