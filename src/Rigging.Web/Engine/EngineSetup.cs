@@ -1,6 +1,8 @@
+using Rigging.Web.Apps;
 using Rigging.Web.Connections;
 using Rigging.Web.DnsRecords;
 using Rigging.Web.Library;
+using Rigging.Web.Wiring;
 
 namespace Rigging.Web.Engine;
 
@@ -12,6 +14,10 @@ public static class EngineSetup
         services.AddSingleton<ConnectionsService>();
         services.AddSingleton<DnsService>();
         services.AddSingleton<LibraryService>();
+        services.AddSingleton<AppsService>();
+        services.AddSingleton<WirePipeline>();
+        services.AddHttpClient(WirePipeline.VerifyClient, client => client.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
         return services;
     }
 }

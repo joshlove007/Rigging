@@ -90,6 +90,16 @@ public sealed partial class InventoryRefresh(
         return true;
     }
 
+    /// <summary>Reads the host's inventory now, after a change, so the status shows it without waiting.</summary>
+    public async Task RefreshNowAsync(string hostId, CancellationToken ct)
+    {
+        if (connections.IsConnected(hostId))
+        {
+            await RefreshAsync(hostId, ct);
+            changes.Notify();
+        }
+    }
+
     /// <summary>Refreshes one host. Failures are logged by code and retried on the next round.</summary>
     private async Task RefreshAsync(string hostId, CancellationToken ct)
     {

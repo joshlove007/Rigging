@@ -26,7 +26,8 @@ public static class AgentsSetup
         builder.Services.AddSingleton<HostLocks>();
         builder.Services.AddSingleton<PairingCodes>();
         builder.Services.AddSingleton<Hosts>();
-        builder.Services.AddHostedService<InventoryRefresh>();
+        builder.Services.AddSingleton<InventoryRefresh>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<InventoryRefresh>());
 
         builder.Services.AddRateLimiter(limiter =>
         {

@@ -10,6 +10,7 @@
 @inject StatusService Status
 @inject StatusProbes Probes
 @inject WiringService Wiring
+@inject WirePipeline Pipeline
 @inject PublicUrl PublicAddress
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
@@ -80,7 +81,7 @@
     {
         <MudTextField @bind-Value="_host" Label="Host name" Variant="Variant.Outlined" Class="mb-3" autocomplete="off" />
         <MudTextField @bind-Value="_upstream" Label="Upstream" Placeholder="http://192.168.0.20:8080" Variant="Variant.Outlined" Class="mb-3"
-                      HelperText="The app's published port on its host's LAN address. Set that address on the Hosts page to have it filled in." autocomplete="off" />
+                      HelperText="@_upstreamNote" autocomplete="off" />
         <MudSelect T="int" @bind-Value="_group" Label="Who gets in" Variant="Variant.Outlined" Class="mb-3">
             @foreach (var group in _groups)
             {
@@ -128,6 +129,7 @@
     private IReadOnlyList<HomePortGroup> _groups = [new(0, "Admins only")];
     private string _host = "";
     private string _upstream = "";
+    private string? _upstreamNote;
     private int _group;
     private string _tabName = "";
     private string? _category;
@@ -174,7 +176,8 @@
         _category = row.Status.Known?.Category;
         _image = StatusChips.IconUrl(row.Status)?.AbsoluteUri ?? WiringDefaults.FallbackImage;
         _host = WiringDefaults.Host(row.Status.Known?.Suggest ?? row.Status.Name, connection.Url, PublicAddress.Base);
-        _upstream = WiringDefaults.Upstream(row.Containers, wiring.Addresses, row.Status.Known?.HttpPort);
+        var suggestion = await Pipeline.SuggestAsync(row.Status.HostId, row.Status.AppId, _cts.Token);
+        (_upstream, _upstreamNote) = (suggestion?.Upstream ?? "", suggestion?.UpstreamNote);
         if (connection is { Url: { } url, Token: { } token })
         {
             _groups = await Wiring.GroupsAsync(url, token, _cts.Token);
@@ -290,7 +293,7 @@
             // Treated as not resolving: the warning says what to check.
         }
 
-        return $"{host} doesn't resolve. Add a DNS record for it; Rigging doesn't write DNS.";
+        return $"{host} doesn't resolve. Add a DNS record for it.";
     }
 
     private Task CreateAsync() => RunAsync(async (db, actor, url, token) =>

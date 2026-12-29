@@ -123,6 +123,123 @@ internal sealed class FakeArcane : HttpMessageHandler
     }
 }
 
+/// <summary>
+/// HomePort's admin API as far as wiring needs it. New gate routes are High risk, so direct writes of them need
+/// <see cref="DirectAllowed"/>; a plan applies once <see cref="PlanStatus"/> says so.
+/// </summary>
+internal sealed class FakeHomePort : HttpMessageHandler
+{
+    private int _id = 10;
+    private JsonNode? _plan;
+    private bool _planApplied;
+
+    public bool DirectAllowed { get; set; }
+
+    public string PlanStatus { get; set; } = "pending";
+
+    public Dictionary<int, JsonNode> GateApps { get; } = [];
+
+    public Dictionary<int, JsonNode> Tabs { get; } = [];
+
+    public List<string> Writes { get; } = [];
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var path = request.RequestUri!.AbsolutePath["/api/admin/v1/".Length..];
+        var body = request.Content is null ? null : JsonNode.Parse(await request.Content.ReadAsStringAsync(cancellationToken));
+        if (request.Method != HttpMethod.Get)
+        {
+            Writes.Add($"{request.Method} {path}");
+        }
+
+        if (path.StartsWith("plans", StringComparison.Ordinal))
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                (_plan, _planApplied) = (body, false);
+                return Json(HttpStatusCode.Created, Plan());
+            }
+
+            if (_plan is null)
+            {
+                return Json(HttpStatusCode.OK, """{ "items": [] }""");
+            }
+
+            if (PlanStatus == "applied" && !_planApplied)
+            {
+                _planApplied = true;
+                foreach (var step in _plan["steps"]!.AsArray())
+                {
+                    Apply((string)step!["op"]!, step["body"], (int?)step["id"]);
+                }
+            }
+
+            return Json(HttpStatusCode.OK, path == "plans" ? $$"""{ "items": [ {{Plan()}} ] }""" : Plan());
+        }
+
+        var items = path.StartsWith("gate/apps", StringComparison.Ordinal) ? GateApps
+            : path.StartsWith("tabs", StringComparison.Ordinal) ? Tabs : [];
+        if (request.Method == HttpMethod.Get)
+        {
+            if (int.TryParse(path.Split('/')[^1], out var id))
+            {
+                var found = Json(HttpStatusCode.OK, items[id].ToJsonString());
+                found.Headers.ETag = new($"\"{id}\"");
+                return found;
+            }
+
+            return Json(HttpStatusCode.OK,
+                new JsonObject { ["items"] = new JsonArray([.. items.Values.Select(v => v.DeepClone())]) }.ToJsonString());
+        }
+
+        if (request.Method == HttpMethod.Delete)
+        {
+            Assert.True(request.Headers.Contains("If-Match"));
+            items.Remove(int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture));
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+
+        if (path == "gate/import" && !DirectAllowed)
+        {
+            return Json(HttpStatusCode.Forbidden, """{ "code": "auth.high-risk" }""");
+        }
+
+        Apply(path == "gate/import" ? "gate.import" : path == "tabs" ? "tab.create" : "category.create", body, null);
+        return Json(HttpStatusCode.Created, "{}");
+    }
+
+    private void Apply(string op, JsonNode? body, int? id)
+    {
+        switch (op)
+        {
+            case "gate.import":
+                foreach (var app in body!["apps"]!.AsArray())
+                {
+                    var made = app!.DeepClone().AsObject();
+                    (made["id"], made["enabled"], made["owner"]) = (++_id, true, "rigging");
+                    GateApps[_id] = made;
+                }
+
+                break;
+            case "tab.create":
+                var tab = body!.DeepClone().AsObject();
+                (tab["id"], tab["enabled"], tab["owner"]) = (++_id, true, "rigging");
+                Tabs[_id] = tab;
+                break;
+            case "tab.delete":
+                Tabs.Remove(id!.Value);
+                break;
+            case "gate.app.delete":
+                GateApps.Remove(id!.Value);
+                break;
+        }
+    }
+
+    private string Plan() => $$"""{ "id": "pl_1", "status": "{{PlanStatus}}", "approvalUrl": "/admin/plans/pl_1" }""";
+
+    private static HttpResponseMessage Json(HttpStatusCode status, string body) => FakeAzure.Json(status, body);
+}
+
 /// <summary>A host's containers, settable by the test.</summary>
 internal sealed class FakeDocker : IAgentOperations
 {

@@ -7,18 +7,17 @@
 
 # Rigging
 
-**Wiring for your own cloud.** Rigging connects the apps you already run to the rest of your setup: a DNS name, a
-certificate, a reverse-proxy route, a sign-in rule, a single sign-on client, a portal tab, a health check and a
-backup policy. One plan, approved by a person, and every step can be undone.
+**The backend of your own cloud.** SHIP manages your users, HomePort is your portal, and Rigging manages what's behind
+them: containers, hosts, DNS and routing. It connects the apps you already run to the rest of your setup, with a DNS
+name, a gate route and a portal tab in one step, and every step can be undone.
 
-Rigging doesn't run your apps and isn't a container manager. Keep using the tool you like for that (Arcane, Komodo,
-Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
+Rigging works through the tools you already use (Arcane for containers, Azure DNS, HomePort's gate), and everything it
+changes is audited.
 
-> **Status: v0, a discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
-> to and what's missing. It can also change things when an admin asks, with every change audited: **Wire** on the
-> Apps page proposes a HomePort gate route and tab ([how](docs/configuration.md#wiring-an-app)), and it manages its
-> own [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and installs Uptime Kuma or whoami
-> [through Arcane](docs/configuration.md#arcane). The design is in [docs/design.md](docs/design.md).
+> **Status: v0.** Rigging finds the apps on your hosts and shows what each one is wired to and what's missing. An admin
+> can start, stop, restart and redeploy apps [through Arcane](docs/configuration.md#arcane), install Uptime Kuma or
+> whoami, manage Rigging's own [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and
+> [wire an app](docs/configuration.md#wiring-an-app) in one step. The design is in [docs/design.md](docs/design.md).
 
 ## Quick start
 
