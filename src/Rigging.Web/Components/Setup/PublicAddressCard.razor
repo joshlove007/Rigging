@@ -1,0 +1,102 @@
+@implements IDisposable
+@inject IServiceScopeFactory Scopes
+@inject StatusService Status
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<section class="rg-panel" aria-labelledby="public-address">
+    <header class="rg-card-head">
+        <h2 id="public-address" class="rg-panel-title">Your public IP</h2>
+        <Pill Text="@(_saved.Length > 0 ? "Checking DNS against it" : "Not set")" Tone="@(_saved.Length > 0 ? Tone.Good : Tone.Neutral)" />
+    </header>
+    <p class="rg-uses">
+        Where your web addresses should point. Rigging flags a name that resolves anywhere else. Leave it empty to only
+        check that names resolve.
+    </p>
+    <MudTextField T="string" @bind-Value="_text" Label="Expected public addresses" Placeholder="203.0.113.7, 2001:db8::7"
+                  Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(_error is not null)" ErrorText="@_error" autocomplete="off" />
+    @if (_suggestion is not null && _saved.Length == 0 && string.IsNullOrWhiteSpace(_text))
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+            Your web addresses resolve to <strong>@_suggestion</strong>.
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestionAsync">Use it</MudButton>
+        </MudAlert>
+    }
+    <div class="rg-actions">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync">Save</MudButton>
+    </div>
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private string _text = "";
+    private string _saved = "";
+    private string? _error;
+    private string? _suggestion;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _text = _saved = await PublicAddressSettings.GetTextAsync(db) ?? "";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _saved.Length > 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var report = await Status.GetAsync(_cts.Token);
+            _suggestion = report.Apps.SelectMany(a => a.Status.Dns).SelectMany(d => d.Addresses)
+                .GroupBy(a => a).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private Task UseSuggestionAsync()
+    {
+        _text = _suggestion!;
+        return SaveAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (PublicAddressSettings.TryParse(_text, out var addresses) is { } problem)
+        {
+            _error = problem;
+            return;
+        }
+
+        _error = null;
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await PublicAddressSettings.SetAsync(db, addresses, actor.Name, actor.Address);
+        _text = _saved = await PublicAddressSettings.GetTextAsync(db) ?? "";
+        Status.MarkStale();
+        Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared." : "Public addresses saved.", Severity.Success);
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

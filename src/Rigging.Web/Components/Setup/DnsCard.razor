@@ -1,0 +1,236 @@
+@inject ConnectionsService Connections
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<section class="rg-panel" aria-labelledby="azure-dns">
+    <header class="rg-card-head">
+        <h2 id="azure-dns" class="rg-panel-title">Azure DNS</h2>
+        @if (Settings is { } s)
+        {
+            <Pill Text="@(s.Configured ? "Ready" : "Not set up")" Tone="@(s.Configured ? Tone.Good : Tone.Warn)" />
+        }
+    </header>
+    <p class="rg-uses">
+        Lists your zone on the <a href="/dns">DNS page</a> and creates the records your apps need. Rigging only changes records
+        it made. The settings are kept by the agent on the host you pick.
+    </p>
+
+    @if (Hosts is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (Current is not { } host)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">Azure DNS is set up through a host's agent. <a href="/hosts">Connect a host</a> first.</MudAlert>
+    }
+    else
+    {
+        @if (Hosts.Count(h => h.Connected) > 1)
+        {
+            <MudSelect T="string" Value="host.HostId" ValueChanged="SelectHost" Label="Through the agent on" Variant="Variant.Outlined" Margin="Margin.Dense">
+                @foreach (var h in Hosts.Where(h => h.Connected))
+                {
+                    <MudSelectItem T="string" Value="@h.HostId">@h.HostName</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        @if (host.Settings is not { } settings)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">@host.HostName: @host.Problem</MudAlert>
+        }
+        else
+        {
+            var dns = settings.Dns;
+            @if (dns.Problem is { } problem && AnySet(dns))
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@problem</MudAlert>
+            }
+            <div class="rg-form-grid">
+                <MudTextField T="string" @bind-Value="_zone" Label="DNS zone" Placeholder="@Hint(dns.Zone, "example.com")" HelperText="@ZoneNote(dns.Zone)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_group" Label="Resource group" Placeholder="@Hint(dns.ResourceGroup, "dns")" HelperText="@Source(dns.ResourceGroup)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_subscription" Label="Subscription ID" Placeholder="@Hint(dns.SubscriptionId, Guid)" HelperText="@Source(dns.SubscriptionId)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_tenant" Label="Tenant ID" Placeholder="@Hint(dns.TenantId, Guid)" HelperText="@Source(dns.TenantId)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_client" Label="App (client) ID" Placeholder="@Hint(dns.ClientId, Guid)" HelperText="@Source(dns.ClientId)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_secret" Label="Client secret" InputType="InputType.Password"
+                              Placeholder="@(dns.ClientSecret.Value is null ? "" : "Saved. Leave empty to keep it")" HelperText="@Source(dns.ClientSecret)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_ttl" Label="Record TTL (seconds)" Placeholder="@Hint(dns.Ttl, "3600")" HelperText="@Source(dns.Ttl)"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            </div>
+            @if (!settings.CanReceiveSecrets)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">This agent can't receive secrets from here. Update it and pair it again.</MudAlert>
+            }
+            @if (_result is { } result)
+            {
+                <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
+            }
+            <div class="rg-actions mt-3">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestAsync"
+                           title="Signs in to Azure and reads the zone; changes nothing">@(_busy ? "Working…" : "Test")</MudButton>
+            </div>
+        }
+    }
+
+    <details class="rg-notes">
+        <summary>Where do I find these?</summary>
+        <div class="rg-small">
+            <p>With the Azure CLI, signed in to your subscription:</p>
+            <pre class="rg-code-block"><code>az account show --query "{tenant:tenantId, subscription:id}"
+az ad sp create-for-rbac --name rigging-dns --role "DNS Zone Contributor" \
+  --scopes $(az network dns zone show -g &lt;resource group&gt; -n &lt;zone&gt; --query id -o tsv)</code></pre>
+            <p>The second command prints <code>appId</code> (the client ID) and <code>password</code> (the client secret).</p>
+        </div>
+    </details>
+</section>
+
+@code {
+    private const string Guid = "00000000-0000-0000-0000-000000000000";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    [Parameter]
+    public IReadOnlyList<HostConnections>? Hosts { get; set; }
+
+    /// <summary>The domain most of your web addresses are under, offered when no zone is set.</summary>
+    [Parameter]
+    public string? SuggestedZone { get; set; }
+
+    [Parameter]
+    public EventCallback OnSaved { get; set; }
+
+    private string? _hostId;
+    private string? _loadedFor;
+    private string? _zone, _group, _subscription, _tenant, _client, _ttl, _secret;
+    private bool _busy;
+    private SettingsResult? _result;
+
+    private HostConnections? Current =>
+        Hosts?.FirstOrDefault(h => h.HostId == _hostId && h.Connected)
+        ?? Hosts?.FirstOrDefault(h => h.Settings?.Dns.Configured == true)
+        ?? Hosts?.FirstOrDefault(h => h.Connected);
+
+    private DnsSettingsView? Settings => Current?.Settings?.Dns;
+
+    protected override void OnParametersSet() => Fill();
+
+    private void SelectHost(string hostId)
+    {
+        _hostId = hostId;
+        _result = null;
+        Fill();
+    }
+
+    // The form holds what was saved from here; values from the compose file show as placeholders, so saving
+    // doesn't copy them and an empty box keeps using them.
+    private void Fill()
+    {
+        if (Current is not { Settings: { } settings } host || _loadedFor == host.HostId)
+        {
+            return;
+        }
+
+        _loadedFor = _hostId = host.HostId;
+        var dns = settings.Dns;
+        (_zone, _group, _subscription, _tenant, _client, _ttl) =
+            (Saved(dns.Zone), Saved(dns.ResourceGroup), Saved(dns.SubscriptionId), Saved(dns.TenantId), Saved(dns.ClientId), Saved(dns.Ttl));
+        if (dns.Zone.Source == SettingSource.Unset)
+        {
+            _zone = SuggestedZone;
+        }
+    }
+
+    private static string? Saved(SettingValue value) => value.Source == SettingSource.Ui ? value.Value : null;
+
+    private static string Hint(SettingValue value, string example) =>
+        value.Source is SettingSource.Environment or SettingSource.Default ? value.Value ?? example : example;
+
+    private static string? Source(SettingValue value) => value.Source switch
+    {
+        SettingSource.Ui => "Saved here",
+        SettingSource.Environment => "Now from the agent's compose file",
+        SettingSource.Default => "Default",
+        _ => null,
+    };
+
+    private string? ZoneNote(SettingValue zone) =>
+        zone.Source == SettingSource.Unset && _zone == SuggestedZone && _zone is not null ? "Guessed from your web addresses" : Source(zone);
+
+    private static bool AnySet(DnsSettingsView dns) =>
+        new[] { dns.Zone, dns.TenantId, dns.SubscriptionId, dns.ClientId, dns.ClientSecret }.Any(v => v.Value is not null);
+
+    private DnsSettingsInput Input(int? ttl) => new(_tenant, _subscription, _group, _zone, _client, ttl);
+
+    private bool TryTtl(out int? ttl)
+    {
+        ttl = null;
+        if (string.IsNullOrWhiteSpace(_ttl))
+        {
+            return true;
+        }
+
+        if (int.TryParse(_ttl.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var value))
+        {
+            ttl = value;
+            return true;
+        }
+
+        _result = new SettingsResult(false, "The TTL is a number of seconds, like 3600.");
+        return false;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (!TryTtl(out var ttl) || Current is not { } host)
+        {
+            return;
+        }
+
+        await RunAsync(async actor =>
+        {
+            _result = await Connections.SaveDnsAsync(host.HostId, Input(ttl),
+                string.IsNullOrEmpty(_secret) ? null : _secret, false, actor, CancellationToken.None);
+            if (_result.Ok)
+            {
+                (_secret, _loadedFor) = (null, null);
+                Snackbar.Add("Azure DNS saved.", Severity.Success);
+                await OnSaved.InvokeAsync();
+            }
+        });
+    }
+
+    // A test sends the secret to the agent, so it needs a live session like a change does.
+    private Task TestAsync() => !TryTtl(out var ttl) || Current is not { } host
+        ? Task.CompletedTask
+        : RunAsync(async _ => _result = await Connections.TestDnsAsync(host.HostId, Input(ttl),
+            string.IsNullOrEmpty(_secret) ? null : _secret, CancellationToken.None));
+
+    private async Task RunAsync(Func<Actor, Task> work)
+    {
+        _busy = true;
+        _result = null;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+                return;
+            }
+
+            await work(actor);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

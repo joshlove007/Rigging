@@ -1,214 +1,88 @@
 @page "/settings"
-@using Microsoft.AspNetCore.DataProtection
-@using Rigging.Web.HomePort
-@using Rigging.Web.Settings
-@using Rigging.Web.Status
-@inject IServiceScopeFactory Scopes
-@inject IDataProtectionProvider Protection
-@inject ISnackbar Snackbar
-@inject HomePortClient HomePort
+@page "/connections"
+@using Rigging.Web.Components.Setup
+@using Rigging.Web.Connections
+@implements IDisposable
+@inject ConnectionsService Connections
 @inject StatusService Status
-@inject NavigationManager Navigation
-@inject Rigging.Web.Auth.CircuitClient Client
 
-<PageTitle>Settings · Rigging</PageTitle>
+<PageTitle>Connections · Rigging</PageTitle>
 
-<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Settings</MudText>
+<PageHeader Title="Connections" Subtitle="What Rigging is plugged into. Set everything up here; no compose file editing needed.">
+    <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/system">See every setting in effect</MudButton>
+</PageHeader>
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings">
-    <MudText Typo="Typo.h6" HtmlTag="h2">HomePort</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Rigging reads HomePort's gate apps and tabs from its admin API to show what each app is wired to. Give it a
-        HomePort service token owned by Rigging with the <code>read</code> and <code>gate:read</code> scopes. To wire
-        apps, add <code>config:plan</code> and <code>gate:write</code>: Rigging then proposes plans that an Admin
-        approves in HomePort (see docs/configuration.md).
-    </MudText>
-
-    <div class="rg-field-row">
-        <MudTextField @bind-Value="_url" Label="HomePort address" Placeholder="https://homeport.example.com" Variant="Variant.Outlined"
-                      Error="@(_urlError is not null)" ErrorText="@_urlError" autocomplete="off" />
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveUrlAsync">Save address</MudButton>
-    </div>
-
-    @* Write-only: the page only knows whether a token is stored, never its value. *@
-    <div class="rg-token-status">
-        <MudText Typo="Typo.subtitle2" HtmlTag="h3">HomePort service token</MudText>
-        <MudChip T="string" Size="Size.Small" Color="@(_hasToken ? Color.Success : Color.Default)" Variant="Variant.Outlined">
-            @(_hasToken ? "Set" : "Not set")
-        </MudChip>
-    </div>
-    <div class="rg-field-row">
-        <MudTextField @bind-Value="_newToken" Label="@(_hasToken ? "Replace with a new HomePort token" : "HomePort service token")" InputType="InputType.Password"
-                      Variant="Variant.Outlined" autocomplete="off" Immediate="true" />
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@string.IsNullOrWhiteSpace(_newToken)" OnClick="SaveTokenAsync">
-            @(_hasToken ? "Replace token" : "Save token")
-        </MudButton>
-    </div>
-    @if (_hasToken)
-    {
-        <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveTokenAsync" Class="mt-2">Remove token</MudButton>
-    }
-
-    <div class="rg-test-connection">
-        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_testing" OnClick="TestConnectionAsync">
-            @(_testing ? "Testing…" : "Test connection")
-        </MudButton>
-        @if (_testResult is { } result)
-        {
-            @* A fixed sentence from Rigging with counts or the problem; never the token or what HomePort sent. *@
-            <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true">@result.Sentence</MudAlert>
-        }
-    </div>
-</MudPaper>
-
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Public address</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        The public IP addresses your apps' host names should resolve to, IPv4, IPv6 or both. With them, the DNS column
-        says "wrong IP" when a name resolves somewhere else (each address family is compared on its own). Leave it empty
-        to only check that names resolve.
-    </MudText>
-
-    <div class="rg-field-row">
-        <MudTextField @bind-Value="_expected" Label="Expected public addresses" Placeholder="203.0.113.7, 2001:db8::7" Variant="Variant.Outlined"
-                      Error="@(_expectedError is not null)" ErrorText="@_expectedError" autocomplete="off" />
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveExpectedAsync">Save addresses</MudButton>
-    </div>
-</MudPaper>
-
-<Rigging.Web.Components.DnsRecords.DnsRecordSection />
+<div class="rg-grid-half">
+    <HomePortCard />
+    <DnsCard Hosts="_hosts" SuggestedZone="_zone" OnSaved="LoadAsync" />
+    <ArcaneCard Hosts="_hosts" Detected="_arcane" OnSaved="LoadAsync" />
+    <PublicAddressCard />
+</div>
 
 <SignInOverview />
 
 <Rigging.Web.Components.Tokens.ApiTokensLink />
 
 @code {
-    [CascadingParameter]
-    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<HostConnections>? _hosts;
+    private IReadOnlyDictionary<string, string> _arcane = new Dictionary<string, string>();
+    private string? _zone;
 
-    private string? _url;
-    private string? _urlError;
-    private string? _expected;
-    private string? _expectedError;
-    private string? _newToken;
-    private bool _hasToken;
-    private bool _testing;
-    private (bool Ok, string Sentence)? _testResult;
-
-    protected override async Task OnInitializedAsync()
+    // The agents are only asked once the page is live: prerendering shouldn't wait on them.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        _url = await HomePortSettings.GetUrlTextAsync(db);
-        _hasToken = await HomePortSettings.HasTokenAsync(db);
-        _expected = await PublicAddressSettings.GetTextAsync(db);
-    }
-
-    // Every write checks the session in the database first, not just the sign-in this page started with.
-    private async Task<string?> ActorAsync(RiggingDb db)
-    {
-        if (await LiveSession.ActorAsync(db, (await AuthenticationState).User) is { } actor)
-        {
-            return actor;
-        }
-
-        Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
-        return null;
-    }
-
-    private async Task SaveUrlAsync()
-    {
-        if (!string.IsNullOrWhiteSpace(_url) && !HomePortSettings.TryParseUrl(_url, out _))
-        {
-            _urlError = "Use an http or https address, like https://homeport.example.com.";
-            return;
-        }
-
-        _urlError = null;
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await ActorAsync(db) is not { } actor)
+        if (!firstRender)
         {
             return;
         }
 
-        await HomePortSettings.SetUrlAsync(db, _url, actor, Client.Address);
-        _url = await HomePortSettings.GetUrlTextAsync(db);
-        _testResult = null;
-        Status.MarkStale();
-        Snackbar.Add("Address saved.", Severity.Success);
-    }
-
-    private Task SaveTokenAsync() => StoreTokenAsync(_newToken, "Token saved.");
-
-    private async Task SaveExpectedAsync()
-    {
-        if (PublicAddressSettings.TryParse(_expected, out var addresses) is { } problem)
-        {
-            _expectedError = problem;
-            return;
-        }
-
-        _expectedError = null;
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await ActorAsync(db) is not { } actor)
-        {
-            return;
-        }
-
-        await PublicAddressSettings.SetAsync(db, addresses, actor, Client.Address);
-        _expected = await PublicAddressSettings.GetTextAsync(db);
-        Status.MarkStale();
-        Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared." : "Public addresses saved.", Severity.Success);
-    }
-
-    private Task RemoveTokenAsync() => StoreTokenAsync(null, "Token removed.");
-
-    private async Task StoreTokenAsync(string? token, string message)
-    {
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await ActorAsync(db) is not { } actor)
-        {
-            return;
-        }
-
-        await HomePortSettings.SetTokenAsync(db, Protection, token, actor, Client.Address);
-        _newToken = null;
-        _hasToken = await HomePortSettings.HasTokenAsync(db);
-        _testResult = null;
-        Status.MarkStale();
-        Snackbar.Add(message, Severity.Success);
-    }
-
-    // Uses the saved address and token, so what's tested is what the Apps page uses.
-    private async Task TestConnectionAsync()
-    {
-        _testing = true;
         try
         {
-            await using var scope = Scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            // It decrypts the token and sends it to HomePort, so it needs a live session like a change does.
-            if (await ActorAsync(db) is null)
-            {
-                return;
-            }
-
-            var connection = await HomePortSettings.GetAsync(db, Protection);
-            if (connection.Url is null)
-            {
-                _testResult = (false, "Save HomePort's address first.");
-                return;
-            }
-
-            var snapshot = await HomePort.FetchAsync(connection.Url, connection.Token ?? "", CancellationToken.None);
-            _testResult = HomePortCheck.Describe(snapshot);
+            await GuessAsync();
+            await LoadAsync();
+            StateHasChanged();
         }
-        finally
+        catch (OperationCanceledException)
         {
-            _testing = false;
+            // The page closed.
         }
+    }
+
+    private async Task LoadAsync() => _hosts = (await Connections.GetAsync(_cts.Token)).Hosts;
+
+    // What Rigging can already see: your domain from the web addresses, and Arcane where it runs.
+    private async Task GuessAsync()
+    {
+        var report = await Status.GetAsync(_cts.Token);
+        _zone = report.Apps.SelectMany(a => a.Status.Address.Hosts)
+            .Where(h => h.Count(c => c == '.') >= 2)
+            .GroupBy(h => h[(h.IndexOf('.', StringComparison.Ordinal) + 1)..], StringComparer.Ordinal)
+            .OrderByDescending(g => g.Count())
+            .Select(g => g.Key)
+            .FirstOrDefault();
+
+        await using var scope = Services.CreateAsyncScope();
+        var wirings = await HostWirings.GetAllAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token);
+        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in report.Apps.Where(a => a.Containers.Any(c => c.Image.Reference.Contains("arcane", StringComparison.OrdinalIgnoreCase))))
+        {
+            var addresses = wirings.GetValueOrDefault(row.Status.HostId)?.Addresses ?? [];
+            if (AppFacts.LocalUrl(row, addresses) is { } url)
+            {
+                found.TryAdd(row.Status.HostId, url);
+            }
+        }
+
+        _arcane = found;
+    }
+
+    [Inject]
+    private IServiceScopeFactory Services { get; set; } = default!;
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
     }
 }

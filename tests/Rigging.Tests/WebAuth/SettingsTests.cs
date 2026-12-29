@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Web.Data;
 using Rigging.Web.Settings;
@@ -68,6 +69,21 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
     [InlineData("https://user:pass@homeport.example.com")]
     [InlineData("https://homeport.example.com/?token=x")]
     public void HomePort_url_must_be_a_plain_http_address(string url) => Assert.False(HomePortSettings.TryParseUrl(url, out _));
+
+    [Fact]
+    public void The_system_page_says_where_each_setting_came_from()
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Rigging:PublicUrl"] = "https://old.example.com" })
+            .AddCommandLine(["--Rigging:PublicUrl=https://rigging.example.com", "--Rigging:TrustedProxies:0=172.18.0.0/16", "--Rigging:TrustedProxies:1=10.0.0.2"])
+            .Build();
+
+        var settings = Rigging.Web.Components.Parts.EffectiveSettings.Read(configuration).ToDictionary(s => s.Variable);
+
+        Assert.Equal(("https://rigging.example.com", "Command line"), (settings["Rigging__PublicUrl"].Value, settings["Rigging__PublicUrl"].Source));
+        Assert.Equal("172.18.0.0/16, 10.0.0.2", settings["Rigging__TrustedProxies"].Value);
+        Assert.Equal("Default", settings["Rigging__FrameAncestors"].Source);
+    }
 
     [Theory]
     [InlineData("", "")]
