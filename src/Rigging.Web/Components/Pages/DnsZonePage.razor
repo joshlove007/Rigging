@@ -100,7 +100,7 @@ else
                                 <td data-label="Used by">
                                     @if (app is not null)
                                     {
-                                        <span><a href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
+                                        <span class="rg-chips"><a href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
                                         @if (dns?.State == DnsState.WrongIp)
                                         {
                                             <Pill Text="Wrong address" Tone="Tone.Warn" Title="@dns.Text" />

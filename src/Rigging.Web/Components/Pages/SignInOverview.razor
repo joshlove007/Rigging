@@ -12,7 +12,7 @@
         Who can become a Rigging admin is set up per provider on the sign-in page; links, approvals and the emergency switch
         are made with the admin command (<code>admin link</code>, <code>admin approve</code>, <code>admin sso off</code>).
     </MudText>
-    <Rigging.Web.Components.Tokens.TopLevelOnly>
+    <Rigging.Web.Components.Tokens.TopLevelOnly @key="@("sign-in")">
         <ChildContent>
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/settings/sign-in" Class="mb-4">Manage sign-in</MudButton>
         </ChildContent>

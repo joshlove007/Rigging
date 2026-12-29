@@ -67,20 +67,19 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 
    The host shows as connected in Rigging, and its apps appear under **Apps** within a minute.
 
-7. **Optional: connect HomePort.** In **Settings**, enter HomePort's address and a service token with only the `read`
-   and `gate:read` scopes ([how to make one](../docs/configuration.md#homeport-connection)), then use **Test
-   connection**. Rigging then shows each app's address, gate route, health from the gate and HomePort tab. Without it,
-   those columns say "unknown".
+7. **Optional: connect HomePort.** Under **Connections**, enter HomePort's address and a service token with only the `read`
+   and `gate:read` scopes ([how to make one](../docs/configuration.md#homeport-connection)), then **Test**. Rigging then
+   shows each app's web address, gate route, health from the gate and HomePort tab. Without it, those say "unknown".
 
 8. **Tell Rigging how each host is reached.** A newly paired host starts with no addresses and no edge, and its agent
-   can't see either, so until you set them HomePort's routes can't be matched to the apps on it. Open **Hosts** and
-   click the pencil (**Edit edge and addresses**) next to the host. Under "What Rigging can't see on <host>":
+   can't see either, so until you set them HomePort's routes can't be matched to the apps on it. Open the host under
+   **Hosts**; under **Network** (Rigging suggests the address your HomePort routes already use):
 
-   - **This host's addresses:** the IP addresses or host names HomePort's gate routes use to reach this host's
+   - **This host's IP address:** the IP addresses or host names HomePort's gate routes use to reach this host's
      published ports, separated by commas (for example `192.168.0.10, nas.lan`). This unlocks **IP matching**: a
      route to `http://192.168.0.10:8989` matches the app that publishes port 8989 on that address. Without it, such
      routes match no app.
-   - **HomePort's edge (its gate) runs on this host:** turn this on for the one host where HomePort runs. This unlocks
+   - **HomePort runs on this host** (its edge, the gate): turn this on for the one host where HomePort runs. This unlocks
      **container-name matching via the edge**: a route to `http://sonarr:8989` matches the container with that name
      or alias on a network HomePort's container shares. Routes to `localhost` or `host.docker.internal` also need
      it. Without it, those routes show as "unknown". Certificates are checked from this host too.

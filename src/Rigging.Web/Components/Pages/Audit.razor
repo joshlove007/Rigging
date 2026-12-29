@@ -3,24 +3,24 @@
 @using Microsoft.EntityFrameworkCore
 @inject IServiceScopeFactory Scopes
 
-<PageTitle>Audit · Rigging</PageTitle>
+<PageTitle>Activity · Rigging</PageTitle>
 
-<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Audit</MudText>
+<PageHeader Title="Activity" Subtitle="Every change and sign-in, newest first. Hover over an entry for its technical name." />
 
 <MudTable T="AuditEntry" ServerData="LoadAsync" Dense="true" Hover="true" Outlined="true" Elevation="0" RowsPerPage="25">
     <HeaderContent>
         <MudTh>When (UTC)</MudTh>
         <MudTh>Who</MudTh>
-        <MudTh>What</MudTh>
+        <MudTh>What happened</MudTh>
         <MudTh>Details</MudTh>
-        <MudTh>Address</MudTh>
+        <MudTh>From</MudTh>
     </HeaderContent>
     <RowTemplate>
         <MudTd DataLabel="When (UTC)" Class="rg-nowrap">@context.At.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)</MudTd>
         <MudTd DataLabel="Who">@context.Actor</MudTd>
-        <MudTd DataLabel="What"><code>@context.Action</code></MudTd>
-        <MudTd DataLabel="Details">@context.Details</MudTd>
-        <MudTd DataLabel="Address">@context.Address</MudTd>
+        <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action)</span></MudTd>
+        <MudTd DataLabel="Details" Class="rg-wrap">@context.Details</MudTd>
+        <MudTd DataLabel="From">@context.Address</MudTd>
     </RowTemplate>
     <NoRecordsContent>
         <EmptyState Icon="@Icons.Material.Outlined.History" Text="Nothing has happened yet." />
@@ -31,6 +31,49 @@
 </MudTable>
 
 @code {
+    private static readonly Dictionary<string, string> Actions = new(StringComparer.Ordinal)
+    {
+        ["admin.signin"] = "Signed in",
+        ["admin.signin.failed"] = "Sign-in failed",
+        ["admin.signin.refused"] = "Sign-in refused",
+        ["admin.signout"] = "Signed out",
+        ["admin.created"] = "Admin created",
+        ["admin.disabled"] = "Admin disabled",
+        ["admin.enabled"] = "Admin enabled",
+        ["admin.approved"] = "Admin approved",
+        ["admin.linked"] = "Admin linked",
+        ["admin.unlinked"] = "Admin unlinked",
+        ["admin.totp.setup"] = "Two-factor set up",
+        ["admin.totp.reset"] = "Two-factor reset",
+        ["admin.password.reset"] = "Password reset",
+        ["pairing.created"] = "Pairing code made",
+        ["pairing.refused"] = "Pairing refused",
+        ["host.paired"] = "Host paired",
+        ["host.removed"] = "Host removed",
+        ["host.wiring"] = "Host network saved",
+        ["wiring.wire"] = "Publish sent to HomePort",
+        ["wiring.unwire"] = "Unpublish sent to HomePort",
+        ["wiring.removed"] = "Publishing forgotten",
+        ["wiring.found"] = "HomePort plan found",
+        ["dns.record.saved"] = "DNS record change asked",
+        ["dns.record.saved.result"] = "DNS record saved",
+        ["dns.record.saved.refused"] = "DNS record not saved",
+        ["dns.record.deleted"] = "DNS delete asked",
+        ["dns.record.deleted.result"] = "DNS record deleted",
+        ["dns.record.deleted.refused"] = "DNS record not deleted",
+        ["library.install"] = "Install started",
+        ["library.install.result"] = "Install finished",
+        ["settings.dns"] = "Azure DNS settings saved",
+        ["settings.dns.refused"] = "Azure DNS settings refused",
+        ["settings.arcane"] = "Arcane settings saved",
+        ["settings.arcane.refused"] = "Arcane settings refused",
+        ["settings.homeport.url"] = "HomePort address changed",
+        ["settings.homeport.token"] = "HomePort token changed",
+        ["settings.dns.expected"] = "Public IP changed",
+    };
+
+    private static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;
+
     // Newest first, one page at a time from the database.
     private async Task<TableData<AuditEntry>> LoadAsync(TableState state, CancellationToken cancellationToken)
     {
