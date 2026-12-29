@@ -73,6 +73,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             return Refused(view.Problem!);
         }
 
+        var wrote = false;
         try
         {
             var name = DnsNames.Relative(args.Name, dns.Zone);
@@ -95,6 +96,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             // Once writing starts it finishes, even if the request is cancelled or the connection drops.
             using var writing = new CancellationTokenSource(WriteLimit);
             var write = writing.Token;
+            wrote = true;
 
             // A name has either an A or a CNAME, so changing kind removes Rigging's old one first.
             if (other is not null)
@@ -130,7 +132,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         // A write that ran out of time is reported even when the request is already gone, so it's logged.
         catch (Exception e) when (IsAzureFailure(e, CancellationToken.None))
         {
-            return Refused(Describe(e));
+            return wrote && Lost(e) ? Refused(Unconfirmed) with { State = DnsStates.Unknown } : Refused(Describe(e));
         }
     }
 
@@ -148,6 +150,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             return Refused("Rigging only changes A and CNAME records.");
         }
 
+        var wrote = false;
         try
         {
             var name = DnsNames.Relative(args.Name, dns.Zone);
@@ -159,12 +162,13 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             }
 
             using var writing = new CancellationTokenSource(WriteLimit);
+            wrote = true;
             await azure.DeleteAsync(args.Type, name, current.ETag, writing.Token);
             return new(DnsStates.Applied, fqdn, args.Type, current.Target!, "Deleted.");
         }
         catch (Exception e) when (IsAzureFailure(e, CancellationToken.None))
         {
-            return Refused(Describe(e));
+            return wrote && Lost(e) ? Refused(Unconfirmed) with { State = DnsStates.Unknown } : Refused(Describe(e));
         }
     }
 
@@ -233,6 +237,12 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     private static bool IsAzureFailure(Exception e, CancellationToken ct) =>
         e is AgentRefusal or HttpRequestException or IOException or UnauthorizedAccessException
         || (e is OperationCanceledException && !ct.IsCancellationRequested);
+
+    private const string Unconfirmed = "Azure didn't confirm the write, so it may or may not have been made. Check the zone.";
+
+    // No answer, or a server error: unlike a refusal, the write may have happened.
+    private static bool Lost(Exception? e) =>
+        e is HttpRequestException or IOException or OperationCanceledException || (e is AgentRefusal && Lost(e.InnerException));
 
     private static string Describe(Exception e) =>
         e is AgentRefusal ? e.Message : "The agent couldn't reach Azure or read its files.";

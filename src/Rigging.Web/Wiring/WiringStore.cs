@@ -48,6 +48,12 @@ public static class WiringStore
     {
         ArgumentNullException.ThrowIfNull(db);
         await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync(ct);
+        // A copy this context still tracks would stop the same key being added again.
+        foreach (var entry in db.ChangeTracker.Entries<Setting>().Where(e => e.Entity.Key == key).ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
         AuditLog.Add(db, actor, "wiring.removed", key, address);
         await db.SaveChangesAsync(ct);
     }

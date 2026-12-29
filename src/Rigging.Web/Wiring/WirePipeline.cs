@@ -635,6 +635,13 @@ public sealed partial class WirePipeline(
         if (record.Unwire is null && !record.Wire.Direct)
         {
             var polled = await wiring.PollAsync(url, token, record.Wire, ct);
+            // A plan whose answer was lost may still be arriving, and mustn't be approved after the cleanup.
+            for (var again = 0; again < 3 && polled is { Status: "missing", Plan.PlanId: null }; again++)
+            {
+                await Task.Delay(PollEvery, ct);
+                polled = await wiring.PollAsync(url, token, record.Wire, ct);
+            }
+
             if (polled.Status is null)
             {
                 return Fail(polled.Problem);
@@ -673,9 +680,12 @@ public sealed partial class WirePipeline(
                 return true;
             }
 
+            // Saved before sending, so a lost answer or a restart still finds the plan by its clientRef.
+            await SaveAsync(db, key, record with { Unwire = new PlanRef(remaining.ClientRef) }, isNew: false, actor, "wiring.unwire");
             var sent = await wiring.SendPlanAsync(url, token, remaining, CancellationToken.None);
             if (sent.Plan is null)
             {
+                await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire-dropped");
                 return Fail(sent.Problem);
             }
 

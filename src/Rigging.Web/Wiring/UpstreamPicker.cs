@@ -20,7 +20,10 @@ internal sealed record KnownService(Uri Url, Func<ContainerInfo, bool> IsServedB
 public static class UpstreamPicker
 {
     private static readonly int[] WebPorts = [80, 443, 8080, 8443, 3000, 5000, 8000, 8081];
-    private static readonly int[] DatabasePorts = [1433, 3306, 5432, 5672, 6379, 11211, 27017];
+
+    // Databases, mail, SSH and the like: never where a gate route goes.
+    private static readonly int[] NotWebPorts =
+        [21, 22, 23, 25, 53, 110, 143, 389, 445, 465, 587, 636, 993, 995, 1433, 3306, 5432, 5672, 6379, 11211, 27017];
 
     public static UpstreamChoice Pick(
         IReadOnlyList<ContainerInfo> app, IReadOnlyList<ContainerInfo> host, HostWiring wiring,
@@ -38,22 +41,16 @@ public static class UpstreamPicker
 
         var published = app
             .SelectMany(c => c.Ports.Where(p => p.Protocol == "tcp").Select(p => (Container: c, Port: p)))
-            .Where(x => x.Port.ContainerPort == httpPort || !DatabasePorts.Contains(x.Port.ContainerPort))
+            .Where(x => x.Port.ContainerPort == httpPort || !NotWebPorts.Contains(x.Port.ContainerPort))
             .OrderBy(x => Rank(x.Port.ContainerPort, httpPort))
             .ThenBy(x => index.Match(x.Container.Image.Reference) is null ? 1 : 0)
             .ThenBy(x => x.Port.HostPort)
             .ToList();
 
-        foreach (var (_, port) in published.Where(x => !x.Port.IsLoopback))
+        var reachable = published.Where(x => !x.Port.IsLoopback).ToList();
+        if (Published(reachable.Where(x => Rank(x.Port.ContainerPort, httpPort) < 2), lan) is { } web)
         {
-            // A port bound to one address is only reachable there.
-            var bound = IPAddress.TryParse(port.HostIp, out var ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)
-                ? port.HostIp
-                : null;
-            if ((bound ?? lan) is { } address && Url(Scheme(port.ContainerPort), address, port.HostPort) is { } url)
-            {
-                return new(url, $"Port {port.HostPort} is published on the host's address {address}.");
-            }
+            return web;
         }
 
         if (app.Any(c => c.Risk.HostNetwork) && httpPort is { } hostPort && lan is not null
@@ -62,9 +59,21 @@ public static class UpstreamPicker
             return new(direct, $"The app uses the host's network, so it listens on {lan}:{hostPort}.");
         }
 
-        if (SharedNetwork(app, host, wiring, httpPort, index) is { } shared)
+        // A web port on the shared network beats a published port that may not speak HTTP.
+        var shared = SharedNetwork(app, host, wiring, httpPort, index);
+        if (shared is { Web: true })
         {
-            return shared;
+            return shared.Value.Choice;
+        }
+
+        if (Published(reachable, lan) is { } other)
+        {
+            return other;
+        }
+
+        if (shared is { } fallback)
+        {
+            return fallback.Choice;
         }
 
         if (published.Count > 0 && published.All(x => x.Port.IsLoopback))
@@ -97,7 +106,25 @@ public static class UpstreamPicker
         return [.. bound.Concat(served).Distinct(StringComparer.Ordinal)];
     }
 
-    private static UpstreamChoice? SharedNetwork(
+    private static UpstreamChoice? Published(IEnumerable<(ContainerInfo Container, PortBinding Port)> ports, string? lan)
+    {
+        foreach (var (_, port) in ports)
+        {
+            // A port bound to one address is only reachable there.
+            var bound = IPAddress.TryParse(port.HostIp, out var ip) && !ip.Equals(IPAddress.Any) && !ip.Equals(IPAddress.IPv6Any)
+                ? port.HostIp
+                : null;
+            if ((bound ?? lan) is { } address && Url(Scheme(port.ContainerPort), address, port.HostPort) is { } url)
+            {
+                return new(url, $"Port {port.HostPort} is published on the host's address {address}.");
+            }
+        }
+
+        return null;
+    }
+
+    /// <param name="Web">Whether the port is the app's usual one or a common web port.</param>
+    private static (UpstreamChoice Choice, bool Web)? SharedNetwork(
         IReadOnlyList<ContainerInfo> app, IReadOnlyList<ContainerInfo> host, HostWiring wiring, int? httpPort, KnownAppIndex index)
     {
         ContainerInfo? edge;
@@ -117,6 +144,7 @@ public static class UpstreamPicker
         }
 
         var networks = edge.Networks.Select(n => n.Name).Where(n => n is not ("bridge" or "host" or "none")).ToHashSet(StringComparer.Ordinal);
+        (UpstreamChoice Choice, bool Web)? best = null;
         foreach (var container in app.OrderBy(c => index.Match(c.Image.Reference) is null ? 1 : 0))
         {
             if (container.Networks.FirstOrDefault(n => networks.Contains(n.Name)) is not { } network)
@@ -126,18 +154,26 @@ public static class UpstreamPicker
 
             var ports = container.Ports.Where(p => p.Protocol == "tcp").Select(p => p.ContainerPort)
                 .Concat(container.ExposedPorts.Where(p => p.Protocol == "tcp").Select(p => p.Port))
-                .Where(p => p == httpPort || !DatabasePorts.Contains(p))
+                .Where(p => p == httpPort || !NotWebPorts.Contains(p))
                 .OrderBy(p => Rank(p, httpPort)).ThenBy(p => p)
                 .ToList();
-            var port = ports.Count > 0 ? ports[0] : httpPort;
+            // With no port seen, only this container's own image says where it listens: another's port may not be here.
+            var port = ports.Count > 0 ? ports[0] : index.Match(container.Image.Reference)?.HttpPort;
             var name = container.Name.TrimStart('/').ToLowerInvariant();
             if (port is { } number && Url(Scheme(number), name, number) is { } url)
             {
-                return new(url, $"HomePort reaches {name} on the shared network {network.Name}.");
+                var web = Rank(number, httpPort) < 2;
+                var choice = new UpstreamChoice(url, $"HomePort reaches {name} on the shared network {network.Name}.");
+                if (web)
+                {
+                    return (choice, true);
+                }
+
+                best ??= (choice, false);
             }
         }
 
-        return null;
+        return best;
     }
 
     private static int Rank(int port, int? httpPort) => port == httpPort ? 0 : WebPorts.Contains(port) ? 1 : 2;

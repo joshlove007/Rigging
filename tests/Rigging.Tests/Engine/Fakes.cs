@@ -16,6 +16,9 @@ internal sealed class FakeAzure : HttpMessageHandler
 
     public int Calls { get; private set; }
 
+    /// <summary>Writes happen, but Azure answers with a server error.</summary>
+    public bool LoseAnswers { get; set; }
+
     public void Add(string key, string cname) =>
         Records[key] = ($"e{++_etag}", new JsonObject { ["TTL"] = 60, ["CNAMERecord"] = new JsonObject { ["cname"] = cname } });
 
@@ -64,7 +67,7 @@ internal sealed class FakeAzure : HttpMessageHandler
         {
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
             Records[key] = ($"e{++_etag}", body["properties"]!.DeepClone());
-            return Json(HttpStatusCode.OK, "{}");
+            return Json(LoseAnswers ? HttpStatusCode.GatewayTimeout : HttpStatusCode.OK, "{}");
         }
 
         if (request.Method == HttpMethod.Delete)

@@ -94,6 +94,21 @@ public sealed class WirePipelineTests
     }
 
     [Fact]
+    public async Task A_refused_DNS_target_doesnt_stop_HomePort_wiring()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who", DnsTarget: "bad_target"),
+            EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.Equal(StepState.Failed, run.Step(WireSteps.Dns).State);
+        Assert.Equal(StepState.Ok, run.Step(WireSteps.HomePort).State);
+    }
+
+    [Fact]
     public async Task App_actions_go_through_Arcane_and_a_missing_permission_is_named()
     {
         await using var h = await StartAsync(new FakeHomePort());
@@ -134,6 +149,14 @@ public sealed class WirePipelineTests
         Assert.Null(none.Upstream);
         Assert.Contains("127.0.0.1 only", none.Note, StringComparison.Ordinal);
         Assert.Null(UpstreamPicker.Pick([database], [database], HostWiring.None, ["192.168.1.10"], null).Upstream);
+
+        // SSH published, the web app only on the shared network: the web port wins. A database there is no upstream.
+        var gitea = FakeDocker.Container("gitea", "gitea/gitea", ports: [new("0.0.0.0", 222, 22, "tcp")], networks: shared,
+            exposed: [new(3000, "tcp")]);
+        Assert.Equal("http://gitea:3000",
+            UpstreamPicker.Pick([gitea], [gitea, homePort], HostWiring.None, ["192.168.1.10"], null).Upstream);
+        var db = FakeDocker.Container("nextcloud-db", "postgres", networks: shared, exposed: [new(5432, "tcp")]);
+        Assert.Null(UpstreamPicker.Pick([db], [db, homePort], HostWiring.None, [], 80).Upstream);
     }
 
     private static async Task<EngineHarness> StartAsync(FakeHomePort homePort)
