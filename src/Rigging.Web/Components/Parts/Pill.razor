@@ -1,0 +1,13 @@
+@* A status word with its colour and a dot, so it reads without colour too. *@
+<span class="rg-pill rg-tone-@Tone.ToString().ToLowerInvariant()" title="@Title"><span class="rg-pill-dot" aria-hidden="true"></span>@Text</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Text { get; set; } = default!;
+
+    [Parameter]
+    public Tone Tone { get; set; }
+
+    [Parameter]
+    public string? Title { get; set; }
+}

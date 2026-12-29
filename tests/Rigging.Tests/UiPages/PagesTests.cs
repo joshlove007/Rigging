@@ -91,7 +91,7 @@ public sealed class PagesTests
                 HostId = "h1",
                 TakenAt = DateTimeOffset.UtcNow,
                 SnapshotJson = JsonSerializer.Serialize(
-                    Snapshot(Container("sonarr", "linuxserver/sonarr:latest"), Container(hostile, "example/app:1")), RiggingJson.Options),
+                    Snapshot(Container("sonarr", "linuxserver/sonarr:latest", ports: [Port("0.0.0.0", 8989, 8989)]), Container(hostile, "example/app:1")), RiggingJson.Options),
             });
             await db.SaveChangesAsync(Ct);
         }
@@ -112,10 +112,23 @@ public sealed class PagesTests
         Assert.DoesNotContain(hostile, appsBody, StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.OK, hosts.StatusCode);
         Assert.Contains("nas", hostsBody, StringComparison.Ordinal);
-        Assert.Contains("otter maple comet lunar pilot ember", hostsBody, StringComparison.Ordinal);
-        Assert.Contains("0.1.0", hostsBody, StringComparison.Ordinal);
 
-        // The Apps page's Wire link opens the form, filled in from what's known about the app.
+        using var host = await GetWithSessionAsync(client, "/hosts/h1", token);
+        var hostBody = await host.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("otter maple comet lunar pilot ember", hostBody, StringComparison.Ordinal);
+        Assert.Contains("0.1.0", hostBody, StringComparison.Ordinal);
+
+        // The overview links what's wrong to the page that deals with it, and the app page holds everything about it.
+        using var overview = await GetWithSessionAsync(client, "/", token);
+        var overviewBody = await overview.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("nas is offline", overviewBody, StringComparison.Ordinal);
+        Assert.Contains("href=\"/hosts/h1\"", overviewBody, StringComparison.Ordinal);
+        using var app = await GetWithSessionAsync(client, "/apps/h1/container%3Asonarr", token);
+        var appBody = await app.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("linuxserver/sonarr:latest", appBody, StringComparison.Ordinal);
+        Assert.Contains("How people reach it", appBody, StringComparison.Ordinal);
+
+        // The Apps page's Publish button opens the form, filled in from what's known about the app.
         Assert.Contains("href=\"/wire?host=h1&amp;app=", appsBody, StringComparison.Ordinal);
         var link = WebUtility.HtmlDecode(Regex.Match(appsBody, "href=\"(/wire\\?[^\"]*sonarr[^\"]*)\"").Groups[1].Value);
         using var wire = await GetWithSessionAsync(client, link, token);

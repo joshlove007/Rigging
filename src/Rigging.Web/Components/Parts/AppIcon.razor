@@ -1,0 +1,18 @@
+@using Rigging.Web.Status
+
+@* An app's dashboard icon over its first letter; an icon that never loads just leaves the letter (wwwroot/js/icons.js). *@
+<span class="rg-icon-box @Class">
+    @if (StatusChips.IconUrl(App) is { } icon)
+    {
+        <img @key="icon" src="@icon" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" class="rg-app-icon" />
+    }
+    <span class="rg-app-letter" aria-hidden="true">@StatusChips.Initial(App.Name)</span>
+</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public AppStatus App { get; set; } = default!;
+
+    [Parameter]
+    public string? Class { get; set; }
+}

@@ -1,0 +1,412 @@
+@page "/apps/{HostId}/{AppId}"
+@attribute [StreamRendering]
+@inherits ReportPage
+@using Rigging.Web.HomePort
+@using Rigging.Web.Wiring
+@inject IServiceScopeFactory Scopes
+@inject TimeProvider Time
+
+<PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
+
+@* Everything here from containers, labels and HomePort is untrusted text: shown as text only. *@
+@if (Report is null && Error is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else if (_row is null)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="This app isn't reported any more. It may have been removed, renamed or its host unpaired.">
+        <Action><MudButton Href="/apps" Variant="Variant.Filled" Color="Color.Primary">Back to apps</MudButton></Action>
+    </EmptyState>
+}
+else
+{
+    var row = _row;
+    var app = row.Status;
+    var (state, tone) = AppFacts.State(app);
+    var access = AppFacts.Access(row);
+    var url = AppFacts.PublicUrl(app);
+    var local = AppFacts.LocalUrl(row, _addresses);
+    var issues = AppFacts.Issues(row);
+    var problems = issues.Where(i => i.Tone != Tone.Neutral).ToList();
+    var notes = issues.Where(i => i.Tone == Tone.Neutral).ToList();
+
+    <a class="rg-back" href="/apps"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Apps</a>
+    <div class="rg-app-hero">
+        <AppIcon App="app" Class="rg-icon-large" />
+        <PageHeader Title="@app.Name" Subtitle="@Subtitle(row)">
+            @if (url is not null)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@url" Target="_blank" rel="noopener noreferrer"
+                           EndIcon="@Icons.Material.Outlined.OpenInNew">Open</MudButton>
+            }
+            else if (local is not null)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@local" Target="_blank" rel="noopener noreferrer"
+                           EndIcon="@Icons.Material.Outlined.OpenInNew" title="@local">Open on your network</MudButton>
+            }
+            @if (_wiring is not null)
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)">Manage publishing</MudButton>
+            }
+            else if (url is null)
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)"
+                           title="Give it a web address behind HomePort's sign-in">Publish</MudButton>
+            }
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
+        </PageHeader>
+    </div>
+
+    @if (Error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@Error</MudAlert>
+    }
+
+    <div class="rg-facts-strip">
+        <Pill Text="@state" Tone="tone" Title="@app.Health.Text" />
+        <span class="rg-muted">@app.Health.Text</span>
+    </div>
+
+    @if (problems.Count > 0)
+    {
+        <section class="rg-panel mb-4" aria-labelledby="attention">
+            <h2 id="attention" class="rg-panel-title">Needs attention <span class="rg-count">@problems.Count</span></h2>
+            <IssueList Issues="problems" />
+        </section>
+    }
+
+    <div class="rg-grid-half">
+        <section class="rg-panel" aria-labelledby="access">
+            <h2 id="access" class="rg-panel-title">How people reach it</h2>
+            <dl class="rg-facts">
+                <dt>Web address</dt>
+                <dd>
+                    @if (app.Address.Hosts.Count > 0)
+                    {
+                        foreach (var name in app.Address.Hosts)
+                        {
+                            <div><a href="https://@name/" target="_blank" rel="noopener noreferrer">@name</a></div>
+                        }
+                    }
+                    else if (app.Address.State == AddressState.Unknown)
+                    {
+                        <span class="rg-muted">Unknown. @app.Address.Text</span>
+                    }
+                    else
+                    {
+                        <span class="rg-muted">None. </span>
+                        <a href="@Links.Publish(app.HostId, app.AppId)">Publish it</a>
+                    }
+                </dd>
+
+                <dt>Who can reach it</dt>
+                <dd><Pill Text="@access.Label" Tone="access.Tone" /> <div class="rg-muted rg-small">@access.Detail</div></dd>
+
+                @foreach (var route in app.Route.Routes)
+                {
+                    <dt>HomePort gate</dt>
+                    <dd>
+                        <div><code>@route.Host@route.PathPrefix</code> → <code>@route.Upstream</code></div>
+                        <div class="rg-small rg-muted">
+                            @RouteNote(route)
+                        </div>
+                    </dd>
+                }
+
+                @foreach (var dns in app.Dns)
+                {
+                    <dt>DNS</dt>
+                    <dd>
+                        <Pill Tone="@(dns.State switch { DnsState.Resolves => Tone.Good, DnsState.WrongIp => Tone.Warn, DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
+                              Text="@(dns.State switch { DnsState.Resolves => "Resolves", DnsState.WrongIp => "Wrong address", DnsState.DoesNotResolve => "Missing", _ => "Not checked" })" />
+                        <div class="rg-small rg-muted">@dns.Text</div>
+                    </dd>
+                }
+
+                @foreach (var certificate in app.Certificates)
+                {
+                    <dt>Certificate</dt>
+                    <dd>
+                        <Pill Tone="@(certificate.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked => Tone.Neutral, _ => Tone.Bad })"
+                              Text="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } => "Not checked", _ => "Problem" })" />
+                        <div class="rg-small rg-muted">@certificate.Text@(certificate.Issuer is { Length: > 0 } issuer ? $" · issued by {issuer}" : "")</div>
+                    </dd>
+                }
+
+                <dt>HomePort tab</dt>
+                <dd>
+                    @if (app.Tab.Tabs.Count > 0)
+                    {
+                        foreach (var homeTab in app.Tab.Tabs)
+                        {
+                            <div>
+                                <span class="rg-strong">@homeTab.Name</span>
+                                <span class="rg-muted rg-small">@(homeTab.Enabled ? homeTab.WhoSees ?? "" : "turned off, nobody sees it")</span>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <span class="rg-muted">@(app.Tab.State == TabState.Unknown ? app.Tab.Text : "None")</span>
+                    }
+                </dd>
+
+                <dt>On your network</dt>
+                <dd>
+                    @if (local is not null)
+                    {
+                        <div><a href="@local" target="_blank" rel="noopener noreferrer">@local</a></div>
+                    }
+                    else if (AppFacts.OpenPorts(row.Containers) is { Count: > 0 } ports)
+                    {
+                        <div>Port @string.Join(", ", ports) on @row.HostName</div>
+                        <div class="rg-small rg-muted">Add the host's IP address on its <a href="@Links.Host(app.HostId)">host page</a> to get a link.</div>
+                    }
+                    else
+                    {
+                        <span class="rg-muted">No published ports</span>
+                    }
+                </dd>
+
+                <dt>Its own sign-in</dt>
+                <dd class="rg-muted">@SignInNote(app)</dd>
+            </dl>
+        </section>
+
+        <section class="rg-panel" aria-labelledby="setup">
+            <h2 id="setup" class="rg-panel-title">How it's set up</h2>
+            <dl class="rg-facts">
+                <dt>Host</dt>
+                <dd><a href="@Links.Host(app.HostId)">@row.HostName</a></dd>
+                @if (Compose is { } compose)
+                {
+                    <dt>Compose project</dt>
+                    <dd><code>@compose.Project</code></dd>
+                    @if (compose.WorkingDir is not null)
+                    {
+                        <dt>Folder</dt>
+                        <dd><code>@compose.WorkingDir</code></dd>
+                    }
+                    @if (compose.ConfigFiles.Count > 0)
+                    {
+                        <dt>Compose file</dt>
+                        <dd>
+                            @foreach (var file in compose.ConfigFiles)
+                            {
+                                <div><code>@file</code></div>
+                            }
+                        </dd>
+                    }
+                }
+                else
+                {
+                    <dt>Started with</dt>
+                    <dd>Plain Docker, not Compose</dd>
+                }
+                <dt>Containers</dt>
+                <dd>@app.Health.Running of @app.Health.Total running@(app.Health.Finished is { Count: > 0 } done ? $"; finished: {string.Join(", ", done)}" : "")</dd>
+                <dt>Networks</dt>
+                <dd>@(Networks.Count > 0 ? string.Join(", ", Networks) : "none")</dd>
+                <dt>Data</dt>
+                <dd>
+                    @if (Data.Count == 0)
+                    {
+                        <span class="rg-muted">No folders or volumes mounted</span>
+                    }
+                    else
+                    {
+                        <ul class="rg-mounts">
+                            @foreach (var mount in Data)
+                            {
+                                <li><code>@mount</code></li>
+                            }
+                        </ul>
+                    }
+                </dd>
+                @if (app.Known is { } known)
+                {
+                    <dt>Recognised as</dt>
+                    <dd>@known.Name <span class="rg-muted">(@known.Category)</span></dd>
+                }
+            </dl>
+        </section>
+    </div>
+
+    <section class="rg-panel mt-4" aria-labelledby="containers">
+        <h2 id="containers" class="rg-panel-title">Containers <span class="rg-count">@row.Containers.Count</span></h2>
+        <div class="rg-containers-grid">
+            @foreach (var container in row.Containers)
+            {
+                var containerState = StatusChips.ContainerState(container, app.Health);
+                <article class="rg-container-card" @key="container.Id">
+                    <header>
+                        <h3 class="rg-strong">@container.Name.TrimStart('/')</h3>
+                        <Pill Text="@containerState" Tone="@ContainerTone(container, containerState)" />
+                    </header>
+                    <dl class="rg-facts rg-facts-tight">
+                        <dt>Image</dt>
+                        <dd><code>@container.Image.Reference</code></dd>
+                        @if (container.Compose is { } c)
+                        {
+                            <dt>Service</dt>
+                            <dd>@c.Service</dd>
+                        }
+                        <dt>Ports</dt>
+                        <dd>
+                            @if (StatusChips.NoPortsText(container) is { } noPorts)
+                            {
+                                <span class="rg-muted">@noPorts</span>
+                            }
+                            @foreach (var port in container.Ports)
+                            {
+                                <div><code>@PortText(port)</code>@(port.IsLoopback ? " (this host only)" : "")</div>
+                            }
+                        </dd>
+                        @if (container.Networks.Count > 0)
+                        {
+                            <dt>Network</dt>
+                            <dd>
+                                @foreach (var network in container.Networks)
+                                {
+                                    <div>@network.Name@(network.IpAddress is { Length: > 0 } ip ? $" ({ip})" : "")</div>
+                                }
+                            </dd>
+                        }
+                        <dt>Restarts</dt>
+                        <dd>@RestartText(container.RestartPolicy)</dd>
+                        <dt>Created</dt>
+                        <dd>@Format.Ago(container.Created, Time.GetUtcNow())</dd>
+                        @if (Risks(container) is { Count: > 0 } risks)
+                        {
+                            <dt>Host access</dt>
+                            <dd class="rg-text-warn">@string.Join(", ", risks)</dd>
+                        }
+                    </dl>
+                </article>
+            }
+        </div>
+    </section>
+
+    @if (notes.Count > 0)
+    {
+        <details class="rg-notes mt-4">
+            <summary>@Format.Count(notes.Count, "security note")</summary>
+            <IssueList Issues="notes" />
+        </details>
+    }
+}
+
+@code {
+    private AppRow? _row;
+    private IReadOnlyList<string> _addresses = [];
+    private WiringRecord? _wiring;
+
+    [Parameter]
+    public string HostId { get; set; } = "";
+
+    [Parameter]
+    public string AppId { get; set; } = "";
+
+    private ComposeInfo? Compose => _row?.Containers.Select(c => c.Compose).FirstOrDefault(c => c is not null);
+
+    private IReadOnlyList<string> Networks =>
+        [.. _row!.Containers.SelectMany(c => c.Networks).Select(n => n.Name).Distinct().Order()];
+
+    private IReadOnlyList<string> Data =>
+        [.. _row!.Containers.SelectMany(c => c.Mounts)
+            .Where(m => m.Kind is MountKind.Bind or MountKind.Volume)
+            .Select(m => $"{m.VolumeName ?? m.Source} → {m.Destination}{(m.ReadOnly ? " (read only)" : "")}")
+            .Distinct()];
+
+    // Another app can be opened from this page, so everything is looked up again when the ids change.
+    protected override Task OnParametersSetAsync() => OnReportAsync();
+
+    protected override async Task OnReportAsync()
+    {
+        _row = Report?.Apps.FirstOrDefault(r => r.Status.HostId == HostId && r.Status.AppId == AppId);
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _addresses = (await HostWirings.GetAsync(db, HostId, Closed)).Addresses;
+        _wiring = await WiringStore.GetAsync(db, WiringStore.Key(HostId, AppId), Closed);
+    }
+
+    private static string Subtitle(AppRow row)
+    {
+        var count = row.Containers.Count == 1 ? "1 container" : $"{row.Containers.Count} containers";
+        return $"{(row.Status.Known?.Category is { } category ? $"{category} · " : "")}{count} on {row.HostName}";
+    }
+
+    private static string RouteNote(GateApp route)
+    {
+        var parts = new List<string>
+        {
+            route switch
+            {
+                { Enabled: false } => "Turned off in HomePort",
+                { Served: false } => "Set up, but the gate isn't serving it",
+                { Maintenance: true } => "Showing the maintenance page",
+                _ => route.Summary is { } who ? $"Lets in: {who}" : route.Mode ?? "On",
+            },
+            route.Health switch
+            {
+                GateHealth.Healthy => "the gate reaches it",
+                GateHealth.Unhealthy when route.HealthStatusCode is { } code => $"the app answers HTTP {code}",
+                GateHealth.Unhealthy => "the gate can't reach it",
+                _ => "not checked yet",
+            },
+        };
+        parts.Add(route.Owner switch
+        {
+            HomePortOwner.Rigging => "made by Rigging",
+            HomePortOwner.HomePort => "made in HomePort",
+            HomePortOwner.External => "made by another tool",
+            _ => "",
+        });
+        return string.Join(" · ", parts.Where(p => p.Length > 0));
+    }
+
+    private static string SignInNote(AppStatus app) => app.SignIn.Supports switch
+    {
+        SignInSupport.Oidc => "Can use single sign-on (OpenID Connect), set up inside the app." +
+            (app.SignIn.Notes is { Length: > 0 } notes ? $" {notes}" : ""),
+        SignInSupport.GateOnly => "Has none of its own: keep it behind the gate.",
+        SignInSupport.Own => "Has its own accounts.",
+        _ => "Unknown.",
+    };
+
+    private static Tone ContainerTone(ContainerInfo container, string state) =>
+        state == "finished" ? Tone.Neutral
+        : container.State != ContainerState.Running ? Tone.Bad
+        : container.Health == HealthState.Unhealthy ? Tone.Bad
+        : container.Health is HealthState.Starting ? Tone.Warn
+        : Tone.Good;
+
+    private static string PortText(PortBinding port)
+    {
+        var ip = port.HostIp.Length == 0 ? "0.0.0.0" : port.HostIp;
+        var host = ip.Contains(':', StringComparison.Ordinal) ? $"[{ip}]:{port.HostPort}" : $"{ip}:{port.HostPort}";
+        return $"{host} → {port.ContainerPort}/{port.Protocol}";
+    }
+
+    private static string RestartText(string policy) => policy switch
+    {
+        "always" => "Always",
+        "unless-stopped" => "Unless you stop it",
+        "no" => "Never",
+        "unknown" => "Unknown",
+        _ => "After a failure",
+    };
+
+    private static List<string> Risks(ContainerInfo container)
+    {
+        var risks = new List<string>();
+        if (container.Risk.Privileged) risks.Add("privileged");
+        if (container.Risk.HostNetwork) risks.Add("host network");
+        if (container.Risk.HostPid) risks.Add("host processes");
+        if (container.Risk.DockerSocketMounted) risks.Add("Docker socket");
+        if (container.Risk.Devices) risks.Add("devices");
+        risks.AddRange(container.Risk.CapAdd);
+        return risks;
+    }
+}

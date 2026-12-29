@@ -216,28 +216,28 @@ failed one is audited once, however often its callback is sent again.
 
 ## HomePort connection
 
-With HomePort connected, the Apps page shows for each app:
+With HomePort connected, Rigging shows for each app (on **Overview**, **Apps** and the app's own page):
 
-- its **address**: the public host names of the gate routes that point at exactly this app (anything ambiguous shows
+- its **web address**: the public host names of the gate routes that point at exactly this app (anything ambiguous shows
   as "unknown", never a guess), and for each, a **DNS** lookup and a **certificate** check;
 - its **route**: who gets in, who manages it (in HomePort, by Rigging or by another tool), and whether the gate really
   serves it, or it's turned off, in maintenance, or set up in HomePort but not served;
 - the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own;
-- its **tab**, once HomePort's admin API offers tabs (until then the Tab column says "unknown").
+- its **tab**, once HomePort's admin API offers tabs (until then it says "unknown").
 
-Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
+Without HomePort these say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
 The only thing it ever asks to change is a wiring you start yourself ([Wiring an app](#wiring-an-app)).
 
 ### Wiring an app
 
-On **Apps**, choose **Wire**. Check the host name, upstream, who gets in, tab name and category, then **Preview** and
-**Create plan**. Rigging makes one HomePort plan (a gate route with identity headers off, a tab and, if needed, a
-category). Open it with **Approve in HomePort**; nothing changes until an Admin approves it there.
+Open the app under **Apps** and choose **Publish**. Check the host name, upstream, who gets in, tab name and category,
+then **Preview** and **Create plan**. Rigging makes one HomePort plan (a gate route with identity headers off, a tab
+and, if needed, a category). Open it with **Approve in HomePort**; nothing changes until an Admin approves it there.
 
 - Rigging writes no DNS: it warns when the name doesn't resolve.
 - The app's own port stays open, so anyone who can reach it directly skips the gate.
-- The upstream is filled in once the host's LAN address is set on **Hosts**.
-- To undo, choose **Wire** on the same app again, then **Unwire**: a second plan deletes the gate app and tab. A
+- The upstream is filled in once the host's IP address is set on its page under **Hosts**.
+- To undo, choose **Manage publishing** on the same app, then **Unwire**: a second plan deletes the gate app and tab. A
   category stays.
 
 Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
@@ -297,16 +297,16 @@ repeats HomePort's own text):
 A tab that HomePort links to a gate app (`gatedAppId`, a tab made with "This window, with a HomePort bar") belongs to
 the app behind that gate route, whatever its address says. Any other tab matches an app when its address leads to one
 of the app's gate routes: the same host and, for a path-mode route on HomePort's own host, a path under its prefix
-(`/jellyfin` covers `/jellyfin/web`, not `/jellyfin2` or `/sonarr`). The Tab column also says who manages the tab (Rigging, HomePort or another tool), whether
-it's turned off or docked, and who sees it, from its group levels ("seen by Admins and Co-Admins").
+(`/jellyfin` covers `/jellyfin/web`, not `/jellyfin2` or `/sonarr`). The app's page also says who sees the tab, from its
+group levels ("seen by Admins and Co-Admins"), and whether it's turned off.
 
-A HomePort too old to serve tabs in its admin API answers 404; the Tab column then says "HomePort doesn't offer tabs
+A HomePort too old to serve tabs in its admin API answers 404; the app's page then says "HomePort doesn't offer tabs
 yet", which isn't an error.
 
 ### Test connection
 
 On *Settings*, after saving HomePort's address and the token, use **Test connection**. It reads HomePort once, the way
-the Apps page does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
+the status check does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
 sentences above with what to do next. It never shows the token.
 
 ### Expected public addresses

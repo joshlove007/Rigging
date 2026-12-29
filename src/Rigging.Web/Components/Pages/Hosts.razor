@@ -2,30 +2,28 @@
 @using System.Globalization
 @using Microsoft.Extensions.Options
 @using Rigging.Web.Agents
-@using Rigging.Web.Status
 @implements IDisposable
 @inject IServiceScopeFactory Scopes
 @inject Rigging.Web.Agents.Hosts HostList
+@inject AgentConnections Agents
 @inject PairingCodes Pairing
 @inject IOptions<AgentOptions> AgentSettings
 @inject StatusService Status
-@inject IDialogService Dialogs
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject TimeProvider Time
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
 @* Host names, fingerprints and agent versions are shown as text; nothing here uses MarkupString. *@
-<div class="rg-toolbar mb-6">
-    <MudText Typo="Typo.h4" HtmlTag="h1">Hosts</MudText>
-    <MudSpacer />
+<PageHeader Title="Hosts" Subtitle="The machines running your containers. Each runs a small Rigging agent that reports what's there.">
     @if (!_adding)
     {
         <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Add" OnClick="StartAdding">Add host</MudButton>
     }
-</div>
+</PageHeader>
 
 @if (_adding)
 {
@@ -146,83 +144,37 @@ else if (_hosts.Count == 0)
 }
 else
 {
-    <MudTable T="HostSummary" Items="_hosts" Dense="true" Hover="true" Outlined="true" Elevation="0" HorizontalScrollbar="true"
-              Breakpoint="Breakpoint.None">
-        <HeaderContent>
-            <MudTh>Name</MudTh>
-            <MudTh>Agent</MudTh>
-            <MudTh>Last seen (UTC)</MudTh>
-            <MudTh>Version</MudTh>
-            <MudTh>Fingerprint</MudTh>
-            <MudTh>HomePort edge</MudTh>
-            <MudTh>Addresses</MudTh>
-            <MudTh><span class="rg-visually-hidden">Actions</span></MudTh>
-        </HeaderContent>
-        <RowTemplate>
-            @{
-                var wiring = WiringOf(context.Id);
-            }
-            <MudTd Class="rg-strong rg-nowrap">@context.Name</MudTd>
-            <MudTd Class="rg-nowrap">
-                <span class="@(context.Connected ? "rg-dot rg-dot-on" : "rg-dot")" aria-hidden="true"></span>
-                @(context.Connected ? "connected" : "not connected")
-            </MudTd>
-            <MudTd Class="rg-nowrap">@(context.LastSeenAt?.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "never")</MudTd>
-            <MudTd>@(context.AgentVersion ?? "unknown")</MudTd>
-            <MudTd><code>@context.Fingerprint</code></MudTd>
-            <MudTd>
-                @if (!wiring.RunsEdge)
-                {
-                    <span class="rg-muted">no</span>
-                }
-                else
-                {
-                    <span>yes, @(wiring.EdgeContainer is { } container ? $"container {container}" : "container found by image")</span>
-                }
-            </MudTd>
-            <MudTd>
-                @if (wiring.Addresses.Count == 0)
-                {
-                    <span class="rg-muted">none set</span>
-                }
-                else
-                {
-                    <span>@string.Join(", ", wiring.Addresses)</span>
-                }
-            </MudTd>
-            <MudTd Class="rg-nowrap">
-                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" aria-label="@($"Edit {context.Name}")" title="Edit edge and addresses"
-                               OnClick="() => StartEditing(context)" />
-                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" Color="Color.Error" aria-label="@($"Remove {context.Name}")"
-                               title="Remove" OnClick="() => RemoveAsync(context)" />
-            </MudTd>
-        </RowTemplate>
-        <ChildRowContent>
-            @if (_editing == context.Id)
-            {
-                <MudTr>
-                    <td colspan="8" class="rg-details">
-                        <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mb-2">What Rigging can't see on @context.Name</MudText>
-                        <MudSwitch T="bool" @bind-Value="_editEdge" Color="Color.Primary" Label="HomePort's edge (its gate) runs on this host" />
-                        <MudTextField T="string" @bind-Value="_editContainer" Disabled="!_editEdge" Label="Edge container (optional)"
-                                      HelperText="Its name or id. Leave empty to find HomePort's container by its image."
-                                      Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" Class="rg-narrow-field" />
-                        <MudTextField T="string" @bind-Value="_editAddresses" Label="This host's addresses"
-                                      HelperText="IP addresses or host names gate routes use to reach this host's published ports, separated by commas."
-                                      Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" Class="rg-narrow-field" />
-                        @if (_editError is not null)
-                        {
-                            <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_editError</MudAlert>
-                        }
-                        <div class="mt-2">
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => SaveWiringAsync(context)">Save</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="() => _editing = null">Cancel</MudButton>
-                        </div>
-                    </td>
-                </MudTr>
-            }
-        </ChildRowContent>
-    </MudTable>
+    <div class="rg-host-cards">
+        @foreach (var host in _hosts)
+        {
+            var apps = _report?.Apps.Where(a => a.Status.HostId == host.Id).ToList() ?? [];
+            var broken = apps.Count(a => AppFacts.State(a.Status).Tone == Tone.Bad);
+            var containers = apps.Sum(a => a.Containers.Count);
+            var facts = _facts.GetValueOrDefault(host.Id);
+            var addresses = _wirings.GetValueOrDefault(host.Id)?.Addresses ?? [];
+            <a class="rg-host-card" href="@Links.Host(host.Id)" @key="host.Id">
+                <header>
+                    <MudIcon Icon="@Icons.Material.Outlined.Dns" Class="rg-host-icon" />
+                    <h2 class="rg-grow">@host.Name</h2>
+                    <Pill Text="@(host.Connected ? "Online" : "Offline")" Tone="@(host.Connected ? Tone.Good : Tone.Bad)" />
+                </header>
+                <dl class="rg-facts rg-facts-tight">
+                    <dt>System</dt>
+                    <dd>@(facts?.OperatingSystem ?? (host.Connected ? "…" : "unknown while offline"))</dd>
+                    <dt>Docker</dt>
+                    <dd>@(facts?.DockerVersion ?? "unknown")@(facts?.DiskFreeBytes is { } free ? $" · {Format.Bytes(free)} free" : "")</dd>
+                    <dt>Address</dt>
+                    <dd>@(addresses.Count > 0 ? string.Join(", ", addresses) : "not set yet")</dd>
+                    <dt>Running</dt>
+                    <dd class="@(broken > 0 ? "rg-text-bad" : "")">
+                        @Format.Count(apps.Count, "app"), @Format.Count(containers, "container")@(broken > 0 ? $", {broken} stopped or unhealthy" : "")
+                    </dd>
+                    <dt>Last seen</dt>
+                    <dd>@(host.LastSeenAt is { } seen ? Format.Ago(seen, Time.GetUtcNow()) : "never")</dd>
+                </dl>
+            </a>
+        }
+    </div>
 }
 
 @code {
@@ -232,6 +184,8 @@ else
     private readonly CancellationTokenSource _cts = new();
     private IReadOnlyList<HostSummary>? _hosts;
     private IReadOnlyDictionary<string, HostWiring> _wirings = new Dictionary<string, HostWiring>();
+    private IReadOnlyDictionary<string, HostFacts> _facts = new Dictionary<string, HostFacts>();
+    private StatusReport? _report;
 
     private bool _adding;
     private bool _busy;
@@ -243,26 +197,39 @@ else
     private HostSummary? _paired;
     private CancellationTokenSource? _watch;
 
-    private string? _editing;
-    private bool _editEdge;
-    private string? _editContainer;
-    private string? _editAddresses;
-    private string? _editError;
-
     private string ComposeSnippet => AgentSetupText.Compose(AgentSettings.Value.AgentImage);
 
-    protected override Task OnInitializedAsync() => LoadAsync();
-
-    protected override void OnAfterRender(bool firstRender)
+    protected override Task OnInitializedAsync()
     {
-        if (firstRender)
+        _report = Status.Latest;
+        return LoadAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
         {
-            _ = KeepFreshAsync(_cts.Token);
+            return;
+        }
+
+        try
+        {
+            _report = await Status.GetAsync(_cts.Token);
+            await LoadFactsAsync();
+            StateHasChanged();
+            await KeepFreshAsync(_cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
         }
     }
 
-    // While the page is open, keep connection state, agent version and last contact current: agents connect and
-    // drop, and inventory refreshes land, long after the pairing watch has stopped. Ends when the page closes.
+    private async Task LoadFactsAsync() =>
+        _facts = await Format.HostFactsAsync(Agents, _hosts?.Select(h => h.Id) ?? [], _cts.Token);
+
+    // While the page is open, keep connection state and last contact current: agents connect and drop, and
+    // inventory refreshes land, long after the pairing watch has stopped. Ends when the page closes.
     private async Task KeepFreshAsync(CancellationToken ct)
     {
         try
@@ -275,6 +242,12 @@ else
                     await InvokeAsync(async () =>
                     {
                         await LoadAsync();
+                        _report = Status.Latest ?? _report;
+                        if (_hosts!.Any(h => h.Connected && !_facts.ContainsKey(h.Id)))
+                        {
+                            await LoadFactsAsync();
+                        }
+
                         StateHasChanged();
                     });
                 }
@@ -298,8 +271,6 @@ else
         _wirings = await HostWirings.GetAllAsync(db, _cts.Token);
     }
 
-    private HostWiring WiringOf(string hostId) => _wirings.GetValueOrDefault(hostId) ?? HostWiring.None;
-
     private void StartAdding()
     {
         _adding = true;
@@ -317,20 +288,6 @@ else
         _paired = null;
     }
 
-    // Every change checks the session in the database first (LiveSession), not just the sign-in this page started
-    // with, so a sign-out, a disable or an expiry stops it at once.
-    private async Task<(int AdminId, string Actor)?> WriterAsync(RiggingDb db)
-    {
-        var user = (await AuthenticationState).User;
-        if (user.AdminId() is { } adminId && await LiveSession.ActorAsync(db, user, _cts.Token) is { } actor)
-        {
-            return (adminId, actor);
-        }
-
-        Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
-        return null;
-    }
-
     private async Task CreateCodeAsync()
     {
         _busy = true;
@@ -338,8 +295,13 @@ else
         {
             await using var scope = Scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            if (await WriterAsync(db) is not { AdminId: var adminId })
+
+            // Every change checks the session in the database first (LiveSession), not just the sign-in this page
+            // started with, so a sign-out, a disable or an expiry stops it at once.
+            var user = (await AuthenticationState).User;
+            if (user.AdminId() is not { } adminId || await LiveSession.ActorAsync(db, user, _cts.Token) is null)
             {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
                 return;
             }
 
@@ -424,75 +386,6 @@ else
         {
             Snackbar.Add("The browser didn't allow copying; select the text instead.", Severity.Warning);
         }
-    }
-
-    private void StartEditing(HostSummary host)
-    {
-        var wiring = WiringOf(host.Id);
-        _editing = host.Id;
-        _editEdge = wiring.RunsEdge;
-        _editContainer = wiring.EdgeContainer;
-        _editAddresses = string.Join(", ", wiring.Addresses);
-        _editError = null;
-    }
-
-    private async Task SaveWiringAsync(HostSummary host)
-    {
-        if (HostWirings.TryParse(_editEdge, _editContainer, _editAddresses, out var wiring) is { } problem)
-        {
-            _editError = problem;
-            return;
-        }
-
-        _busy = true;
-        try
-        {
-            await using var scope = Scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            if (await WriterAsync(db) is not { Actor: var actor })
-            {
-                return;
-            }
-
-            await HostWirings.SetAsync(db, host.Id, wiring, actor, Client.Address, _cts.Token);
-            Status.MarkStale();
-            _editing = null;
-            await LoadAsync();
-            Snackbar.Add($"Saved {host.Name}.", Severity.Success);
-        }
-        catch (InvalidOperationException)
-        {
-            _editError = "This host was removed meanwhile.";
-        }
-        finally
-        {
-            _busy = false;
-        }
-    }
-
-    private async Task RemoveAsync(HostSummary host)
-    {
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
-            $"Remove {host.Name}?",
-            "Its agent's key stops working straight away and its inventory is deleted. To add the host again, pair it with a new code.",
-            yesText: "Remove", cancelText: "Cancel");
-        if (confirmed != true)
-        {
-            return;
-        }
-
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await WriterAsync(db) is not { AdminId: var adminId })
-        {
-            return;
-        }
-
-        var removed = await HostList.RemoveAsync(db, adminId, host.Id, Client.Address, _cts.Token);
-        await HostWirings.ClearAsync(db, host.Id, _cts.Token);
-        Status.MarkStale();
-        await LoadAsync();
-        Snackbar.Add(removed ? $"Removed {host.Name}." : $"{host.Name} was already removed.", removed ? Severity.Success : Severity.Info);
     }
 
     public void Dispose()

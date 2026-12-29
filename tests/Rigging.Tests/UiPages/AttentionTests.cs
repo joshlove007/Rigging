@@ -1,0 +1,54 @@
+using Rigging.Contracts;
+using Rigging.Web.Components.Parts;
+using Rigging.Web.Status;
+using static Rigging.Tests.Status.Inv;
+
+namespace Rigging.Tests.UiPages;
+
+public sealed class AttentionTests
+{
+    [Fact]
+    public void The_overview_lists_what_is_wrong_worst_first_and_groups_the_port_bypasses()
+    {
+        var statuses = Compute(
+            HomePort(Gate("sonarr.example.com", "http://192.168.0.10:8989"), Gate("radarr.example.com", "http://192.168.0.10:7878")),
+            Host("h1", Snapshot(
+                Container("sonarr", ports: [Port("0.0.0.0", 8989, 8989)]),
+                Container("radarr", ports: [Port("0.0.0.0", 7878, 7878)]),
+                Container("db", state: ContainerState.Exited, exitCode: 1)), ["192.168.0.10"]));
+        var rows = statuses.Select(s => new AppRow(s, "nas",
+            [Container(s.Name, state: s.Name == "db" ? ContainerState.Exited : ContainerState.Running)])).ToList();
+        var report = new StatusReport(Now, rows, 2, new HomePortState(true, null), []);
+
+        var issues = Attention.Find(report, [("h2", "pi")]);
+
+        Assert.Equal(
+            ["pi is offline", "db is stopped", "2 apps can be opened by port without signing in"],
+            issues.Select(i => i.Title));
+        Assert.Equal("/hosts/h2", issues[0].Href);
+        Assert.Equal("/apps/h1/container%3Adb#containers", issues[1].Href);
+        Assert.StartsWith("db: ", issues[1].Detail, StringComparison.Ordinal);
+        Assert.Equal("/apps?show=direct", issues[2].Href);
+    }
+
+    [Fact]
+    public void Without_homeport_the_overview_says_to_connect_it()
+    {
+        var report = new StatusReport(Now, [], 1, HomePortState.NotConfigured, []);
+
+        var issue = Assert.Single(Attention.Find(report, []));
+
+        Assert.Equal(("HomePort isn't connected", "/settings"), (issue.Title, issue.Href));
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0", "Port 8080")]
+    [InlineData("127.0.0.1", "Internal only")]
+    public void An_app_without_a_route_is_described_by_how_it_can_be_reached(string hostIp, string label)
+    {
+        var container = Container("web", ports: [Port(hostIp, 8080, 80)]);
+        var status = Assert.Single(Compute(HomePort(), Host("h1", Snapshot(container))));
+
+        Assert.Equal(label, AppFacts.Access(new AppRow(status, "nas", [container])).Label);
+    }
+}
