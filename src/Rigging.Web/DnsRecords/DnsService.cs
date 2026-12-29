@@ -1,4 +1,5 @@
 using Rigging.Contracts;
+using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
@@ -66,6 +67,11 @@ public sealed class DnsService(
     public Task<DnsChange> SaveAsync(string? hostId, string name, string target, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target), name, target, "dns.record.saved", actor, ct);
 
+    /// <summary>Creates the record, and leaves one that's already there alone.</summary>
+    public Task<DnsChange> CreateAsync(string? hostId, string name, string target, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target, CreateOnly: true), name, target,
+            "dns.record.saved", actor, ct);
+
     /// <summary>Deletes one of Rigging's own records; <paramref name="name"/> is its <see cref="DnsRecordInfo.FullName"/>.</summary>
     public Task<DnsChange> DeleteAsync(string? hostId, string name, string type, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type), name, type, "dns.record.deleted", actor, ct);
@@ -106,8 +112,12 @@ public sealed class DnsService(
         }
         catch (AgentCallException e)
         {
-            // The agent may have done it before the answer was lost.
-            change = new(DnsStates.Refused, name, "", detail, AgentMessages.Describe(e.Code));
+            // Refused before it was tried, or the answer was lost and the agent may have done it.
+            var state = e.Code is ChannelErrors.NotConnected or ChannelErrors.OpNotAllowed or ChannelErrors.BadArgs
+                or ChannelErrors.Busy
+                    ? DnsStates.Refused
+                    : DnsStates.Unknown;
+            change = new(state, name, "", detail, AgentMessages.Describe(e.Code));
         }
 
         await AuditAsync(db, actor, change.State == DnsStates.Refused ? $"{action}.refused" : $"{action}.result",

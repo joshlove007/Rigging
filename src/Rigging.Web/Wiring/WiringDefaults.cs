@@ -30,7 +30,7 @@ public static partial class WiringDefaults
 
     /// <summary>
     /// The app's published TCP port (the well-known web port's when there are several) on the host's LAN address; empty
-    /// when either isn't known.
+    /// when either isn't known. The app's page shows it; wiring uses <see cref="UpstreamPicker"/>.
     /// </summary>
     public static string Upstream(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<string> addresses, int? httpPort)
     {

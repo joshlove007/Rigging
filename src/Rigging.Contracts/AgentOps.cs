@@ -22,15 +22,20 @@ public static class AgentOps
     /// <summary>Installs a bundled recipe through Arcane, or says how an install is doing.</summary>
     public const string LibraryDeploy = "library.deploy";
 
+    public const string ArcaneProjects = "arcane.projects";
+
+    /// <summary>Starts, stops, restarts or redeploys one app through Arcane.</summary>
+    public const string ArcaneAction = "arcane.action";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus,
+        HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy,
+        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

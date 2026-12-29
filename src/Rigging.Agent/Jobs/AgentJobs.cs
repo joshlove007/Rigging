@@ -17,11 +17,13 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly List<Job> _jobs = [];
 
-    private sealed class Job(string id, string? key)
+    private sealed class Job(string id, string? key, string what)
     {
         public string Id => id;
 
         public string? Key => key;
+
+        public string What => what;
 
         public JobResult Result { get; set; } = new(id, JobStates.Running);
 
@@ -29,8 +31,8 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
     }
 
     /// <summary>
-    /// Starts <paramref name="work"/>, which returns what to say when it succeeds. A running job with the same
-    /// <paramref name="key"/> is returned instead.
+    /// Starts <paramref name="work"/>, which returns what to say when it succeeds. While a job with the same
+    /// <paramref name="key"/> runs, the same request gets that job back and a different one is refused.
     /// </summary>
     public JobResult Start(string what, string? key, TimeSpan limit, Func<CancellationToken, Task<string>> work)
     {
@@ -38,7 +40,9 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
         {
             if (key is not null && _jobs.Find(j => j.Key == key && j.Result.State == JobStates.Running) is { } running)
             {
-                return running.Result;
+                return running.What == what
+                    ? running.Result
+                    : new(null, JobStates.Failed, "Another change to this app is still running. Try again when it's done.");
             }
 
             if (_jobs.Count >= Kept && _jobs.FindIndex(j => j.Result.State != JobStates.Running) is var done and >= 0)
@@ -46,7 +50,7 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
                 _jobs.RemoveAt(done);
             }
 
-            var job = new Job(Convert.ToHexString(RandomNumberGenerator.GetBytes(8)), key);
+            var job = new Job(Convert.ToHexString(RandomNumberGenerator.GetBytes(8)), key, what);
             _jobs.Add(job);
             job.Task = Task.Run(() => RunAsync(job, what, limit, work));
             return job.Result;

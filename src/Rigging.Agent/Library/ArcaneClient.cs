@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Rigging.Contracts;
 
 namespace Rigging.Agent.Library;
 
@@ -21,6 +22,9 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
     private readonly string _projects =
         $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}/projects";
 
+    private readonly string _containers =
+        $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}/containers";
+
     /// <summary>No redirects, so the key only ever goes to the configured address.</summary>
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
 
@@ -40,6 +44,69 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
         {
             throw new ArcaneException("Arcane's answer made no sense. Check its address.");
         }
+    }
+
+    /// <summary>The projects in the environment, at most 1000.</summary>
+    public async Task<IReadOnlyList<ArcaneProject>> ListProjectsAsync(CancellationToken ct)
+    {
+        const int Page = 100;
+        var projects = new List<ArcaneProject>();
+        for (var start = 0; start < 1000; start += Page)
+        {
+            using var response = await SendAsync(HttpMethod.Get, $"{_projects}?start={start}&limit={Page}", null, "projects:list", ct);
+            try
+            {
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                var data = document.RootElement.GetProperty("data");
+                if (data.ValueKind == JsonValueKind.Null)
+                {
+                    break;
+                }
+
+                foreach (var item in data.EnumerateArray())
+                {
+                    projects.Add(new ArcaneProject(
+                        item.GetProperty("id").GetString()!,
+                        item.GetProperty("name").GetString()!,
+                        Text(item, "status") ?? "unknown",
+                        Number(item, "serviceCount"),
+                        Number(item, "runningCount"),
+                        Text(item, "dirName"),
+                        Text(item, "composeName")));
+                }
+
+                if (data.GetArrayLength() < Page)
+                {
+                    break;
+                }
+            }
+            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                throw new ArcaneException("Arcane's answer made no sense. Check its address.");
+            }
+        }
+
+        return projects;
+
+        static string? Text(JsonElement item, string name) =>
+            item.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        static int Number(JsonElement item, string name) =>
+            item.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : 0;
+    }
+
+    /// <summary><c>start</c>, <c>stop</c> or <c>restart</c> one container.</summary>
+    public async Task ContainerActionAsync(string containerId, string action, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Post,
+            $"{_containers}/{Uri.EscapeDataString(containerId)}?action={action}", null, $"containers:{action}", ct);
+    }
+
+    /// <summary>Pulls the container's image and recreates it.</summary>
+    public async Task RedeployContainerAsync(string containerId, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Post,
+            $"{_containers}/{Uri.EscapeDataString(containerId)}/redeploy", null, "containers:redeploy", ct);
     }
 
     /// <summary>Creates a stopped project from exactly this compose text and returns its id.</summary>
@@ -72,6 +139,10 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
     /// <summary>Runs <c>up</c> and follows Arcane's progress stream until it says done.</summary>
     public Task UpAsync(string projectId, TextWriter progress, CancellationToken ct) =>
         DeployAsync(projectId, "up", """{"pullPolicy":"missing"}""", progress, ct);
+
+    /// <summary>Pulls the project's images and recreates it.</summary>
+    public Task RedeployAsync(string projectId, TextWriter progress, CancellationToken ct) =>
+        DeployAsync(projectId, "redeploy", "{}", progress, ct);
 
     private async Task DeployAsync(string projectId, string action, string body, TextWriter progress, CancellationToken ct)
     {

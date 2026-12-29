@@ -23,7 +23,8 @@ public sealed record DnsZone(string? Zone, IReadOnlyList<DnsRecordInfo> Records,
 /// <c>dns.upsert</c>: creates the record, or updates Rigging's own. The type follows from the target (an IPv4 address
 /// makes an A record, a host name a CNAME). Zone and credentials are the agent's own settings.
 /// </summary>
-public sealed record DnsUpsertArgs(string Name, string Target);
+/// <param name="CreateOnly">Refuse to change a record that's already there, even one of Rigging's.</param>
+public sealed record DnsUpsertArgs(string Name, string Target, bool CreateOnly = false);
 
 /// <summary><c>dns.delete</c>: removes one of Rigging's own records.</summary>
 public sealed record DnsDeleteArgs(string Name, string Type);
@@ -37,6 +38,9 @@ public static class DnsStates
 
     /// <summary>Not done, and <see cref="DnsChange.Message"/> says why.</summary>
     public const string Refused = "refused";
+
+    /// <summary>The agent's answer was lost: it may or may not be done.</summary>
+    public const string Unknown = "unknown";
 }
 
 public sealed record DnsChange(string State, string Name, string Type, string Target, string? Message = null);

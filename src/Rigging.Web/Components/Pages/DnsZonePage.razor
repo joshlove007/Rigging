@@ -238,7 +238,7 @@ else
     private Task SaveAsync() => ChangeAsync(async actor =>
     {
         var change = await Dns.SaveAsync(_view!.HostId, _name!.Trim(), _target!.Trim(), actor, CancellationToken.None);
-        if (change.State != DnsStates.Refused)
+        if (change.State is DnsStates.Applied or DnsStates.Unchanged)
         {
             Snackbar.Add(change.State == DnsStates.Unchanged ? "It was already set that way." : $"Saved {change.Name}.", Severity.Success);
             (_editing, _name) = (null, null);
@@ -259,7 +259,7 @@ else
         await ChangeAsync(async actor =>
         {
             var change = await Dns.DeleteAsync(_view!.HostId, record.FullName, record.Type, actor, CancellationToken.None);
-            if (change.State != DnsStates.Refused)
+            if (change.State is DnsStates.Applied or DnsStates.Unchanged)
             {
                 Snackbar.Add($"Deleted {record.FullName}.", Severity.Success);
             }
@@ -281,7 +281,7 @@ else
             }
 
             var result = await change(actor);
-            if (result.State == DnsStates.Refused)
+            if (result.State is not (DnsStates.Applied or DnsStates.Unchanged))
             {
                 _problem = result.Message;
             }
