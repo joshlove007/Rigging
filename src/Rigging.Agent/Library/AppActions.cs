@@ -60,7 +60,7 @@ internal sealed class AppActions(
         var app = args.Project ?? args.Container!;
         var verb = args.Action.ToString().ToLowerInvariant();
         var kind = args.Project is null ? "container" : "project";
-        return jobs.Start($"{verb} {kind} {ReadCommands.TerminalSafe(app)}", $"action:{kind}:{app}:{verb}", ActionLimit,
+        return jobs.Start($"{verb} {kind} {ReadCommands.TerminalSafe(app)}", $"action:{kind}:{app}", ActionLimit,
             ct => RunAsync(settings, args, ct));
     }
 

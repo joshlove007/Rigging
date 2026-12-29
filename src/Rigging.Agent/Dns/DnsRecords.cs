@@ -119,9 +119,10 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 }
                 catch (Exception again) when (IsAzureFailure(again, CancellationToken.None))
                 {
+                    // An unconfirmed first write stays unconfirmed: the restore may fail because that record is there.
                     throw new AgentRefusal(
-                        $"The new record failed, and putting the old {otherType} record for {fqdn} (to {other.Target}) back failed too. Create it again.",
-                        again);
+                        $"The new record failed, and putting the old {otherType} record for {fqdn} (to {other.Target}) back failed too. Check the zone.",
+                        Lost(e) ? e : again);
                 }
 
                 throw;

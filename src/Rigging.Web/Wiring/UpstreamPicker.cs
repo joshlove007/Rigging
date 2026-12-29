@@ -130,7 +130,8 @@ public static class UpstreamPicker
         ContainerInfo? edge;
         if (wiring.EdgeContainer is { } wanted)
         {
-            edge = host.FirstOrDefault(c => c.Name.TrimStart('/') == wanted || c.Id.StartsWith(wanted, StringComparison.Ordinal));
+            edge = host.FirstOrDefault(c => c.Name.TrimStart('/') == wanted
+                || c.Id == wanted || (wanted.Length >= 12 && c.Id.StartsWith(wanted, StringComparison.Ordinal)));
         }
         else
         {

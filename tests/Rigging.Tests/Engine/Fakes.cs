@@ -65,6 +65,13 @@ internal sealed class FakeAzure : HttpMessageHandler
 
         if (request.Method == HttpMethod.Put)
         {
+            // Azure won't have a CNAME beside another record of the same name.
+            var parts2 = key.Split('/');
+            if (Records.ContainsKey((parts2[0] == "A" ? "CNAME/" : "A/") + parts2[1]))
+            {
+                return Json(HttpStatusCode.Conflict, """{ "code": "Conflict" }""");
+            }
+
             var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
             Records[key] = ($"e{++_etag}", body["properties"]!.DeepClone());
             return Json(LoseAnswers ? HttpStatusCode.GatewayTimeout : HttpStatusCode.OK, "{}");

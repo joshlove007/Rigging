@@ -331,10 +331,18 @@ public sealed partial class WirePipeline(
         ct.ThrowIfCancellationRequested();
         var intent = new WiringDns(host.Id, name,
             IPAddress.TryParse(target, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? "A" : "CNAME");
+        // One record is tracked per wiring, so another kind, or another agent, would lose sight of one of them.
+        if (record?.Dns is { } made && made != intent)
+        {
+            Set(run, WireSteps.Dns, StepState.Failed,
+                $"This wiring already made a {made.Type} record for {made.Name}. Unwire it before changing where it points.");
+            return record;
+        }
+
         var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
         var tracked = record is null
             ? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true), Dns: intent)
-            : record with { Dns = record.Dns ?? intent };
+            : record with { Dns = intent };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
 
         // Not cancelled once sent: the agent finishes the write either way.
@@ -668,9 +676,12 @@ public sealed partial class WirePipeline(
                 return true;
             }
 
+            // Saved before any write, so it's audited and a lost answer or restart still finds what was asked.
+            await SaveAsync(db, key, record with { Unwire = new PlanRef(draft.ClientRef) }, isNew: false, actor, "wiring.unwire");
             var applied = await wiring.ApplyAsync(url, token, draft, CancellationToken.None);
             if (applied.Problem is not null)
             {
+                await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire-dropped");
                 return Fail(applied.Problem);
             }
 
@@ -680,8 +691,6 @@ public sealed partial class WirePipeline(
                 return true;
             }
 
-            // Saved before sending, so a lost answer or a restart still finds the plan by its clientRef.
-            await SaveAsync(db, key, record with { Unwire = new PlanRef(remaining.ClientRef) }, isNew: false, actor, "wiring.unwire");
             var sent = await wiring.SendPlanAsync(url, token, remaining, CancellationToken.None);
             if (sent.Plan is null)
             {

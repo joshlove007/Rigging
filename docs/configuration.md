@@ -253,8 +253,8 @@ Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan
 you'd rather Rigging never wait for your approval. Without them, everything goes through a plan.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
-Enter both on Rigging's **Settings** page, under HomePort (the **HomePort service token** field; Rigging's own API tokens
-are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
+Enter both on Rigging's **Connections** page, under HomePort (the **HomePort service token** field; Rigging's own API
+tokens are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
 shows whether one is set, and lets you replace or remove it.
 
 ### The token: `read` and `gate:read` for status
@@ -315,14 +315,14 @@ yet", which isn't an error.
 
 ### Test connection
 
-On *Settings*, after saving HomePort's address and the token, use **Test connection**. It reads HomePort once, the way
-the status check does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
-sentences above with what to do next. It never shows the token.
+On *Connections*, the HomePort card says whether the saved connection works, and **Test** tries it (or what you've
+typed) again. It reads HomePort once, the way the status check does, and shows how many gate apps it found (and tabs,
+once HomePort offers them), or one of the sentences above with what to do next. It never shows the token.
 
 ### Expected public addresses
 
-Also on *Settings*, under **Public address**, list the public IP addresses your apps' host names should resolve to
-(IPv4, IPv6 or both, separated by commas, at most 16). The DNS column then says **wrong IP** when a name resolves to
+Also on *Connections*, under **Your public IP**, list the public IP addresses your apps' host names should resolve to
+(IPv4, IPv6 or both, separated by commas, at most 16). DNS then says **Wrong address** when a name resolves to
 an address that isn't listed. Each address family is compared on its own: with only an IPv4 address listed, a
 name's AAAA records are never "wrong". Leave it empty and DNS is only checked for resolving. Changes are audited
 (`settings.dns.expected`).

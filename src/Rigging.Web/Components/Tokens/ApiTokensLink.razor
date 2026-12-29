@@ -8,7 +8,7 @@
         Tokens let scripts and AI agents read Rigging through its API (/api/v1) and MCP (/mcp). They're made and revoked on
         their own page, which never opens inside another site.
     </MudText>
-    <TopLevelOnly>
+    <TopLevelOnly @key="@("api-tokens")">
         <ChildContent>
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@ApiTokensPage.Path">Manage API tokens</MudButton>
         </ChildContent>
