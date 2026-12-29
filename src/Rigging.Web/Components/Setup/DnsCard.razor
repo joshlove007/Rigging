@@ -140,14 +140,16 @@ az ad sp create-for-rbac --name rigging-dns --role "DNS Zone Contributor" \
         }
 
         _loadedFor = _hostId = host.HostId;
-        var dns = settings.Dns;
-        (_zone, _group, _subscription, _tenant, _client, _ttl) =
-            (Saved(dns.Zone), Saved(dns.ResourceGroup), Saved(dns.SubscriptionId), Saved(dns.TenantId), Saved(dns.ClientId), Saved(dns.Ttl));
-        if (dns.Zone.Source == SettingSource.Unset)
+        FillFrom(settings.Dns);
+        if (settings.Dns.Zone.Source == SettingSource.Unset)
         {
             _zone = SuggestedZone;
         }
     }
+
+    private void FillFrom(DnsSettingsView dns) =>
+        (_zone, _group, _subscription, _tenant, _client, _ttl) =
+            (Saved(dns.Zone), Saved(dns.ResourceGroup), Saved(dns.SubscriptionId), Saved(dns.TenantId), Saved(dns.ClientId), Saved(dns.Ttl));
 
     private static string? Saved(SettingValue value) => value.Source == SettingSource.Ui ? value.Value : null;
 
@@ -201,7 +203,13 @@ az ad sp create-for-rbac --name rigging-dns --role "DNS Zone Contributor" \
                 string.IsNullOrEmpty(_secret) ? null : _secret, false, actor, CancellationToken.None);
             if (_result.Ok)
             {
-                (_secret, _loadedFor) = (null, null);
+                _secret = null;
+                // From the agent's answer: reloading the hosts renders old values first, and saving those would erase these.
+                if (_result.Settings is { } saved)
+                {
+                    FillFrom(saved.Dns);
+                }
+
                 Snackbar.Add("Azure DNS saved.", Severity.Success);
                 await OnSaved.InvokeAsync();
             }

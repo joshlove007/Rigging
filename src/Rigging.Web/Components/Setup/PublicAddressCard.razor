@@ -94,9 +94,6 @@
         Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared." : "Public addresses saved.", Severity.Success);
     }
 
-    public void Dispose()
-    {
-        _cts.Cancel();
-        _cts.Dispose();
-    }
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
 }

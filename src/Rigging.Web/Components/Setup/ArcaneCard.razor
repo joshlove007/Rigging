@@ -123,11 +123,15 @@
         }
 
         _loadedFor = _hostId = host.HostId;
-        var arcane = settings.Arcane;
+        FillFrom(settings.Arcane, host.HostId);
+    }
+
+    private void FillFrom(ArcaneSettingsView arcane, string hostId)
+    {
         _url = arcane.Url.Source switch
         {
             SettingSource.Ui => arcane.Url.Value,
-            SettingSource.Unset => Detected.GetValueOrDefault(host.HostId),
+            SettingSource.Unset => Detected.GetValueOrDefault(hostId),
             _ => null,
         };
         _environment = arcane.Environment.Source == SettingSource.Ui ? arcane.Environment.Value : null;
@@ -163,7 +167,13 @@
                 false, actor, CancellationToken.None);
             if (_result.Ok)
             {
-                (_key, _loadedFor) = (null, null);
+                _key = null;
+                // From the agent's answer: reloading the hosts renders old values first, and saving those would erase these.
+                if (_result.Settings is { } saved)
+                {
+                    FillFrom(saved.Arcane, host.HostId);
+                }
+
                 Snackbar.Add("Arcane saved.", Severity.Success);
                 await OnSaved.InvokeAsync();
             }

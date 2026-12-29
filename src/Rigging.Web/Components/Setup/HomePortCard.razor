@@ -74,10 +74,12 @@
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
-    // The saved connection is tried once the page is live, so the card says at a glance whether it works.
+    // The saved connection is tried once the page is live, so the card says at a glance whether it works. It sends the
+    // token, so only for a live session.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender && Configured)
+        if (firstRender && Configured
+            && await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not null)
         {
             _status = await Connections.TestHomePortAsync(null, null, CancellationToken.None);
             StateHasChanged();
