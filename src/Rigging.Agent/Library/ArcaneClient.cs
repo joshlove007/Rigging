@@ -71,7 +71,8 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
                         Text(item, "status") ?? "unknown",
                         Number(item, "serviceCount"),
                         Number(item, "runningCount"),
-                        Text(item, "dirName")));
+                        Text(item, "dirName"),
+                        Text(item, "composeName")));
                 }
 
                 if (data.GetArrayLength() < Page)

@@ -102,9 +102,12 @@ public sealed class DnsRecordTests : IDisposable
     [Fact]
     public async Task A_write_Azure_doesnt_confirm_is_unknown_rather_than_refused()
     {
+        await _dns.UpsertAsync(new("music", "edge.example.com"), Ct);
         _azure.LoseAnswers = true;
 
         Assert.Equal(DnsStates.Unknown, (await _dns.UpsertAsync(new("photos", "edge.example.com"), Ct)).State);
+        // The A record lands, so putting the CNAME back fails; it's still unknown.
+        Assert.Equal(DnsStates.Unknown, (await _dns.UpsertAsync(new("music", "203.0.113.7"), Ct)).State);
     }
 
     [Fact]
