@@ -1,3 +1,4 @@
+@using Rigging.Web.Apps
 @inject ConnectionsService Connections
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
@@ -71,9 +72,10 @@
     <details class="rg-notes">
         <summary>How to make the API key</summary>
         <p class="rg-small">
-            In Arcane, make an API key for that one environment with <code>projects:list</code>, <code>projects:read</code>,
-            <code>projects:create</code> and <code>projects:deploy</code>. Treat it like root on the host. A saved key is only
-            sent to the address it was entered for.
+            In Arcane, make an API key for that one environment with these permissions:
+            <code>@string.Join(", ", AppsService.ArcanePermissions)</code>. The <code>containers:</code> ones are for Start,
+            Stop, Restart and Redeploy. Treat the key like root on the host. A saved key is only sent to the address it was
+            entered for.
         </p>
     </details>
 </section>

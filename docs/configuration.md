@@ -230,22 +230,20 @@ The only thing it ever asks to change is a wiring you start yourself ([Wiring an
 
 ### Wiring an app
 
-Rigging can wire an app in one step, showing each part:
+Open the app under **Apps** and choose **Publish**. Rigging fills in everything; check the web address and who gets in,
+then press **Publish**. It runs four steps and shows each one:
 
 1. **Find where the app listens**: its published port on the host's LAN address, else its container name on a network
    HomePort's container shares. The LAN address comes from the host's page under **Hosts**, or is inferred (for example
    from Arcane's own address). A port published on `127.0.0.1` only can't be used, and Rigging says so.
-2. **DNS record**: if the name doesn't resolve and Azure DNS is set up, Rigging creates it, pointing at the expected
-   public address, else HomePort's host name.
+2. **DNS record**: if the name doesn't resolve and Azure DNS is set up, Rigging creates it, pointing at your public IP,
+   else HomePort's host name.
 3. **HomePort gate and tab**: a gate route with identity headers off, a tab and, if needed, a category. Rigging writes
-   them directly if the token may; otherwise it makes a HomePort plan and waits while you **Approve in HomePort**.
+   them directly if the token may; otherwise it makes a HomePort plan and waits while you approve it in HomePort.
 4. **Check the address**: the name resolves and `https://<name>/` answers.
 
-**Unwire** reverses what was made: the gate app and tab (a category stays), then the DNS record if Rigging created it.
-
-Today, open the app under **Apps** and choose **Publish**: check the values, **Preview** and **Create plan**, which does
-step 3 as a HomePort plan (the upstream is filled in as in step 1). The app's own port stays open, so anyone who can
-reach it directly skips the gate. To undo, choose **Manage publishing**, then **Unwire**.
+**Unpublish** reverses what was made: the gate app and tab (a category stays), then the DNS record if Rigging created
+it. The app's own port stays open, so anyone who can reach it directly skips the gate.
 
 Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
 **HomePort service token** field. On its own, that token only proposes: every wiring waits for your approval.

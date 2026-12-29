@@ -15,9 +15,9 @@ Rigging works through the tools you already use (Arcane for containers, Azure DN
 changes is audited.
 
 > **Status: v0.** Rigging finds the apps on your hosts and shows how each one is reached and what needs attention. An
-> admin can start, stop, restart and redeploy apps [through Arcane](docs/configuration.md#arcane), install Uptime Kuma
-> or whoami, manage Rigging's own [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and
-> [wire an app](docs/configuration.md#wiring-an-app) to a web address. The design is in [docs/design.md](docs/design.md).
+> admin can start, stop, restart and redeploy apps [through Arcane](docs/configuration.md#arcane), install Uptime Kuma or
+> whoami, manage Rigging's own [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and
+> [publish an app](docs/configuration.md#wiring-an-app) in one step. The design is in [docs/design.md](docs/design.md).
 
 ## Quick start
 

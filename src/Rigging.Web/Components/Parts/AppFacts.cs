@@ -63,8 +63,13 @@ public static class AppFacts
     public static string? LocalUrl(AppRow row, IReadOnlyList<string> hostAddresses)
     {
         ArgumentNullException.ThrowIfNull(row);
-        var url = WiringDefaults.Upstream(row.Containers, hostAddresses, row.Status.Known?.HttpPort);
-        return url.Length == 0 ? null : url;
+        var url = UpstreamPicker.Pick(row.Containers, row.Containers, new HostWiring(false, null, hostAddresses), [],
+            row.Status.Known?.HttpPort).Upstream;
+        // A container name only works inside Docker, not in a browser.
+        return url is not null && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || hostAddresses.Contains(uri.Host))
+                ? url
+                : null;
     }
 
     public static IReadOnlyList<int> OpenPorts(IReadOnlyList<ContainerInfo> containers) =>
