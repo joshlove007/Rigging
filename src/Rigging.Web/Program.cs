@@ -1,6 +1,7 @@
 // Rigging's control plane: the web UI, API and Dock app. It holds no host rights; see docs/design.md.
 using Rigging.Web;
 using Rigging.Web.Data;
+using Rigging.Web.Engine;
 using Rigging.Web.HomePort;
 using Rigging.Web.Hosting;
 using Rigging.Web.Wiring;
@@ -18,6 +19,7 @@ builder.Services.AddHomePortClient();
 builder.Services.AddWiring();
 builder.AddAgents();
 builder.AddStatus();
+builder.Services.AddEngine();
 builder.AddRiggingWeb();
 builder.AddRiggingApi();
 

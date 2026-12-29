@@ -1,0 +1,153 @@
+using System.Net;
+using System.Text;
+using System.Text.Json.Nodes;
+using Rigging.Contracts;
+
+namespace Rigging.Tests.Engine;
+
+/// <summary>Azure's token endpoint, the zone and its record sets, with ETag preconditions.</summary>
+internal sealed class FakeAzure : HttpMessageHandler
+{
+    private int _etag;
+
+    public Dictionary<string, (string ETag, JsonNode Properties)> Records { get; } = [];
+
+    public List<string> Secrets { get; } = [];
+
+    public int Calls { get; private set; }
+
+    public void Add(string key, string cname) =>
+        Records[key] = ($"e{++_etag}", new JsonObject { ["TTL"] = 60, ["CNAMERecord"] = new JsonObject { ["cname"] = cname } });
+
+    public string? Cname(string name) =>
+        Records.TryGetValue("CNAME/" + name, out var r) ? (string?)r.Properties["CNAMERecord"]!["cname"] : null;
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        var uri = request.RequestUri!;
+        if (uri.Host == "login.microsoftonline.com")
+        {
+            var form = await request.Content!.ReadAsStringAsync(cancellationToken);
+            Secrets.Add(Uri.UnescapeDataString(form.Split('&').Single(p => p.StartsWith("client_secret=", StringComparison.Ordinal))[14..]));
+            return Json(HttpStatusCode.OK, """{ "access_token": "token", "expires_in": 3600 }""");
+        }
+
+        Assert.Equal("management.azure.com", uri.Host);
+        Assert.Equal("token", request.Headers.Authorization!.Parameter);
+        var parts = uri.AbsolutePath.Split('/');
+        if (parts[^1] == "recordsets")
+        {
+            var items = new JsonArray([.. Records.Select(r => (JsonNode)new JsonObject
+            {
+                ["name"] = r.Key.Split('/')[1],
+                ["type"] = "Microsoft.Network/dnszones/" + r.Key.Split('/')[0],
+                ["properties"] = r.Value.Properties.DeepClone(),
+            })]);
+            return Json(HttpStatusCode.OK, new JsonObject { ["value"] = items }.ToJsonString());
+        }
+
+        if (parts[^2] == "dnsZones")
+        {
+            return Json(HttpStatusCode.OK, """{ "properties": { "numberOfRecordSets": 2 } }""");
+        }
+
+        var key = string.Join('/', parts[^2..]);
+        var exists = Records.TryGetValue(key, out var record);
+        var ifMatch = request.Headers.TryGetValues("If-Match", out var match) ? match.Single() : null;
+        if ((ifMatch is not null && (!exists || record.ETag != ifMatch)) || (request.Headers.Contains("If-None-Match") && exists))
+        {
+            return Json(HttpStatusCode.PreconditionFailed, """{ "code": "PreconditionFailed" }""");
+        }
+
+        if (request.Method == HttpMethod.Put)
+        {
+            var body = JsonNode.Parse(await request.Content!.ReadAsStringAsync(cancellationToken))!;
+            Records[key] = ($"e{++_etag}", body["properties"]!.DeepClone());
+            return Json(HttpStatusCode.OK, "{}");
+        }
+
+        if (request.Method == HttpMethod.Delete)
+        {
+            Records.Remove(key);
+            return Json(HttpStatusCode.OK, "{}");
+        }
+
+        return exists
+            ? Json(HttpStatusCode.OK, new JsonObject { ["etag"] = record.ETag, ["properties"] = record.Properties.DeepClone() }.ToJsonString())
+            : Json(HttpStatusCode.NotFound, """{ "code": "NotFound" }""");
+    }
+
+    public static HttpResponseMessage Json(HttpStatusCode status, string body) =>
+        new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+}
+
+/// <summary>Arcane's project and container calls, with a key and optionally missing permissions.</summary>
+internal sealed class FakeArcane : HttpMessageHandler
+{
+    public string ApiKey { get; set; } = "arc_test_key";
+
+    public List<(string Line, string? Key, string Body)> Requests { get; } = [];
+
+    public string Stream { get; set; } = "{\"type\":\"activity\",\"activityId\":\"a\"}\n{\"done\":true}\n";
+
+    public string Projects { get; set; } =
+        """{"success":true,"data":[{"id":"p1","name":"who","status":"running","serviceCount":1,"runningCount":1}],"pagination":{"totalItems":1}}""";
+
+    /// <summary>Permissions the key doesn't have.</summary>
+    public HashSet<string> Missing { get; } = [];
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var key = request.Headers.TryGetValues("X-API-Key", out var values) ? values.Single() : null;
+        var path = request.RequestUri!.PathAndQuery;
+        Requests.Add(($"{request.Method} {path}", key,
+            request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken)));
+        if (key != ApiKey)
+        {
+            return FakeAzure.Json(HttpStatusCode.Unauthorized, "{}");
+        }
+
+        var deploy = path.Contains("/deploy?", StringComparison.Ordinal);
+        var permission = request.Method == HttpMethod.Get ? "projects:list"
+            : deploy ? "projects:deploy"
+            : !path.Contains("/containers/", StringComparison.Ordinal) ? "projects:create"
+            : "containers:" + (path.EndsWith("/redeploy", StringComparison.Ordinal) ? "redeploy" : path.Split("action=")[^1]);
+        if (Missing.Contains(permission))
+        {
+            return FakeAzure.Json(HttpStatusCode.Forbidden, "{}");
+        }
+
+        return FakeAzure.Json(HttpStatusCode.OK,
+            request.Method == HttpMethod.Get ? Projects : deploy ? Stream : """{"success":true,"data":{"id":"p1"}}""");
+    }
+}
+
+/// <summary>A host's containers, settable by the test.</summary>
+internal sealed class FakeDocker : IAgentOperations
+{
+    public Func<IReadOnlyList<ContainerInfo>> Containers { get; set; } = () => [];
+
+    public IReadOnlyList<NetworkInfo> Networks { get; set; } = [];
+
+    public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct) =>
+        Task.FromResult(new InventorySnapshot(DateTimeOffset.UtcNow, Containers(), Networks));
+
+    public Task<HostFacts> HostFactsAsync(CancellationToken ct) =>
+        Task.FromResult(new HostFacts("0.1.0", "Linux", "x64", "fake-docker 1.0", null, 1000, DateTimeOffset.UtcNow));
+
+    public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
+        Task.FromResult(Containers().FirstOrDefault(c => c.Name == idOrName || c.Id == idOrName));
+
+    public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>
+        Task.FromResult(new CertificateStatus(host, port, false, null, [], null, false, "fake"));
+
+    public static ContainerInfo Container(
+        string name, string image, string? project = null, IReadOnlyList<PortBinding>? ports = null,
+        IReadOnlyList<NetworkAttachment>? networks = null, ContainerState state = ContainerState.Running,
+        IReadOnlyList<ExposedPort>? exposed = null) =>
+        new(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(name)))[..12],
+            name, state, HealthState.None, "unless-stopped", DateTimeOffset.UnixEpoch, new ImageInfo(image, null),
+            project is null ? null : new ComposeInfo(project, name, null, [], null), ports ?? [], networks ?? [], [], [],
+            new Dictionary<string, string>(), new RiskFlags(false, false, false, false, false, []), ExposedPorts: exposed);
+}

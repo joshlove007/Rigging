@@ -1,0 +1,101 @@
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Rigging.Agent.Channel;
+using Rigging.Agent.Dns;
+using Rigging.Agent.Jobs;
+using Rigging.Agent.Library;
+using Rigging.Agent.Settings;
+using Rigging.Contracts.Channel;
+using Rigging.Tests.Channel;
+using Rigging.Web.Agents;
+using Rigging.Web.Engine;
+
+namespace Rigging.Tests.Engine;
+
+/// <summary>A control plane with one paired, connected agent whose Azure, Arcane and Docker are fakes.</summary>
+internal sealed class EngineHarness : IAsyncDisposable
+{
+    private readonly RiggingFactory _factory = new();
+    private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(60));
+    private readonly List<IDisposable> _owned = [];
+    private Task _session = Task.CompletedTask;
+
+    public WebApplicationFactory<Program> App { get; private set; } = null!;
+
+    public FakeAzure Azure { get; } = new();
+
+    public FakeArcane Arcane { get; } = new();
+
+    public FakeDocker Docker { get; } = new();
+
+    public StringWriter AgentLog { get; } = new();
+
+    public string HostId { get; private set; } = "";
+
+    public Dictionary<string, string> AgentEnvironment { get; } = new(StringComparer.Ordinal);
+
+    public CancellationToken Ct => _stop.Token;
+
+    public static Actor Admin { get; } = new("admin josh", "192.168.1.5");
+
+    public T Get<T>() where T : notnull => App.Services.GetRequiredService<T>();
+
+    public static async Task<EngineHarness> StartAsync(Action<IServiceCollection>? services = null)
+    {
+        var h = new EngineHarness();
+        h.App = AgentTestHost.Create(h._factory).WithWebHostBuilder(b =>
+        {
+            if (services is not null)
+            {
+                b.ConfigureTestServices(services);
+            }
+        });
+
+        var code = await AgentTestHost.NewCodeAsync(h.App);
+        var state = new AgentState(Path.Combine(h._factory.DataPath, "agent-state"));
+        using var output = new StringWriter();
+        Assert.Equal(0, await AgentPairing.PairAsync(
+            h.App.CreateClient(), new Uri("http://localhost"), code.Code, state, TimeProvider.System, output, h.Ct));
+        var pairing = state.ReadPairing()!;
+        h.HostId = pairing.HostId;
+        Assert.True(PeerKey.TryImport(pairing.ControlPlaneKey, out var controlPlane));
+        var log = TextWriter.Synchronized(h.AgentLog);
+        var settings = new AgentSettings(state.Directory, name => h.AgentEnvironment.GetValueOrDefault(name));
+        var jobs = new AgentJobs(log, TimeProvider.System);
+        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System);
+        var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
+        var library = new LibraryInstaller(() => settings.Arcane().Settings, () => h.Docker, h.Arcane, jobs, log)
+        {
+            VerifyDelay = TimeSpan.Zero,
+        };
+        var key = state.LoadSigningKey();
+        var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
+        {
+            Dns = dns,
+            Settings = settingsOps,
+            Library = library,
+            Jobs = jobs,
+        };
+        h._owned.AddRange([jobs, key, controlPlane!]);
+        var client = h.App.Server.CreateWebSocketClient();
+        h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
+        var connections = h.Get<AgentConnections>();
+        while (!connections.IsConnected(h.HostId))
+        {
+            await Task.Delay(20, h.Ct);
+        }
+
+        return h;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Get<AgentConnections>().Disconnect(HostId);
+        await _session.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        _owned.ForEach(o => o.Dispose());
+        _stop.Dispose();
+        await _factory.DisposeAsync();
+    }
+}

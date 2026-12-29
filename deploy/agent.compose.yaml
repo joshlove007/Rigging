@@ -34,9 +34,8 @@ services:
       # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
       - /var/lib/rigging-agent:/state  # where the pair command saved the keys
 
-      # Optional: DNS records in one Azure DNS zone (docs/configuration.md). The secret file is readable by uid 1654
-      # only, and nothing is written until you approve it here:
-      # docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
+      # Azure DNS and Arcane are set up in Rigging's UI (Connections); nothing needs adding here. To set them from the
+      # environment instead, use the variables below (docs/configuration.md). A secret file must be readable by uid 1654.
       # - /var/lib/rigging-agent-secrets/azure-dns:/secrets/azure-dns:ro
     # environment:
     #   RIGGING_DNS_TENANT_ID: ""
@@ -45,8 +44,5 @@ services:
     #   RIGGING_DNS_ZONE: "lab.example.com"
     #   RIGGING_DNS_CLIENT_ID: ""
     #   RIGGING_DNS_CLIENT_SECRET_FILE: /secrets/azure-dns/client-secret
-    #
-    #   Optional: Library installs through Arcane (docs/configuration.md). Save the API key as
-    #   /var/lib/rigging-agent/arcane-api-key (owner 1654, mode 400), then set:
     #   RIGGING_ARCANE_URL: http://192.168.1.10:3552
     #   RIGGING_ARCANE_API_KEY_FILE: /state/arcane-api-key

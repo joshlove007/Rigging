@@ -1,9 +1,9 @@
 namespace Rigging.Contracts;
 
 /// <summary>
-/// The agent's named operations (docs/design.md §4.3). The control plane can read, and can ask for a change that
-/// then waits for approval on the host; no operation changes anything by being called. The agent's Docker client
-/// can't send anything but GET requests.
+/// The agent's named operations (docs/design.md §4.3). There's nothing else: no shell, no Docker passthrough, and the
+/// agent's Docker client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
+/// and only Rigging's own records) and Arcane (bundled recipes and lifecycle actions).
 /// </summary>
 public static class AgentOps
 {
@@ -11,26 +11,29 @@ public static class AgentOps
     public const string InventoryList = "inventory.list";
     public const string InventoryGet = "inventory.get";
     public const string CertStatus = "cert.status";
-    public const string DnsStatus = "dns.status";
+    public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
+    public const string DnsDelete = "dns.delete";
+    public const string SettingsGet = "settings.get";
+    public const string SettingsSet = "settings.set";
+    public const string SettingsTest = "settings.test";
+    public const string JobStatus = "job.status";
 
-    /// <summary>
-    /// Asks for a Library install plan, or how one is doing. Only the host's <c>plans approve</c> deploys.
-    /// </summary>
+    /// <summary>Installs a bundled recipe through Arcane, or says how an install is doing.</summary>
     public const string LibraryDeploy = "library.deploy";
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        HostFacts, InventoryList, InventoryGet, CertStatus, DnsStatus,
+        HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus,
     };
 
-    /// <summary>Operations that only record a plan for <c>rigging-agent plans approve</c> on the host.</summary>
-    public static readonly IReadOnlySet<string> Requests = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>Operations that change something. The control plane audits each one.</summary>
+    public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, LibraryDeploy,
+        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy,
     };
 
-    public static bool IsCallable(string op) => ReadOnly.Contains(op) || Requests.Contains(op);
+    public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
 }
 
 /// <summary>

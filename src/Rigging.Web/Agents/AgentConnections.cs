@@ -23,8 +23,8 @@ public sealed class AgentCallException : Exception
 }
 
 /// <summary>
-/// The agents connected right now, one connection per host, and the way to call them (docs/design.md §4.2). Only
-/// reads and requests for approval on the host (<see cref="AgentOps.IsCallable"/>) can be called.
+/// The agents connected right now, one connection per host, and the way to call them (docs/design.md §4.2). Only the
+/// named operations (<see cref="AgentOps.IsCallable"/>) can be called.
 /// </summary>
 public sealed partial class AgentConnections(
     ControlPlaneKey key, HostChanges changes, TimeProvider time, IOptions<AgentOptions> options, ILogger<AgentConnections> log)
@@ -61,7 +61,11 @@ public sealed partial class AgentConnections(
     /// <exception cref="AgentCallException">
     /// The op isn't allowed, the host isn't connected, the call timed out, or the agent answered with an error.
     /// </exception>
-    public async Task<T> CallAsync<T>(string hostId, string op, object? args, CancellationToken ct)
+    public Task<T> CallAsync<T>(string hostId, string op, object? args, CancellationToken ct) =>
+        CallAsync<T>(hostId, op, args, options.Value.CallTimeout, ct);
+
+    /// <summary>The same, waiting up to <paramref name="timeout"/> for ops that take longer.</summary>
+    public async Task<T> CallAsync<T>(string hostId, string op, object? args, TimeSpan timeout, CancellationToken ct)
     {
         if (!AgentOps.IsCallable(op))
         {
@@ -73,7 +77,7 @@ public sealed partial class AgentConnections(
             throw new AgentCallException(ChannelErrors.NotConnected);
         }
 
-        var response = await connection.CallAsync(op, args, options.Value.CallTimeout, ct);
+        var response = await connection.CallAsync(op, args, timeout, ct);
         if (!response.Ok)
         {
             throw new AgentCallException(response.Error is { Length: > 0 and <= 64 } error ? error : ChannelErrors.OpFailed);

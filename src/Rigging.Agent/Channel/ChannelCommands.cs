@@ -1,8 +1,9 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
-using Rigging.Agent.Approvals;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -75,15 +76,19 @@ internal static class ChannelCommands
         using (controlPlane)
         using (var key = state.LoadSigningKey())
         {
-            var store = new PlanStore(state.Directory, TimeProvider.System);
-            using var dns = DnsPlans.FromEnvironment(store, TimeProvider.System);
-            using var library = new LibraryPlans(
-                ArcaneSettings.FromEnvironment(), store, () => operations, ArcaneClient.CreateHandler(), Console.Out,
-                TimeProvider.System);
+            var settings = new AgentSettings(state.Directory, Environment.GetEnvironmentVariable);
+            using var jobs = new AgentJobs(Console.Out, TimeProvider.System);
+            using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System);
+            using var settingsOps = new SettingsOperations(
+                settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
+            using var library = new LibraryInstaller(
+                () => settings.Arcane().Settings, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
+                Settings = settingsOps,
                 Library = library,
+                Jobs = jobs,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
         }
