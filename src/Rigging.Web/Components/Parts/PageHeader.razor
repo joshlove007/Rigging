@@ -1,0 +1,35 @@
+@* The top of every page: what it is, one plain sentence about it, and its main actions. *@
+<div class="rg-page-header">
+    <div>
+        @if (Back is not null)
+        {
+            <a class="rg-back" href="@Back"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> @BackText</a>
+        }
+        <MudText Typo="Typo.h4" HtmlTag="h1">@Title</MudText>
+        @if (Subtitle is not null)
+        {
+            <MudText Typo="Typo.body2" Class="rg-muted">@Subtitle</MudText>
+        }
+    </div>
+    @if (ChildContent is not null)
+    {
+        <div class="rg-actions">@ChildContent</div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public string Title { get; set; } = default!;
+
+    [Parameter]
+    public string? Subtitle { get; set; }
+
+    [Parameter]
+    public string? Back { get; set; }
+
+    [Parameter]
+    public string BackText { get; set; } = "Back";
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+}
