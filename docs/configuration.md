@@ -234,8 +234,8 @@ Open the app under **Apps** and choose **Publish**. Rigging fills in everything;
 then press **Publish**. It runs four steps and shows each one:
 
 1. **Find where the app listens**: its published port on the host's LAN address, else its container name on a network
-   HomePort's container shares. The LAN address comes from the host's page, or is inferred (for example from Arcane's
-   own address). A port published on `127.0.0.1` only can't be used, and Rigging says so.
+   HomePort's container shares. The LAN address comes from the host's page under **Hosts**, or is inferred (for example
+   from Arcane's own address). A port published on `127.0.0.1` only can't be used, and Rigging says so.
 2. **DNS record**: if the name doesn't resolve and Azure DNS is set up, Rigging creates it, pointing at your public IP,
    else HomePort's host name.
 3. **HomePort gate and tab**: a gate route with identity headers off, a tab and, if needed, a category. Rigging writes
