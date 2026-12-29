@@ -62,7 +62,7 @@
             }
 
             <div class="rg-field-row">
-                <MudSelect T="string" Value="_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
+                <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
                     <MudSelectItem Value="@("entra")">Microsoft Entra ID</MudSelectItem>
                     <MudSelectItem Value="@("ship")">SHIP</MudSelectItem>
                     <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>

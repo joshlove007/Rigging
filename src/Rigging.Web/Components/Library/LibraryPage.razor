@@ -34,7 +34,7 @@ else
 {
     @if (_hosts.Hosts.Count > 1)
     {
-        <MudSelect T="string" Value="_hostId" ValueChanged="SelectHostAsync" Label="Install on" Variant="Variant.Outlined" Class="rg-host-select mb-3" Disabled="_busy">
+        <MudSelect T="string" Value="@_hostId" ValueChanged="SelectHostAsync" Label="Install on" Variant="Variant.Outlined" Class="rg-host-select mb-3" Disabled="_busy">
             @foreach (var host in _hosts.Hosts)
             {
                 <MudSelectItem T="string" Value="@host.HostId">@host.HostName</MudSelectItem>
@@ -142,23 +142,36 @@ else
         }
     }
 
-    // Asked of the agent each time: the stored inventory can be a minute old and miss what was just installed.
+    // Asked of the agent each time: the stored inventory can be a minute old and miss what was just installed. Busy
+    // meanwhile, so a slow answer can't land after another host was picked.
     private async Task SelectHostAsync(string hostId)
     {
-        _hostId = hostId;
+        _busy = true;
+        try
+        {
+            _hostId = hostId;
+            await ReadInventoryAsync();
+            foreach (var recipe in Recipe.All)
+            {
+                _forms[recipe.Id] = new Form { Project = recipe.Id, Port = recipe.FreePort(_inventory) };
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ReadInventoryAsync()
+    {
         _inventory = null;
         try
         {
-            _inventory = await Agents.CallAsync<InventorySnapshot>(hostId, AgentOps.InventoryList, null, _cts.Token);
+            _inventory = await Agents.CallAsync<InventorySnapshot>(_hostId!, AgentOps.InventoryList, null, _cts.Token);
         }
         catch (AgentCallException)
         {
             // Then the port is only a guess, and the host still refuses a name that's taken.
-        }
-
-        foreach (var recipe in Recipe.All)
-        {
-            _forms[recipe.Id] = new Form { Project = recipe.Id, Port = recipe.FreePort(_inventory) };
         }
     }
 
@@ -187,6 +200,16 @@ else
                     StateHasChanged();
                 }),
                 CancellationToken.None);
+
+            if (!_cts.IsCancellationRequested)
+            {
+                // What it took (name and port) is taken now; the other apps move to free ports.
+                await ReadInventoryAsync();
+                foreach (var other in Recipe.All.Where(r => r.Id != recipe.Id && _forms[r.Id].Result is null))
+                {
+                    _forms[other.Id].Port = other.FreePort(_inventory);
+                }
+            }
         }
         finally
         {

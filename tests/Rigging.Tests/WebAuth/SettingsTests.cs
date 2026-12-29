@@ -75,13 +75,13 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
     {
         var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Rigging:PublicUrl"] = "https://old.example.com" })
-            .AddCommandLine(["--Rigging:PublicUrl=https://rigging.example.com", "--Rigging:TrustedProxies:0=172.18.0.0/16", "--Rigging:TrustedProxies:1=10.0.0.2"])
+            .AddCommandLine(["--Rigging:PublicUrl=https://rigging.example.com", "--Rigging:TrustedProxies:0=172.18.0.0/16", "--Rigging:TrustedProxies:1=10.0.0.2", "--Rigging:TrustedProxies=10.9.0.1"])
             .Build();
 
         var settings = Rigging.Web.Components.Parts.EffectiveSettings.Read(configuration).ToDictionary(s => s.Variable);
 
         Assert.Equal(("https://rigging.example.com", "Command line"), (settings["Rigging__PublicUrl"].Value, settings["Rigging__PublicUrl"].Source));
-        Assert.Equal("172.18.0.0/16, 10.0.0.2", settings["Rigging__TrustedProxies"].Value);
+        Assert.Equal("172.18.0.0/16, 10.0.0.2, 10.9.0.1", settings["Rigging__TrustedProxies"].Value);
         Assert.Equal("Default", settings["Rigging__FrameAncestors"].Source);
     }
 

@@ -33,11 +33,12 @@ public static class EffectiveSettings
         return [.. Known.Select(k =>
         {
             var section = configuration.GetSection(k.Key);
-            var children = section.GetChildren().Select(c => c.Value).Where(v => v is not null).ToList();
-            var value = section.Value ?? (children.Count > 0 ? string.Join(", ", children) : null);
+            // The list settings (proxies, local networks) take both forms and add them up, so both are shown.
+            var values = section.GetChildren().Select(c => c.Value).Append(section.Value).Where(v => !string.IsNullOrWhiteSpace(v)).ToList();
+            var value = string.Join(", ", values);
             return new EffectiveSetting(k.Name, k.Key.Replace(":", "__", StringComparison.Ordinal),
-                string.IsNullOrWhiteSpace(value) ? k.Default : value,
-                string.IsNullOrWhiteSpace(value) ? "Default" : SourceOf(configuration, k.Key), k.What);
+                values.Count == 0 ? k.Default : value,
+                values.Count == 0 ? "Default" : SourceOf(configuration, k.Key), k.What);
         })];
     }
 

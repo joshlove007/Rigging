@@ -29,7 +29,7 @@
     {
         @if (Hosts.Count(h => h.Connected) > 1)
         {
-            <MudSelect T="string" Value="host.HostId" ValueChanged="SelectHost" Label="Through the agent on" Variant="Variant.Outlined" Margin="Margin.Dense">
+            <MudSelect T="string" Value="@host.HostId" ValueChanged="SelectHost" Label="Through the agent on" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
                 @foreach (var h in Hosts.Where(h => h.Connected))
                 {
                     <MudSelectItem T="string" Value="@h.HostId">@h.HostName</MudSelectItem>
@@ -126,7 +126,8 @@ az ad sp create-for-rbac --name rigging-dns --role "DNS Zone Contributor" \
     private void SelectHost(string hostId)
     {
         _hostId = hostId;
-        _result = null;
+        // A typed secret belongs to the host it was typed for.
+        (_secret, _result) = (null, null);
         Fill();
     }
 
@@ -140,6 +141,7 @@ az ad sp create-for-rbac --name rigging-dns --role "DNS Zone Contributor" \
         }
 
         _loadedFor = _hostId = host.HostId;
+        _secret = null;
         FillFrom(settings.Dns);
         if (settings.Dns.Zone.Source == SettingSource.Unset)
         {
