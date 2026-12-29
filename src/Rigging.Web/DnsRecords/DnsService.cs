@@ -67,6 +67,11 @@ public sealed class DnsService(
     public Task<DnsChange> SaveAsync(string? hostId, string name, string target, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target), name, target, "dns.record.saved", actor, ct);
 
+    /// <summary>Creates the record, and leaves one that's already there alone.</summary>
+    public Task<DnsChange> CreateAsync(string? hostId, string name, string target, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target, CreateOnly: true), name, target,
+            "dns.record.saved", actor, ct);
+
     /// <summary>Deletes one of Rigging's own records; <paramref name="name"/> is its <see cref="DnsRecordInfo.FullName"/>.</summary>
     public Task<DnsChange> DeleteAsync(string? hostId, string name, string type, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type), name, type, "dns.record.deleted", actor, ct);

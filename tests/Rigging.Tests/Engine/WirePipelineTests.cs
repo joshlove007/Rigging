@@ -18,10 +18,14 @@ public sealed class WirePipelineTests
 
     private static readonly PortBinding[] Published = [new("0.0.0.0", 8123, 80, "tcp")];
 
-    [Fact]
-    public async Task One_call_wires_DNS_and_HomePort_waits_for_its_approval_and_unwire_reverses_it()
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "auth.high-risk")]
+    [InlineData(HttpStatusCode.Forbidden, "auth.scope")]
+    [InlineData(HttpStatusCode.NotFound, "not-found")]
+    public async Task A_refused_direct_write_becomes_a_plan_that_waits_for_approval_and_unwire_reverses_it(
+        HttpStatusCode refused, string code)
     {
-        var homePort = new FakeHomePort();
+        var homePort = new FakeHomePort { Refusal = (refused, code) };
         await using var h = await StartAsync(homePort);
         var pipeline = h.Get<WirePipeline>();
 
@@ -48,6 +52,7 @@ public sealed class WirePipelineTests
         var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
 
         Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        Assert.Equal(2, homePort.Writes.Count(w => w == "POST plans"));
         Assert.Empty(homePort.GateApps);
         Assert.Empty(homePort.Tabs);
         Assert.Empty(h.Azure.Records);
@@ -73,6 +78,9 @@ public sealed class WirePipelineTests
         pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
         Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
         Assert.Equal("elsewhere.example.com", h.Azure.Cname("who"));
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(homePort.Tabs);
+        Assert.DoesNotContain("POST plans", homePort.Writes);
     }
 
     [Fact]

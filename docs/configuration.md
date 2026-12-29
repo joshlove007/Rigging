@@ -248,9 +248,12 @@ step 3 as a HomePort plan (the upstream is filled in as in step 1). The app's ow
 reach it directly skips the gate. To undo, choose **Manage publishing**, then **Unwire**.
 
 Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
-**HomePort service token** field. HomePort treats a new gate route as High risk, so writing it directly needs
-`admin:high` as well as `config:apply` (for the tab). Those let the token make changes no one reviews: add them only if
-you'd rather Rigging never wait for your approval. Without them, everything goes through a plan.
+**HomePort service token** field. On its own, that token only proposes: every wiring waits for your approval.
+
+**Without approval.** A newer HomePort lets an Admin turn on **Apply without approval** for that token (*Admin > API
+tokens*, confirmed with their two-factor code). Rigging then writes its own gate apps and tabs directly, with no new
+scope. It always tries the direct write first and falls back to a plan when HomePort refuses, for example for a host
+name outside your domain, one a tab already uses, or a HomePort without the switch.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
 Enter both on Rigging's **Connections** page, under HomePort (the **HomePort service token** field; Rigging's own API
@@ -276,8 +279,8 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
   the gate's apps, who gets in and their health.
 - **Add no scopes you don't use.** `config:plan` only proposes changes, which a person approves. `gate:write` (which
   plans with gate steps need) also allows some direct gate writes, such as turning an app off or deleting one of
-  Rigging's, so leave it off if you don't wire apps. `config:apply` and `admin:high` are only for
-  [writing wiring directly](#wiring-an-app).
+  Rigging's, so leave it off if you don't wire apps. Rigging never needs `config:apply` or `admin:high`: to skip
+  approvals, use [Apply without approval](#wiring-an-app).
 - **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
