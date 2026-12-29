@@ -91,6 +91,7 @@ else
     else
     {
         <div class="rg-panel rg-panel-flush">
+            <div class="rg-table-scroll">
             <table class="rg-table rg-table-cards">
                 <thead><tr><th>App</th><th>Status</th><th>Web address</th><th>Who can reach it</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
                 <tbody>
@@ -127,7 +128,7 @@ else
                             <td data-label="Web address">
                                 @if (url is not null)
                                 {
-                                    <a href="@url" target="_blank" rel="noopener noreferrer">@(new Uri(url).Host)<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
+                                    <a href="@url" target="_blank" rel="noopener noreferrer">@Shown(url)<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
                                 }
                                 else
                                 {
@@ -150,6 +151,7 @@ else
                     }
                 </tbody>
             </table>
+            </div>
         </div>
     }
 }
@@ -187,6 +189,8 @@ else
     };
 
     private void ClearFilters() => (_filter, _host) = (null, null);
+
+    private static string Shown(string url) => url["https://".Length..].TrimEnd('/');
 
     private static string Subtitle(AppRow row)
     {

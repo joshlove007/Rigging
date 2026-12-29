@@ -48,7 +48,9 @@ else
     var apps = Report.Apps;
     var down = apps.Count(a => AppFacts.State(a.Status).Tone == Tone.Bad);
     var online = _hosts.Count(h => h.Connected);
-    var published = apps.SelectMany(a => a.Status.Address.Hosts.Select(h => (Host: h, Row: a))).DistinctBy(p => p.Host).OrderBy(p => p.Host).ToList();
+    var published = apps.SelectMany(a => a.Status.Route.Routes.Select(r => (Route: r, Row: a)))
+        .DistinctBy(p => (p.Route.Host, p.Route.PathPrefix))
+        .OrderBy(p => p.Route.Host, StringComparer.Ordinal).ThenBy(p => p.Route.PathPrefix, StringComparer.Ordinal).ToList();
     var certificates = apps.SelectMany(a => a.Status.Certificates).Where(c => c.DaysLeft is not null).OrderBy(c => c.DaysLeft).ToList();
     var issues = Issues();
 
@@ -160,15 +162,15 @@ else
                 <table class="rg-table rg-table-cards">
                     <thead><tr><th>Address</th><th>App</th><th>Who gets in</th><th>DNS</th><th>Certificate</th></tr></thead>
                     <tbody>
-                        @foreach (var (name, row) in published)
+                        @foreach (var (route, row) in published)
                         {
+                            var name = route.Host;
                             var dns = row.Status.Dns.FirstOrDefault(d => d.Host == name);
                             var certificate = row.Status.Certificates.FirstOrDefault(c => c.Host == name);
-                            var route = row.Status.Route.Routes.FirstOrDefault(r => r.Host == name);
                             <tr>
-                                <td data-label="Address"><a href="https://@name/" target="_blank" rel="noopener noreferrer">@name</a></td>
+                                <td data-label="Address"><a href="@AppFacts.RouteUrl(name, route.PathPrefix)" target="_blank" rel="noopener noreferrer">@AppFacts.RouteName(name, route.PathPrefix)</a></td>
                                 <td data-label="App"><span><a href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a> <span class="rg-muted rg-small">on @row.HostName</span></span></td>
-                                <td data-label="Who gets in">@(route?.Summary ?? route?.Mode ?? "unknown")</td>
+                                <td data-label="Who gets in">@(!route.Enabled ? "Turned off" : !route.Served ? "Not being served" : route.Summary ?? route.Mode ?? "unknown")</td>
                                 <td data-label="DNS">
                                     <Pill Tone="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => Tone.Good, Rigging.Web.Status.DnsState.WrongIp => Tone.Warn, Rigging.Web.Status.DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
                                           Text="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => "OK", Rigging.Web.Status.DnsState.WrongIp => "Wrong address", Rigging.Web.Status.DnsState.DoesNotResolve => "Missing", _ => "Not checked" })"
@@ -243,12 +245,12 @@ else
         }
 
         var snapshot = await HomePort.FetchAsync(url, token, Closed);
-        var known = Report.Apps.SelectMany(a => a.Status.Address.Hosts).ToHashSet(StringComparer.Ordinal);
+        var known = Report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).ToHashSet();
         return
         [
             .. (snapshot.GateApps ?? [])
-                .Where(g => g is { Enabled: true, Health: GateHealth.Unhealthy } && !known.Contains(g.Host))
-                .Select(g => new Issue(Tone.Warn, $"{g.Host} points at nothing that answers",
+                .Where(g => g is { Enabled: true, Health: GateHealth.Unhealthy } && !known.Contains((g.Host, g.PathPrefix)))
+                .Select(g => new Issue(Tone.Warn, $"{AppFacts.RouteName(g.Host, g.PathPrefix)} points at nothing that answers",
                     $"HomePort sends it to {g.Upstream}, which is down and isn't an app Rigging sees.", url.AbsoluteUri, "Open HomePort")),
         ];
     }

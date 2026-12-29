@@ -193,7 +193,7 @@
         report.Apps.SelectMany(a => a.Status.Address.Hosts)
             .GroupBy(h => h[(h.IndexOf('.', StringComparison.Ordinal) + 1)..], StringComparer.Ordinal)
             .OrderByDescending(g => g.Count())
-            .Select(g => new Uri($"https://{g.First()}/"));
+            .Select(g => new Uri(Rigging.Web.Components.Parts.AppFacts.RouteUrl(g.First())));
 
     protected override void OnAfterRender(bool firstRender)
     {

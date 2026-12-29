@@ -13,6 +13,11 @@
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
 }
+else if (_row is null && Error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@Error</MudAlert>
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Try again")</MudButton>
+}
 else if (_row is null)
 {
     <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="This app isn't reported any more. It may have been removed, renamed or its host unpaired.">
@@ -82,11 +87,11 @@ else
             <dl class="rg-facts">
                 <dt>Web address</dt>
                 <dd>
-                    @if (app.Address.Hosts.Count > 0)
+                    @if (app.Route.Routes.Count > 0)
                     {
-                        foreach (var name in app.Address.Hosts)
+                        foreach (var route in app.Route.Routes.DistinctBy(r => (r.Host, r.PathPrefix)))
                         {
-                            <div><a href="https://@name/" target="_blank" rel="noopener noreferrer">@name</a></div>
+                            <div><a href="@AppFacts.RouteUrl(route.Host, route.PathPrefix)" target="_blank" rel="noopener noreferrer">@AppFacts.RouteName(route.Host, route.PathPrefix)</a></div>
                         }
                     }
                     else if (app.Address.State == AddressState.Unknown)

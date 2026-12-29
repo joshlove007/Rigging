@@ -32,6 +32,21 @@ public sealed class AttentionTests
     }
 
     [Fact]
+    public void Path_mode_and_ipv6_addresses_link_correctly_and_an_unserved_route_is_reported()
+    {
+        Assert.Equal("https://home.example.com/sonarr/", AppFacts.RouteUrl("home.example.com", "/sonarr"));
+        Assert.Equal("https://[fd00::10]/", AppFacts.RouteUrl("fd00::10"));
+
+        var container = Container("web", ports: [Port("0.0.0.0", 8080, 80)]);
+        var homePort = HomePort(
+            Gate("a.example.com", "http://192.168.0.10:8080"),
+            Gate("b.example.com", "http://192.168.0.10:8080") with { Served = false });
+        var status = Assert.Single(Compute(homePort, Host("h1", Snapshot(container), ["192.168.0.10"])));
+
+        Assert.Contains(AppFacts.Issues(new AppRow(status, "nas", [container])), i => i.Title == "web's address isn't being served");
+    }
+
+    [Fact]
     public void Without_homeport_the_overview_says_to_connect_it()
     {
         var report = new StatusReport(Now, [], 1, HomePortState.NotConfigured, []);

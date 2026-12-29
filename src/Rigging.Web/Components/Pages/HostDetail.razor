@@ -199,6 +199,11 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (firstRender)
+        {
+            _ = KeepFreshAsync(_cts.Token);
+        }
+
         if (_host is null || _factsFor == _host.Id)
         {
             return;
@@ -229,6 +234,58 @@ else
         {
             // The page closed.
         }
+    }
+
+    // The agent may come back or report new containers while the page is open. The form is left as typed.
+    private async Task KeepFreshAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    await InvokeAsync(RefreshHostAsync);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // A failed round leaves the page as it was; the next one tries again.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task RefreshHostAsync()
+    {
+        var id = HostId;
+        if (_host is null || _host.Id != id)
+        {
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await HostList.GetAsync(db, id, _cts.Token);
+        var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == id).Select(i => i.SnapshotJson).FirstOrDefaultAsync(_cts.Token);
+        var report = await Status.GetAsync(_cts.Token);
+        var facts = _facts ?? (host is { Connected: true } ? (await Format.HostFactsAsync(Agents, [id], _cts.Token)).GetValueOrDefault(id) : null);
+        if (id != HostId)
+        {
+            return;
+        }
+
+        (_host, _report, _facts) = (host, report, facts);
+        if (json is not null && ReadSnapshot(json) is { } snapshot)
+        {
+            (_networks, _containers) = (snapshot.Networks, snapshot.Containers ?? []);
+        }
+
+        StateHasChanged();
     }
 
     private static InventorySnapshot? ReadSnapshot(string json)
@@ -283,26 +340,33 @@ else
 
         _editError = null;
         _busy = true;
+        // Taken before the first await: the page may move to another host while this one saves.
+        var id = HostId;
         try
         {
             await using var scope = Scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             if (await LiveSession.ActorAsync(db, (await AuthenticationState).User, _cts.Token) is not { } actor)
             {
-                Navigation.NavigateTo(SignInPaths.SignInFor(Links.Host(HostId)), forceLoad: true);
+                Navigation.NavigateTo(SignInPaths.SignInFor(Links.Host(id)), forceLoad: true);
                 return;
             }
 
-            await HostWirings.SetAsync(db, HostId, wiring, actor, Client.Address, _cts.Token);
-            _addresses = string.Join(", ", wiring.Addresses);
-            _suggested = null;
+            await HostWirings.SetAsync(db, id, wiring, actor, Client.Address, _cts.Token);
             Status.MarkStale();
-            _report = await Status.GetAsync(_cts.Token);
+            var report = await Status.GetAsync(_cts.Token);
+            if (id == HostId)
+            {
+                _addresses = string.Join(", ", wiring.Addresses);
+                _suggested = null;
+                _report = report;
+            }
+
             Snackbar.Add("Saved.", Severity.Success);
         }
         catch (InvalidOperationException)
         {
-            _editError = "This host was removed meanwhile.";
+            _editError = id == HostId ? "This host was removed meanwhile." : null;
         }
         finally
         {
