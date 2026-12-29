@@ -7,7 +7,6 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Rigging.Agent.Approvals;
 
 namespace Rigging.Agent.Dns;
 
@@ -17,30 +16,73 @@ namespace Rigging.Agent.Dns;
 /// </summary>
 internal sealed record RecordSet(string ETag, string? Target, long Ttl, string? Tag);
 
+/// <summary>A record set in a zone listing, with its values as text.</summary>
+internal sealed record ListedRecord(string Name, string Type, IReadOnlyList<string> Values, long Ttl, string? Tag);
+
 /// <summary>
-/// The three Azure DNS REST calls Rigging makes, with a client-credentials token. The credential goes only to
+/// The Azure DNS REST calls Rigging makes, with a client-credentials token. The credential goes only to
 /// <c>login.microsoftonline.com</c> and the token only to <c>management.azure.com</c>, and Azure's error bodies are
 /// reduced to their code.
 /// </summary>
 internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, TimeProvider time) : IDisposable
 {
     private const string Metadata = "rigging";
+    private const string ApiVersion = "api-version=2018-05-01";
 
     private string? _token;
     private DateTimeOffset _tokenExpires;
 
-    public static HttpClient CreateHttpClient() => new(new SocketsHttpHandler { AllowAutoRedirect = false })
+    public static HttpClient CreateHttpClient(HttpMessageHandler handler) => new(handler, disposeHandler: false)
     {
         Timeout = TimeSpan.FromSeconds(20),
-        MaxResponseContentBufferSize = 1024 * 1024,
+        MaxResponseContentBufferSize = 4 * 1024 * 1024,
     };
 
+    private string Zone =>
+        $"https://management.azure.com/subscriptions/{settings.SubscriptionId}"
+        + $"/resourceGroups/{Uri.EscapeDataString(settings.ResourceGroup)}"
+        + $"/providers/Microsoft.Network/dnsZones/{settings.Zone}";
+
     public void Dispose() => http.Dispose();
+
+    /// <summary>How many record sets the zone has.</summary>
+    public async Task<long> CountRecordSetsAsync(CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"{Zone}?{ApiVersion}", null, null, null, ct);
+        var body = await ReadAsync(response, ct);
+        return (long?)body["properties"]?["numberOfRecordSets"] ?? throw new AgentRefusal("Azure's answer couldn't be read.");
+    }
+
+    public async IAsyncEnumerable<ListedRecord> ListAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
+    {
+        string? next = $"{Zone}/recordsets?{ApiVersion}";
+        for (var page = 0; next is not null && page < 100; page++)
+        {
+            // Azure names the next page; the token only goes there while it's still Azure.
+            if (!next.StartsWith("https://management.azure.com/", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new AgentRefusal("Azure's answer couldn't be read.");
+            }
+
+            using var response = await SendAsync(HttpMethod.Get, next, null, null, null, ct);
+            var body = await ReadAsync(response, ct);
+            foreach (var item in body["value"] as JsonArray ?? throw new AgentRefusal("Azure's answer couldn't be read."))
+            {
+                if ((string?)item?["name"] is { } name && (string?)item["type"] is { } type && item["properties"] is { } p)
+                {
+                    var kind = type[(type.LastIndexOf('/') + 1)..];
+                    yield return new(name, kind, Values(kind, p), (long?)p["TTL"] ?? 0, (string?)p["metadata"]?[Metadata]);
+                }
+            }
+
+            next = (string?)body["nextLink"];
+        }
+    }
 
     /// <summary>The record set, or null when there's none.</summary>
     public async Task<RecordSet?> GetAsync(string type, string name, CancellationToken ct)
     {
-        using var response = await SendAsync(HttpMethod.Get, type, name, null, null, null, ct);
+        using var response = await SendAsync(HttpMethod.Get, Record(type, name), null, null, null, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             // A missing zone or resource group is also 404, and must not read as "the name is free".
@@ -49,12 +91,12 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         }
 
         var body = await ReadAsync(response, ct);
-        var properties = body["properties"] ?? throw new PlanException("Azure's answer couldn't be read.");
+        var properties = body["properties"] ?? throw new AgentRefusal("Azure's answer couldn't be read.");
         var target = type == "CNAME"
             ? (string?)properties["CNAMERecord"]?["cname"]
             : properties["ARecords"] is JsonArray { Count: 1 } a ? (string?)a[0]?["ipv4Address"] : null;
         return new RecordSet(
-            (string?)body["etag"] ?? throw new PlanException("Azure's answer had no ETag."),
+            (string?)body["etag"] ?? throw new AgentRefusal("Azure's answer had no ETag."),
             target?.TrimEnd('.').ToLowerInvariant(), (long?)properties["TTL"] ?? 0,
             (string?)properties["metadata"]?[Metadata]);
     }
@@ -77,7 +119,7 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
 
         using var content = JsonContent.Create(new JsonObject { ["properties"] = properties });
         var (header, value) = etag is null ? ("If-None-Match", "*") : ("If-Match", etag);
-        using var response = await SendAsync(HttpMethod.Put, type, name, content, header, value, ct);
+        using var response = await SendAsync(HttpMethod.Put, Record(type, name), content, header, value, ct);
         if (!response.IsSuccessStatusCode)
         {
             throw Refused(response.StatusCode, await ErrorCodeAsync(response, ct));
@@ -86,19 +128,40 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
 
     public async Task DeleteAsync(string type, string name, string etag, CancellationToken ct)
     {
-        using var response = await SendAsync(HttpMethod.Delete, type, name, null, "If-Match", etag, ct);
+        using var response = await SendAsync(HttpMethod.Delete, Record(type, name), null, "If-Match", etag, ct);
         if (!response.IsSuccessStatusCode)
         {
             throw Refused(response.StatusCode, await ErrorCodeAsync(response, ct));
         }
     }
 
-    private async Task<HttpResponseMessage> SendAsync(
-        HttpMethod method, string type, string name, HttpContent? content, string? header, string? value, CancellationToken ct)
+    private static IReadOnlyList<string> Values(string type, JsonNode p)
     {
-        var url = $"https://management.azure.com/subscriptions/{settings.SubscriptionId}"
-            + $"/resourceGroups/{Uri.EscapeDataString(settings.ResourceGroup)}"
-            + $"/providers/Microsoft.Network/dnsZones/{settings.Zone}/{type}/{name}?api-version=2018-05-01";
+        IEnumerable<string?> Each(string list, Func<JsonNode, string?> read) =>
+            (p[list] as JsonArray ?? []).Where(i => i is not null).Select(i => read(i!));
+
+        IEnumerable<string?> values = type switch
+        {
+            "A" => Each("ARecords", i => (string?)i["ipv4Address"]),
+            "AAAA" => Each("AAAARecords", i => (string?)i["ipv6Address"]),
+            "CNAME" => [((string?)p["CNAMERecord"]?["cname"])?.TrimEnd('.').ToLowerInvariant()],
+            "TXT" => Each("TXTRecords", i => string.Concat((i["value"] as JsonArray ?? []).Select(v => (string?)v))),
+            "MX" => Each("MXRecords", i => $"{i["preference"]} {i["exchange"]}"),
+            "NS" => Each("NSRecords", i => (string?)i["nsdname"]),
+            "PTR" => Each("PTRRecords", i => (string?)i["ptrdname"]),
+            "SRV" => Each("SRVRecords", i => $"{i["priority"]} {i["weight"]} {i["port"]} {i["target"]}"),
+            "CAA" => Each("caaRecords", i => $"{i["flags"]} {i["tag"]} {i["value"]}"),
+            "SOA" => [(string?)p["SOARecord"]?["host"]],
+            _ => [],
+        };
+        return [.. values.OfType<string>()];
+    }
+
+    private string Record(string type, string name) => $"{Zone}/{type}/{name}?{ApiVersion}";
+
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpMethod method, string url, HttpContent? content, string? header, string? value, CancellationToken ct)
+    {
         using var request = new HttpRequestMessage(method, url) { Content = content };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TokenAsync(ct));
         if (header is not null)
@@ -125,11 +188,15 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         };
 
         // Read at each use, so a rotated file needs no restart.
-        if (settings.ClientSecretFile is { } secretFile)
+        if (settings.ClientSecret is { } typed)
+        {
+            form["client_secret"] = typed;
+        }
+        else if (settings.ClientSecretFile is { } secretFile)
         {
             form["client_secret"] = (await File.ReadAllLinesAsync(secretFile, ct)).FirstOrDefault()?.Trim() is { Length: > 0 } secret
                 ? secret
-                : throw new PlanException("The client secret file is empty.");
+                : throw new AgentRefusal("The client secret file is empty.");
         }
         else
         {
@@ -140,7 +207,7 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         using var content = new FormUrlEncodedContent(form);
         using var response = await http.PostAsync(new Uri(url), content, ct);
         var body = await ReadAsync(response, ct);
-        _token = (string?)body["access_token"] ?? throw new PlanException("Azure sign-in answered without a token.");
+        _token = (string?)body["access_token"] ?? throw new AgentRefusal("Azure sign-in answered without a token.");
         _tokenExpires = time.GetUtcNow() + TimeSpan.FromSeconds(Math.Max(0, ((long?)body["expires_in"] ?? 0) - 300));
         return _token;
     }
@@ -151,7 +218,7 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         try
         {
             using var certificate = X509Certificate2.CreateFromPemFile(settings.CertificateFile!);
-            using var key = certificate.GetRSAPrivateKey() ?? throw new PlanException("The certificate file needs an RSA key.");
+            using var key = certificate.GetRSAPrivateKey() ?? throw new AgentRefusal("The certificate file needs an RSA key.");
             var now = time.GetUtcNow();
             var header = new JsonObject
             {
@@ -174,7 +241,7 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         }
         catch (CryptographicException e)
         {
-            throw new PlanException("The certificate file must be a PEM with the certificate and its unencrypted key.", e);
+            throw new AgentRefusal("The certificate file must be a PEM with the certificate and its unencrypted key.", e);
         }
 
         static string Encode(JsonObject value) => Base64Url.EncodeToString(Encoding.UTF8.GetBytes(value.ToJsonString()));
@@ -190,11 +257,11 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         try
         {
             return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))
-                ?? throw new PlanException("Azure answered with nothing.");
+                ?? throw new AgentRefusal("Azure answered with nothing.");
         }
         catch (JsonException e)
         {
-            throw new PlanException("Azure's answer couldn't be read.", e);
+            throw new AgentRefusal("Azure's answer couldn't be read.", e);
         }
     }
 
@@ -213,6 +280,6 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         }
     }
 
-    private static PlanException Refused(HttpStatusCode status, string code) =>
+    private static AgentRefusal Refused(HttpStatusCode status, string code) =>
         new($"Azure refused the request ({(int)status} {code}).");
 }

@@ -1,67 +1,45 @@
 @using Rigging.Contracts
-@using Rigging.Web.Agents
 @using Rigging.Web.DnsRecords
+@using Rigging.Web.Engine
 @inject IServiceScopeFactory Scopes
-@inject Hosts Hosts
-@inject AgentConnections Connections
-@inject TimeProvider Time
+@inject DnsService Dns
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 
 <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
     <MudText Typo="Typo.h6" HtmlTag="h2">DNS record</MudText>
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Ask a host's agent for a CNAME record (or an A record, for an IPv4 target) in the Azure DNS zone set in that
-        agent's settings. Nothing is written until you approve it on that host.
+        A CNAME record (or an A record, for an IPv4 target) in your Azure DNS zone. Rigging changes only records it made.
     </MudText>
 
-    @if (_hosts.Count == 0)
+    <div class="rg-field-row">
+        <MudTextField @bind-Value="_name" Label="Record name" Placeholder="photos" Variant="Variant.Outlined" MaxLength="253"
+                      autocomplete="off" Immediate="true" />
+        <MudTextField @bind-Value="_target" Label="Record target" Placeholder="home.example.com" Variant="Variant.Outlined"
+                      MaxLength="253" autocomplete="off" Immediate="true" />
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync"
+                   Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_target))">
+            Create DNS record
+        </MudButton>
+    </div>
+
+    @* The agent's words and the names are rendered as text. *@
+    @if (_problem is not null)
     {
-        <MudText Typo="Typo.body2">No host's agent is connected.</MudText>
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@_problem</MudAlert>
     }
-    else
+
+    @if (_view is not null)
     {
-        <MudSelect T="string" Value="_hostId" ValueChanged="SelectHostAsync" Label="Host" Variant="Variant.Outlined">
-            @foreach (var host in _hosts)
-            {
-                <MudSelectItem T="string" Value="@host.Id">@host.Name</MudSelectItem>
-            }
-        </MudSelect>
-        <div class="rg-field-row">
-            <MudTextField @bind-Value="_name" Label="Record name" Placeholder="photos" Variant="Variant.Outlined" MaxLength="253"
-                          autocomplete="off" Immediate="true" />
-            <MudTextField @bind-Value="_target" Label="Record target" Placeholder="home.example.com" Variant="Variant.Outlined"
-                          MaxLength="253" autocomplete="off" Immediate="true" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync"
-                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_target))">
-                Create DNS record
-            </MudButton>
-        </div>
-
-        @* The agent's words and the names are rendered as text. *@
-        @if (_problem is not null)
+        @foreach (var record in _view.Records.Where(r => r.Owner == DnsRecordOwner.Rigging))
         {
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@_problem</MudAlert>
-        }
-
-        <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="RefreshAsync" Class="mt-2">Refresh status</MudButton>
-        @foreach (var request in _requests)
-        {
-            <div class="mt-2">
+            <div class="mt-2 rg-field-row">
                 <MudText Typo="Typo.body2">
-                    <b>@request.State</b> · @request.Name @request.Type @request.Target
-                    @if (request.Message is not null)
-                    {
-                        <span> · @request.Message</span>
-                    }
+                    @record.Name.@_view.Zone @record.Type @string.Join(", ", record.Values)
                 </MudText>
-                @if (request.State == "pending")
-                {
-                    <MudText Typo="Typo.body2" Class="rg-muted">
-                        Approve on the host within 30 minutes:
-                        <code>docker exec -it rigging-agent dotnet rigging-agent.dll plans approve @request.Code</code>
-                    </MudText>
-                }
+                <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="() => DeleteAsync(record)">
+                    Delete
+                </MudButton>
             </div>
         }
     }
@@ -71,59 +49,35 @@
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
-    private IReadOnlyList<HostSummary> _hosts = [];
-    private IReadOnlyList<DnsRequest> _requests = [];
-    private string? _hostId;
+    private DnsView? _view;
     private string? _name;
     private string? _target;
     private string? _problem;
     private bool _busy;
 
-    protected override async Task OnInitializedAsync()
-    {
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        _hosts = [.. (await Hosts.ListAsync(db, CancellationToken.None)).Where(h => h.Connected)];
-        _hostId = _hosts.Count > 0 ? _hosts[0].Id : null;
-    }
-
     // Only after the first interactive render: prerendering shouldn't wait on an agent.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (firstRender && _hostId is not null)
+        if (firstRender)
         {
             await RefreshAsync();
             StateHasChanged();
         }
     }
 
-    private Task SelectHostAsync(string hostId)
-    {
-        _hostId = hostId;
-        return RefreshAsync();
-    }
-
     private async Task RefreshAsync()
     {
-        if (_hostId is { } hostId)
-        {
-            var (requests, problem) = await DnsRecordRequests.ListAsync(Connections, hostId, CancellationToken.None);
-
-            // Another host may have been picked while this one answered.
-            if (hostId == _hostId)
-            {
-                (_requests, _problem) = (requests, problem);
-            }
-        }
+        _view = await Dns.ListAsync(null, CancellationToken.None);
+        _problem = _view.Problem;
     }
 
-    private async Task CreateAsync()
-    {
-        if (_hosts.FirstOrDefault(h => h.Id == _hostId) is not { } host)
-        {
-            return;
-        }
+    private Task CreateAsync() => ChangeAsync(actor => Dns.SaveAsync(_view?.HostId, _name!, _target!, actor, CancellationToken.None));
 
+    private Task DeleteAsync(DnsRecordInfo record) =>
+        ChangeAsync(actor => Dns.DeleteAsync(_view?.HostId, record.FullName, record.Type, actor, CancellationToken.None));
+
+    private async Task ChangeAsync(Func<Actor, Task<DnsChange>> change)
+    {
         _busy = true;
         try
         {
@@ -135,14 +89,11 @@
                 return;
             }
 
-            var (request, problem) = await DnsRecordRequests.CreateAsync(
-                db, Connections, Time, host, actor, new DnsUpsertArgs(_name!, _target!), Client.Address, CancellationToken.None);
+            var result = await change(new Actor(actor, Client.Address));
             await RefreshAsync();
-
-            // A pending request shows in the list; a refusal, or nothing to do, needs saying.
-            if (host.Id == _hostId)
+            if (result.State == DnsStates.Refused)
             {
-                _problem = problem ?? (request!.State == "pending" ? null : request.Message);
+                _problem = result.Message;
             }
         }
         finally

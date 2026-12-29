@@ -15,11 +15,10 @@ Rigging doesn't run your apps and isn't a container manager. Keep using the tool
 Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
 
 > **Status: v0, a discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
-> to and what's missing. Three opt-in things can change something, each only after you approve it: **Wire** on the Apps
-> page proposes a HomePort gate route and tab ([how](docs/configuration.md#wiring-an-app)), and an
-> [Azure DNS record](docs/configuration.md#dns-records-azure-dns) or a Library install of Uptime Kuma or whoami
-> [through Arcane](docs/configuration.md#library-installs-through-arcane) is approved on the host. Full wiring comes in
-> v1. The design is in [docs/design.md](docs/design.md).
+> to and what's missing. It can also change things when an admin asks, with every change audited: **Wire** on the
+> Apps page proposes a HomePort gate route and tab ([how](docs/configuration.md#wiring-an-app)), and it manages its
+> own [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and installs Uptime Kuma or whoami
+> [through Arcane](docs/configuration.md#arcane). The design is in [docs/design.md](docs/design.md).
 
 ## Quick start
 
@@ -48,8 +47,8 @@ sign-in.
 
 - **Ease above all.** Wiring an app should take minutes and no hand-edited files.
 - **Bring your own.** Works with the runtimes, proxies, DNS hosts and identity providers you already have.
-- **Secure by design.** A small agent on each host holds the power and acts only on plans a person approved. The web
-  UI can propose, never apply.
+- **Secure by design.** A small agent on each host holds the power and only runs named, audited operations. It never
+  overwrites what Rigging didn't create.
 - **Open source.** Apache-2.0, with published contracts for adapters and recipes.
 
 ## License

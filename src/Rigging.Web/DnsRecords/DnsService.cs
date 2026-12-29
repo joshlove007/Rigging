@@ -1,0 +1,124 @@
+using Rigging.Contracts;
+using Rigging.Web.Agents;
+using Rigging.Web.Data;
+using Rigging.Web.Engine;
+using Rigging.Web.Status;
+
+namespace Rigging.Web.DnsRecords;
+
+/// <summary>The zone's records as one host's agent reads them; <see cref="Problem"/> says why there are none.</summary>
+public sealed record DnsView(
+    string? HostId, string? HostName, string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null);
+
+/// <summary>
+/// The DNS zone, through the agent that has Azure DNS set up. Creates, updates and deletes only Rigging's own records;
+/// every change is audited.
+/// </summary>
+public sealed class DnsService(
+    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, TimeProvider time)
+{
+    public const string NotSetUp = "Azure DNS isn't set up on a connected host. Set it up under Connections.";
+
+    /// <summary>The first connected host, by name, whose agent has Azure DNS set up, and its zone.</summary>
+    public async Task<(HostSummary Host, string Zone)?> FindHostAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        foreach (var host in (await hosts.ListAsync(db, ct)).Where(h => h.Connected))
+        {
+            try
+            {
+                var settings = await agents.AskAsync<AgentSettingsView>(host.Id, AgentOps.SettingsGet, null, ct);
+                if (settings.Dns is { Configured: true, Zone.Value: { } zone })
+                {
+                    return (host, zone);
+                }
+            }
+            catch (AgentCallException)
+            {
+                // An old or busy agent can't be the DNS host right now.
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The records, from <paramref name="hostId"/> or, when null, the host with Azure DNS set up.</summary>
+    public async Task<DnsView> ListAsync(string? hostId, CancellationToken ct)
+    {
+        if (await HostAsync(hostId, ct) is not { } host)
+        {
+            return new(null, null, null, [], NotSetUp);
+        }
+
+        try
+        {
+            var zone = await agents.AskAsync<DnsZone>(host.Id, AgentOps.DnsList, null, ct, TimeSpan.FromSeconds(60));
+            return new(host.Id, host.Name, zone.Zone, zone.Records, zone.Problem);
+        }
+        catch (AgentCallException e)
+        {
+            return new(host.Id, host.Name, null, [], AgentMessages.Describe(e.Code));
+        }
+    }
+
+    /// <summary>Creates the record, or updates Rigging's own.</summary>
+    public Task<DnsChange> SaveAsync(string? hostId, string name, string target, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target), name, target, "dns.record.saved", actor, ct);
+
+    /// <summary>Deletes one of Rigging's own records; <paramref name="name"/> is its <see cref="DnsRecordInfo.FullName"/>.</summary>
+    public Task<DnsChange> DeleteAsync(string? hostId, string name, string type, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type), name, type, "dns.record.deleted", actor, ct);
+
+    private async Task<HostSummary?> HostAsync(string? hostId, CancellationToken ct)
+    {
+        if (hostId is null)
+        {
+            return (await FindHostAsync(ct))?.Host;
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        return await hosts.GetAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), hostId, ct);
+    }
+
+    private async Task<DnsChange> ChangeAsync(
+        string? hostId, string op, object args, string name, string detail, string action, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(detail))
+        {
+            return new(DnsStates.Refused, name, "", detail, "Enter a name and a target.");
+        }
+
+        if (await HostAsync(hostId, ct) is not { } host)
+        {
+            return new(DnsStates.Refused, name, "", detail, NotSetUp);
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // Recorded before it's sent: the agent finishes a write even if this request is cancelled.
+        await AuditAsync(db, actor, action, $"asked: {name} {detail} on {AgentAudit.Agent(host.Name, host.Id)}");
+        DnsChange change;
+        try
+        {
+            change = await agents.AskAsync<DnsChange>(host.Id, op, args, ct, TimeSpan.FromSeconds(60));
+        }
+        catch (AgentCallException e)
+        {
+            // The agent may have done it before the answer was lost.
+            change = new(DnsStates.Refused, name, "", detail, AgentMessages.Describe(e.Code));
+        }
+
+        await AuditAsync(db, actor, change.State == DnsStates.Refused ? $"{action}.refused" : $"{action}.result",
+            $"{change.Name} {change.Type} {change.Target} on {AgentAudit.Agent(host.Name, host.Id)}: {change.Message}");
+        status.MarkStale();
+        return change;
+    }
+
+    private async Task AuditAsync(RiggingDb db, Actor actor, string action, string details)
+    {
+        AgentAudit.Add(db, time, actor.Name, action, details, actor.Address);
+        await db.SaveChangesAsync(CancellationToken.None);
+    }
+}

@@ -14,8 +14,7 @@ internal sealed class ArcaneException(string message, string? detail = null) : E
 }
 
 /// <summary>
-/// The two calls of Arcane's API (v3) an install needs: create the project, then <c>up</c> it
-/// (<c>/api/agents/{environment}/projects</c>).
+/// The calls of Arcane's API (v3) Rigging makes, under <c>/api/agents/{environment}</c>.
 /// </summary>
 internal sealed class ArcaneClient(HttpClient http, Uri url, string environment, string apiKey)
 {
@@ -24,6 +23,24 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
 
     /// <summary>No redirects, so the key only ever goes to the configured address.</summary>
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
+
+    /// <summary>How many projects there are: enough to prove the address, the key and the environment.</summary>
+    public async Task<int> CountProjectsAsync(CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"{_projects}?start=0&limit=1", null, "projects:list", ct);
+        try
+        {
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            var root = document.RootElement;
+            return root.TryGetProperty("pagination", out var page) && page.TryGetProperty("totalItems", out var total)
+                ? total.GetInt32()
+                : root.GetProperty("data").GetArrayLength();
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new ArcaneException("Arcane's answer made no sense. Check its address.");
+        }
+    }
 
     /// <summary>Creates a stopped project from exactly this compose text and returns its id.</summary>
     public async Task<string> CreateProjectAsync(string name, string compose, CancellationToken ct)
@@ -34,7 +51,7 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
             { new StringContent(project, Encoding.UTF8), "project" },
             { new StringContent("""{"fileChanges":[]}""", Encoding.UTF8), "manifest" },
         };
-        using var response = await SendAsync(_projects, form, ct);
+        using var response = await SendAsync(HttpMethod.Post, _projects, form, "projects:create", ct);
         var body = await response.Content.ReadAsStringAsync(ct);
         try
         {
@@ -49,14 +66,18 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
             // Not Arcane's answer; reported below.
         }
 
-        throw new ArcaneException("Arcane's answer to creating the project made no sense. Check RIGGING_ARCANE_URL.");
+        throw new ArcaneException("Arcane's answer to creating the project made no sense. Check its address.");
     }
 
     /// <summary>Runs <c>up</c> and follows Arcane's progress stream until it says done.</summary>
-    public async Task UpAsync(string projectId, TextWriter progress, CancellationToken ct)
+    public Task UpAsync(string projectId, TextWriter progress, CancellationToken ct) =>
+        DeployAsync(projectId, "up", """{"pullPolicy":"missing"}""", progress, ct);
+
+    private async Task DeployAsync(string projectId, string action, string body, TextWriter progress, CancellationToken ct)
     {
-        using var options = new StringContent("""{"pullPolicy":"missing"}""", Encoding.UTF8, "application/json");
-        using var response = await SendAsync($"{_projects}/{Uri.EscapeDataString(projectId)}/deploy?action=up", options, ct);
+        using var options = new StringContent(body, Encoding.UTF8, "application/json");
+        using var response = await SendAsync(HttpMethod.Post,
+            $"{_projects}/{Uri.EscapeDataString(projectId)}/deploy?action={action}", options, "projects:deploy", ct);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
         var done = false;
         while (await reader.ReadLineAsync(ct) is { } line)
@@ -89,9 +110,10 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
         }
     }
 
-    private async Task<HttpResponseMessage> SendAsync(string address, HttpContent content, CancellationToken ct)
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpMethod method, string address, HttpContent? content, string permission, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, address) { Content = content };
+        using var request = new HttpRequestMessage(method, address) { Content = content };
         request.Headers.Add("X-API-Key", apiKey);
         var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (response.IsSuccessStatusCode)
@@ -105,7 +127,8 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
             throw new ArcaneException(response.StatusCode switch
             {
                 HttpStatusCode.Unauthorized => "Arcane didn't accept the API key.",
-                HttpStatusCode.Forbidden => "The Arcane key isn't allowed to create and deploy projects on that environment.",
+                HttpStatusCode.Forbidden =>
+                    $"The Arcane API key lacks the {permission} permission on environment {environment}. Add it in Arcane.",
                 HttpStatusCode.Conflict => "Arcane already has a project with that name.",
                 HttpStatusCode.NotFound => "Arcane has no such environment or address. Rigging needs Arcane 3.",
                 _ => $"Arcane refused the request (HTTP {(int)response.StatusCode}).",

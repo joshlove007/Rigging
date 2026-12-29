@@ -367,7 +367,7 @@ address from `ASPNETCORE_URLS`, then `ASPNETCORE_HTTP_PORTS`, then port 8080. If
 ## The agent
 
 The agent (`joshlove007/rigging-agent`) takes these environment variables, plus the [DNS ones](#dns-records-azure-dns)
-and the [Arcane ones](#library-installs-through-arcane); everything else is a command-line argument.
+and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everything else is a command-line argument.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -378,10 +378,6 @@ and the [Arcane ones](#library-installs-through-arcane); everything else is a co
 | --- | --- |
 | `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
 | `run [--state <folder>]` | Connects to the paired control plane and answers its requests |
-| `plans list` | Lists the changes asked for on this host, with their codes |
-| `plans approve <code>` | Shows one change and makes it once you type `approve`. A request waits 30 minutes |
-| `plans reject <code>` | Drops a waiting request |
-| `plans undo <code>` | Shows and, once you type `undo`, takes back a change this agent made |
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
@@ -389,62 +385,62 @@ and the [Arcane ones](#library-installs-through-arcane); everything else is a co
 
 How to run it is in [deploy/README.md](../deploy/README.md).
 
+## Connections
+
+Azure DNS and Arcane are set per host in Rigging's UI, and the host's agent stores them in its state folder
+(`settings/`, readable only by the agent). Secrets are **write-only**: Rigging encrypts them to the agent's key and
+never stores or logs them, and the agent only ever says whether one is set. An agent shown as unable to receive secrets
+needs pairing again. A value saved in the UI wins over the matching environment variable; clear the field to fall back
+to it. **Test** checks a connection, before or after saving. Every save and every change Rigging makes is audited, and
+the agent logs each change too. There's no approval step on the host.
+
 ## DNS records (Azure DNS)
 
-Optional. With these set on the **agent** (never on Rigging), an admin can ask under **Settings > DNS record** for a
-CNAME record, or an A record for an IPv4 target, in one Azure DNS zone. Nothing is written until someone on that host
-runs:
+Optional. With Azure DNS set up on a host (under **Connections**, or with these variables on the **agent**), Rigging
+lists the zone's records and creates, updates and deletes A and CNAME records of its own.
 
-```sh
-docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
-```
-
-The other `plans` commands are run the same way.
-
-| Variable | What it is |
+| Setting (variable) | What it is |
 | --- | --- |
-| `RIGGING_DNS_TENANT_ID` | The Entra tenant of the app registration |
-| `RIGGING_DNS_SUBSCRIPTION_ID` | The subscription holding the zone |
-| `RIGGING_DNS_RESOURCE_GROUP` | The zone's resource group |
-| `RIGGING_DNS_ZONE` | The one zone Rigging may write, such as `lab.example.com` |
-| `RIGGING_DNS_CLIENT_ID` | The app registration's client id |
-| `RIGGING_DNS_CLIENT_SECRET_FILE` | A file whose first line is the client secret. Or use the next one |
-| `RIGGING_DNS_CERTIFICATE_FILE` | A PEM file with the certificate and its unencrypted RSA key |
-| `RIGGING_DNS_TTL` | Seconds, `3600` by default |
+| Tenant ID (`RIGGING_DNS_TENANT_ID`) | The Entra tenant of the app registration |
+| Subscription ID (`RIGGING_DNS_SUBSCRIPTION_ID`) | The subscription holding the zone |
+| Resource group (`RIGGING_DNS_RESOURCE_GROUP`) | The zone's resource group |
+| DNS zone (`RIGGING_DNS_ZONE`) | The one zone Rigging may write, such as `lab.example.com` |
+| Client ID (`RIGGING_DNS_CLIENT_ID`) | The app registration's client id |
+| Client secret (`RIGGING_DNS_CLIENT_SECRET_FILE`) | The secret itself, or a file whose first line is it. Or use a certificate |
+| (`RIGGING_DNS_CERTIFICATE_FILE`) | A PEM file with the certificate and its unencrypted RSA key (environment only) |
+| TTL (`RIGGING_DNS_TTL`) | Seconds, `3600` by default |
 
-The secret or certificate file must be readable by uid 1654 and by nobody else; mount it read-only.
+Secret or certificate files must be readable by uid 1654 and by nobody else; mount them read-only.
 
 **Azure role.** Assign the app's service principal a role **on the zone only**. The narrowest is a custom role with
-`Microsoft.Network/dnsZones/CNAME/read`, `write` and `delete`, and the same three for `.../A/`. The built-in
-**DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to record names, so use a
-separate subzone that nothing else depends on (design-v1.md §4.2).
+`Microsoft.Network/dnsZones/read`, `.../recordsets/read`, and `read`, `write` and `delete` on `.../CNAME/` and
+`.../A/`. The built-in **DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to
+record names, so use a separate subzone that nothing else depends on (design-v1.md §4.2).
 
 **What Rigging won't do:** write outside the zone, the zone's own name, wildcard or underscore names (such as
-`_acme-challenge`), or over a record it didn't create. It marks its records with `rigging` metadata and keeps the
-matching plan in the state folder (`plans/`); a record changed by hand since is left alone.
+`_acme-challenge`), or over (or delete) a record it didn't create. It marks each record it writes with a `rigging`
+metadata hash of exactly what it wrote; a record changed by hand since is left alone.
 
-## Library installs through Arcane
+## Arcane
 
-Optional. The *Library* page installs Uptime Kuma or whoami as a new Arcane project. It needs Arcane 3, and the Arcane
-environment must be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that
-the container runs.
+Optional. With Arcane set up on a host (under **Connections**, or with the variables below), Rigging installs from the
+*Library* through it. It needs Arcane 3, and the Arcane environment must be the Docker host the agent runs on: Rigging
+picks the free port from that host and checks there that the container runs.
 
-1. In Arcane, make an API key with only `projects:create` and `projects:deploy`, on that one environment (a dedicated
-   user with a custom role is best). Treat it as root on the host: whoever holds it can deploy any compose project.
-2. Save it on the host: `sudo install -o 1654 -m 400 /dev/null /var/lib/rigging-agent/arcane-api-key`, then
-   `sudo nano /var/lib/rigging-agent/arcane-api-key` and paste the key.
-3. Set `RIGGING_ARCANE_URL` and `RIGGING_ARCANE_API_KEY_FILE=/state/arcane-api-key` on the agent (plus
-   `RIGGING_ARCANE_ENVIRONMENT` if it isn't `0`) and recreate its container. Over plain `http` the key crosses the
-   network in clear, so use `https` or a Docker network only the two share.
-4. On *Library*, choose an app, a project name and a port, check the compose text, and send it to the host.
-5. On the host, run `docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>`, check the text it
-   shows and type `approve`. A request waits 30 minutes.
+1. In Arcane, make an API key on that one environment (a dedicated user with a custom role is best) with
+   `projects:list`, `projects:read`, `projects:create` and `projects:deploy`. Treat it as root on the host: whoever
+   holds it can deploy any compose project.
+2. Under **Connections**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
+   the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
+   in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
+   entered for.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RIGGING_ARCANE_URL` | not set | Arcane's `http` or `https` address. Redirects and proxies aren't followed |
-| `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654. The key stays on the host: Rigging never sees it |
-| `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to deploy to (`0` is Arcane's local one) |
+| `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654 |
+| `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to use (`0` is Arcane's local one) |
 
-Rigging can't remove or update what it installed yet (`plans undo` refuses), so use Arcane for that. A failed install
-can leave the project in Arcane: delete it there before trying the same name again.
+The *Library* installs Uptime Kuma or whoami as a new project as soon as you ask. Rigging can't remove what it
+installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying
+the same name again.

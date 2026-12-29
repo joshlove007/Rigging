@@ -147,6 +147,10 @@ can't change anything even if every other part is compromised.
 
 ## 5. Plans and approvals
 
+> **Owner decision (December 2026):** there are no approvals on the host. An admin's action in Rigging happens at once;
+> the agent's guardrails (named operations, one DNS zone, only Rigging's own records, audit) stay. HomePort's own plan
+> approval still applies to HomePort changes its token can't make directly. The host CLI approval below is superseded.
+
 ### 5.1 Plans
 
 Every change is a **plan**: a list of steps, each naming its executor (agent, HomePort, later SHIP), its operation and
