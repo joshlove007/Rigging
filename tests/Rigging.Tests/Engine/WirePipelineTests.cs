@@ -76,6 +76,24 @@ public sealed class WirePipelineTests
     }
 
     [Fact]
+    public async Task A_DNS_record_made_before_HomePort_refuses_is_still_unwired()
+    {
+        var homePort = new FakeHomePort();
+        homePort.Tabs[1] = System.Text.Json.Nodes.JsonNode.Parse("""{ "id": 1, "name": "Who", "url": "https://x.example.com/", "enabled": true }""")!;
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+        Assert.Equal(StepState.Failed, run.Step(WireSteps.HomePort).State);
+        Assert.NotEmpty(h.Azure.Records);
+
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+        Assert.Empty(h.Azure.Records);
+    }
+
+    [Fact]
     public async Task App_actions_go_through_Arcane_and_a_missing_permission_is_named()
     {
         await using var h = await StartAsync(new FakeHomePort());

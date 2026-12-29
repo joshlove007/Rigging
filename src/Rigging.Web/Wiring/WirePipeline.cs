@@ -142,7 +142,7 @@ public sealed partial class WirePipeline(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<RiggingDb>();
         var connection = await HomePortSettings.GetAsync(db, protection, ct);
-        var choice = await UpstreamAsync(db, services, row, connection, ct);
+        var choice = await UpstreamAsync(db, row, connection, ct);
         var name = row.Status.Known?.Name ?? row.Status.Name;
         var label = row.Status.Known?.Suggest ?? row.Status.Name;
         var hostName = WiringDefaults.Host(label, connection.Url, publicUrl.Base);
@@ -274,7 +274,7 @@ public sealed partial class WirePipeline(
         }
         else
         {
-            var choice = await UpstreamAsync(db, services, row, connection, ct);
+            var choice = await UpstreamAsync(db, row, connection, ct);
             if (choice.Upstream is null)
             {
                 Stop(choice.Note);
@@ -285,39 +285,37 @@ public sealed partial class WirePipeline(
             Set(run, WireSteps.Upstream, StepState.Ok, $"{upstream}. {choice.Note}");
         }
 
-        var created = await DnsStepAsync(run, db, connection, request, actor, ct);
-        if (created is not null && record is not null)
-        {
-            record = record with { Dns = created };
-            await SaveAsync(db, key, record, isNew: false, actor, "wiring.wire");
-        }
-
-        var wired = await HomePortStepAsync(run, services, db, key, record, connection, request, upstream, created, actor, ct);
+        record = await DnsStepAsync(run, db, key, record, connection, request, actor, ct);
+        var wired = await HomePortStepAsync(run, services, db, key, record, connection, request, upstream, actor, ct);
         await VerifyStepAsync(run, name, upstream, wired, ct);
     }
 
-    /// <summary>The DNS record this run made, if it made one.</summary>
-    private async Task<WiringDns?> DnsStepAsync(
-        Running run, RiggingDb db, HomePortConnection connection, WireRequest request, Actor actor, CancellationToken ct)
+    /// <summary>
+    /// The app's wiring record afterwards. A record it creates is written there first, so it's tracked even if the run
+    /// is stopped or the agent's answer is lost.
+    /// </summary>
+    private async Task<WiringRecord?> DnsStepAsync(
+        Running run, RiggingDb db, string key, WiringRecord? record, HomePortConnection connection, WireRequest request,
+        Actor actor, CancellationToken ct)
     {
         var name = request.HostName;
         Set(run, WireSteps.Dns, StepState.Running);
         if (await ResolveAsync(name, ct) is { Length: > 0 } addresses)
         {
             Set(run, WireSteps.Dns, StepState.Skipped, $"{name} already resolves ({string.Join(", ", addresses.Select(a => a.ToString()))}).");
-            return null;
+            return record;
         }
 
         if (await dns.FindHostAsync(ct) is not var (host, zone))
         {
             Set(run, WireSteps.Dns, StepState.Skipped, $"Azure DNS isn't set up, so add a record for {name} yourself.");
-            return null;
+            return record;
         }
 
         if (!name.EndsWith("." + zone, StringComparison.Ordinal))
         {
             Set(run, WireSteps.Dns, StepState.Skipped, $"{name} is outside the zone {zone}, so add its record yourself.");
-            return null;
+            return record;
         }
 
         var target = string.IsNullOrWhiteSpace(request.DnsTarget)
@@ -327,44 +325,63 @@ public sealed partial class WirePipeline(
         {
             Set(run, WireSteps.Dns, StepState.Skipped,
                 $"Rigging doesn't know where {name} should point. Set the expected public address in Settings, or give a DNS target.");
-            return null;
+            return record;
         }
 
-        var change = await dns.SaveAsync(host.Id, name, target, actor, ct);
-        if (change.State == DnsStates.Refused)
+        ct.ThrowIfCancellationRequested();
+        var intent = new WiringDns(host.Id, name,
+            IPAddress.TryParse(target, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? "A" : "CNAME");
+        var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
+        var tracked = record is null
+            ? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true), Dns: intent)
+            : record with { Dns = record.Dns ?? intent };
+        await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
+
+        // Not cancelled once sent: the agent finishes the write either way.
+        var change = await dns.SaveAsync(host.Id, name, target, actor, CancellationToken.None);
+        if (change.State == DnsStates.Applied)
         {
-            Set(run, WireSteps.Dns, StepState.Failed, change.Message);
-            return null;
+            Set(run, WireSteps.Dns, StepState.Ok, $"Created {name} {change.Type} {change.Target}.");
+            tracked = tracked with { Dns = intent };
+            await SaveAsync(db, key, tracked, isNew: false, actor, "wiring.wire");
+            return tracked;
         }
 
-        Set(run, WireSteps.Dns, StepState.Ok, change.State == DnsStates.Applied
-            ? $"Created {name} {change.Type} {change.Target}."
-            : $"{name} is already set to {change.Target}.");
-        return change.State == DnsStates.Applied ? new WiringDns(host.Id, name, change.Type) : null;
+        if (change.State == DnsStates.Unknown)
+        {
+            Set(run, WireSteps.Dns, StepState.Failed, $"{change.Message} The record may have been made; Unwire removes it.");
+            return tracked;
+        }
+
+        Set(run, WireSteps.Dns, change.State == DnsStates.Unchanged ? StepState.Ok : StepState.Failed,
+            change.State == DnsStates.Unchanged ? $"{name} is already set to {change.Target}." : change.Message);
+        if (record is null)
+        {
+            await WiringStore.DeleteAsync(db, key, actor.Name, actor.Address, CancellationToken.None);
+        }
+        else
+        {
+            await SaveAsync(db, key, record, isNew: false, actor, "wiring.wire");
+        }
+
+        return record;
     }
 
     private async Task<bool> HomePortStepAsync(
         Running run, IServiceProvider services, RiggingDb db, string key, WiringRecord? record, HomePortConnection connection,
-        WireRequest request, string upstream, WiringDns? created, Actor actor, CancellationToken ct)
+        WireRequest request, string upstream, Actor actor, CancellationToken ct)
     {
         var name = request.HostName;
         var tabName = request.TabName.Trim();
         Set(run, WireSteps.HomePort, StepState.Running);
         if (connection is not { Url: { } url, Token: { } token })
         {
-            // The DNS record still needs a wiring, so Unwire can remove it.
-            if (record is null && created is not null)
-            {
-                var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
-                await SaveAsync(db, key, new(tabName, name, reference, new PlanRef(reference, Direct: true), Dns: created),
-                    isNew: true, actor, "wiring.wire");
-            }
-
             Set(run, WireSteps.HomePort, StepState.Skipped, "HomePort isn't set up, so there's no gate route or tab.");
             return true;
         }
 
         var wiring = services.GetRequiredService<WiringService>();
+        var created = record?.Dns;
         if (record is not null && !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal))
         {
             if (record.Unwire is not null)
@@ -390,12 +407,6 @@ public sealed partial class WirePipeline(
             {
                 return await ApprovalAsync(run, wiring, db, key, record with { Wire = polled.Plan }, url, token, actor, ct);
             }
-
-            created ??= record.Dns;
-        }
-        else if (record is not null)
-        {
-            created ??= record.Dns;
         }
 
         var drafted = await wiring.DraftWireAsync(url, token,
@@ -418,24 +429,26 @@ public sealed partial class WirePipeline(
         }
 
         var problem = applied.Problem;
+        var definite = applied.Definite;
         Sent? sent = null;
         if (applied.Remaining is { } remaining)
         {
             sent = await wiring.SendPlanAsync(url, token, remaining, CancellationToken.None);
+            // A lost answer comes back as a plan to look for, so a problem here means nothing was made.
             problem = sent.Plan is null ? sent.Problem : null;
         }
 
         if (problem is not null)
         {
-            // Nothing made means nothing to keep. Otherwise the record stays, unsettled, so a later Wire or Unwire finds
-            // what there is.
-            if (applied.Done == 0 && created is null)
+            // Only a clear refusal of the first write means nothing was made. Otherwise the record stays, unsettled, so
+            // a later Wire or Unwire finds what there is.
+            if (applied.Done == 0 && definite && created is null)
             {
                 await WiringStore.DeleteAsync(db, key, actor.Name, actor.Address, CancellationToken.None);
             }
 
             Set(run, WireSteps.HomePort, StepState.Failed,
-                applied.Done == 0 ? problem : $"{problem} Part of it was made: Unwire, then Wire again.");
+                applied.Done == 0 && definite ? problem : $"{problem} Some of it may have been made: Unwire, then Wire again.");
             return false;
         }
 
@@ -578,9 +591,13 @@ public sealed partial class WirePipeline(
         }
         else
         {
+            // HomePort's side is gone, so only the DNS record is left: a later Wire must not think it's still wired.
+            var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
+            await SaveAsync(db, key, record with { OwnerRef = reference, Wire = new PlanRef(reference, Direct: true), Unwire = null },
+                isNew: false, actor, "wiring.unwire");
             Set(run, WireSteps.Dns, StepState.Running);
             var change = await dns.DeleteAsync(made.HostId, made.Name, made.Type, actor, ct);
-            if (change.State == DnsStates.Refused)
+            if (change.State is DnsStates.Refused or DnsStates.Unknown)
             {
                 Set(run, WireSteps.Dns, StepState.Failed, change.Message);
                 return;
@@ -681,7 +698,7 @@ public sealed partial class WirePipeline(
     }
 
     private async Task<UpstreamChoice> UpstreamAsync(
-        RiggingDb db, IServiceProvider services, AppRow row, HomePortConnection connection, CancellationToken ct)
+        RiggingDb db, AppRow row, HomePortConnection connection, CancellationToken ct)
     {
         var hostId = row.Status.HostId;
         var wiring = await HostWirings.GetAsync(db, hostId, ct);
@@ -710,15 +727,13 @@ public sealed partial class WirePipeline(
             }
         }
 
-        IReadOnlyList<GateApp> gateApps = [];
-        if (connection is { Url: { } url, Token: { } token })
+        if (connection.Url is { } url)
         {
             known.Add(new(url, c => LastSegment(c.Image.Reference) == "homeport"));
-            gateApps = (await services.GetRequiredService<HomePortClient>().FetchAsync(url, token, ct)).GateApps ?? [];
         }
 
         return UpstreamPicker.Pick(row.Containers, host, wiring,
-            UpstreamPicker.InferAddresses(host, known, gateApps), row.Status.Known?.HttpPort);
+            UpstreamPicker.InferAddresses(host, known), row.Status.Known?.HttpPort);
 
         static string LastSegment(string image)
         {

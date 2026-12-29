@@ -37,6 +37,9 @@ public static class DnsStates
 
     /// <summary>Not done, and <see cref="DnsChange.Message"/> says why.</summary>
     public const string Refused = "refused";
+
+    /// <summary>The agent's answer was lost: it may or may not be done.</summary>
+    public const string Unknown = "unknown";
 }
 
 public sealed record DnsChange(string State, string Name, string Type, string Target, string? Message = null);

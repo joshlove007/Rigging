@@ -91,7 +91,7 @@
 
             var result = await change(new Actor(actor, Client.Address));
             await RefreshAsync();
-            if (result.State == DnsStates.Refused)
+            if (result.State is not (DnsStates.Applied or DnsStates.Unchanged))
             {
                 _problem = result.Message;
             }

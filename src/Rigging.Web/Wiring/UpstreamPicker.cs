@@ -83,11 +83,10 @@ public static class UpstreamPicker
     }
 
     /// <summary>
-    /// Private addresses of the host that Rigging can tell from what it already knows: ports bound to one address, URLs
-    /// it uses that one of the host's containers serves, and HomePort routes to a port published here.
+    /// Private addresses of the host that Rigging can tell from what it already knows: ports bound to one address, and
+    /// URLs it uses that one of the host's own containers serves.
     /// </summary>
-    internal static IReadOnlyList<string> InferAddresses(
-        IReadOnlyList<ContainerInfo> host, IReadOnlyList<KnownService> services, IReadOnlyList<GateApp> gateApps)
+    internal static IReadOnlyList<string> InferAddresses(IReadOnlyList<ContainerInfo> host, IReadOnlyList<KnownService> services)
     {
         bool Publishes(ContainerInfo c, int port) => c.Ports.Any(p => p.Protocol == "tcp" && p.HostPort == port && !p.IsLoopback);
 
@@ -95,15 +94,7 @@ public static class UpstreamPicker
         var served = services
             .Where(s => IsPrivate(s.Url.Host) && host.Any(c => s.IsServedBy(c) && Publishes(c, s.Url.Port)))
             .Select(s => s.Url.Host);
-        var routed = gateApps
-            .Select(g => EndpointMatcher.ParseUpstream(g.Upstream))
-            .OfType<EndpointMatcher.Endpoint>()
-            .Where(u => IsPrivate(u.Host) && host.Any(c => Publishes(c, u.Port)))
-            .Select(u => u.Host)
-            .Distinct()
-            .ToList();
-        // Routes that point at different addresses say nothing certain about which one is this host.
-        return [.. bound.Concat(served).Concat(routed.Count == 1 ? routed : []).Distinct(StringComparer.Ordinal)];
+        return [.. bound.Concat(served).Distinct(StringComparer.Ordinal)];
     }
 
     private static UpstreamChoice? SharedNetwork(

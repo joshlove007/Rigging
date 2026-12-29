@@ -410,7 +410,24 @@
     // Back to the form, which needs the app looked up again.
     private async Task RemoveAsync(RiggingDb db, string actor, string? message)
     {
-        await WiringStore.DeleteAsync(db, Key, actor, Client.Address, _cts.Token);
+        // A DNS record Rigging made goes too; the pipeline removes it with whatever is left of the wiring.
+        if (_record?.Dns is not null)
+        {
+            Pipeline.Unwire(HostId ?? "", AppId ?? "", new Rigging.Web.Engine.Actor(actor, Client.Address));
+            var run = await Pipeline.WaitAsync(HostId ?? "", AppId ?? "", _cts.Token);
+            if (run is { Succeeded: false })
+            {
+                (_record, _draft, _status) = (null, null, null);
+                await LoadAsync();
+                Say(run.Steps.FirstOrDefault(s => s.State == StepState.Failed)?.Message, Severity.Warning);
+                return;
+            }
+        }
+        else
+        {
+            await WiringStore.DeleteAsync(db, Key, actor, Client.Address, _cts.Token);
+        }
+
         Status.MarkStale();
         (_record, _draft, _status) = (null, null, null);
         Say(message, Severity.Success);

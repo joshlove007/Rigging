@@ -22,7 +22,8 @@ public sealed record Drafted(PlanDraft? Draft, string? Problem = null);
 public sealed record PlanRef(string ClientRef, string? PlanId = null, string? ApprovalUrl = null, bool Direct = false);
 
 /// <summary>What <see cref="WiringService.ApplyAsync"/> did: <see cref="Remaining"/> is what still needs a plan.</summary>
-public sealed record Applied(int Done, PlanDraft? Remaining, string? Problem = null);
+/// <param name="Definite">False when a write's answer was lost, so it may have been made.</param>
+public sealed record Applied(int Done, PlanDraft? Remaining, string? Problem = null, bool Definite = true);
 
 /// <summary>
 /// A null <see cref="Plan"/> means HomePort made nothing. A plan without an id means the answer was lost: polling finds
@@ -257,7 +258,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                 return new(i, draft with { Body = body });
             }
 
-            return new(i, null, Refusal(answer, draft));
+            // As for plans: only a 3xx or 4xx says nothing was made.
+            var definite = (int?)answer.Status is >= 300 and < 500 && answer.Code?.StartsWith("idempotency", StringComparison.Ordinal) != true;
+            return new(i, null, Refusal(answer, draft), definite);
         }
 
         return new(steps.Count, null);
@@ -291,7 +294,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                         .FirstOrDefault(c => string.Equals(Text(c, "name"), category, StringComparison.OrdinalIgnoreCase));
                     if (id.ValueKind != JsonValueKind.Object || Number(id, "categoryId") is not { } categoryId)
                     {
-                        return list.Json is null ? list : new(Problem: $"HomePort has no category called {category}.");
+                        return list.Json is null
+                            ? list with { Status = HttpStatusCode.FailedDependency }
+                            : new(Status: HttpStatusCode.UnprocessableEntity, Problem: $"HomePort has no category called {category}.");
                     }
 
                     body!["categoryId"] = categoryId;
