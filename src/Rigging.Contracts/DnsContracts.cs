@@ -12,7 +12,9 @@ public enum DnsRecordOwner
 }
 
 /// <param name="Name">Relative to the zone; <c>@</c> is the zone itself.</param>
-public sealed record DnsRecordInfo(string Name, string Type, IReadOnlyList<string> Values, long Ttl, DnsRecordOwner Owner);
+/// <param name="FullName">The whole name, which <c>dns.delete</c> takes.</param>
+public sealed record DnsRecordInfo(
+    string Name, string Type, IReadOnlyList<string> Values, long Ttl, DnsRecordOwner Owner, string FullName);
 
 /// <summary><c>dns.list</c>: the zone's records, or <see cref="Problem"/> says why they can't be read.</summary>
 public sealed record DnsZone(string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null);

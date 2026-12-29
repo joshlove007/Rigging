@@ -17,6 +17,8 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 {
     private const int MaxRecords = 5000;
 
+    private static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(60);
+
     public void Dispose() => handler.Dispose();
 
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false };
@@ -46,7 +48,8 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                         && Owns(dns.Zone, record.Type, record.Name, values[0], record.Ttl, record.Tag)
                         ? DnsRecordOwner.Rigging
                         : DnsRecordOwner.RiggingChangedElsewhere;
-                records.Add(new(record.Name, record.Type, values, record.Ttl, owner));
+                records.Add(new(record.Name, record.Type, values, record.Ttl, owner,
+                    record.Name == "@" ? dns.Zone : $"{record.Name}.{dns.Zone}"));
                 if (records.Count >= MaxRecords)
                 {
                     break;
@@ -89,20 +92,34 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 return new(DnsStates.Unchanged, fqdn, type, target, "Already in place.");
             }
 
+            // Once writing starts it finishes, even if the request is cancelled or the connection drops.
+            using var writing = new CancellationTokenSource(WriteLimit);
+            var write = writing.Token;
+
             // A name has either an A or a CNAME, so changing kind removes Rigging's old one first.
             if (other is not null)
             {
-                await azure.DeleteAsync(otherType, name, other.ETag, ct);
+                await azure.DeleteAsync(otherType, name, other.ETag, write);
             }
 
             try
             {
-                await azure.PutAsync(type, name, target, dns.Ttl, Mark(dns.Zone, type, name, target, dns.Ttl), current?.ETag, ct);
+                await azure.PutAsync(type, name, target, dns.Ttl, Mark(dns.Zone, type, name, target, dns.Ttl), current?.ETag, write);
             }
             catch (Exception e) when (other is not null && IsAzureFailure(e, ct))
             {
-                await azure.PutAsync(otherType, name, other.Target!, other.Ttl,
-                    Mark(dns.Zone, otherType, name, other.Target!, other.Ttl), null, ct);
+                try
+                {
+                    await azure.PutAsync(otherType, name, other.Target!, other.Ttl,
+                        Mark(dns.Zone, otherType, name, other.Target!, other.Ttl), null, write);
+                }
+                catch (Exception again) when (IsAzureFailure(again, ct))
+                {
+                    throw new AgentRefusal(
+                        $"The new record failed, and putting the old {otherType} record for {fqdn} (to {other.Target}) back failed too. Create it again.",
+                        again);
+                }
+
                 throw;
             }
 
@@ -138,7 +155,8 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 return new(DnsStates.Unchanged, fqdn, args.Type, "", "Already gone.");
             }
 
-            await azure.DeleteAsync(args.Type, name, current.ETag, ct);
+            using var writing = new CancellationTokenSource(WriteLimit);
+            await azure.DeleteAsync(args.Type, name, current.ETag, writing.Token);
             return new(DnsStates.Applied, fqdn, args.Type, current.Target!, "Deleted.");
         }
         catch (Exception e) when (IsAzureFailure(e, ct))

@@ -74,7 +74,7 @@
     private Task CreateAsync() => ChangeAsync(actor => Dns.SaveAsync(_view?.HostId, _name!, _target!, actor, CancellationToken.None));
 
     private Task DeleteAsync(DnsRecordInfo record) =>
-        ChangeAsync(actor => Dns.DeleteAsync(_view?.HostId, record.Name, record.Type, actor, CancellationToken.None));
+        ChangeAsync(actor => Dns.DeleteAsync(_view?.HostId, record.FullName, record.Type, actor, CancellationToken.None));
 
     private async Task ChangeAsync(Func<Actor, Task<DnsChange>> change)
     {

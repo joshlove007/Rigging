@@ -113,11 +113,11 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
             {
                 (keyFile, keySource) = (ArcaneKey, SettingSource.Ui);
             }
-            else if (envKeyFile is not null && (envUrl is null || Origin(envUrl) == Origin(url)))
+            else if (envKeyFile is not null && envUrl is not null && Origin(envUrl) == Origin(url))
             {
                 (keyFile, keySource) = (envKeyFile, SettingSource.Environment);
             }
-            else if (File.Exists(ArcaneKey) || envKeyFile is not null)
+            else if (File.Exists(ArcaneKey) || (envKeyFile is not null && url is not null))
             {
                 keyProblem = "Enter the Arcane API key again: the saved one is for another address.";
             }

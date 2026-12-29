@@ -61,6 +61,12 @@ public sealed class DnsRecordTests : IDisposable
 
         Assert.Equal(DnsStates.Applied, (await _dns.DeleteAsync(new("photos", "A"), Ct)).State);
         Assert.Empty(_azure.Records);
+
+        // A listed multi-label name is deleted by its full name.
+        await _dns.UpsertAsync(new($"a.b.{Zone}", "edge.example.com"), Ct);
+        var nested = Assert.Single((await _dns.ListAsync(Ct)).Records);
+        Assert.Equal(DnsStates.Applied, (await _dns.DeleteAsync(new(nested.FullName, "CNAME"), Ct)).State);
+        Assert.Empty(_azure.Records);
     }
 
     [Theory]
@@ -142,6 +148,10 @@ public sealed class DnsRecordTests : IDisposable
         Assert.False(view.Configured);
         Assert.Null(settings.ReadApiKey());
         Assert.False(_settings.Arcane(new("http://other.test"), null).View.Configured);
+
+        // An environment key without an environment address goes nowhere the UI chooses.
+        _env["RIGGING_ARCANE_API_KEY_FILE"] = Path.Combine(_state, "secret");
+        Assert.Null(_settings.Arcane(new("http://evil.test"), null).Settings.ReadApiKey());
     }
 
     [Fact]
