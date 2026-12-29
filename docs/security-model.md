@@ -2,9 +2,8 @@
 
 This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
 with three opt-in exceptions:** [DNS records](#dns-writes-optional), [Library installs](#library-installs-optional) and
-**Wire lite**. Full wiring plans (design §5) come in v1. With Wire lite an admin has Rigging *propose* a HomePort plan (a
-gate route and a tab, or their removal), which changes nothing until a person approves it in HomePort. It needs a token
-with `config:plan` and `gate:write`; `gate:write` also allows some direct gate writes that Rigging never makes.
+**Wire lite**. Every change is made when an admin asks for it and is audited; there's no approval on the host. Full
+wiring plans (design §5) come in v1.
 
 ## The parts
 
@@ -17,10 +16,11 @@ with `config:plan` and `gate:write`; `gate:write` also allows some direct gate w
 
 ## The rules v0 follows
 
-1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. The one way it can change a
-   container is a [Library install](#library-installs-optional) through Arcane.
-2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
-   `dns.status`, and records `dns.upsert` and `library.deploy` requests. It never passes Docker's API through.
+1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
+   through Arcane ([Library installs](#library-installs-optional)).
+2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `cert.status`,
+   `dns.list`, `settings.get`, `settings.test`, `job.status`) and changes only through `dns.upsert`, `dns.delete`,
+   `library.deploy` and `settings.set`. It never passes Docker's or Arcane's API through.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
@@ -29,7 +29,10 @@ with `config:plan` and `gate:write`; `gate:write` also allows some direct gate w
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
    Rigging shows them as text and never acts on them.
 5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.
-   No secret appears in an API answer, a log line or an error message.
+   Azure and Arcane secrets typed in the UI are encrypted to the agent's sealing key (X25519, AES-256-GCM, bound to the
+   host and setting), stored only in the agent's state folder, and never stored, logged or returned by Rigging. A saved
+   Arcane key is only sent to the address it was entered for. No secret appears in an API answer, a log line or an error
+   message.
 
 ## Pairing and the channel
 
@@ -48,7 +51,7 @@ Pairing works like SSH's first connection, with a check you do by eye:
 After pairing, every message on the channel is **signed** (ECDSA P-256 with SHA-256) and carries the host id, a
 timestamp and a random nonce. A message older than 2 minutes, seen before, for another host or with a bad signature is
 dropped. So a proxy in the middle, even one that ends TLS, can't forge or replay a request. It can **read** the traffic,
-which is acceptable because the channel never carries secret values.
+which is acceptable because secrets on the channel are sealed to the agent's key.
 
 ## Least privilege on the host
 
@@ -61,19 +64,17 @@ which is acceptable because the channel never carries secret values.
 
 ## DNS writes (optional)
 
-The one thing an agent can change is a record in one Azure DNS zone, and only if its host sets that up
-([configuration.md](configuration.md#dns-records-azure-dns)). The control plane can ask (`dns.upsert`) and read the
-outcome (`dns.status`); it can't approve. The write happens when someone runs `rigging-agent plans approve <code>` on
-the host, which prints the exact record first. The zone and credential never leave the host.
+An agent with Azure DNS set up can write A and CNAME records in that one zone
+([configuration.md](configuration.md#dns-records-azure-dns)), when an admin asks in Rigging. It refuses names outside
+the zone, the zone's own name, wildcard and underscore names, and any record whose `rigging` mark doesn't match what
+Rigging wrote, so it never overwrites or deletes someone else's.
 
 ## Library installs (optional)
 
-An agent given an Arcane key can install Uptime Kuma or whoami as a new Arcane project
-([configuration.md](configuration.md#library-installs-through-arcane)). The control plane can ask (`library.deploy`)
-and read the outcome; it can't approve. The deploy happens when someone runs `rigging-agent plans approve <code>` on
-the host, which prints the compose text first and deploys exactly that text. The agent takes only the exact text of a
-built-in recipe, so the control plane chooses no more than the recipe, the project name and the port. The Arcane key
-never leaves the host. Arcane, and any key that can deploy through it, are as powerful as root on that host.
+An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project
+([configuration.md](configuration.md#arcane)). The agent takes only the exact text of a built-in recipe, so the
+control plane chooses no more than the recipe, the project name and the port. Arcane, and any key that can deploy
+through it, are as powerful as root on that host.
 
 ## Signing in to Rigging
 
@@ -158,7 +159,7 @@ other's keys.
 
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort read token. They can ask agents for inventory and for a TLS certificate probe of any host and port the agent can reach. | Change anything on a host. The agent has no write operations, and the control plane holds no Docker socket or DNS key. |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, and settings (it can point Arcane at another address, but a saved key never follows it there). | Run anything else on a host, touch records Rigging didn't create, or read the Azure or Arcane secrets. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
 | **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |
