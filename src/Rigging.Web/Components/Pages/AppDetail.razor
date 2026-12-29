@@ -93,13 +93,15 @@ else
         else
         {
             var stopped = app.Health.Running < app.Health.Total;
+            // Anything Docker would stop, including a paused or crash-looping container.
+            var active = row.Containers.Any(c => c.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting);
             <div class="rg-actions">
                 @if (stopped)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
                                Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
                 }
-                @if (app.Health.Running > 0)
+                @if (active)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
                                Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>

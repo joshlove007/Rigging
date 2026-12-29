@@ -28,9 +28,16 @@
 }
 else if (_suggestion is null && _record is null && _run is null)
 {
-    <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="There's no such app. It may have been removed or renamed.">
-        <Action><MudButton Href="/apps" Variant="Variant.Filled" Color="Color.Primary">Back to apps</MudButton></Action>
-    </EmptyState>
+    @if (_message is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-4">@_message</MudAlert>
+    }
+    else
+    {
+        <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="There's no such app. It may have been removed or renamed.">
+            <Action><MudButton Href="/apps" Variant="Variant.Filled" Color="Color.Primary">Back to apps</MudButton></Action>
+        </EmptyState>
+    }
 }
 else if (_run is not null)
 {
@@ -89,10 +96,14 @@ else if (_run is not null)
         else
         {
             <div class="rg-muted rg-small">This keeps going if you leave the page; come back to see how it went.</div>
+            @if (!_run.Unwire && _run.Steps.Any(s => s.State == StepState.Waiting))
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" Class="mt-3" Disabled="_busy" OnClick="CancelAsync">Cancel and remove</MudButton>
+            }
         }
     </section>
 }
-else if (_record is { } record && (!Unfinished(record) || _suggestion is null))
+else if (_record is { } record && (!(Unfinished(record) || _review) || _suggestion is null))
 {
     <section class="rg-panel rg-settings">
         <h2 class="rg-panel-title">@RecordTitle(record)</h2>
@@ -103,7 +114,11 @@ else if (_record is { } record && (!Unfinished(record) || _suggestion is null))
                 <span class="rg-muted"> · Rigging made its @made.Type record</span>
             }
         </p>
-        @if (record.Wire is { Direct: false, ApprovalUrl: { } approval })
+        @if (record.Unwire?.ApprovalUrl is { } removal)
+        {
+            <p class="rg-small"><a href="@removal" target="_blank" rel="noopener noreferrer">Approve the removal in HomePort</a></p>
+        }
+        else if (record.Wire is { Direct: false, ApprovalUrl: { } approval })
         {
             <p class="rg-small"><a href="@approval" target="_blank" rel="noopener noreferrer">See the plan in HomePort</a></p>
         }
@@ -118,7 +133,9 @@ else if (_record is { } record && (!Unfinished(record) || _suggestion is null))
         <div class="rg-actions">
             @if (!Unfinished(record) && _suggestion is not null)
             {
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="CheckAsync">Check it</MudButton>
+                @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                           OnClick="@(record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
             }
             <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnpublishAsync">Unpublish</MudButton>
         </div>
@@ -131,7 +148,15 @@ else if (_suggestion is { } suggestion)
             @if (_record is { } partial)
             {
                 <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
-                    An earlier attempt at @partial.Address stopped part way. Publish again to finish it, or
+                    @if (Unfinished(partial))
+                    {
+                        <span>An earlier attempt at @partial.Address stopped part way. Publish again to finish it, or</span>
+                    }
+                    else
+                    {
+                        <span>Publish follows HomePort's plan for @partial.Address. If HomePort no longer has it, a new one uses the
+                            choices below, so check who gets in. Or</span>
+                    }
                     <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="UnpublishAsync">remove what it made</MudButton>
                 </MudAlert>
             }
@@ -205,6 +230,7 @@ else if (_suggestion is { } suggestion)
     public string? AppId { get; set; }
 
     private bool _loaded;
+    private bool _review;
     private bool _busy;
     private bool _homePort;
     private string? _zone;
@@ -323,6 +349,25 @@ else if (_suggestion is { } suggestion)
         return Pipeline.Start(new WireRequest(HostId!, AppId!, _host!, _tabName!, _group, _category, upstream, target, suggestion.Image), actor);
     });
 
+    private Task ReviewAsync()
+    {
+        (_review, _message) = (true, null);
+        (_host, _tabName) = (_record!.Address, _record.AppName);
+        return Task.CompletedTask;
+    }
+
+    private async Task CancelAsync()
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            "Cancel publishing?",
+            "Stops waiting for approval and removes anything already made (DNS record, gate and tab). The app keeps running.",
+            yesText: "Cancel and remove", cancelText: "Keep waiting");
+        if (confirmed == true)
+        {
+            await StartAsync(actor => Pipeline.Unwire(HostId!, AppId!, actor));
+        }
+    }
+
     private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
         new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName,
             Upstream: _routedUpstream ?? _suggestion?.Upstream, Image: _suggestion?.Image), actor));
@@ -353,6 +398,7 @@ else if (_suggestion is { } suggestion)
             if (await ActorAsync() is { } actor)
             {
                 _run = start(actor);
+                _review = false;
                 // A quick run may already have moved on.
                 _run = Pipeline.Get(HostId!, AppId!) ?? _run;
             }
