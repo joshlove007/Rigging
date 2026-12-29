@@ -1,17 +1,42 @@
 namespace Rigging.Contracts;
 
+/// <summary>Who a record set belongs to. Rigging changes only <see cref="Rigging"/> ones.</summary>
+public enum DnsRecordOwner
+{
+    Other,
+
+    Rigging,
+
+    /// <summary>Rigging made it, but it was changed elsewhere since, so it's left alone.</summary>
+    RiggingChangedElsewhere,
+}
+
+/// <param name="Name">Relative to the zone; <c>@</c> is the zone itself.</param>
+/// <param name="FullName">The whole name, which <c>dns.delete</c> takes.</param>
+public sealed record DnsRecordInfo(
+    string Name, string Type, IReadOnlyList<string> Values, long Ttl, DnsRecordOwner Owner, string FullName);
+
+/// <summary><c>dns.list</c>: the zone's records, or <see cref="Problem"/> says why they can't be read.</summary>
+public sealed record DnsZone(string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null);
+
 /// <summary>
-/// <c>dns.upsert</c>: the record an admin asks for. The type follows from the target (an IPv4 address makes an A
-/// record, a host name a CNAME). Zone and credentials are the agent's own settings and never cross the channel.
+/// <c>dns.upsert</c>: creates the record, or updates Rigging's own. The type follows from the target (an IPv4 address
+/// makes an A record, a host name a CNAME). Zone and credentials are the agent's own settings.
 /// </summary>
 public sealed record DnsUpsertArgs(string Name, string Target);
 
-/// <summary>
-/// One DNS request as the agent sees it. <see cref="Code"/> is what the host CLI approves; it's null when the agent
-/// refused the request, and <see cref="Message"/> then says why.
-/// </summary>
-public sealed record DnsRequest(
-    string? Code, string Name, string Type, string Target, string State, string? Message, DateTimeOffset RequestedAt);
+/// <summary><c>dns.delete</c>: removes one of Rigging's own records.</summary>
+public sealed record DnsDeleteArgs(string Name, string Type);
 
-/// <summary><c>dns.status</c>: the newest requests first.</summary>
-public sealed record DnsStatus(IReadOnlyList<DnsRequest> Requests);
+public static class DnsStates
+{
+    public const string Applied = "applied";
+
+    /// <summary>It was already so.</summary>
+    public const string Unchanged = "unchanged";
+
+    /// <summary>Not done, and <see cref="DnsChange.Message"/> says why.</summary>
+    public const string Refused = "refused";
+}
+
+public sealed record DnsChange(string State, string Name, string Type, string Target, string? Message = null);

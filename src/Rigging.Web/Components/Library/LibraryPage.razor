@@ -28,24 +28,16 @@ else if (_hostId is null)
             <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@note</MudAlert>
         }
         <MudText Typo="Typo.body2" Class="mb-2">
-            Rigging installs through Arcane 3, from the agent on the Docker host Arcane deploys to. The API key stays on
-            that host; Rigging never sees it.
+            Rigging installs through Arcane 3. Make an Arcane API key and enter it with Arcane's address under
+            Connections for the Docker host Arcane deploys to (or set <code>RIGGING_ARCANE_URL</code> and
+            <code>RIGGING_ARCANE_API_KEY_FILE</code> on that agent). The key is kept by that host's agent.
         </MudText>
-        <ol class="rg-reasons">
-            <li>In Arcane, make an API key that can list, read, create and deploy projects on that environment, and nothing else.</li>
-            <li>On the host, save it in a file the agent can read: <code>/var/lib/rigging-agent/arcane-api-key</code>, owner uid 1654, mode 400.</li>
-            <li>
-                Give the agent <code>RIGGING_ARCANE_URL</code> (for example <code>http://192.168.1.10:3552</code>),
-                <code>RIGGING_ARCANE_API_KEY_FILE=/state/arcane-api-key</code> and, unless it's the local environment 0,
-                <code>RIGGING_ARCANE_ENVIRONMENT</code>. Then recreate its container and reload this page.
-            </li>
-        </ol>
     </MudPaper>
 }
 else
 {
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Installs on <strong>@_hostName</strong> through its Arcane. You approve each one on that host.
+        Installs on <strong>@_hostName</strong> through its Arcane.
     </MudText>
 
     <div class="rg-field-row mb-4">
@@ -86,16 +78,8 @@ else
                 @if (_code is null)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4" Disabled="_busy" OnClick="RequestAsync">
-                        Send to the host for approval
+                        Install
                     </MudButton>
-                }
-                else if (_state == LibraryStates.Pending)
-                {
-                    <MudAlert Severity="Severity.Info" Class="mt-4">
-                        Waiting for approval. On @_hostName, run
-                        <code>docker exec -it rigging-agent dotnet rigging-agent.dll plans approve @_code</code>,
-                        check the compose text it shows and type approve.
-                    </MudAlert>
                 }
                 else if (_state == LibraryStates.Deploying)
                 {
@@ -110,17 +94,9 @@ else
                         Running. It shows up in <MudLink Href="/apps">Apps</MudLink> within a minute or so.
                     </MudAlert>
                 }
-                else if (_state == LibraryStates.Failed)
-                {
-                    <MudAlert Severity="Severity.Error" Class="mt-4">Failed: @_message</MudAlert>
-                }
-                else if (_state == LibraryStates.Rejected)
-                {
-                    <MudAlert Severity="Severity.Warning" Class="mt-4">The plan was rejected on the host.</MudAlert>
-                }
                 else
                 {
-                    <MudAlert Severity="Severity.Warning" Class="mt-4">The plan expired before it was approved.</MudAlert>
+                    <MudAlert Severity="Severity.Error" Class="mt-4">Failed: @_message</MudAlert>
                 }
             }
         </MudPaper>
@@ -273,17 +249,20 @@ else
             }
 
             var hash = LibraryRules.Hash(compose);
+            AgentAudit.Add(db, Time, actor, "library.install",
+                $"{project} on {AgentAudit.Agent(_hostName!, _hostId!)}, {hash}", Client.Address);
+            await db.SaveChangesAsync(_cts.Token);
             var result = await CallAsync(_hostId!, new LibraryDeployArgs(project, compose, hash));
-            if (result.Code is null)
+            if (result.Code is null || result.State == "pending")
             {
-                _error = result.Message ?? "The agent didn't take the plan.";
+                // An older agent only records a plan to approve on the host.
+                _error = result.State == "pending"
+                    ? "This host's agent is too old for this. Update it."
+                    : result.Message ?? "The agent didn't start it.";
                 return;
             }
 
-            AgentAudit.Add(db, Time, actor, "library.plan",
-                $"{result.Code}: {project} on {AgentAudit.Agent(_hostName!, _hostId!)}, {hash}", Client.Address);
-            await db.SaveChangesAsync(_cts.Token);
-            (_code, _state) = (result.Code, result.State);
+            (_code, _state, _message) = (result.Code, result.State, result.Message);
             _watch?.Cancel();
             _watch = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
             _ = WatchAsync(_hostId!, result.Code, _watch.Token);
@@ -305,7 +284,7 @@ else
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
-            while (_state is LibraryStates.Pending or LibraryStates.Deploying && await timer.WaitForNextTickAsync(ct))
+            while (_state == LibraryStates.Deploying && await timer.WaitForNextTickAsync(ct))
             {
                 try
                 {

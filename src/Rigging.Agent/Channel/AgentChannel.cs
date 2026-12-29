@@ -6,7 +6,9 @@ using System.Text.Json;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
+using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -14,9 +16,8 @@ namespace Rigging.Agent.Channel;
 
 /// <summary>
 /// <c>rigging-agent run</c>'s connection to the control plane (docs/design.md §4.2): outbound only, a signed hello,
-/// then signed answers to signed requests. Only <see cref="AgentOps.ReadOnly"/> operations are run, plus
-/// <see cref="AgentOps.Requests"/>, which only record a plan for approval on the host. When the connection drops it
-/// reconnects with backoff (1 s doubling to 60 s, with jitter).
+/// then signed answers to signed requests. Only the named operations (<see cref="AgentOps"/>) are run. When the
+/// connection drops it reconnects with backoff (1 s doubling to 60 s, with jitter).
 /// </summary>
 internal sealed class AgentChannel(
     PairingInfo pairing, SigningKey key, PeerKey controlPlane, IAgentOperations operations, TimeProvider time, TextWriter log)
@@ -38,10 +39,16 @@ internal sealed class AgentChannel(
     internal TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>The DNS ops; without it they're refused like any unknown op.</summary>
-    internal DnsPlans? Dns { get; init; }
+    internal DnsRecords? Dns { get; init; }
+
+    /// <summary>The settings ops; without it they're refused like any unknown op.</summary>
+    internal SettingsOperations? Settings { get; init; }
 
     /// <summary>The Library op; without it it's refused like any unknown op.</summary>
-    internal LibraryPlans? Library { get; init; }
+    internal LibraryInstaller? Library { get; init; }
+
+    /// <summary><c>job.status</c>.</summary>
+    internal AgentJobs? Jobs { get; init; }
 
     public Uri SocketUri
     {
@@ -201,7 +208,7 @@ internal sealed class AgentChannel(
         }
     }
 
-    /// <summary>Runs one request and builds its signed response. Never changes anything.</summary>
+    /// <summary>Runs one request and builds its signed response.</summary>
     internal async Task<ChannelEnvelope> HandleAsync(ChannelEnvelope request, CancellationToken ct)
     {
         ChannelResponse response;
@@ -241,12 +248,41 @@ internal sealed class AgentChannel(
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
-            case AgentOps.DnsStatus when Dns is not null:
-                return Ok(Dns.Status());
+            case AgentOps.DnsList when Dns is not null:
+                return Ok(await Dns.ListAsync(ct));
             case AgentOps.DnsUpsert when Dns is not null:
                 var dns = ChannelMessages.ReadBody<DnsUpsertArgs>(args);
-                return dns is { Name.Length: > 0 and <= 253, Target.Length: > 0 and <= 253 }
-                    ? Ok(await Dns.RequestAsync(dns, ct))
+                if (dns is not { Name.Length: > 0 and <= 253, Target.Length: > 0 and <= 253 })
+                {
+                    return new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+                }
+
+                return Ok(await ChangedAsync(Dns.UpsertAsync(dns, ct), c => $"dns.upsert {c.Name} {c.Type} {c.Target}: {c.State}. {c.Message}"));
+            case AgentOps.DnsDelete when Dns is not null:
+                var delete = ChannelMessages.ReadBody<DnsDeleteArgs>(args);
+                if (delete is not { Name.Length: > 0 and <= 253, Type.Length: > 0 and <= 10 })
+                {
+                    return new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+                }
+
+                return Ok(await ChangedAsync(Dns.DeleteAsync(delete, ct), c => $"dns.delete {c.Name} {c.Type}: {c.State}. {c.Message}"));
+            case AgentOps.SettingsGet when Settings is not null:
+                return Ok(Settings.Get());
+            case AgentOps.SettingsSet when Settings is not null:
+                if (ChannelMessages.ReadBody<SettingsArgs>(args) is not { Section: not null } set)
+                {
+                    return new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+                }
+
+                return Ok(await ChangedAsync(Task.FromResult(Settings.Set(set)),
+                    r => $"settings.set {ReadCommands.TerminalSafe(set.Section)}: {(r.Ok ? "saved" : r.Message)}"));
+            case AgentOps.SettingsTest when Settings is not null:
+                return ChannelMessages.ReadBody<SettingsArgs>(args) is { Section: not null } test
+                    ? Ok(await Settings.TestAsync(test, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.JobStatus when Jobs is not null:
+                return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job
+                    ? Ok(Jobs.Get(job.Id))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
@@ -255,6 +291,14 @@ internal sealed class AgentChannel(
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);
         }
+    }
+
+    // Every change is written to the agent's own log too, so the host has its own record.
+    private async Task<T> ChangedAsync<T>(Task<T> change, Func<T, string> describe)
+    {
+        var result = await change;
+        await WriteAsync(ReadCommands.TerminalSafe(describe(result)));
+        return result;
     }
 
     private static ChannelResponse Ok<T>(T result) =>
