@@ -28,6 +28,15 @@ public static class WiringStore
         return value is null ? null : JsonSerializer.Deserialize<WiringRecord>(value);
     }
 
+    /// <summary>Whether another app's wiring already uses this address.</summary>
+    public static async Task<bool> IsTakenAsync(RiggingDb db, string key, string address, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var others = await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith("wiring:") && s.Key != key)
+            .Select(s => s.Value).ToListAsync(ct);
+        return others.Any(v => v is not null && JsonSerializer.Deserialize<WiringRecord>(v)?.Address == address);
+    }
+
     /// <summary>Saves and audits. With <paramref name="isNew"/>, throws if the app already has a wiring.</summary>
     public static Task SaveAsync(
         RiggingDb db, string key, WiringRecord record, bool isNew, string actor, string? address, string action, CancellationToken ct)

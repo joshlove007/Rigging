@@ -134,8 +134,8 @@ internal sealed class FakeArcane : HttpMessageHandler
 }
 
 /// <summary>
-/// HomePort's admin API as far as wiring needs it. New gate routes are High risk, so direct writes of them need
-/// <see cref="DirectAllowed"/>; a plan applies once <see cref="PlanStatus"/> says so.
+/// HomePort's admin API as far as wiring needs it. Direct writes work only with <see cref="DirectAllowed"/> ("Apply
+/// without approval"); a plan applies once <see cref="PlanStatus"/> says so.
 /// </summary>
 internal sealed class FakeHomePort : HttpMessageHandler
 {
@@ -144,6 +144,9 @@ internal sealed class FakeHomePort : HttpMessageHandler
     private bool _planApplied;
 
     public bool DirectAllowed { get; set; }
+
+    /// <summary>How a direct write is refused without <see cref="DirectAllowed"/>.</summary>
+    public (HttpStatusCode Status, string Code) Refusal { get; set; } = (HttpStatusCode.Forbidden, "auth.high-risk");
 
     public string PlanStatus { get; set; } = "pending";
 
@@ -202,16 +205,17 @@ internal sealed class FakeHomePort : HttpMessageHandler
                 new JsonObject { ["items"] = new JsonArray([.. items.Values.Select(v => v.DeepClone())]) }.ToJsonString());
         }
 
+        // Without the switch (or on a HomePort without it) every direct write is refused.
+        if (!DirectAllowed)
+        {
+            return Json(Refusal.Status, $$"""{ "code": "{{Refusal.Code}}" }""");
+        }
+
         if (request.Method == HttpMethod.Delete)
         {
             Assert.True(request.Headers.Contains("If-Match"));
             items.Remove(int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture));
             return new HttpResponseMessage(HttpStatusCode.NoContent);
-        }
-
-        if (path == "gate/import" && !DirectAllowed)
-        {
-            return Json(HttpStatusCode.Forbidden, """{ "code": "auth.high-risk" }""");
         }
 
         Apply(path == "gate/import" ? "gate.import" : path == "tabs" ? "tab.create" : "category.create", body, null);

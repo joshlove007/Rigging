@@ -53,8 +53,8 @@ public static class UpstreamPicker
             return web;
         }
 
-        if (app.Any(c => c.Risk.HostNetwork) && httpPort is { } hostPort && lan is not null
-            && Url(Scheme(hostPort), lan, hostPort) is { } direct)
+        // Only a web listener of the container that's on the host's network: a sidecar there says nothing about the rest.
+        if (lan is not null && HostPort(app, httpPort, index) is { } hostPort && Url(Scheme(hostPort), lan, hostPort) is { } direct)
         {
             return new(direct, $"The app uses the host's network, so it listens on {lan}:{hostPort}.");
         }
@@ -176,6 +176,13 @@ public static class UpstreamPicker
 
         return best;
     }
+
+    private static int? HostPort(IReadOnlyList<ContainerInfo> app, int? httpPort, KnownAppIndex index) =>
+        app.Where(c => c.Risk.HostNetwork)
+            .Select(c => index.Match(c.Image.Reference)?.HttpPort
+                ?? c.ExposedPorts.Where(p => p.Protocol == "tcp" && Rank(p.Port, httpPort) < 2)
+                    .OrderBy(p => Rank(p.Port, httpPort)).Select(p => (int?)p.Port).FirstOrDefault())
+            .FirstOrDefault(p => p is not null);
 
     private static int Rank(int port, int? httpPort) => port == httpPort ? 0 : WebPorts.Contains(port) ? 1 : 2;
 

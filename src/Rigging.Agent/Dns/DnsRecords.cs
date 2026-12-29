@@ -93,6 +93,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 return new(DnsStates.Unchanged, fqdn, type, target, "Already in place.");
             }
 
+            if (args.CreateOnly && (other ?? current) is { } there)
+            {
+                return Refused($"{fqdn} already has a record, pointing at {there.Target}. Change it on the DNS page.");
+            }
+
             // Once writing starts it finishes, even if the request is cancelled or the connection drops.
             using var writing = new CancellationTokenSource(WriteLimit);
             var write = writing.Token;

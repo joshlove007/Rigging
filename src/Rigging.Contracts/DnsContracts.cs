@@ -23,7 +23,8 @@ public sealed record DnsZone(string? Zone, IReadOnlyList<DnsRecordInfo> Records,
 /// <c>dns.upsert</c>: creates the record, or updates Rigging's own. The type follows from the target (an IPv4 address
 /// makes an A record, a host name a CNAME). Zone and credentials are the agent's own settings.
 /// </summary>
-public sealed record DnsUpsertArgs(string Name, string Target);
+/// <param name="CreateOnly">Refuse to change a record that's already there, even one of Rigging's.</param>
+public sealed record DnsUpsertArgs(string Name, string Target, bool CreateOnly = false);
 
 /// <summary><c>dns.delete</c>: removes one of Rigging's own records.</summary>
 public sealed record DnsDeleteArgs(string Name, string Type);

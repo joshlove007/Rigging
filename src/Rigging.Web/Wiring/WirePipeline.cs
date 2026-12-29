@@ -182,6 +182,9 @@ public sealed partial class WirePipeline(
             }
 
             var running = new Running(run, CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping));
+            // Two apps wiring one name at once would overwrite each other's route, so the second is refused.
+            running.NameTaken = !unwire && _runs.Values.Any(r => r.State is { Finished: false, Unwire: false }
+                && r.State.Address == run.Address && (r.State.HostId, r.State.AppId) != key);
             _runs[key] = running;
             running.Task = Task.Run(async () =>
             {
@@ -210,13 +213,22 @@ public sealed partial class WirePipeline(
             message = "Something went wrong; see Rigging's log.";
         }
 
-        Publish(run, run.State with
+        // A run that ends with work left undone didn't succeed: the first such step says why.
+        var steps = run.State.Steps.ToList();
+        var first = steps.FindIndex(s => s.State is StepState.Running or StepState.Pending or StepState.Waiting);
+        for (var i = Math.Max(first, 0); first >= 0 && i < steps.Count; i++)
         {
-            Finished = true,
-            Steps = [.. run.State.Steps.Select(s => s.State is StepState.Running or StepState.Pending or StepState.Waiting
-                ? s with { State = s.State == StepState.Pending ? StepState.Skipped : StepState.Failed, Message = message }
-                : s)],
-        });
+            if (steps[i].State is StepState.Running or StepState.Pending or StepState.Waiting)
+            {
+                steps[i] = steps[i] with
+                {
+                    State = i == first || steps[i].State != StepState.Pending ? StepState.Failed : StepState.Skipped,
+                    Message = message,
+                };
+            }
+        }
+
+        Publish(run, run.State with { Finished = true, Steps = steps });
         status.MarkStale();
     }
 
@@ -255,6 +267,12 @@ public sealed partial class WirePipeline(
         if (record is not null && record.Address != name)
         {
             Stop($"This app is already wired at {record.Address}. Unwire it first.");
+            return;
+        }
+
+        if (run.NameTaken || await WiringStore.IsTakenAsync(db, key, name, ct))
+        {
+            Stop($"Another app is wired, or being wired, at {name}. Choose another name.");
             return;
         }
 
@@ -346,7 +364,7 @@ public sealed partial class WirePipeline(
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
 
         // Not cancelled once sent: the agent finishes the write either way.
-        var change = await dns.SaveAsync(host.Id, name, target, actor, CancellationToken.None);
+        var change = await dns.CreateAsync(host.Id, name, target, actor, CancellationToken.None);
         if (change.State == DnsStates.Applied)
         {
             Set(run, WireSteps.Dns, StepState.Ok, $"Created {name} {change.Type} {change.Target}.");
@@ -833,6 +851,9 @@ public sealed partial class WirePipeline(
         }
 
         public CancellationTokenSource Cancel => cancel;
+
+        /// <summary>Another app was being wired at this name when the run started.</summary>
+        public bool NameTaken { get; set; }
 
         public Task Task { get; set; } = Task.CompletedTask;
     }

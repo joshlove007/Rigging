@@ -234,9 +234,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
     }
 
     /// <summary>
-    /// Applies a draft with HomePort's direct writes, as far as the token's scopes allow. HomePort refuses a new gate
-    /// route without <c>admin:high</c> and a tab without <c>config:apply</c>; at the first step it refuses for scope or
-    /// risk, the steps left go back as a draft for a plan.
+    /// Applies a draft with HomePort's direct writes, as far as HomePort lets the token: with <c>config:apply</c> and
+    /// <c>admin:high</c>, or with "Apply without approval" turned on for it. At the first step refused for scope or risk,
+    /// or that HomePort has no route for, the steps left go back as a draft for a plan a person approves.
     /// </summary>
     public async Task<Applied> ApplyAsync(Uri url, string token, PlanDraft draft, CancellationToken ct)
     {
@@ -251,7 +251,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                 continue;
             }
 
-            if (answer.Status == HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk")
+            if (answer.Status is HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk"
+                || answer.Status is HttpStatusCode.NotFound)
             {
                 var body = draft.Body.DeepClone().AsObject();
                 body["steps"] = new JsonArray([.. steps.Skip(i).Select(s => s.DeepClone())]);
