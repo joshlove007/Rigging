@@ -1,0 +1,410 @@
+@page "/hosts/{HostId}"
+@using System.Globalization
+@using System.Net
+@using System.Text.Json
+@using Microsoft.AspNetCore.DataProtection
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Agents
+@using Rigging.Web.HomePort
+@implements IDisposable
+@inject IServiceScopeFactory Scopes
+@inject Rigging.Web.Agents.Hosts HostList
+@inject AgentConnections Agents
+@inject StatusService Status
+@inject IDataProtectionProvider Protection
+@inject HomePortClient HomePort
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject TimeProvider Time
+
+<PageTitle>@(_host?.Name ?? "Host") · Rigging</PageTitle>
+
+@* Host names, network names and containers are untrusted text: shown as text only. *@
+@if (!_loaded)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else if (_host is null)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="There's no such host. It may have been removed.">
+        <Action><MudButton Href="/hosts" Variant="Variant.Filled" Color="Color.Primary">Back to hosts</MudButton></Action>
+    </EmptyState>
+}
+else
+{
+    var host = _host;
+    var apps = _report?.Apps.Where(a => a.Status.HostId == host.Id).ToList() ?? [];
+
+    <PageHeader Title="@host.Name" Back="/hosts" BackText="Hosts"
+                Subtitle="@(host.Connected ? "Online" : $"Offline, last seen {(host.LastSeenAt is { } s ? Format.Ago(s, Time.GetUtcNow()) : "never")}")">
+        <MudButton Variant="Variant.Text" Color="Color.Error" StartIcon="@Icons.Material.Outlined.Delete" OnClick="RemoveAsync">Remove host</MudButton>
+    </PageHeader>
+
+    @if (!host.Connected)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-4">
+            Its agent isn't connected, so containers shown here are from its last report. On the host, check it's running
+            with <code>docker ps -a --filter name=rigging-agent</code> and read why it stopped with
+            <code>docker logs rigging-agent</code>.
+        </MudAlert>
+    }
+
+    <div class="rg-grid-half">
+        <section class="rg-panel" aria-labelledby="system">
+            <h2 id="system" class="rg-panel-title">System</h2>
+            <dl class="rg-facts">
+                <dt>Operating system</dt>
+                <dd>@(_facts?.OperatingSystem ?? "unknown")</dd>
+                <dt>Processor</dt>
+                <dd>@(_facts?.Architecture ?? "unknown")</dd>
+                <dt>Docker</dt>
+                <dd>@(_facts?.DockerVersion ?? "unknown")</dd>
+                <dt>Free disk</dt>
+                <dd>@Format.Bytes(_facts?.DiskFreeBytes)</dd>
+                <dt>Rigging agent</dt>
+                <dd>@(host.AgentVersion ?? "unknown"), paired @host.PairedAt.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture)</dd>
+                <dt>Pairing words</dt>
+                <dd><code>@host.Fingerprint</code></dd>
+            </dl>
+        </section>
+
+        <section class="rg-panel" aria-labelledby="network">
+            <h2 id="network" class="rg-panel-title">Network</h2>
+            <MudTextField T="string" @bind-Value="_addresses" Label="This host's IP address" Placeholder="192.168.1.10" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" autocomplete="off" HelperText="Used for links to apps and for publishing them. Separate several with commas." />
+            @if (_suggested is not null && string.IsNullOrWhiteSpace(_addresses))
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">
+                    Your HomePort routes send this host's ports to <strong>@_suggested</strong>.
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestion">Use it</MudButton>
+                </MudAlert>
+            }
+            <MudSwitch T="bool" @bind-Value="_edge" Color="Color.Primary" Label="HomePort runs on this host" Class="mt-3" />
+            @if (_edge)
+            {
+                <MudTextField T="string" @bind-Value="_edgeContainer" Label="HomePort's container (optional)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              autocomplete="off" HelperText="Leave empty and Rigging finds it by its image." />
+            }
+            @if (_editError is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_editError</MudAlert>
+            }
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
+
+            @if (_networks is { Count: > 0 })
+            {
+                <h3 class="rg-subtitle">Docker networks</h3>
+                <ul class="rg-list">
+                    @foreach (var network in _networks)
+                    {
+                        <li class="rg-list-row">
+                            <span class="rg-grow"><code>@network.Name</code></span>
+                            <span class="rg-muted rg-small">@string.Join(", ", network.Subnets)</span>
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
+    </div>
+
+    <section class="rg-panel mt-4" aria-labelledby="apps">
+        <h2 id="apps" class="rg-panel-title">Apps on this host <span class="rg-count">@apps.Count</span></h2>
+        @if (apps.Count == 0)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.Apps" Text="No containers reported yet." />
+        }
+        else
+        {
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>App</th><th>Status</th><th>Ports</th><th>Who can reach it</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in apps)
+                        {
+                            var (state, tone) = AppFacts.State(row.Status);
+                            var access = AppFacts.Access(row);
+                            <tr>
+                                <td data-label="App"><div class="rg-app-name"><AppIcon App="row.Status" /><a class="rg-strong rg-app-link" href="@Links.App(host.Id, row.Status.AppId)">@row.Status.Name</a></div></td>
+                                <td data-label="Status"><Pill Text="@state" Tone="tone" Title="@row.Status.Health.Text" /></td>
+                                <td data-label="Ports" class="rg-small">@(AppFacts.OpenPorts(row.Containers) is { Count: > 0 } ports ? string.Join(", ", ports) : "none")</td>
+                                <td data-label="Who can reach it"><Pill Text="@access.Label" Tone="access.Tone" Title="@access.Detail" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private bool _loaded;
+    private bool _busy;
+    private HostSummary? _host;
+    private HostFacts? _facts;
+    private StatusReport? _report;
+    private IReadOnlyList<NetworkInfo>? _networks;
+    private IReadOnlyList<ContainerInfo> _containers = [];
+    private string? _addresses;
+    private bool _edge;
+    private string? _edgeContainer;
+    private string? _editError;
+    private string? _suggested;
+    private string? _loadedId;
+    private string? _factsFor;
+
+    [Parameter]
+    public string HostId { get; set; } = "";
+
+    // Going from one host to another reuses the page, so everything is loaded again when the id changes.
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedId == HostId)
+        {
+            return;
+        }
+
+        var id = _loadedId = HostId;
+        (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
+        _report = Status.Latest;
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await HostList.GetAsync(db, id, _cts.Token);
+        if (host is not null)
+        {
+            var wiring = await HostWirings.GetAsync(db, id, _cts.Token);
+            var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == id).Select(i => i.SnapshotJson).FirstOrDefaultAsync(_cts.Token);
+            var report = await Status.GetAsync(_cts.Token);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            (_host, _report) = (host, report);
+            (_addresses, _edge, _edgeContainer) = (string.Join(", ", wiring.Addresses), wiring.RunsEdge, wiring.EdgeContainer);
+            if (json is not null && ReadSnapshot(json) is { } snapshot)
+            {
+                (_networks, _containers) = (snapshot.Networks, snapshot.Containers ?? []);
+            }
+        }
+
+        _loaded = true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _ = KeepFreshAsync(_cts.Token);
+        }
+
+        if (_host is null || _factsFor == _host.Id)
+        {
+            return;
+        }
+
+        var id = _factsFor = _host.Id;
+        try
+        {
+            var facts = (await Format.HostFactsAsync(Agents, [id], _cts.Token)).GetValueOrDefault(id);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            _facts = facts;
+            StateHasChanged();
+            if (string.IsNullOrWhiteSpace(_addresses))
+            {
+                var suggested = await SuggestAddressAsync();
+                if (id == HostId)
+                {
+                    _suggested = suggested;
+                    StateHasChanged();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // The agent may come back or report new containers while the page is open. The form is left as typed.
+    private async Task KeepFreshAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    await InvokeAsync(RefreshHostAsync);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // A failed round leaves the page as it was; the next one tries again.
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task RefreshHostAsync()
+    {
+        var id = HostId;
+        if (_host is null || _host.Id != id)
+        {
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await HostList.GetAsync(db, id, _cts.Token);
+        var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == id).Select(i => i.SnapshotJson).FirstOrDefaultAsync(_cts.Token);
+        var report = await Status.GetAsync(_cts.Token);
+        var facts = _facts ?? (host is { Connected: true } ? (await Format.HostFactsAsync(Agents, [id], _cts.Token)).GetValueOrDefault(id) : null);
+        if (id != HostId)
+        {
+            return;
+        }
+
+        (_host, _report, _facts) = (host, report, facts);
+        if (json is not null && ReadSnapshot(json) is { } snapshot)
+        {
+            (_networks, _containers) = (snapshot.Networks, snapshot.Containers ?? []);
+        }
+
+        StateHasChanged();
+    }
+
+    private static InventorySnapshot? ReadSnapshot(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<InventorySnapshot>(json, RiggingJson.Options);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // The IP most HomePort gate routes use for ports this host publishes: almost always the host's own address.
+    private async Task<string?> SuggestAddressAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var connection = await HomePortSettings.GetAsync(db, Protection, _cts.Token);
+        if (connection is not { Url: { } url, Token: { } token })
+        {
+            return null;
+        }
+
+        var published = _containers.SelectMany(c => c.Ports).Where(p => !p.IsLoopback).Select(p => p.HostPort).ToHashSet();
+        var gate = (await HomePort.FetchAsync(url, token, _cts.Token)).GateApps ?? [];
+        var others = (await HostWirings.GetAllAsync(db, _cts.Token)).Where(w => w.Key != HostId).SelectMany(w => w.Value.Addresses).ToHashSet();
+        return gate.Select(g => Uri.TryCreate(g.Upstream, UriKind.Absolute, out var u) ? u : null)
+            .Where(u => u is not null && published.Contains(u.Port) && IPAddress.TryParse(u.Host, out var ip)
+                && !IPAddress.IsLoopback(ip) && !others.Contains(u.Host))
+            .GroupBy(u => u!.Host)
+            .OrderByDescending(g => g.Count())
+            .Select(g => g.Key)
+            .FirstOrDefault();
+    }
+
+    private Task UseSuggestion()
+    {
+        _addresses = _suggested;
+        return SaveAsync();
+    }
+
+    // Every change checks the session in the database first (LiveSession), not just the sign-in this page started with.
+    private async Task SaveAsync()
+    {
+        if (HostWirings.TryParse(_edge, _edgeContainer, _addresses, out var wiring) is { } problem)
+        {
+            _editError = problem;
+            return;
+        }
+
+        _editError = null;
+        _busy = true;
+        // Taken before the first await: the page may move to another host while this one saves.
+        var id = HostId;
+        try
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            if (await LiveSession.ActorAsync(db, (await AuthenticationState).User, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Links.Host(id)), forceLoad: true);
+                return;
+            }
+
+            await HostWirings.SetAsync(db, id, wiring, actor, Client.Address, _cts.Token);
+            Status.MarkStale();
+            var report = await Status.GetAsync(_cts.Token);
+            if (id == HostId)
+            {
+                _addresses = string.Join(", ", wiring.Addresses);
+                _suggested = null;
+                _report = report;
+            }
+
+            Snackbar.Add("Saved.", Severity.Success);
+        }
+        catch (InvalidOperationException)
+        {
+            _editError = id == HostId ? "This host was removed meanwhile." : null;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RemoveAsync()
+    {
+        var host = _host!;
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            $"Remove {host.Name}?",
+            "Its agent's key stops working straight away and its inventory is deleted. Its containers keep running. To add the host again, pair it with a new code.",
+            yesText: "Remove", cancelText: "Cancel");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var user = (await AuthenticationState).User;
+        if (user.AdminId() is not { } adminId || await LiveSession.ActorAsync(db, user, _cts.Token) is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
+            return;
+        }
+
+        var removed = await HostList.RemoveAsync(db, adminId, host.Id, Client.Address, _cts.Token);
+        await HostWirings.ClearAsync(db, host.Id, _cts.Token);
+        Status.MarkStale();
+        Snackbar.Add(removed ? $"Removed {host.Name}." : $"{host.Name} was already removed.", removed ? Severity.Success : Severity.Info);
+        Navigation.NavigateTo("/hosts");
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

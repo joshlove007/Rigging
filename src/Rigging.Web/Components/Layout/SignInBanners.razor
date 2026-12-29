@@ -4,10 +4,10 @@
 @* On every page: a local (break-glass) admin is signed in, and external sign-in is switched off (docs/design-signin.md §7). *@
 @if (_breakGlass)
 {
-    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="status">
-        You're signed in with a local break-glass account. It's for when sign-in through your provider doesn't work;
-        every use is recorded in the audit trail.
-    </MudAlert>
+    <div class="rg-breakglass" role="status">
+        <MudIcon Icon="@Icons.Material.Outlined.Key" Size="Size.Small" />
+        You're signed in with a local break-glass account. It's for when your sign-in provider doesn't work; every use is recorded in Activity.
+    </div>
 }
 @if (_ssoOff)
 {

@@ -18,7 +18,7 @@
     <MudAppBar Elevation="0" Fixed="true" Class="rg-header">
         <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer"
                        aria-label="Menu" aria-expanded="@(_drawerOpen ? "true" : "false")" />
-        <a href="/apps" class="rg-brand">
+        <a href="/" class="rg-brand">
             <img src="@Assets["rigging-logo.svg"]" alt="" width="32" height="32" />
             <span>Rigging</span>
         </a>
@@ -44,12 +44,10 @@
     </MudAppBar>
     <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0" Class="rg-drawer">
         <MudNavMenu aria-label="Main">
+            <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Dashboard">Overview</MudNavLink>
             <MudNavLink Href="/apps" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Apps">Apps</MudNavLink>
             <MudNavLink Href="/hosts" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Dns">Hosts</MudNavLink>
-            <MudNavLink Href="/library" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.LibraryAdd">Library</MudNavLink>
-            <MudNavLink Disabled="true" Icon="@Icons.Material.Outlined.FactCheck">
-                Plans <span class="rg-nav-soon">coming in v1</span>
-            </MudNavLink>
+            <MudNavLink Href="/library" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.LibraryAdd">Install apps</MudNavLink>
             <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
             @* Token management only ever opens at the top level: inside a frame (a Dock host) this link opens a new tab. *@
             <Rigging.Web.Components.Tokens.TopLevelOnly>
@@ -62,11 +60,11 @@
                                 Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
                 </Otherwise>
             </Rigging.Web.Components.Tokens.TopLevelOnly>
-            <MudNavLink Href="/audit" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.History">Audit</MudNavLink>
+            <MudNavLink Href="/audit" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.History">Activity</MudNavLink>
         </MudNavMenu>
     </MudDrawer>
     <MudMainContent>
-        <MudContainer MaxWidth="MaxWidth.False" Class="py-8">
+        <MudContainer MaxWidth="MaxWidth.False" Class="py-6 rg-content">
             <SignInBanners />
             @Body
         </MudContainer>

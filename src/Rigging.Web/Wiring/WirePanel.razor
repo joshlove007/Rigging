@@ -15,7 +15,12 @@
 @inject Rigging.Web.Auth.CircuitClient Client
 
 @* App names, tab names and addresses are untrusted text: Blazor renders them as text. *@
-<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Wire @(_record?.AppName ?? _appName)</MudText>
+<a class="rg-back" href="@(HostId is null || AppId is null ? "/apps" : $"/apps/{Uri.EscapeDataString(HostId)}/{Uri.EscapeDataString(AppId)}")">← Back to the app</a>
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Publish @(_record?.AppName ?? _appName)</MudText>
+<MudText Typo="Typo.body2" Class="rg-muted mb-4 rg-settings">
+    Publishing gives the app a web address behind HomePort's sign-in and adds a tab for it in HomePort. Rigging proposes
+    the change to HomePort; you approve it there, and nothing changes before that.
+</MudText>
 
 <MudPaper Outlined="true" Class="pa-6 rg-settings">
     @if (_message is not null)
@@ -78,9 +83,10 @@
     }
     else
     {
-        <MudTextField @bind-Value="_host" Label="Host name" Variant="Variant.Outlined" Class="mb-3" autocomplete="off" />
-        <MudTextField @bind-Value="_upstream" Label="Upstream" Placeholder="http://192.168.0.20:8080" Variant="Variant.Outlined" Class="mb-3"
-                      HelperText="The app's published port on its host's LAN address. Set that address on the Hosts page to have it filled in." autocomplete="off" />
+        <MudTextField @bind-Value="_host" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined" Class="mb-3"
+                      HelperText="Where people will open it. It needs a DNS record pointing at your home." autocomplete="off" />
+        <MudTextField @bind-Value="_upstream" Label="Where the app listens" Placeholder="http://192.168.0.20:8080" Variant="Variant.Outlined" Class="mb-3"
+                      HelperText="The app's port on its host's IP address. Set that address on the host's page to have it filled in." autocomplete="off" />
         <MudSelect T="int" @bind-Value="_group" Label="Who gets in" Variant="Variant.Outlined" Class="mb-3">
             @foreach (var group in _groups)
             {
@@ -173,13 +179,21 @@
         _appName = _tabName = row.Status.Known?.Name ?? row.Status.Name;
         _category = row.Status.Known?.Category;
         _image = StatusChips.IconUrl(row.Status)?.AbsoluteUri ?? WiringDefaults.FallbackImage;
-        _host = WiringDefaults.Host(row.Status.Known?.Suggest ?? row.Status.Name, connection.Url, PublicAddress.Base);
+        _host = WiringDefaults.Host(row.Status.Known?.Suggest ?? row.Status.Name,
+            [connection.Url, PublicAddress.Base, .. SiblingAddresses(report)]);
         _upstream = WiringDefaults.Upstream(row.Containers, wiring.Addresses, row.Status.Known?.HttpPort);
         if (connection is { Url: { } url, Token: { } token })
         {
             _groups = await Wiring.GroupsAsync(url, token, _cts.Token);
         }
     }
+
+    // Other apps' web addresses, most used domain first: they say which domain yours is when HomePort's address doesn't.
+    private static IEnumerable<Uri> SiblingAddresses(StatusReport report) =>
+        report.Apps.SelectMany(a => a.Status.Address.Hosts)
+            .GroupBy(h => h[(h.IndexOf('.', StringComparison.Ordinal) + 1)..], StringComparer.Ordinal)
+            .OrderByDescending(g => g.Count())
+            .Select(g => new Uri(Rigging.Web.Components.Parts.AppFacts.RouteUrl(g.First())));
 
     protected override void OnAfterRender(bool firstRender)
     {

@@ -14,10 +14,10 @@ backup policy. One plan, approved by a person, and every step can be undone.
 Rigging doesn't run your apps and isn't a container manager. Keep using the tool you like for that (Arcane, Komodo,
 Portainer, the docker CLI). Rigging owns the wiring around your containers, not the runtime under them.
 
-> **Status: v0, a discovery preview.** Rigging finds the apps on your hosts and shows what each one is wired
-> to and what's missing. It can also change things when an admin asks, with every change audited: **Wire** on the
-> Apps page proposes a HomePort gate route and tab ([how](docs/configuration.md#wiring-an-app)), and it manages its
-> own [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and installs Uptime Kuma or whoami
+> **Status: v0, a discovery preview.** Rigging finds the apps on your hosts and shows how each one is reached and what
+> needs attention. It can also change things when an admin asks, with every change audited: **Publish** on an app's
+> page proposes a HomePort gate route and tab ([how](docs/configuration.md#wiring-an-app)), and it manages its own
+> [Azure DNS records](docs/configuration.md#dns-records-azure-dns) and installs Uptime Kuma or whoami
 > [through Arcane](docs/configuration.md#arcane). The design is in [docs/design.md](docs/design.md).
 
 ## Quick start
