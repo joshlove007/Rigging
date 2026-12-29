@@ -97,6 +97,8 @@ public sealed class DnsService(
 
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // Recorded before it's sent: the agent finishes a write even if this request is cancelled.
+        await AuditAsync(db, actor, action, $"asked: {name} {detail} on {AgentAudit.Agent(host.Name, host.Id)}");
         DnsChange change;
         try
         {
@@ -104,15 +106,19 @@ public sealed class DnsService(
         }
         catch (AgentCallException e)
         {
-            // The agent may have done it before the answer was lost, so it's recorded either way.
+            // The agent may have done it before the answer was lost.
             change = new(DnsStates.Refused, name, "", detail, AgentMessages.Describe(e.Code));
         }
 
-        AgentAudit.Add(db, time, actor.Name, change.State == DnsStates.Refused ? $"{action}.refused" : action,
-            $"{change.Name} {change.Type} {change.Target} on {AgentAudit.Agent(host.Name, host.Id)}: {change.Message}",
-            actor.Address);
-        await db.SaveChangesAsync(CancellationToken.None);
+        await AuditAsync(db, actor, change.State == DnsStates.Refused ? $"{action}.refused" : $"{action}.result",
+            $"{change.Name} {change.Type} {change.Target} on {AgentAudit.Agent(host.Name, host.Id)}: {change.Message}");
         status.MarkStale();
         return change;
+    }
+
+    private async Task AuditAsync(RiggingDb db, Actor actor, string action, string details)
+    {
+        AgentAudit.Add(db, time, actor.Name, action, details, actor.Address);
+        await db.SaveChangesAsync(CancellationToken.None);
     }
 }

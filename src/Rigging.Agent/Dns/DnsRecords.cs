@@ -106,14 +106,16 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             {
                 await azure.PutAsync(type, name, target, dns.Ttl, Mark(dns.Zone, type, name, target, dns.Ttl), current?.ETag, write);
             }
-            catch (Exception e) when (other is not null && IsAzureFailure(e, ct))
+            catch (Exception e) when (other is not null && IsAzureFailure(e, CancellationToken.None))
             {
+                // On its own clock: the new record may have failed by running out of time.
+                using var restoring = new CancellationTokenSource(WriteLimit);
                 try
                 {
                     await azure.PutAsync(otherType, name, other.Target!, other.Ttl,
-                        Mark(dns.Zone, otherType, name, other.Target!, other.Ttl), null, write);
+                        Mark(dns.Zone, otherType, name, other.Target!, other.Ttl), null, restoring.Token);
                 }
-                catch (Exception again) when (IsAzureFailure(again, ct))
+                catch (Exception again) when (IsAzureFailure(again, CancellationToken.None))
                 {
                     throw new AgentRefusal(
                         $"The new record failed, and putting the old {otherType} record for {fqdn} (to {other.Target}) back failed too. Create it again.",
@@ -125,7 +127,8 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
             return new(DnsStates.Applied, fqdn, type, target, current is null && other is null ? "Created." : "Updated.");
         }
-        catch (Exception e) when (IsAzureFailure(e, ct))
+        // A write that ran out of time is reported even when the request is already gone, so it's logged.
+        catch (Exception e) when (IsAzureFailure(e, CancellationToken.None))
         {
             return Refused(Describe(e));
         }
@@ -159,7 +162,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             await azure.DeleteAsync(args.Type, name, current.ETag, writing.Token);
             return new(DnsStates.Applied, fqdn, args.Type, current.Target!, "Deleted.");
         }
-        catch (Exception e) when (IsAzureFailure(e, ct))
+        catch (Exception e) when (IsAzureFailure(e, CancellationToken.None))
         {
             return Refused(Describe(e));
         }

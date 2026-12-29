@@ -43,12 +43,19 @@ public static class AppFacts
         };
     }
 
+    /// <summary>A route's address, with its path for HomePort's path-mode apps; IPv6 hosts are bracketed.</summary>
+    public static string RouteUrl(string host, string? pathPrefix = null) =>
+        new UriBuilder(Uri.UriSchemeHttps, host) { Port = -1, Path = $"{pathPrefix?.TrimEnd('/')}/" }.Uri.AbsoluteUri;
+
+    /// <summary>The address as people say it: <c>home.example.com/jellyfin</c>.</summary>
+    public static string RouteName(string host, string? pathPrefix = null) => $"{host}{pathPrefix?.TrimEnd('/')}";
+
     /// <summary>The address people open: the first gate route that's on and served.</summary>
     public static string? PublicUrl(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
         return app.Route.Routes.Where(r => r is { Enabled: true, Served: true })
-            .Select(r => $"https://{r.Host}{r.PathPrefix}/")
+            .Select(r => RouteUrl(r.Host, r.PathPrefix))
             .FirstOrDefault();
     }
 
@@ -143,7 +150,8 @@ public static class AppFacts
             }
         }
 
-        if (app.Route.State is RouteState.NotServed or RouteState.Disabled or RouteState.Maintenance)
+        var unserved = app.Route.Routes.Any(r => r is { Enabled: true, Served: false });
+        if (unserved || app.Route.State is RouteState.NotServed or RouteState.Disabled or RouteState.Maintenance)
         {
             var title = app.Route.State switch
             {

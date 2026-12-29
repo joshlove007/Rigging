@@ -72,7 +72,13 @@ public sealed class ConnectionsService(
     public Task<SettingsResult> SaveArcaneAsync(
         string hostId, ArcaneSettingsInput input, string? apiKey, bool clearKey, Actor actor, CancellationToken ct) =>
         SaveAsync(hostId, new SettingsArgs(SettingsSections.Arcane, Arcane: input, ClearSecret: clearKey), apiKey, actor,
-            "settings.arcane", $"address {input.Url ?? "from the environment"}", ct);
+            "settings.arcane", $"address {Loggable(input.Url)}", ct);
+
+    // A typed address may carry a password, so only its scheme, host and port are recorded.
+    private static string Loggable(string? url) =>
+        string.IsNullOrWhiteSpace(url) ? "from the environment"
+        : Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? $"{uri.Scheme}://{uri.Authority}"
+        : "not a web address";
 
     public Task<SettingsResult> TestArcaneAsync(string hostId, ArcaneSettingsInput? input, string? apiKey, CancellationToken ct) =>
         TestAsync(hostId, new SettingsArgs(SettingsSections.Arcane, Arcane: input), apiKey, ct);
@@ -89,6 +95,15 @@ public sealed class ConnectionsService(
 
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // The token goes to the address it was entered for, so a new address needs it entered again.
+        if (string.IsNullOrWhiteSpace(token) && !clearToken && await HomePortSettings.HasTokenAsync(db, ct)
+            && HomePortSettings.TryParseUrl(url, out var next)
+            && (!HomePortSettings.TryParseUrl(await HomePortSettings.GetUrlTextAsync(db, ct), out var previous)
+                || next!.GetLeftPart(UriPartial.Authority) != previous!.GetLeftPart(UriPartial.Authority)))
+        {
+            return new(false, "Enter the HomePort token again: it's only sent to the address it was saved with.");
+        }
+
         await HomePortSettings.SetUrlAsync(db, url, actor.Name, actor.Address, ct);
         if (!string.IsNullOrWhiteSpace(token) || clearToken)
         {
