@@ -7,10 +7,14 @@ using Rigging.Web.Settings;
 namespace Rigging.Web.Wiring;
 
 /// <summary>
-/// What Rigging asked HomePort to make for one app. <see cref="OwnerRef"/> is on every item of the wiring, which is how
-/// Unwire finds them again.
+/// What Rigging made for one app. <see cref="OwnerRef"/> is on every HomePort item of the wiring, which is how
+/// Unwire finds them again; <see cref="Dns"/> is a record this wiring created.
 /// </summary>
-public sealed record WiringRecord(string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null);
+public sealed record WiringRecord(
+    string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null);
+
+/// <param name="Name">The full name.</param>
+public sealed record WiringDns(string HostId, string Name, string Type);
 
 /// <summary>Stored as settings, <c>wiring:&lt;host id&gt;:&lt;app id&gt;</c>, so it needs no schema of its own.</summary>
 public static class WiringStore
@@ -44,6 +48,12 @@ public static class WiringStore
     {
         ArgumentNullException.ThrowIfNull(db);
         await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync(ct);
+        // A copy this context still tracks would stop the same key being added again.
+        foreach (var entry in db.ChangeTracker.Entries<Setting>().Where(e => e.Entity.Key == key).ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
+
         AuditLog.Add(db, actor, "wiring.removed", key, address);
         await db.SaveChangesAsync(ct);
     }

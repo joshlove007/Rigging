@@ -420,6 +420,44 @@ code, .rg-secret {
   margin-bottom: 8px;
 }
 
+.rg-app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  margin-bottom: 16px;
+}
+
+.rg-run {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.rg-run-step {
+  display: flex;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+}
+
+.rg-run-step:first-child {
+  border-top: 0;
+}
+
+.rg-run-icon {
+  flex: none;
+  width: 24px;
+  color: var(--mud-palette-text-disabled);
+}
+
+.rg-run-ok .rg-run-icon { color: var(--mud-palette-success); }
+.rg-run-failed .rg-run-icon { color: var(--mud-palette-error); }
+.rg-run-waiting .rg-run-icon { color: var(--mud-palette-warning); }
+.rg-run-skipped .rg-run-icon { color: var(--mud-palette-text-secondary); }
+
 .rg-card-head {
   display: flex;
   gap: 10px;

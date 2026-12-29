@@ -1,10 +1,15 @@
 @page "/apps/{HostId}/{AppId}"
 @attribute [StreamRendering]
 @inherits ReportPage
+@using Rigging.Web.Apps
 @using Rigging.Web.HomePort
 @using Rigging.Web.Wiring
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
+@inject AppsService Apps
+@inject IDialogService Dialogs
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
 
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
@@ -72,6 +77,57 @@ else
         <Pill Text="@state" Tone="tone" Title="@app.Health.Text" />
         <span class="rg-muted">@app.Health.Text</span>
     </div>
+
+    <section class="rg-panel rg-app-actions" aria-label="Actions">
+        @if (_details is null)
+        {
+            <span class="rg-muted rg-small">Asking Arcane what can be done…</span>
+        }
+        else if (_details.Actions.Count == 0)
+        {
+            <span class="rg-muted rg-small">
+                Start, stop, restart and redeploy work through Arcane. @_details.ActionsProblem
+                <a href="/settings#arcane">Connect Arcane</a>
+            </span>
+        }
+        else
+        {
+            var stopped = app.Health.Running < app.Health.Total;
+            <div class="rg-actions">
+                @if (stopped)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
+                               Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
+                }
+                @if (app.Health.Running > 0)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
+                               Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
+                               Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
+                           Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Redeploy)"
+                           title="Pulls newer images and recreates the containers">Redeploy</MudButton>
+            </div>
+            @if (_details.ArcaneProject is { } project)
+            {
+                <span class="rg-muted rg-small">Arcane project @project.Name</span>
+            }
+        }
+        @if (_doing is { } doing)
+        {
+            <div class="rg-waiting">
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                <span>@Doing(doing) @(_job?.Message)</span>
+            </div>
+        }
+        else if (_job is { } job)
+        {
+            <MudAlert Severity="@(job.State == JobStates.Succeeded ? Severity.Success : job.State == JobStates.Failed ? Severity.Error : Severity.Warning)"
+                      Dense="true">@(job.Message ?? (job.State == JobStates.Succeeded ? "Done." : "Arcane didn't say how it went."))</MudAlert>
+        }
+    </section>
 
     @if (problems.Count > 0)
     {
@@ -306,6 +362,13 @@ else
     private AppRow? _row;
     private IReadOnlyList<string> _addresses = [];
     private WiringRecord? _wiring;
+    private AppDetails? _details;
+    private string? _detailsFor;
+    private AppAction? _doing;
+    private JobResult? _job;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
     [Parameter]
     public string HostId { get; set; } = "";
@@ -325,7 +388,91 @@ else
             .Distinct()];
 
     // Another app can be opened from this page, so everything is looked up again when the ids change.
-    protected override Task OnParametersSetAsync() => OnReportAsync();
+    protected override Task OnParametersSetAsync()
+    {
+        if (_detailsFor != $"{HostId}/{AppId}")
+        {
+            (_details, _job, _doing) = (null, null, null);
+        }
+
+        return OnReportAsync();
+    }
+
+    // Arcane is asked once the page is live: it's another call to the host's agent.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        var key = $"{HostId}/{AppId}";
+        if (_row is null || _detailsFor == key)
+        {
+            return;
+        }
+
+        _detailsFor = key;
+        try
+        {
+            var details = await Apps.GetAsync(HostId, AppId, Closed);
+            if (key == $"{HostId}/{AppId}")
+            {
+                _details = details;
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task ActAsync(AppAction action)
+    {
+        var (hostId, appId, name) = (HostId, AppId, _row!.Status.Name);
+        if (action != AppAction.Start)
+        {
+            var (title, message, yes) = action switch
+            {
+                AppAction.Stop => ($"Stop {name}?", "Its containers stop until you start them again.", "Stop"),
+                AppAction.Restart => ($"Restart {name}?", "It's unavailable for a moment.", "Restart"),
+                _ => ($"Redeploy {name}?", "Pulls newer images and recreates the containers. It's unavailable while that runs.", "Redeploy"),
+            };
+            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            {
+                return;
+            }
+        }
+
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor(Links.App(hostId, appId)), forceLoad: true);
+            return;
+        }
+
+        (_doing, _job) = (action, null);
+        StateHasChanged();
+        // Not the page's token: leaving the page mustn't stop the action being followed and audited.
+        var result = await Apps.RunAsync(hostId, appId, action, actor, progress => _ = InvokeAsync(() =>
+        {
+            if (hostId == HostId && appId == AppId)
+            {
+                _job = progress;
+                StateHasChanged();
+            }
+        }), CancellationToken.None);
+
+        if (hostId == HostId && appId == AppId)
+        {
+            (_doing, _job) = (null, result);
+            await RefreshAsync();
+        }
+    }
+
+    private static string Doing(AppAction action) => action switch
+    {
+        AppAction.Start => "Starting…",
+        AppAction.Stop => "Stopping…",
+        AppAction.Restart => "Restarting…",
+        _ => "Redeploying…",
+    };
 
     protected override async Task OnReportAsync()
     {

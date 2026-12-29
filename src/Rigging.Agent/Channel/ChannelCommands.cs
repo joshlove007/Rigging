@@ -83,11 +83,14 @@ internal static class ChannelCommands
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var library = new LibraryInstaller(
                 () => settings.Arcane().Settings, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var apps = new AppActions(
+                () => settings.Arcane().Settings, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
                 Settings = settingsOps,
                 Library = library,
+                Apps = apps,
                 Jobs = jobs,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);

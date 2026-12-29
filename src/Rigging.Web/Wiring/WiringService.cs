@@ -18,7 +18,12 @@ public sealed record PlanDraft(string ClientRef, JsonObject Body, IReadOnlyList<
 /// <summary>Neither a draft nor a problem means there's nothing left to do.</summary>
 public sealed record Drafted(PlanDraft? Draft, string? Problem = null);
 
-public sealed record PlanRef(string ClientRef, string? PlanId = null, string? ApprovalUrl = null);
+/// <param name="Direct">Rigging applied it with HomePort's direct writes, so there's no plan to follow.</param>
+public sealed record PlanRef(string ClientRef, string? PlanId = null, string? ApprovalUrl = null, bool Direct = false);
+
+/// <summary>What <see cref="WiringService.ApplyAsync"/> did: <see cref="Remaining"/> is what still needs a plan.</summary>
+/// <param name="Definite">False when a write's answer was lost, so it may have been made.</param>
+public sealed record Applied(int Done, PlanDraft? Remaining, string? Problem = null, bool Definite = true);
 
 /// <summary>
 /// A null <see cref="Plan"/> means HomePort made nothing. A plan without an id means the answer was lost: polling finds
@@ -32,8 +37,8 @@ public sealed record Polled(PlanRef Plan, string? Status, string? Problem = null
 public sealed record HomePortGroup(int Id, string Name);
 
 /// <summary>
-/// "Wire lite": asks HomePort, through config plans a person approves there, to put a gate route and a tab in front of
-/// an app, or to take them away again. Rigging writes nothing else: no DNS, no Docker.
+/// HomePort's side of wiring an app: a gate route and a tab in front of it, or their removal, applied directly when the
+/// token's scopes allow and otherwise through a config plan a person approves in HomePort.
 /// </summary>
 public sealed partial class WiringService(HttpClient http, HomePortClient homePort)
 {
@@ -228,9 +233,99 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             : new(new PlanRef(draft.ClientRef), answer.Problem ?? "HomePort's answer was lost. Rigging will look for the plan.");
     }
 
+    /// <summary>
+    /// Applies a draft with HomePort's direct writes, as far as the token's scopes allow. HomePort refuses a new gate
+    /// route without <c>admin:high</c> and a tab without <c>config:apply</c>; at the first step it refuses for scope or
+    /// risk, the steps left go back as a draft for a plan.
+    /// </summary>
+    public async Task<Applied> ApplyAsync(Uri url, string token, PlanDraft draft, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        var steps = (draft.Body["steps"] as JsonArray ?? []).Select(s => s!.AsObject()).ToList();
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var answer = await ApplyStepAsync(url, token, steps[i], $"{draft.ClientRef}-{i + 1}", ct);
+            if (answer.Problem is null && answer.Code is null && answer.Status is null or HttpStatusCode.OK or HttpStatusCode.Created
+                or HttpStatusCode.NoContent)
+            {
+                continue;
+            }
+
+            if (answer.Status == HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk")
+            {
+                var body = draft.Body.DeepClone().AsObject();
+                body["steps"] = new JsonArray([.. steps.Skip(i).Select(s => s.DeepClone())]);
+                return new(i, draft with { Body = body });
+            }
+
+            // As for plans: only a 3xx or 4xx says nothing was made.
+            var definite = (int?)answer.Status is >= 300 and < 500 && answer.Code?.StartsWith("idempotency", StringComparison.Ordinal) != true;
+            return new(i, null, Refusal(answer, draft), definite);
+        }
+
+        return new(steps.Count, null);
+    }
+
+    /// <summary>Withdraws a pending plan of Rigging's.</summary>
+    public async Task<string?> CancelPlanAsync(Uri url, string token, string planId, CancellationToken ct)
+    {
+        var answer = await SendAsync(HttpMethod.Post, url, token, $"{PlansPath}/{Uri.EscapeDataString(planId)}/cancel", [], ct);
+        return answer.Status is HttpStatusCode.OK or HttpStatusCode.NoContent ? null : Refusal(answer);
+    }
+
+    private async Task<Answer> ApplyStepAsync(
+        Uri url, string token, JsonObject step, string idempotencyKey, CancellationToken ct)
+    {
+        var op = (string?)step["op"];
+        var body = step["body"]?.DeepClone().AsObject();
+        switch (op)
+        {
+            case "gate.import":
+                return await SendAsync(HttpMethod.Post, url, token, "api/admin/v1/gate/import?preview=false", body, ct,
+                    idempotencyKey: idempotencyKey);
+            case "category.create":
+                return await SendAsync(HttpMethod.Post, url, token, HomePortClient.CategoriesPath, body, ct,
+                    idempotencyKey: idempotencyKey);
+            case "tab.create":
+                if ((string?)step["category"] is { } category)
+                {
+                    var list = await SendAsync(HttpMethod.Get, url, token, HomePortClient.CategoriesPath, null, ct);
+                    var id = (Items(list.Json) ?? [])
+                        .FirstOrDefault(c => string.Equals(Text(c, "name"), category, StringComparison.OrdinalIgnoreCase));
+                    if (id.ValueKind != JsonValueKind.Object || Number(id, "categoryId") is not { } categoryId)
+                    {
+                        return list.Json is null
+                            ? list with { Status = HttpStatusCode.FailedDependency }
+                            : new(Status: HttpStatusCode.UnprocessableEntity, Problem: $"HomePort has no category called {category}.");
+                    }
+
+                    body!["categoryId"] = categoryId;
+                }
+
+                return await SendAsync(HttpMethod.Post, url, token, HomePortClient.TabsPath, body, ct,
+                    idempotencyKey: idempotencyKey);
+            case "tab.delete" or "gate.app.delete":
+                var path = $"{(op == "tab.delete" ? HomePortClient.TabsPath : HomePortClient.GateAppsPath)}/{(int?)step["id"]}";
+                var current = await SendAsync(HttpMethod.Get, url, token, path, null, ct);
+                if (current.Status == HttpStatusCode.NotFound)
+                {
+                    return new(Status: HttpStatusCode.NoContent);
+                }
+
+                return current.Json is null ? current : await SendAsync(HttpMethod.Delete, url, token, path, null, ct, current.ETag);
+            default:
+                return new(Status: HttpStatusCode.Forbidden, Code: "auth.scope");
+        }
+    }
+
     public async Task<Polled> PollAsync(Uri url, string token, PlanRef plan, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Direct)
+        {
+            return new(plan, "applied");
+        }
+
         var path = plan.PlanId is { } id ? $"{PlansPath}/{id}" : $"{PlansPath}?clientRef={Uri.EscapeDataString(plan.ClientRef)}";
         var answer = await SendAsync(HttpMethod.Get, url, token, path, null, ct);
         if (answer.Status == HttpStatusCode.NotFound && plan.PlanId is not null)
@@ -295,7 +390,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         };
     }
 
-    private async Task<Answer> SendAsync(HttpMethod method, Uri url, string token, string path, JsonObject? body, CancellationToken ct)
+    private async Task<Answer> SendAsync(
+        HttpMethod method, Uri url, string token, string path, JsonObject? body, CancellationToken ct, string? ifMatch = null,
+        string? idempotencyKey = null)
     {
         // Nothing is sent, so for a plan this counts as a refusal.
         if (HomePortClient.CheckSettings(url, token) is { } settingsProblem)
@@ -308,6 +405,16 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             using var request = new HttpRequestMessage(method, new Uri($"{url.GetLeftPart(UriPartial.Path).TrimEnd('/')}/{path}"));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            if (ifMatch is not null)
+            {
+                request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+            }
+
+            if (idempotencyKey is not null)
+            {
+                request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
+            }
+
             if (body is not null)
             {
                 request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -317,8 +424,11 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             JsonElement? json = null;
             try
             {
-                using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
-                json = document.RootElement.Clone();
+                if (response.StatusCode != HttpStatusCode.NoContent)
+                {
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+                    json = document.RootElement.Clone();
+                }
             }
             catch (JsonException)
             {
@@ -327,7 +437,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
 
             if (response.IsSuccessStatusCode)
             {
-                return new(json, response.StatusCode, Problem: json is null ? "HomePort's answer wasn't JSON." : null);
+                return new(json, response.StatusCode,
+                    Problem: json is null && response.StatusCode != HttpStatusCode.NoContent ? "HomePort's answer wasn't JSON." : null,
+                    ETag: response.Headers.ETag?.ToString());
             }
 
             // Only the stable code and step number are used, never HomePort's words.
@@ -371,5 +483,6 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
     private static partial Regex CodeShape();
 
     private readonly record struct Answer(
-        JsonElement? Json = null, HttpStatusCode? Status = null, string? Code = null, int? Step = null, string? Problem = null);
+        JsonElement? Json = null, HttpStatusCode? Status = null, string? Code = null, int? Step = null, string? Problem = null,
+        string? ETag = null);
 }

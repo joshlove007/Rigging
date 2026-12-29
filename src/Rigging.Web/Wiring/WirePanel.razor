@@ -1,143 +1,191 @@
-@using System.Net.Sockets
 @using Microsoft.AspNetCore.DataProtection
+@using Rigging.Web.Components.Layout
+@using Rigging.Web.Components.Parts
+@using Rigging.Web.DnsRecords
+@using Rigging.Web.Engine
 @using Rigging.Web.HomePort
-@using Rigging.Web.Hosting
 @using Rigging.Web.Settings
-@using Rigging.Web.Status
 @implements IDisposable
 @inject IServiceScopeFactory Scopes
+@inject WirePipeline Pipeline
+@inject DnsService Dns
 @inject IDataProtectionProvider Protection
-@inject StatusService Status
-@inject StatusProbes Probes
-@inject WiringService Wiring
-@inject PublicUrl PublicAddress
+@inject IDialogService Dialogs
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 
 @* App names, tab names and addresses are untrusted text: Blazor renders them as text. *@
-<a class="rg-back" href="@(HostId is null || AppId is null ? "/apps" : $"/apps/{Uri.EscapeDataString(HostId)}/{Uri.EscapeDataString(AppId)}")">← Back to the app</a>
-<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Publish @(_record?.AppName ?? _appName)</MudText>
+<a class="rg-back" href="@(_suggestion is null && _record is null ? "/apps" : Links.App(HostId!, AppId!))">← Back to the app</a>
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Publish @(_record?.AppName ?? _suggestion?.AppName)</MudText>
 <MudText Typo="Typo.body2" Class="rg-muted mb-4 rg-settings">
-    Publishing gives the app a web address behind HomePort's sign-in and adds a tab for it in HomePort. Rigging proposes
-    the change to HomePort; you approve it there, and nothing changes before that.
+    One button gives the app a web address: a DNS record, a route through HomePort's sign-in gate and a tab in HomePort.
 </MudText>
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings">
-    @if (_message is not null)
-    {
-        <MudAlert Severity="@_severity" Dense="true" Class="mb-4">@_message</MudAlert>
-    }
-
-    @if (!_loaded)
-    {
-        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
-    }
-    else if (_record is { } record)
-    {
-        var plan = record.Unwire ?? record.Wire;
-        <MudText Class="mb-2">
-            <MudLink Href="@($"https://{record.Address}/")" Target="_blank">@record.Address</MudLink>
-        </MudText>
-        <MudText Class="mb-2">
-            @(record.Unwire is null ? "Wire" : "Unwire") plan: <strong>@(_status ?? "checking…")</strong>
-        </MudText>
-        @if (plan.ApprovalUrl is { } approval)
-        {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@approval" Target="_blank" rel="noopener noreferrer"
-                       Class="mb-4">@(_status == "pending" ? "Approve in HomePort" : "Open the plan in HomePort")</MudButton>
-        }
-        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
-            The app's own port stays open: anyone who can reach it directly skips the gate. Rigging doesn't isolate apps yet.
-        </MudAlert>
-
-        @if (record.Unwire is null && _status == "applied")
-        {
-            @if (_draft is null)
+@if (!_loaded)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else if (_suggestion is null && _record is null && _run is null)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="There's no such app. It may have been removed or renamed.">
+        <Action><MudButton Href="/apps" Variant="Variant.Filled" Color="Color.Primary">Back to apps</MudButton></Action>
+    </EmptyState>
+}
+else if (_run is not null)
+{
+    <section class="rg-panel rg-settings" aria-live="polite">
+        <h2 class="rg-panel-title">@RunTitle(_run)</h2>
+        <ol class="rg-run">
+            @foreach (var step in _run.Steps)
             {
-                <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="PreviewUnwireAsync">Unwire</MudButton>
+                <li class="rg-run-step rg-run-@step.State.ToString().ToLowerInvariant()">
+                    <span class="rg-run-icon">
+                        @if (step.State == StepState.Running)
+                        {
+                            <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                        }
+                        else
+                        {
+                            <MudIcon Icon="@StepIcon(step.State)" />
+                        }
+                    </span>
+                    <div>
+                        <div class="rg-strong">@step.Title <span class="rg-visually-hidden">: @step.State</span></div>
+                        @if (step.Message is not null)
+                        {
+                            <div class="rg-small rg-muted">@step.Message</div>
+                        }
+                        @if (step.Link is not null)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="@step.Link" Target="_blank"
+                                       rel="noopener noreferrer" Class="mt-1">Approve in HomePort</MudButton>
+                        }
+                    </div>
+                </li>
             }
-            else
+        </ol>
+        @if (_run.Finished)
+        {
+            @if (_run.Succeeded && !_run.Unwire)
             {
-                <ul class="rg-reasons">
-                    @foreach (var line in _draft.Lines)
-                    {
-                        <li>@line</li>
-                    }
-                </ul>
-                <MudText Typo="Typo.body2" Class="rg-muted mb-2">A category stays.</MudText>
-                <MudButton Variant="Variant.Filled" Color="Color.Error" Disabled="_busy" OnClick="SendUnwireAsync">Create unwire plan</MudButton>
+                <MudAlert Severity="Severity.Success" Class="mb-3">
+                    @_run.AppName is published at
+                    <a href="@($"https://{_run.Address}/")" target="_blank" rel="noopener noreferrer">@_run.Address</a>.
+                </MudAlert>
             }
-        }
-        else if (record.Unwire is null && _status is not (null or "pending"))
-        {
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="ForgetAsync">Start over</MudButton>
-        }
-        else if (record.Unwire is not null && _status == "missing")
-        {
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="DropUnwireAsync">Give up on this unwire plan</MudButton>
-        }
-    }
-    else if (_appName is null)
-    {
-        <MudText>There's no such app. <MudLink Href="/apps">Back to Apps</MudLink></MudText>
-    }
-    else
-    {
-        <MudTextField @bind-Value="_host" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined" Class="mb-3"
-                      HelperText="Where people will open it. It needs a DNS record pointing at your home." autocomplete="off" />
-        <MudTextField @bind-Value="_upstream" Label="Where the app listens" Placeholder="http://192.168.0.20:8080" Variant="Variant.Outlined" Class="mb-3"
-                      HelperText="The app's port on its host's IP address. Set that address on the host's page to have it filled in." autocomplete="off" />
-        <MudSelect T="int" @bind-Value="_group" Label="Who gets in" Variant="Variant.Outlined" Class="mb-3">
-            @foreach (var group in _groups)
+            else if (_run.Succeeded)
             {
-                <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
+                <MudAlert Severity="Severity.Success" Class="mb-3">Unpublished. The app itself keeps running.</MudAlert>
             }
-        </MudSelect>
-        <MudTextField @bind-Value="_tabName" Label="Tab name" MaxLength="50" Variant="Variant.Outlined" Class="mb-3" autocomplete="off" />
-        <MudTextField @bind-Value="_category" Label="Category (optional)" MaxLength="50" Variant="Variant.Outlined" Class="mb-3" autocomplete="off" />
-
-        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="PreviewAsync">Preview</MudButton>
-
-        @* Shown only while the form still says what was previewed. *@
-        @if (_draft is not null && _previewed == Form)
-        {
-            <ul class="rg-reasons">
-                @foreach (var line in _draft.Lines)
+            <div class="rg-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@Links.App(HostId!, AppId!)">Open the app's page</MudButton>
+                @if (!_run.Succeeded)
                 {
-                    <li>@line</li>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="BackToFormAsync">Try again</MudButton>
                 }
-            </ul>
-            @if (_dnsWarning is not null)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@_dnsWarning</MudAlert>
-            }
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
-                The app's own port stays open: anyone who can reach it directly skips the gate. Rigging doesn't isolate apps yet.
-            </MudAlert>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="CreateAsync">Create plan</MudButton>
+            </div>
         }
-    }
-</MudPaper>
+        else
+        {
+            <div class="rg-muted rg-small">This keeps going if you leave the page; come back to see how it went.</div>
+        }
+    </section>
+}
+else if (_record is { } record)
+{
+    <section class="rg-panel rg-settings">
+        <h2 class="rg-panel-title">@RecordTitle(record)</h2>
+        <p>
+            <a href="@($"https://{record.Address}/")" target="_blank" rel="noopener noreferrer">@record.Address</a>
+            @if (record.Dns is { } made)
+            {
+                <span class="rg-muted"> · Rigging made its @made.Type record</span>
+            }
+        </p>
+        @if (record.Wire is { Direct: false, ApprovalUrl: { } approval })
+        {
+            <p class="rg-small"><a href="@approval" target="_blank" rel="noopener noreferrer">See the plan in HomePort</a></p>
+        }
+        <p class="rg-small rg-muted">
+            <strong>Check it</strong> finishes anything missing and tests the address. <strong>Unpublish</strong> removes the HomePort
+            gate and tab@(record.Dns is null ? "" : " and the DNS record"); the app keeps running.
+        </p>
+        @if (_message is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
+        }
+        <div class="rg-actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="CheckAsync">Check it</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnpublishAsync">Unpublish</MudButton>
+        </div>
+    </section>
+}
+else if (_suggestion is { } suggestion)
+{
+    <div class="rg-grid-half">
+        <section class="rg-panel">
+            @if (_message is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
+            }
+            <MudTextField @bind-Value="_host" Immediate="true" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" HelperText="Where people will open it." autocomplete="off" />
+            <MudSelect T="int" @bind-Value="_group" Label="Who gets in" Variant="Variant.Outlined" Margin="Margin.Dense">
+                @foreach (var group in suggestion.Groups)
+                {
+                    <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
+                }
+            </MudSelect>
+            <MudTextField @bind-Value="_tabName" Immediate="true" Label="Tab name in HomePort" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            <MudTextField @bind-Value="_category" Immediate="true" Label="Tab category (optional)" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            <details class="rg-notes">
+                <summary>Advanced: where it listens and where DNS points</summary>
+                <MudTextField @bind-Value="_upstream" Immediate="true" Label="Where the app listens" Placeholder="Rigging picks it" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" HelperText="@suggestion.UpstreamNote" Class="mt-2" autocomplete="off" />
+                <MudTextField @bind-Value="_dnsTarget" Immediate="true" Label="A new DNS record points to" Placeholder="Your public IP or HomePort's name"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            </details>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" Size="Size.Large" FullWidth="true"
+                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_host) || string.IsNullOrWhiteSpace(_tabName))" OnClick="PublishAsync">
+                Publish @suggestion.AppName
+            </MudButton>
+        </section>
+
+        <section class="rg-panel" aria-labelledby="plan">
+            <h2 id="plan" class="rg-panel-title">What happens when you press Publish</h2>
+            <ol class="rg-steps">
+                <li>
+                    @if (string.IsNullOrWhiteSpace(_upstream))
+                    {
+                        <span>Rigging finds where the app listens. @suggestion.UpstreamNote</span>
+                    }
+                    else
+                    {
+                        <span>Visitors are sent to <code>@_upstream</code>.</span>
+                    }
+                </li>
+                <li>@DnsSentence()</li>
+                @if (_homePort)
+                {
+                    <li>HomePort gets a gate at <code>https://@HostText/</code> letting in <strong>@GroupName</strong>, and a tab <strong>@_tabName</strong>.
+                        <span class="rg-small rg-muted">If your token can't write directly, you'll get a link to approve it in HomePort.</span></li>
+                }
+                else
+                {
+                    <li class="rg-text-warn">HomePort isn't connected, so no gate or tab is made. <a href="/settings#homeport">Connect it first</a>.</li>
+                }
+                <li>Rigging opens <code>https://@HostText/</code> to check it answers.</li>
+            </ol>
+            <MudAlert Severity="Severity.Info" Dense="true">
+                The app's own port stays open: someone on your network can still reach it directly, without signing in.
+            </MudAlert>
+        </section>
+    </div>
+}
 
 @code {
-    private readonly CancellationTokenSource _cts = new();
-    private bool _loaded;
-    private bool _busy;
-    private WiringRecord? _record;
-    private string? _status;
-    private PlanDraft? _draft;
-    private WireForm? _previewed;
-    private string? _dnsWarning;
-    private string? _message;
-    private Severity _severity;
-    private string? _appName;
-    private IReadOnlyList<HomePortGroup> _groups = [new(0, "Admins only")];
-    private string _host = "";
-    private string _upstream = "";
-    private int _group;
-    private string _tabName = "";
-    private string? _category;
-    private string _image = WiringDefaults.FallbackImage;
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
     [Parameter]
     public string? HostId { get; set; }
@@ -145,16 +193,34 @@
     [Parameter]
     public string? AppId { get; set; }
 
-    [CascadingParameter]
-    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+    private bool _loaded;
+    private bool _busy;
+    private bool _homePort;
+    private string? _zone;
+    private string? _message;
+    private WireSuggestion? _suggestion;
+    private WiringRecord? _record;
+    private WireRun? _run;
+    private string? _host;
+    private string? _tabName;
+    private string? _category;
+    private string? _upstream;
+    private string? _dnsTarget;
+    private int _group;
 
-    private string Key => WiringStore.Key(HostId ?? "", AppId ?? "");
+    private string HostText => string.IsNullOrWhiteSpace(_host) ? "…" : _host.Trim().TrimEnd('.').ToLowerInvariant();
 
-    private WireForm Form => new(_host, _upstream, _group, _tabName, _category, _image);
+    private string GroupName => _suggestion?.Groups.FirstOrDefault(g => g.Id == _group)?.Name ?? "Admins only";
 
     protected override async Task OnInitializedAsync()
     {
-        await LoadAsync();
+        Pipeline.Changed += OnRunChanged;
+        if (HostId is not null && AppId is not null)
+        {
+            _run = Pipeline.Get(HostId, AppId) is { Finished: false } running ? running : null;
+            await LoadAsync();
+        }
+
         _loaded = true;
     }
 
@@ -162,113 +228,104 @@
     {
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        _record = await WiringStore.GetAsync(db, Key, _cts.Token);
-        if (_record is not null)
+        _record = await WiringStore.GetAsync(db, WiringStore.Key(HostId!, AppId!), CancellationToken.None);
+        _homePort = await HomePortSettings.GetAsync(db, Protection, CancellationToken.None) is { Url: not null, Token: not null };
+        _suggestion = await Pipeline.SuggestAsync(HostId!, AppId!, CancellationToken.None);
+        if (_suggestion is { } s)
+        {
+            (_host, _tabName, _category) = (s.HostName, s.TabName, s.Category);
+            _upstream = s.Upstream;
+            _dnsTarget = s.DnsTarget;
+            _zone = (await Dns.FindHostAsync(CancellationToken.None))?.Zone;
+        }
+    }
+
+    private string DnsSentence()
+    {
+        var name = HostText;
+        if (_zone is null)
+        {
+            return $"If {name} doesn't resolve yet, you add its DNS record yourself (or set up Azure DNS under Connections first).";
+        }
+
+        return name.EndsWith("." + _zone, StringComparison.Ordinal)
+            ? $"If {name} doesn't resolve yet, Rigging adds it to {_zone}" + (string.IsNullOrWhiteSpace(_dnsTarget) ? "." : $", pointing at {_dnsTarget}.")
+            : $"{name} is outside your zone {_zone}, so add its DNS record yourself.";
+    }
+
+    private void OnRunChanged(WireRun run)
+    {
+        if (run.HostId != HostId || run.AppId != AppId)
         {
             return;
         }
 
-        var report = await Status.GetAsync(_cts.Token);
-        if (report.Apps.FirstOrDefault(r => r.Status.HostId == HostId && r.Status.AppId == AppId) is not { } row)
+        _ = InvokeAsync(async () =>
         {
-            return;
-        }
-
-        var wiring = await HostWirings.GetAsync(db, row.Status.HostId, _cts.Token);
-        var connection = await HomePortSettings.GetAsync(db, Protection, _cts.Token);
-        _appName = _tabName = row.Status.Known?.Name ?? row.Status.Name;
-        _category = row.Status.Known?.Category;
-        _image = StatusChips.IconUrl(row.Status)?.AbsoluteUri ?? WiringDefaults.FallbackImage;
-        _host = WiringDefaults.Host(row.Status.Known?.Suggest ?? row.Status.Name,
-            [connection.Url, PublicAddress.Base, .. SiblingAddresses(report)]);
-        _upstream = WiringDefaults.Upstream(row.Containers, wiring.Addresses, row.Status.Known?.HttpPort);
-        if (connection is { Url: { } url, Token: { } token })
-        {
-            _groups = await Wiring.GroupsAsync(url, token, _cts.Token);
-        }
-    }
-
-    // Other apps' web addresses, most used domain first: they say which domain yours is when HomePort's address doesn't.
-    private static IEnumerable<Uri> SiblingAddresses(StatusReport report) =>
-        report.Apps.SelectMany(a => a.Status.Address.Hosts)
-            .GroupBy(h => h[(h.IndexOf('.', StringComparison.Ordinal) + 1)..], StringComparer.Ordinal)
-            .OrderByDescending(g => g.Count())
-            .Select(g => new Uri(Rigging.Web.Components.Parts.AppFacts.RouteUrl(g.First())));
-
-    protected override void OnAfterRender(bool firstRender)
-    {
-        if (firstRender)
-        {
-            _ = KeepPollingAsync(_cts.Token);
-        }
-    }
-
-    private async Task KeepPollingAsync(CancellationToken ct)
-    {
-        try
-        {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
-            do
+            _run = run;
+            if (run.Finished)
             {
-                await InvokeAsync(async () =>
-                {
-                    // A plan sent without an answer may still be arriving, so "missing" without an id is asked again.
-                    if (_record is not null && (_status is null or "pending"
-                        || (_status == "missing" && (_record.Unwire ?? _record.Wire).PlanId is null)))
-                    {
-                        await RunAsync(PollAsync);
-                        StateHasChanged();
-                    }
-                });
+                await using var scope = Scopes.CreateAsyncScope();
+                _record = await WiringStore.GetAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(),
+                    WiringStore.Key(HostId!, AppId!), CancellationToken.None);
             }
-            while (await timer.WaitForNextTickAsync(ct));
-        }
-        catch (OperationCanceledException)
-        {
-            // The page closed.
-        }
+
+            StateHasChanged();
+        });
     }
 
-    // Every action checks the session first: each one uses the HomePort token or changes what's stored.
-    private async Task RunAsync(Func<RiggingDb, string, Uri, string, Task> work)
+    private async Task<Actor?> ActorAsync()
     {
-        if (_busy || !_loaded)
+        var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
+        if (actor is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor(Links.Publish(HostId!, AppId!)), forceLoad: true);
+        }
+
+        return actor;
+    }
+
+    private Task PublishAsync() => StartAsync(actor =>
+    {
+        var suggestion = _suggestion!;
+        // Only what was changed is passed on, so Rigging still picks the rest at run time.
+        var upstream = string.Equals(_upstream?.Trim(), suggestion.Upstream, StringComparison.Ordinal) ? null : _upstream;
+        var target = string.Equals(_dnsTarget?.Trim(), suggestion.DnsTarget, StringComparison.Ordinal) ? null : _dnsTarget;
+        return Pipeline.Start(new WireRequest(HostId!, AppId!, _host!, _tabName!, _group, _category, upstream, target, suggestion.Image), actor);
+    });
+
+    private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
+        new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName, Image: _suggestion?.Image), actor));
+
+    private async Task UnpublishAsync()
+    {
+        if (_record is not { } record)
         {
             return;
         }
 
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            $"Unpublish {record.AppName}?",
+            $"Removes the HomePort gate and tab for {record.Address}{(record.Dns is null ? "" : " and its DNS record")}. The app keeps running.",
+            yesText: "Unpublish", cancelText: "Cancel");
+        if (confirmed == true)
+        {
+            await StartAsync(actor => Pipeline.Unwire(HostId!, AppId!, actor));
+        }
+    }
+
+    private async Task StartAsync(Func<Actor, WireRun> start)
+    {
         _busy = true;
         try
         {
-            await using var scope = Scopes.CreateAsyncScope();
-            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            if (await LiveSession.ActorAsync(db, (await AuthenticationState).User) is not { } actor)
+            _message = null;
+            if (await ActorAsync() is { } actor)
             {
-                Navigation.NavigateTo(SignInPaths.SignInFor("/apps"), forceLoad: true);
-                return;
+                _run = start(actor);
+                // A quick run may already have moved on.
+                _run = Pipeline.Get(HostId!, AppId!) ?? _run;
             }
-
-            var connection = await HomePortSettings.GetAsync(db, Protection, _cts.Token);
-            if (connection is not { Url: { } url, Token: { } token })
-            {
-                Say("Set HomePort's address and token in Settings first.", Severity.Warning);
-                return;
-            }
-
-            // Another tab may have moved this wiring on; acting on what this one shows could lose track of a plan.
-            if (_record is not null && await WiringStore.GetAsync(db, Key, _cts.Token) is var stored && stored != _record)
-            {
-                (_draft, _status) = (null, null);
-                await LoadAsync();
-                Say("This wiring changed elsewhere, so nothing was done. This is how it is now.", Severity.Warning);
-                return;
-            }
-
-            await work(db, actor, url, token);
-        }
-        catch (InvalidOperationException)
-        {
-            Say("This app's wiring changed meanwhile. Reload the page.", Severity.Warning);
         }
         finally
         {
@@ -276,158 +333,45 @@
         }
     }
 
-    private void Say(string? message, Severity severity = Severity.Error) => (_message, _severity) = (message, severity);
-
-    private Task PreviewAsync() => RunAsync(async (_, _, url, token) =>
+    // The failed run's message stays on the form.
+    private async Task BackToFormAsync()
     {
-        var form = Form;
-        var drafted = await Wiring.DraftWireAsync(url, token, form, _cts.Token);
-        (_draft, _previewed) = (drafted.Draft, form);
-        Say(drafted.Problem);
-        _dnsWarning = drafted.Draft is null ? null : await DnsWarningAsync(form.Host.Trim());
-    });
-
-    private async Task<string?> DnsWarningAsync(string host)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(3));
-        try
-        {
-            if ((await Probes.ResolveAsync(host, timeout.Token).WaitAsync(timeout.Token)).Length > 0)
-            {
-                return null;
-            }
-        }
-        catch (Exception e) when (e is SocketException or ArgumentException
-            || (e is OperationCanceledException && !_cts.IsCancellationRequested))
-        {
-            // Treated as not resolving: the warning says what to check.
-        }
-
-        return $"{host} doesn't resolve. Add a DNS record for it; Rigging doesn't write DNS.";
-    }
-
-    private Task CreateAsync() => RunAsync(async (db, actor, url, token) =>
-    {
-        // Drafted again, so HomePort is checked as it is now.
-        var form = Form;
-        var drafted = await Wiring.DraftWireAsync(url, token, form, _cts.Token);
-        if (drafted.Draft is not { } draft)
-        {
-            Say(drafted.Problem);
-            return;
-        }
-
-        // Saved before sending, so a lost answer can still be found by its clientRef. From here a closed page mustn't
-        // cancel the rest.
-        var record = new WiringRecord(
-            form.TabName.Trim(), form.Host.Trim().TrimEnd('.').ToLowerInvariant(), draft.ClientRef, new PlanRef(draft.ClientRef));
-        await WiringStore.SaveAsync(db, Key, record, isNew: true, actor, Client.Address, "wiring.wire", CancellationToken.None);
-        var sent = await Wiring.SendPlanAsync(url, token, draft, CancellationToken.None);
-        if (sent.Plan is not { } plan)
-        {
-            await WiringStore.DeleteAsync(db, Key, actor, Client.Address, CancellationToken.None);
-            Say(sent.Problem);
-            return;
-        }
-
-        _record = record with { Wire = plan };
-        await WiringStore.SaveAsync(db, Key, _record, isNew: false, actor, Client.Address, "wiring.wire", CancellationToken.None);
-        (_draft, _status) = (null, plan.PlanId is null ? null : "pending");
-        Say(sent.Problem, Severity.Warning);
-    });
-
-    private Task PreviewUnwireAsync() => RunAsync(async (db, actor, url, token) =>
-    {
-        var drafted = await Wiring.DraftUnwireAsync(url, token, _record!.OwnerRef, _cts.Token);
-        _draft = drafted.Draft;
-        Say(drafted.Problem);
-        if (drafted is { Draft: null, Problem: null })
-        {
-            await RemoveAsync(db, actor, "Nothing of this wiring is left in HomePort.");
-        }
-    });
-
-    private Task SendUnwireAsync() => RunAsync(async (db, actor, url, token) =>
-    {
-        if (_draft is not { } draft || _record is not { } wired)
-        {
-            return;
-        }
-
-        var record = wired with { Unwire = new PlanRef(draft.ClientRef) };
-        await WiringStore.SaveAsync(db, Key, record, isNew: false, actor, Client.Address, "wiring.unwire", CancellationToken.None);
-        var sent = await Wiring.SendPlanAsync(url, token, draft, CancellationToken.None);
-        _record = record with { Unwire = sent.Plan };
-        await WiringStore.SaveAsync(db, Key, _record, isNew: false, actor, Client.Address, "wiring.unwire", CancellationToken.None);
-        _draft = null;
-        _status = sent.Plan is null ? "applied" : sent.Plan.PlanId is null ? null : "pending";
-        Say(sent.Problem);
-    });
-
-    private async Task PollAsync(RiggingDb db, string actor, Uri url, string token)
-    {
-        var record = _record!;
-        var current = record.Unwire ?? record.Wire;
-        var polled = await Wiring.PollAsync(url, token, current, _cts.Token);
-        _status = polled.Status;
-        if (polled.Problem is not null)
-        {
-            Say(polled.Problem, Severity.Warning);
-            return;
-        }
-
-        Say(null);
-        if (polled.Plan != current)
-        {
-            record = record.Unwire is null ? record with { Wire = polled.Plan } : record with { Unwire = polled.Plan };
-            _record = record;
-            await WiringStore.SaveAsync(db, Key, record, isNew: false, actor, Client.Address, "wiring.found", _cts.Token);
-        }
-
-        if (polled.Status == "applied")
-        {
-            Status.MarkStale();
-            if (record.Unwire is not null)
-            {
-                await RemoveAsync(db, actor, "Unwired.");
-            }
-        }
-        else if (record.Unwire is not null && polled.Status != "pending")
-        {
-            if (polled.Status == "missing" && polled.Plan.PlanId is null)
-            {
-                Say("HomePort doesn't have the unwire plan yet. Rigging keeps looking.", Severity.Warning);
-                return;
-            }
-
-            await ClearUnwireAsync(db, actor, $"The unwire plan is {polled.Status}; the app is still wired.");
-        }
-    }
-
-    private Task DropUnwireAsync() => RunAsync((db, actor, _, _) => ClearUnwireAsync(db, actor, null));
-
-    private async Task ClearUnwireAsync(RiggingDb db, string actor, string? message)
-    {
-        _record = _record! with { Unwire = null };
-        await WiringStore.SaveAsync(db, Key, _record, isNew: false, actor, Client.Address, "wiring.unwire-dropped", _cts.Token);
-        // Unwire is only offered for an applied wiring.
-        _status = "applied";
-        Say(message, Severity.Warning);
-    }
-
-    private Task ForgetAsync() => RunAsync((db, actor, _, _) => RemoveAsync(db, actor, null));
-
-    // Back to the form, which needs the app looked up again.
-    private async Task RemoveAsync(RiggingDb db, string actor, string? message)
-    {
-        await WiringStore.DeleteAsync(db, Key, actor, Client.Address, _cts.Token);
-        Status.MarkStale();
-        (_record, _draft, _status) = (null, null, null);
-        Say(message, Severity.Success);
+        _message = _run?.Steps.FirstOrDefault(s => s.State == StepState.Failed)?.Message;
+        _run = null;
+        var (host, group, tab, category, upstream, target) = (_host, _group, _tabName, _category, _upstream, _dnsTarget);
         await LoadAsync();
+        if (!string.IsNullOrWhiteSpace(host))
+        {
+            (_host, _group, _tabName, _category, _upstream, _dnsTarget) = (host, group, tab, category, upstream, target);
+        }
     }
 
-    // Cancelled, not disposed: work still finishing after the page closed reads the token.
-    public void Dispose() => _cts.Cancel();
+    // A direct write or a sent plan; without either, the last attempt stopped part way.
+    private static string RecordTitle(WiringRecord record) => record.Wire switch
+    {
+        { Direct: true } => "Published by Rigging",
+        { PlanId: not null } => "Sent to HomePort as a plan",
+        _ => "Publishing didn't finish",
+    };
+
+    private static string RunTitle(WireRun run) => (run.Unwire, run.Finished, run.Succeeded) switch
+    {
+        (false, false, _) => $"Publishing {run.AppName}…",
+        (false, true, true) => "Published",
+        (false, true, false) => "Publishing didn't finish",
+        (true, false, _) => "Unpublishing…",
+        (true, true, true) => "Unpublished",
+        _ => "Unpublishing didn't finish",
+    };
+
+    private static string StepIcon(StepState state) => state switch
+    {
+        StepState.Ok => Icons.Material.Filled.CheckCircle,
+        StepState.Failed => Icons.Material.Filled.Error,
+        StepState.Skipped => Icons.Material.Outlined.RemoveCircleOutline,
+        StepState.Waiting => Icons.Material.Filled.HourglassTop,
+        _ => Icons.Material.Outlined.Circle,
+    };
+
+    public void Dispose() => Pipeline.Changed -= OnRunChanged;
 }

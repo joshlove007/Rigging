@@ -70,12 +70,14 @@ internal sealed class EngineHarness : IAsyncDisposable
         {
             VerifyDelay = TimeSpan.Zero,
         };
+        var apps = new AppActions(() => settings.Arcane().Settings, () => h.Docker, h.Arcane, jobs, log);
         var key = state.LoadSigningKey();
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
         {
             Dns = dns,
             Settings = settingsOps,
             Library = library,
+            Apps = apps,
             Jobs = jobs,
         };
         h._owned.AddRange([jobs, key, controlPlane!]);

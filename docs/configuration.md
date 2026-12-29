@@ -230,18 +230,25 @@ The only thing it ever asks to change is a wiring you start yourself ([Wiring an
 
 ### Wiring an app
 
-Open the app under **Apps** and choose **Publish**. Check the host name, upstream, who gets in, tab name and category,
-then **Preview** and **Create plan**. Rigging makes one HomePort plan (a gate route with identity headers off, a tab
-and, if needed, a category). Open it with **Approve in HomePort**; nothing changes until an Admin approves it there.
+Open the app under **Apps** and choose **Publish**. Rigging fills in everything; check the web address and who gets in,
+then press **Publish**. It runs four steps and shows each one:
 
-- Rigging writes no DNS: it warns when the name doesn't resolve.
-- The app's own port stays open, so anyone who can reach it directly skips the gate.
-- The upstream is filled in once the host's IP address is set on its page under **Hosts**.
-- To undo, choose **Manage publishing** on the same app, then **Unwire**: a second plan deletes the gate app and tab. A
-  category stays.
+1. **Find where the app listens**: its published port on the host's LAN address, else its container name on a network
+   HomePort's container shares. The LAN address comes from the host's page, or is inferred (for example from Arcane's
+   own address). A port published on `127.0.0.1` only can't be used, and Rigging says so.
+2. **DNS record**: if the name doesn't resolve and Azure DNS is set up, Rigging creates it, pointing at your public IP,
+   else HomePort's host name.
+3. **HomePort gate and tab**: a gate route with identity headers off, a tab and, if needed, a category. Rigging writes
+   them directly if the token may; otherwise it makes a HomePort plan and waits while you approve it in HomePort.
+4. **Check the address**: the name resolves and `https://<name>/` answers.
+
+**Unpublish** reverses what was made: the gate app and tab (a category stays), then the DNS record if Rigging created
+it. The app's own port stays open, so anyone who can reach it directly skips the gate.
 
 Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
-**HomePort service token** field. Never add `config:apply` or `admin:high`.
+**HomePort service token** field. HomePort treats a new gate route as High risk, so writing it directly needs
+`admin:high` as well as `config:apply` (for the tab). Those let the token make changes no one reviews: add them only if
+you'd rather Rigging never wait for your approval. Without them, everything goes through a plan.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
 Enter both on Rigging's **Connections** page, under HomePort (the **HomePort service token** field; Rigging's own API
@@ -267,7 +274,8 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
   the gate's apps, who gets in and their health.
 - **Add no scopes you don't use.** `config:plan` only proposes changes, which a person approves. `gate:write` (which
   plans with gate steps need) also allows some direct gate writes, such as turning an app off or deleting one of
-  Rigging's, so leave it off if you don't wire apps. `config:apply` and `admin:high` are never needed.
+  Rigging's, so leave it off if you don't wire apps. `config:apply` and `admin:high` are only for
+  [writing wiring directly](#wiring-an-app).
 - **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
@@ -424,12 +432,20 @@ metadata hash of exactly what it wrote; a record changed by hand since is left a
 ## Arcane
 
 Optional. With Arcane set up on a host (under **Connections**, or with the variables below), Rigging installs from the
-*Library* through it. It needs Arcane 3, and the Arcane environment must be the Docker host the agent runs on: Rigging
-picks the free port from that host and checks there that the container runs.
+*Library* through it and starts, stops, restarts and redeploys apps. It needs Arcane 3, and the Arcane environment must
+be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that the container
+runs.
 
-1. In Arcane, make an API key on that one environment (a dedicated user with a custom role is best) with
-   `projects:list`, `projects:read`, `projects:create` and `projects:deploy`. Treat it as root on the host: whoever
-   holds it can deploy any compose project.
+1. In Arcane, make an API key on that one environment (a dedicated user with a custom role is best) with these
+   permissions. Treat it as root on the host: whoever holds it can deploy any compose project. A missing one is named
+   when it's needed.
+
+   | Permission | For |
+   | --- | --- |
+   | `projects:list`, `projects:read` | Showing each app's Arcane project |
+   | `projects:create`, `projects:deploy` | Library installs; redeploying a project |
+   | `containers:start`, `containers:stop`, `containers:restart` | Starting, stopping and restarting an app |
+   | `containers:redeploy` | Redeploying an app that isn't an Arcane project |
 2. Under **Connections**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
@@ -444,3 +460,7 @@ picks the free port from that host and checks there that the container runs.
 The *Library* installs Uptime Kuma or whoami as a new project as soon as you ask. Rigging can't remove what it
 installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying
 the same name again.
+
+**App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
+would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
+Arcane.

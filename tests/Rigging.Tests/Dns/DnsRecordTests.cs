@@ -100,6 +100,14 @@ public sealed class DnsRecordTests : IDisposable
     }
 
     [Fact]
+    public async Task A_write_Azure_doesnt_confirm_is_unknown_rather_than_refused()
+    {
+        _azure.LoseAnswers = true;
+
+        Assert.Equal(DnsStates.Unknown, (await _dns.UpsertAsync(new("photos", "edge.example.com"), Ct)).State);
+    }
+
+    [Fact]
     public async Task A_record_written_by_an_approved_plan_of_an_older_agent_stays_Riggings()
     {
         _azure.Add("CNAME/old", "edge.example.com");

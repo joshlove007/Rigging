@@ -1,0 +1,222 @@
+using System.Net;
+using System.Net.Sockets;
+using Microsoft.Extensions.DependencyInjection;
+using Rigging.Contracts;
+using Rigging.Tests.Channel;
+using Rigging.Web.Agents;
+using Rigging.Web.Apps;
+using Rigging.Web.HomePort;
+using Rigging.Web.Settings;
+using Rigging.Web.Status;
+using Rigging.Web.Wiring;
+
+namespace Rigging.Tests.Engine;
+
+public sealed class WirePipelineTests
+{
+    private const string Token = "hp_wire_token_0123456789";
+
+    private static readonly PortBinding[] Published = [new("0.0.0.0", 8123, 80, "tcp")];
+
+    [Fact]
+    public async Task One_call_wires_DNS_and_HomePort_waits_for_its_approval_and_unwire_reverses_it()
+    {
+        var homePort = new FakeHomePort();
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "Who.lab.example.com", "Who"), EngineHarness.Admin);
+        while (pipeline.Get(h.HostId, "compose:who")!.Step(WireSteps.HomePort) is not { State: StepState.Waiting } step
+            || step.Link is null)
+        {
+            Assert.False(pipeline.Get(h.HostId, "compose:who")!.Finished,
+                string.Join("; ", pipeline.Get(h.HostId, "compose:who")!.Steps));
+            await Task.Delay(20, h.Ct);
+        }
+
+        Assert.EndsWith("/admin/plans/pl_1", pipeline.Get(h.HostId, "compose:who")!.Step(WireSteps.HomePort).Link, StringComparison.Ordinal);
+        homePort.PlanStatus = "applied";
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(run.Succeeded, string.Join("; ", run.Steps));
+        // The LAN address comes from Arcane's own address, since none is set on Hosts.
+        Assert.StartsWith("http://192.168.1.10:8123", run.Step(WireSteps.Upstream).Message, StringComparison.Ordinal);
+        Assert.Equal("home.lab.example.com", h.Azure.Cname("who"));
+        Assert.Contains(homePort.GateApps.Values, a => (string?)a["host"] == "who.lab.example.com");
+
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(homePort.Tabs);
+        Assert.Empty(h.Azure.Records);
+        Assert.Null(await AgentTestHost.WithDbAsync(h.App,
+            db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)));
+    }
+
+    [Fact]
+    public async Task With_the_scopes_to_write_directly_nothing_waits_and_an_existing_name_is_left_alone()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        h.Azure.Add("CNAME/who", "elsewhere.example.com");
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(run.Succeeded, string.Join("; ", run.Steps));
+        Assert.Equal(StepState.Skipped, run.Step(WireSteps.Dns).State);
+        Assert.Equal(["POST gate/import", "POST tabs"], homePort.Writes);
+
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+        Assert.Equal("elsewhere.example.com", h.Azure.Cname("who"));
+    }
+
+    [Fact]
+    public async Task A_DNS_record_made_before_HomePort_refuses_is_still_unwired()
+    {
+        var homePort = new FakeHomePort();
+        homePort.Tabs[1] = System.Text.Json.Nodes.JsonNode.Parse("""{ "id": 1, "name": "Who", "url": "https://x.example.com/", "enabled": true }""")!;
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+        Assert.Equal(StepState.Failed, run.Step(WireSteps.HomePort).State);
+        Assert.NotEmpty(h.Azure.Records);
+
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+        Assert.Empty(h.Azure.Records);
+    }
+
+    [Fact]
+    public async Task A_refused_DNS_target_doesnt_stop_HomePort_wiring()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who", DnsTarget: "bad_target"),
+            EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.Equal(StepState.Failed, run.Step(WireSteps.Dns).State);
+        Assert.Equal(StepState.Ok, run.Step(WireSteps.HomePort).State);
+    }
+
+    [Fact]
+    public async Task App_actions_go_through_Arcane_and_a_missing_permission_is_named()
+    {
+        await using var h = await StartAsync(new FakeHomePort());
+        var apps = h.Get<AppsService>();
+
+        var details = (await apps.GetAsync(h.HostId, "compose:who", h.Ct))!;
+        Assert.Equal("who", details.ArcaneProject?.Name);
+        Assert.Contains(AppAction.Redeploy, details.Actions);
+
+        var stopped = await apps.RunAsync(h.HostId, "compose:who", AppAction.Stop, EngineHarness.Admin, null, h.Ct);
+        Assert.Equal(JobStates.Succeeded, stopped.State);
+        Assert.Contains(h.Arcane.Requests, r => r.Line.EndsWith("?action=stop", StringComparison.Ordinal));
+
+        h.Arcane.Missing.Add("containers:restart");
+        var restarted = await apps.RunAsync(h.HostId, "compose:who", AppAction.Restart, EngineHarness.Admin, null, h.Ct);
+        Assert.Equal(JobStates.Failed, restarted.State);
+        Assert.Contains("lacks the containers:restart permission", restarted.Message, StringComparison.Ordinal);
+
+        var redeployed = await apps.RunAsync(h.HostId, "compose:who", AppAction.Redeploy, EngineHarness.Admin, null, h.Ct);
+        Assert.Equal(JobStates.Succeeded, redeployed.State);
+        Assert.Contains(h.Arcane.Requests, r => r.Line.EndsWith("/projects/p1/deploy?action=redeploy", StringComparison.Ordinal));
+
+        var self = await apps.RunAsync(h.HostId, "compose:arcane", AppAction.Stop, EngineHarness.Admin, null, h.Ct);
+        Assert.Equal(JobStates.Failed, self.State);
+    }
+
+    [Fact]
+    public void The_upstream_falls_back_to_a_shared_network_and_says_when_only_loopback_is_published()
+    {
+        var shared = new NetworkAttachment[] { new("proxy", "172.20.0.3", []) };
+        var homePort = FakeDocker.Container("homeport", "joshlove007/homeport", networks: shared);
+        var loopback = FakeDocker.Container("photos", "nginx", ports: [new("127.0.0.1", 8080, 80, "tcp")], networks: shared);
+        var alone = FakeDocker.Container("photos", "nginx", ports: [new("127.0.0.1", 8080, 80, "tcp")]);
+        var database = FakeDocker.Container("db", "postgres", ports: [new("0.0.0.0", 5432, 5432, "tcp")]);
+
+        Assert.Equal("http://photos:80", UpstreamPicker.Pick([loopback], [loopback, homePort], HostWiring.None, [], null).Upstream);
+        var none = UpstreamPicker.Pick([alone], [alone, homePort], HostWiring.None, ["192.168.1.10"], null);
+        Assert.Null(none.Upstream);
+        Assert.Contains("127.0.0.1 only", none.Note, StringComparison.Ordinal);
+        Assert.Null(UpstreamPicker.Pick([database], [database], HostWiring.None, ["192.168.1.10"], null).Upstream);
+
+        // SSH published, the web app only on the shared network: the web port wins. A database there is no upstream.
+        var gitea = FakeDocker.Container("gitea", "gitea/gitea", ports: [new("0.0.0.0", 222, 22, "tcp")], networks: shared,
+            exposed: [new(3000, "tcp")]);
+        Assert.Equal("http://gitea:3000",
+            UpstreamPicker.Pick([gitea], [gitea, homePort], HostWiring.None, ["192.168.1.10"], null).Upstream);
+        var db = FakeDocker.Container("nextcloud-db", "postgres", networks: shared, exposed: [new(5432, "tcp")]);
+        Assert.Null(UpstreamPicker.Pick([db], [db, homePort], HostWiring.None, [], 80).Upstream);
+    }
+
+    private static async Task<EngineHarness> StartAsync(FakeHomePort homePort)
+    {
+        FakeAzure? azure = null;
+        var h = await EngineHarness.StartAsync(services =>
+        {
+            services.AddHttpClient<HomePortClient>().ConfigurePrimaryHttpMessageHandler(() => homePort);
+            services.AddHttpClient<WiringService>().ConfigurePrimaryHttpMessageHandler(() => homePort);
+            services.AddHttpClient("wire-verify").ConfigurePrimaryHttpMessageHandler(() => new Site());
+            services.AddSingleton(sp => new StatusProbes
+            {
+                ResolveAsync = (name, _) => name.EndsWith(".lab.example.com", StringComparison.Ordinal)
+                    && azure!.Records.Keys.Any(k => name.StartsWith(k.Split('/')[1] + ".", StringComparison.Ordinal))
+                        ? Task.FromResult(new[] { IPAddress.Parse("203.0.113.7") })
+                        : Task.FromException<IPAddress[]>(new SocketException((int)SocketError.HostNotFound)),
+                CertificateAsync = (_, _, _) => Task.FromResult<CertificateStatus?>(null),
+                IsConnected = sp.GetRequiredService<AgentConnections>().IsConnected,
+            });
+        });
+        azure = h.Azure;
+
+        var secret = Path.GetTempFileName();
+        File.WriteAllText(secret, "s3cret");
+        var key = Path.GetTempFileName();
+        File.WriteAllText(key, h.Arcane.ApiKey);
+        foreach (var (name, value) in new[]
+        {
+            ("RIGGING_DNS_TENANT_ID", "tenant"), ("RIGGING_DNS_SUBSCRIPTION_ID", Guid.NewGuid().ToString()),
+            ("RIGGING_DNS_RESOURCE_GROUP", "rg"), ("RIGGING_DNS_ZONE", "lab.example.com"),
+            ("RIGGING_DNS_CLIENT_ID", Guid.NewGuid().ToString()), ("RIGGING_DNS_CLIENT_SECRET_FILE", secret),
+            ("RIGGING_ARCANE_URL", "http://192.168.1.10:3552"), ("RIGGING_ARCANE_API_KEY_FILE", key),
+        })
+        {
+            h.AgentEnvironment[name] = value;
+        }
+
+        h.Docker.Containers = () =>
+        [
+            FakeDocker.Container("who", "traefik/whoami", "who", Published),
+            FakeDocker.Container("arcane", "ghcr.io/getarcaneapp/arcane", "arcane", [new("0.0.0.0", 3552, 3552, "tcp")]),
+        ];
+
+        await AgentTestHost.WithDbAsync(h.App, async db =>
+        {
+            await HomePortSettings.SetUrlAsync(db, "https://home.lab.example.com/", "test", null, h.Ct);
+            await HomePortSettings.SetTokenAsync(db,
+                h.Get<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), Token, "test", null, h.Ct);
+            return true;
+        });
+        await h.Get<InventoryRefresh>().RefreshNowAsync(h.HostId, h.Ct);
+        var pipeline = h.Get<WirePipeline>();
+        (pipeline.PollEvery, pipeline.VerifyDelay) = (TimeSpan.FromMilliseconds(20), TimeSpan.FromMilliseconds(20));
+        h.Get<AppsService>().PollEvery = TimeSpan.FromMilliseconds(20);
+        return h;
+    }
+
+    private sealed class Site : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect));
+    }
+}

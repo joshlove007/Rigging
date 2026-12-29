@@ -47,6 +47,9 @@ internal sealed class AgentChannel(
     /// <summary>The Library op; without it it's refused like any unknown op.</summary>
     internal LibraryInstaller? Library { get; init; }
 
+    /// <summary>The Arcane app ops.</summary>
+    internal AppActions? Apps { get; init; }
+
     /// <summary><c>job.status</c>.</summary>
     internal AgentJobs? Jobs { get; init; }
 
@@ -283,6 +286,12 @@ internal sealed class AgentChannel(
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job
                     ? Ok(Jobs.Get(job.Id))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ArcaneProjects when Apps is not null:
+                return Ok(await Apps.ProjectsAsync(ct));
+            case AgentOps.ArcaneAction when Apps is not null:
+                return ChannelMessages.ReadBody<AppActionArgs>(args) is { } action && Apps.Request(action) is { } started
+                    ? Ok(await ChangedAsync(Task.FromResult(started), r => $"arcane.action {action.Action} {action.Project ?? action.Container}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result

@@ -122,7 +122,7 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         using var response = await SendAsync(HttpMethod.Put, Record(type, name), content, header, value, ct);
         if (!response.IsSuccessStatusCode)
         {
-            throw Refused(response.StatusCode, await ErrorCodeAsync(response, ct));
+            throw await WriteFailedAsync(response, ct);
         }
     }
 
@@ -131,9 +131,15 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         using var response = await SendAsync(HttpMethod.Delete, Record(type, name), null, "If-Match", etag, ct);
         if (!response.IsSuccessStatusCode)
         {
-            throw Refused(response.StatusCode, await ErrorCodeAsync(response, ct));
+            throw await WriteFailedAsync(response, ct);
         }
     }
+
+    // A server error says nothing about whether the write happened, so it isn't a refusal.
+    private static async Task<Exception> WriteFailedAsync(HttpResponseMessage response, CancellationToken ct) =>
+        (int)response.StatusCode >= 500
+            ? new HttpRequestException($"Azure answered {(int)response.StatusCode}.")
+            : Refused(response.StatusCode, await ErrorCodeAsync(response, ct));
 
     private static IReadOnlyList<string> Values(string type, JsonNode p)
     {
