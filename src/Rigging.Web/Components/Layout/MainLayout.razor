@@ -47,8 +47,10 @@
             <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Dashboard">Overview</MudNavLink>
             <MudNavLink Href="/apps" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Apps">Apps</MudNavLink>
             <MudNavLink Href="/hosts" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Dns">Hosts</MudNavLink>
+            <MudNavLink Href="/dns" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Public">DNS</MudNavLink>
             <MudNavLink Href="/library" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.LibraryAdd">Install apps</MudNavLink>
-            <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
+            <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Cable">Connections</MudNavLink>
+            <MudNavLink Href="/system" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Tune">System</MudNavLink>
             @* Token management only ever opens at the top level: inside a frame (a Dock host) this link opens a new tab. *@
             <Rigging.Web.Components.Tokens.TopLevelOnly>
                 <ChildContent>

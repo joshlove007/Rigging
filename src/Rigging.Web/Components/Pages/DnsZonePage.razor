@@ -1,0 +1,299 @@
+@page "/dns"
+@using Rigging.Web.Connections
+@using Rigging.Web.DnsRecords
+@using Rigging.Web.Engine
+@implements IDisposable
+@inject DnsService Dns
+@inject StatusService Status
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>DNS · Rigging</PageTitle>
+
+@* Record names and values come from Azure and are shown as text only. *@
+<PageHeader Title="DNS" Subtitle="@(_view?.Zone is { } z ? $"The records in {z}. Rigging changes only the ones it made." : "Your Azure DNS zone: what's in it and which app each name belongs to.")">
+    @if (_view is { Zone: not null })
+    {
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_busy" OnClick="LoadAsync">Reload</MudButton>
+    }
+</PageHeader>
+
+@if (_view is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Reading the zone from Azure…</MudText>
+}
+else if (_view.HostId is null)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.Public" Text="Azure DNS isn't set up yet. Connect your zone to see its records here and let Rigging create the ones your apps need.">
+        <Action><MudButton Href="/settings#azure-dns" Variant="Variant.Filled" Color="Color.Primary">Set up Azure DNS</MudButton></Action>
+    </EmptyState>
+}
+else
+{
+    @if (_view.Problem is { } problem)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/settings#azure-dns">Check the Azure DNS connection</a></MudAlert>
+    }
+    @if (_problem is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-4">@_problem</MudAlert>
+    }
+
+    var missing = Missing();
+    @if (missing.Count > 0)
+    {
+        <section class="rg-panel mb-4" aria-labelledby="missing">
+            <h2 id="missing" class="rg-panel-title">Web addresses without a record <span class="rg-count">@missing.Count</span></h2>
+            <ul class="rg-list">
+                @foreach (var (name, row) in missing)
+                {
+                    <li class="rg-list-row">
+                        <span class="rg-grow"><span class="rg-strong">@name</span> <span class="rg-muted">for <a href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a></span></span>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => StartNew(name)">Add record</MudButton>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    <section class="rg-panel mb-4" aria-labelledby="add">
+        <h2 id="add" class="rg-panel-title">@(_editing is null ? "Add a record" : $"Change {_editing}")</h2>
+        <div class="rg-field-row">
+            <MudTextField T="string" @bind-Value="_name" Label="Name" Placeholder="photos" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_editing is not null"
+                          Adornment="Adornment.End" AdornmentText="@($".{_view.Zone}")" Immediate="true" autocomplete="off" />
+            <MudTextField T="string" @bind-Value="_target" Label="Points to" Placeholder="home.example.com or 203.0.113.7" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_target))" OnClick="SaveAsync">
+                @(_editing is null ? "Add" : "Save")
+            </MudButton>
+            @if (_editing is not null)
+            {
+                <MudButton Variant="Variant.Text" OnClick="CancelEdit">Cancel</MudButton>
+            }
+        </div>
+        <div class="rg-muted rg-small">A host name makes a CNAME record, an IPv4 address an A record. Changes take effect in Azure right away.</div>
+    </section>
+
+    <section class="rg-panel" aria-labelledby="records">
+        <h2 id="records" class="rg-panel-title">Records <span class="rg-count">@_view.Records.Count</span></h2>
+        @if (_view.Records.Count == 0)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.Public" Text="No records read from the zone." />
+        }
+        else
+        {
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>Name</th><th>Type</th><th>Points to</th><th>Used by</th><th>Managed by</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var record in _view.Records)
+                        {
+                            var app = AppAt(record.FullName);
+                            var dns = app?.Status.Dns.FirstOrDefault(d => Same(d.Host, record.FullName));
+                            <tr @key="@($"{record.Type}/{record.FullName}")">
+                                <td data-label="Name"><span class="rg-strong">@record.FullName</span></td>
+                                <td data-label="Type"><code>@record.Type</code></td>
+                                <td data-label="Points to" class="rg-wrap">@string.Join(", ", record.Values)</td>
+                                <td data-label="Used by">
+                                    @if (app is not null)
+                                    {
+                                        <span class="rg-chips"><a href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
+                                        @if (dns?.State == DnsState.WrongIp)
+                                        {
+                                            <Pill Text="Wrong address" Tone="Tone.Warn" Title="@dns.Text" />
+                                        }</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="rg-muted">–</span>
+                                    }
+                                </td>
+                                <td data-label="Managed by">
+                                    @switch (record.Owner)
+                                    {
+                                        case DnsRecordOwner.Rigging:
+                                            <Pill Text="Rigging" Tone="Tone.Good" />
+                                            break;
+                                        case DnsRecordOwner.RiggingChangedElsewhere:
+                                            <Pill Text="Changed outside Rigging" Tone="Tone.Warn" Title="Rigging made it, but it was edited since, so it's left alone." />
+                                            break;
+                                        default:
+                                            <span class="rg-muted">You, outside Rigging</span>
+                                            break;
+                                    }
+                                </td>
+                                <td class="rg-row-actions">
+                                    @if (record.Owner == DnsRecordOwner.Rigging)
+                                    {
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" Disabled="_busy" OnClick="() => StartEdit(record)" aria-label="@($"Change {record.FullName}")" />
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" Color="Color.Error" Disabled="_busy" OnClick="() => DeleteAsync(record)" aria-label="@($"Delete {record.FullName}")" />
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private DnsView? _view;
+    private StatusReport? _report;
+    private string? _expected;
+    private string? _name;
+    private string? _target;
+    private string? _editing;
+    private string? _problem;
+    private bool _busy;
+
+    // The agent reads Azure, so only once the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                var addresses = await PublicAddressSettings.GetAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token);
+                _expected = addresses.FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.ToString();
+            }
+
+            _report = await Status.GetAsync(_cts.Token);
+            await LoadAsync();
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _view = await Dns.ListAsync(null, _cts.Token);
+        _target ??= DefaultTarget();
+    }
+
+    // Where your other names already point: the most used CNAME target, else your public IP.
+    private string? DefaultTarget() =>
+        _view?.Records.Where(r => r.Type == "CNAME" && r.Values.Count == 1)
+            .GroupBy(r => r.Values[0], StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.Count())
+            .Select(g => g.Key.TrimEnd('.'))
+            .FirstOrDefault() ?? _expected;
+
+    private static bool Same(string a, string b) => string.Equals(a.TrimEnd('.'), b.TrimEnd('.'), StringComparison.OrdinalIgnoreCase);
+
+    private AppRow? AppAt(string name) => _report?.Apps.FirstOrDefault(a => a.Status.Address.Hosts.Any(h => Same(h, name)));
+
+    // App addresses inside this zone that no record (or wildcard) covers.
+    private List<(string Name, AppRow Row)> Missing()
+    {
+        if (_view is not { Zone: { } zone, Problem: null } || _report is null)
+        {
+            return [];
+        }
+
+        var names = _view.Records.Where(r => r.Type is "A" or "AAAA" or "CNAME").Select(r => r.FullName.TrimEnd('.').ToLowerInvariant()).ToHashSet();
+        return [.. _report.Apps.SelectMany(a => a.Status.Address.Hosts.Select(h => (Name: h, Row: a)))
+            .Where(p => p.Name.EndsWith($".{zone}", StringComparison.OrdinalIgnoreCase)
+                && !names.Contains(p.Name)
+                && !names.Contains("*" + p.Name[p.Name.IndexOf('.', StringComparison.Ordinal)..]))
+            .DistinctBy(p => p.Name)];
+    }
+
+    private void StartNew(string name)
+    {
+        _editing = null;
+        _name = name[..^(_view!.Zone!.Length + 1)];
+        _target = DefaultTarget();
+    }
+
+    private void StartEdit(DnsRecordInfo record)
+    {
+        _editing = record.FullName;
+        _name = record.Name;
+        _target = record.Values.Count > 0 ? record.Values[0].TrimEnd('.') : null;
+        _problem = null;
+    }
+
+    private void CancelEdit()
+    {
+        (_editing, _name, _target) = (null, null, DefaultTarget());
+    }
+
+    private Task SaveAsync() => ChangeAsync(async actor =>
+    {
+        var change = await Dns.SaveAsync(_view!.HostId, _name!.Trim(), _target!.Trim(), actor, CancellationToken.None);
+        if (change.State != DnsStates.Refused)
+        {
+            Snackbar.Add(change.State == DnsStates.Unchanged ? "It was already set that way." : $"Saved {change.Name}.", Severity.Success);
+            (_editing, _name) = (null, null);
+        }
+
+        return change;
+    });
+
+    private async Task DeleteAsync(DnsRecordInfo record)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync(
+            $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", yesText: "Delete", cancelText: "Cancel");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        await ChangeAsync(async actor =>
+        {
+            var change = await Dns.DeleteAsync(_view!.HostId, record.FullName, record.Type, actor, CancellationToken.None);
+            if (change.State != DnsStates.Refused)
+            {
+                Snackbar.Add($"Deleted {record.FullName}.", Severity.Success);
+            }
+
+            return change;
+        });
+    }
+
+    private async Task ChangeAsync(Func<Actor, Task<DnsChange>> change)
+    {
+        _busy = true;
+        _problem = null;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/dns"), forceLoad: true);
+                return;
+            }
+
+            var result = await change(actor);
+            if (result.State == DnsStates.Refused)
+            {
+                _problem = result.Message;
+            }
+
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

@@ -1,0 +1,148 @@
+@using Rigging.Web.HomePort
+@inject IServiceScopeFactory Scopes
+@inject ConnectionsService Connections
+@inject HomePortClient HomePort
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<section class="rg-panel" aria-labelledby="homeport">
+    <header class="rg-card-head">
+        <h2 id="homeport" class="rg-panel-title">HomePort</h2>
+        @if (_status is { } status)
+        {
+            <Pill Text="@(status.Ok ? "Connected" : "Problem")" Tone="@(status.Ok ? Tone.Good : Tone.Bad)" />
+        }
+        else if (!Configured)
+        {
+            <Pill Text="Not set up" Tone="Tone.Warn" />
+        }
+    </header>
+    <p class="rg-uses">Shows each app's web address and who gets in, reads your tabs, and publishes apps.</p>
+    @if (_status is { Ok: false } problem)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@problem.Message</MudAlert>
+    }
+
+    <MudTextField T="string" @bind-Value="_url" Label="HomePort address" Placeholder="https://homeport.example.com" Variant="Variant.Outlined"
+                  Margin="Margin.Dense" autocomplete="off" />
+    @* Write-only: the page only knows whether a token is stored, never its value. *@
+    <div class="rg-token-status">
+        <span class="rg-strong">HomePort service token</span>
+        <Pill Text="@(_hasToken ? "Set" : "Not set")" Tone="@(_hasToken ? Tone.Good : Tone.Warn)" />
+    </div>
+    <MudTextField T="string" @bind-Value="_token" Label="@(_hasToken ? "New token (leave empty to keep it)" : "HomePort service token")"
+                  InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+
+    @if (_result is { } result)
+    {
+        <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
+    }
+
+    <div class="rg-actions mt-3">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestAsync">@(_busy ? "Working…" : "Test")</MudButton>
+        @if (_hasToken)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="RemoveTokenAsync">Remove token</MudButton>
+        }
+    </div>
+
+    <details class="rg-notes">
+        <summary>How to make the token</summary>
+        <p class="rg-small">
+            In HomePort, under <em>Admin &gt; API tokens &gt; For an AI agent</em>, choose <em>A service integration</em>,
+            owner <em>Rigging</em>, with <code>read</code>, <code>gate:read</code>, and to publish apps also
+            <code>config:plan</code> and <code>gate:write</code>.
+        </p>
+    </details>
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private string? _url;
+    private string? _savedUrl;
+    private bool _hasToken;
+    private string? _token;
+    private bool _busy;
+    private ServiceResult? _result;
+    private ServiceResult? _status;
+
+    private bool Configured => _savedUrl is not null && _hasToken;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    // The saved connection is tried once the page is live, so the card says at a glance whether it works. It sends the
+    // token, so only for a live session.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && Configured
+            && await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not null)
+        {
+            _status = await Connections.TestHomePortAsync(null, null, CancellationToken.None);
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _url = _savedUrl = await HomePortSettings.GetUrlTextAsync(db);
+        _hasToken = await HomePortSettings.HasTokenAsync(db);
+    }
+
+    private async Task<Actor?> ActorAsync()
+    {
+        var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
+        if (actor is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+        }
+
+        return actor;
+    }
+
+    private Task SaveAsync() => RunAsync(async actor =>
+    {
+        _result = await Connections.SaveHomePortAsync(_url, _token, false, actor, CancellationToken.None);
+        if (_result.Ok)
+        {
+            _token = null;
+            await LoadAsync();
+            _status = Configured ? await Connections.TestHomePortAsync(null, null, CancellationToken.None) : null;
+            Snackbar.Add("HomePort saved.", Severity.Success);
+            _result = null;
+        }
+    });
+
+    // Testing sends the token, so it needs a live session like a change does.
+    private Task TestAsync() => RunAsync(async _ =>
+        _result = await Connections.TestHomePortAsync(_url, _token, CancellationToken.None));
+
+    private Task RemoveTokenAsync() => RunAsync(async actor =>
+    {
+        var removed = await Connections.SaveHomePortAsync(_savedUrl, null, true, actor, CancellationToken.None);
+        await LoadAsync();
+        (_status, _result) = (null, removed.Ok ? null : removed);
+        Snackbar.Add("Token removed.", Severity.Success);
+    });
+
+    private async Task RunAsync(Func<Actor, Task> work)
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is { } actor)
+            {
+                await work(actor);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

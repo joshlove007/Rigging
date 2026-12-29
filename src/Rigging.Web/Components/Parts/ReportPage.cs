@@ -103,8 +103,8 @@ public abstract class ReportPage : ComponentBase, IDisposable
 
     public void Dispose()
     {
+        // Cancelled, not disposed: work still finishing after the page closed reads the token.
         _cts.Cancel();
-        _cts.Dispose();
         GC.SuppressFinalize(this);
     }
 }
