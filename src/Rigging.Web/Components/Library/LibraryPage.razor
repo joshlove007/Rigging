@@ -29,7 +29,8 @@ else if (_hostId is null)
         }
         <MudText Typo="Typo.body2" Class="mb-2">
             Rigging installs through Arcane 3. Make an Arcane API key and enter it with Arcane's address under
-            Connections for the Docker host Arcane deploys to. The key is kept by that host's agent.
+            Connections for the Docker host Arcane deploys to (or set <code>RIGGING_ARCANE_URL</code> and
+            <code>RIGGING_ARCANE_API_KEY_FILE</code> on that agent). The key is kept by that host's agent.
         </MudText>
     </MudPaper>
 }
@@ -252,9 +253,12 @@ else
                 $"{project} on {AgentAudit.Agent(_hostName!, _hostId!)}, {hash}", Client.Address);
             await db.SaveChangesAsync(_cts.Token);
             var result = await CallAsync(_hostId!, new LibraryDeployArgs(project, compose, hash));
-            if (result.Code is null)
+            if (result.Code is null || result.State == "pending")
             {
-                _error = result.Message ?? "The agent didn't start it.";
+                // An older agent only records a plan to approve on the host.
+                _error = result.State == "pending"
+                    ? "This host's agent is too old for this. Update it."
+                    : result.Message ?? "The agent didn't start it.";
                 return;
             }
 
