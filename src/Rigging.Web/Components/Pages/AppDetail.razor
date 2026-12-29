@@ -422,6 +422,11 @@ else
         {
             // The page closed.
         }
+        catch (Exception)
+        {
+            // Asked again after the next report.
+            _detailsFor = null;
+        }
     }
 
     private async Task ActAsync(AppAction action)
@@ -449,15 +454,23 @@ else
 
         (_doing, _job) = (action, null);
         StateHasChanged();
-        // Not the page's token: leaving the page mustn't stop the action being followed and audited.
-        var result = await Apps.RunAsync(hostId, appId, action, actor, progress => _ = InvokeAsync(() =>
+        JobResult result;
+        try
         {
-            if (hostId == HostId && appId == AppId)
+            // Not the page's token: leaving the page mustn't stop the action being followed and audited.
+            result = await Apps.RunAsync(hostId, appId, action, actor, progress => _ = InvokeAsync(() =>
             {
-                _job = progress;
-                StateHasChanged();
-            }
-        }), CancellationToken.None);
+                if (hostId == HostId && appId == AppId)
+                {
+                    _job = progress;
+                    StateHasChanged();
+                }
+            }), CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            result = new JobResult(null, JobStates.Failed, "Rigging couldn't finish that. Check Activity and try again.");
+        }
 
         if (hostId == HostId && appId == AppId)
         {

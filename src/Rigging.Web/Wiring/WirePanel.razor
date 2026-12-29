@@ -8,6 +8,7 @@
 @implements IDisposable
 @inject IServiceScopeFactory Scopes
 @inject WirePipeline Pipeline
+@inject Rigging.Web.Status.StatusService Status
 @inject DnsService Dns
 @inject IDataProtectionProvider Protection
 @inject IDialogService Dialogs
@@ -66,20 +67,20 @@ else if (_run is not null)
         </ol>
         @if (_run.Finished)
         {
-            @if (_run.Succeeded && !_run.Unwire)
+            @if (Worked(_run) && !_run.Unwire)
             {
                 <MudAlert Severity="Severity.Success" Class="mb-3">
                     @_run.AppName is published at
                     <a href="@($"https://{_run.Address}/")" target="_blank" rel="noopener noreferrer">@_run.Address</a>.
                 </MudAlert>
             }
-            else if (_run.Succeeded)
+            else if (Worked(_run))
             {
                 <MudAlert Severity="Severity.Success" Class="mb-3">Unpublished. The app itself keeps running.</MudAlert>
             }
             <div class="rg-actions">
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@Links.App(HostId!, AppId!)">Open the app's page</MudButton>
-                @if (!_run.Succeeded)
+                @if (!Worked(_run))
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="BackToFormAsync">Try again</MudButton>
                 }
@@ -91,7 +92,7 @@ else if (_run is not null)
         }
     </section>
 }
-else if (_record is { } record)
+else if (_record is { } record && (!Unfinished(record) || _suggestion is null))
 {
     <section class="rg-panel rg-settings">
         <h2 class="rg-panel-title">@RecordTitle(record)</h2>
@@ -115,7 +116,10 @@ else if (_record is { } record)
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
         }
         <div class="rg-actions">
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="CheckAsync">Check it</MudButton>
+            @if (!Unfinished(record) && _suggestion is not null)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="CheckAsync">Check it</MudButton>
+            }
             <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnpublishAsync">Unpublish</MudButton>
         </div>
     </section>
@@ -124,12 +128,19 @@ else if (_suggestion is { } suggestion)
 {
     <div class="rg-grid-half">
         <section class="rg-panel">
+            @if (_record is { } partial)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                    An earlier attempt at @partial.Address stopped part way. Publish again to finish it, or
+                    <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="UnpublishAsync">remove what it made</MudButton>
+                </MudAlert>
+            }
             @if (_message is not null)
             {
                 <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
             }
             <MudTextField @bind-Value="_host" Immediate="true" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined"
-                          Margin="Margin.Dense" HelperText="Where people will open it." autocomplete="off" />
+                          Margin="Margin.Dense" HelperText="Where people will open it." Disabled="_record is not null" autocomplete="off" />
             <MudSelect T="int" @bind-Value="_group" Label="Who gets in" Variant="Variant.Outlined" Margin="Margin.Dense">
                 @foreach (var group in suggestion.Groups)
                 {
@@ -206,6 +217,7 @@ else if (_suggestion is { } suggestion)
     private string? _category;
     private string? _upstream;
     private string? _dnsTarget;
+    private string? _routedUpstream;
     private int _group;
 
     private string HostText => string.IsNullOrWhiteSpace(_host) ? "…" : _host.Trim().TrimEnd('.').ToLowerInvariant();
@@ -217,7 +229,8 @@ else if (_suggestion is { } suggestion)
         Pipeline.Changed += OnRunChanged;
         if (HostId is not null && AppId is not null)
         {
-            _run = Pipeline.Get(HostId, AppId) is { Finished: false } running ? running : null;
+            // A failed run stays shown until it's retried, so leaving the page doesn't lose what went wrong.
+            _run = Pipeline.Get(HostId, AppId) is { } last && (!last.Finished || !last.Succeeded) ? last : null;
             await LoadAsync();
         }
 
@@ -230,13 +243,29 @@ else if (_suggestion is { } suggestion)
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _record = await WiringStore.GetAsync(db, WiringStore.Key(HostId!, AppId!), CancellationToken.None);
         _homePort = await HomePortSettings.GetAsync(db, Protection, CancellationToken.None) is { Url: not null, Token: not null };
-        _suggestion = await Pipeline.SuggestAsync(HostId!, AppId!, CancellationToken.None);
-        if (_suggestion is { } s)
+        try
         {
-            (_host, _tabName, _category) = (s.HostName, s.TabName, s.Category);
-            _upstream = s.Upstream;
-            _dnsTarget = s.DnsTarget;
-            _zone = (await Dns.FindHostAsync(CancellationToken.None))?.Zone;
+            _suggestion = await Pipeline.SuggestAsync(HostId!, AppId!, CancellationToken.None);
+            if (_suggestion is { } s)
+            {
+                (_host, _tabName, _category) = (s.HostName, s.TabName, s.Category);
+                _upstream = s.Upstream;
+                _dnsTarget = s.DnsTarget;
+                _zone = (await Dns.FindHostAsync(CancellationToken.None))?.Zone;
+                // Where HomePort already sends it, so "Check it" doesn't have to guess again.
+                var report = await Status.GetAsync(CancellationToken.None);
+                _routedUpstream = report.Apps.FirstOrDefault(a => a.Status.HostId == HostId && a.Status.AppId == AppId)?.Status
+                    .Route.Routes.FirstOrDefault(r => r.Host == _record?.Address)?.Upstream;
+            }
+        }
+        catch (Exception)
+        {
+            _message = "Rigging couldn't look this app up just now. Reload the page to try again.";
+        }
+
+        if (_record is { } record && Unfinished(record))
+        {
+            (_host, _tabName) = (record.Address, record.AppName);
         }
     }
 
@@ -295,7 +324,8 @@ else if (_suggestion is { } suggestion)
     });
 
     private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
-        new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName, Image: _suggestion?.Image), actor));
+        new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName,
+            Upstream: _routedUpstream ?? _suggestion?.Upstream, Image: _suggestion?.Image), actor));
 
     private async Task UnpublishAsync()
     {
@@ -346,15 +376,19 @@ else if (_suggestion is { } suggestion)
         }
     }
 
-    // A direct write or a sent plan; without either, the last attempt stopped part way.
-    private static string RecordTitle(WiringRecord record) => record.Wire switch
-    {
-        { Direct: true } => "Published by Rigging",
-        { PlanId: not null } => "Sent to HomePort as a plan",
-        _ => "Publishing didn't finish",
-    };
+    // Neither applied directly nor sent as a plan, or only the DNS record was made (the pipeline marks those).
+    private static bool Unfinished(WiringRecord record) =>
+        record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal) || record.Wire is { Direct: false, PlanId: null };
 
-    private static string RunTitle(WireRun run) => (run.Unwire, run.Finished, run.Succeeded) switch
+    private static string RecordTitle(WiringRecord record) =>
+        Unfinished(record) ? "Publishing didn't finish"
+        : record.Wire.Direct ? "Published by Rigging"
+        : "Sent to HomePort as a plan";
+
+    // An unwire that skipped everything after an error still leaves the record: that isn't done.
+    private bool Worked(WireRun run) => run.Succeeded && !(run.Unwire && _record is not null);
+
+    private string RunTitle(WireRun run) => (run.Unwire, run.Finished, Worked(run)) switch
     {
         (false, false, _) => $"Publishing {run.AppName}…",
         (false, true, true) => "Published",
