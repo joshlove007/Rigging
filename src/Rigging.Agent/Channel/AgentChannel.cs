@@ -9,6 +9,7 @@ using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -56,6 +57,9 @@ internal sealed class AgentChannel(
 
     /// <summary>Azure DNS setup by sign-in.</summary>
     internal AzureSetup? Azure { get; init; }
+
+    /// <summary>The reverse proxy ops.</summary>
+    internal ProxyOperations? Proxy { get; init; }
 
     /// <summary><c>job.status</c>.</summary>
     internal AgentJobs? Jobs { get; init; }
@@ -323,6 +327,22 @@ internal sealed class AgentChannel(
                     Zones: not null and { Count: <= 100 },
                 } create
                     ? Ok(await Azure.CreateAsync(create, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ProxyRules when Proxy is not null:
+                return Ok(await Proxy.RulesAsync(ct));
+            case AgentOps.ProxySave when Proxy is not null:
+                return ChannelMessages.ReadBody<ProxySaveArgs>(args) is
+                {
+                    SourceHost.Length: > 0 and <= 253, DestinationHost.Length: > 0 and <= 253,
+                    DestinationScheme: not null, Description: not null and { Length: <= 100 },
+                } rule
+                    ? Ok(await ChangedAsync(Proxy.SaveAsync(rule, ct),
+                        r => $"proxy.save {ReadCommands.TerminalSafe(rule.SourceHost)}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ProxyDelete when Proxy is not null:
+                return ChannelMessages.ReadBody<ProxyDeleteArgs>(args) is { ConnectionId.Length: > 0 and <= 64, Id.Length: > 0 and <= 64 } drop
+                    ? Ok(await ChangedAsync(Proxy.DeleteAsync(drop, ct),
+                        r => $"proxy.delete {ReadCommands.TerminalSafe(drop.Id)}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job

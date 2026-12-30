@@ -13,6 +13,7 @@ public static class EngineSetup
     {
         services.AddSingleton<ConnectionsService>();
         services.AddSingleton<AzureSetupService>();
+        services.AddSingleton<ReverseProxies.RoutesService>();
         services.AddSingleton<DnsService>();
         services.AddSingleton<LibraryService>();
         services.AddSingleton<AppsService>();

@@ -21,7 +21,8 @@ wiring plans (design §5) come in v1.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `cert.status`,
    `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`) and changes only through `dns.upsert`, `dns.delete`, `library.deploy`, `arcane.action`,
-   `settings.set`, `connections.save`, `connections.delete` and `azure.create`. It never passes Docker's or Arcane's API
+   `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save` and `proxy.delete`; it reads
+   reverse proxy rules with `proxy.rules`. It never passes Docker's or Arcane's API
    through. Signing in to Azure (`azure.signin`, `azure.status`, `azure.cancel`) keeps the account's tokens in the
    agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk

@@ -302,6 +302,63 @@ internal sealed class FakeHomePort : HttpMessageHandler
     private static HttpResponseMessage Json(HttpStatusCode status, string body) => FakeAzure.Json(status, body);
 }
 
+/// <summary>DSM's login and reverse proxy WebAPI.</summary>
+internal sealed class FakeSynology : HttpMessageHandler
+{
+    public string Password { get; set; } = "dsm-password";
+
+    public Dictionary<string, JsonObject> Rules { get; } = [];
+
+    public void Add(string source, int destinationPort)
+    {
+        var id = Guid.NewGuid().ToString();
+        Rules[id] = new JsonObject
+        {
+            ["UUID"] = id,
+            ["description"] = "made by hand",
+            ["frontend"] = new JsonObject { ["fqdn"] = source, ["port"] = 443, ["protocol"] = 1 },
+            ["backend"] = new JsonObject { ["fqdn"] = "localhost", ["port"] = destinationPort, ["protocol"] = 0 },
+        };
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Assert.Equal((HttpMethod.Post, "/webapi/entry.cgi", ""), (request.Method, request.RequestUri!.AbsolutePath, request.RequestUri.Query));
+        var form = (await request.Content!.ReadAsStringAsync(cancellationToken)).Split('&').Select(p => p.Split('=', 2))
+            .ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1].Replace('+', ' ')));
+        if (form["api"] == "SYNO.API.Auth")
+        {
+            return form["method"] == "logout" || form["passwd"] == Password
+                ? Answer("""{ "sid": "sid-1", "synotoken": "token-1" }""")
+                : FakeAzure.Json(HttpStatusCode.OK, """{ "success": false, "error": { "code": 400 } }""");
+        }
+
+        Assert.Equal(("sid-1", "token-1"), (form["_sid"], request.Headers.GetValues("X-SYNO-TOKEN").Single()));
+        switch (form["method"])
+        {
+            case "create":
+            case "update":
+                var entry = JsonNode.Parse(form["entry"])!.AsObject();
+                var id = (string?)entry["UUID"] ?? Guid.NewGuid().ToString();
+                entry["UUID"] = id;
+                Rules[id] = entry;
+                break;
+            case "delete":
+                foreach (var gone in JsonNode.Parse(form["uuids"])!.AsArray())
+                {
+                    Rules.Remove((string)gone!);
+                }
+
+                break;
+        }
+
+        return Answer(new JsonObject { ["entries"] = new JsonArray([.. Rules.Values.Select(r => r.DeepClone())]) }.ToJsonString());
+    }
+
+    private static HttpResponseMessage Answer(string data) =>
+        FakeAzure.Json(HttpStatusCode.OK, $$"""{ "success": true, "data": {{data}} }""");
+}
+
 /// <summary>A host's containers, settable by the test.</summary>
 internal sealed class FakeDocker : IAgentOperations
 {

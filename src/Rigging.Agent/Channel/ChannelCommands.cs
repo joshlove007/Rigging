@@ -4,6 +4,7 @@ using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -87,8 +88,9 @@ internal static class ChannelCommands
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();
+            using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler)], pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler), proxy], pairing.HostId, state.SealingKeyPath);
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
@@ -102,6 +104,7 @@ internal static class ChannelCommands
                 Settings = settingsOps,
                 Connections = connectionOps,
                 Azure = azure,
+                Proxy = proxy,
                 Library = library,
                 Apps = apps,
                 Jobs = jobs,

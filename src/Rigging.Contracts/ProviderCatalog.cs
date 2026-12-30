@@ -43,6 +43,13 @@ public static class ProviderCatalog
             new("token", "Service token", Secret: true),
         ]),
         new(HomePortGate, ConnectionKind.ReverseProxy, "HomePort gate", false, [], Derived: true),
+        new(SynologyProxy, ConnectionKind.ReverseProxy, "Synology DSM", true,
+        [
+            new("url", "DSM address", Help: "Such as https://192.168.1.10:5001"),
+            new("account", "Account", Help: "A dedicated DSM account in the administrators group, without 2-step verification"),
+            new("password", "Password", Secret: true),
+            new("fingerprint", "Certificate SHA-256", Required: false, Help: "For DSM with a self-signed certificate"),
+        ]),
         new(Unifi, ConnectionKind.Router, "UniFi", true,
         [
             new("url", "Console address"),

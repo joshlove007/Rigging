@@ -43,16 +43,23 @@ public static class AgentOps
     /// <summary>Makes an app registration with a role on the chosen DNS zones and saves it.</summary>
     public const string AzureCreate = "azure.create";
 
+    /// <summary>The rules of the reverse proxies this agent holds.</summary>
+    public const string ProxyRules = "proxy.rules";
+
+    public const string ProxySave = "proxy.save";
+    public const string ProxyDelete = "proxy.delete";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
-        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
         DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        ProxySave, ProxyDelete,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

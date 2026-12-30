@@ -7,6 +7,7 @@ using Rigging.Agent.Channel;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
 using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
@@ -28,6 +29,8 @@ internal sealed class EngineHarness : IAsyncDisposable
     public FakeAzure Azure { get; } = new();
 
     public FakeArcane Arcane { get; } = new();
+
+    public FakeSynology Synology { get; } = new();
 
     public FakeDocker Docker { get; } = new();
 
@@ -68,7 +71,8 @@ internal sealed class EngineHarness : IAsyncDisposable
         var store = new ConnectionStore(state.Directory, settings);
         var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store };
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
-        var connectionOps = new ConnectionOperations(store, settings, [new AzureDnsTest(dns), new ArcaneTest(h.Arcane)],
+        var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
+        var connectionOps = new ConnectionOperations(store, settings, [new AzureDnsTest(dns), new ArcaneTest(h.Arcane), proxy],
             pairing.HostId, state.SealingKeyPath);
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
@@ -87,11 +91,12 @@ internal sealed class EngineHarness : IAsyncDisposable
             Settings = settingsOps,
             Connections = connectionOps,
             Azure = azureSetup,
+            Proxy = proxy,
             Library = library,
             Apps = apps,
             Jobs = jobs,
         };
-        h._owned.AddRange([jobs, key, controlPlane!, azureSetup]);
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();
