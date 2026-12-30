@@ -22,6 +22,17 @@
     }
 </PageHeader>
 
+@if (_zones.Count > 1)
+{
+    <nav class="rg-tabs" aria-label="Zones">
+        @foreach (var zone in _zones)
+        {
+            <a class="rg-tab @(zone.Zone == _view?.Zone ? "rg-tab-on" : "")" aria-current="@(zone.Zone == _view?.Zone ? "page" : null)"
+               href="@($"/dns?zone={Uri.EscapeDataString(zone.Zone)}")" title="@($"Managed through {zone.Host.Name}")">@zone.Zone</a>
+        }
+    </nav>
+}
+
 @if (_view is null)
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
@@ -32,6 +43,12 @@ else if (_view.HostId is null)
     <EmptyState Icon="@Icons.Material.Outlined.Public" Text="Azure DNS isn't set up yet. Connect your zone to see its records here and let Rigging create the ones your apps need.">
         <Action><MudButton Href="/settings/dns" Variant="Variant.Filled" Color="Color.Primary">Set up Azure DNS</MudButton></Action>
     </EmptyState>
+}
+else if (_view.Zone is null)
+{
+    @* Without the zone there's nothing to add to: a record typed here could land in another one. *@
+    <MudAlert Severity="Severity.Error" Class="mb-4">@(_view.Problem ?? "That zone couldn't be read.") <a href="/settings/dns">Check the Azure DNS connection</a></MudAlert>
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadAsync">Try again</MudButton>
 }
 else
 {
@@ -148,6 +165,7 @@ else
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
     private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<ManagedZone> _zones = [];
     private DnsView? _view;
     private StatusReport? _report;
     private string? _expected;
@@ -155,7 +173,11 @@ else
     private string? _target;
     private string? _editing;
     private string? _problem;
-    private bool _busy;
+    private string? _shown;
+    private bool _busy, _live;
+
+    [SupplyParameterFromQuery(Name = "zone")]
+    public string? ZoneQuery { get; set; }
 
     // The agent reads Azure, so only once the page is live.
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -174,6 +196,9 @@ else
             }
 
             _report = await Status.GetAsync(_cts.Token);
+            _zones = await Dns.ZonesAsync(_cts.Token);
+            _live = true;
+            _shown = ZoneQuery;
             await LoadAsync();
             StateHasChanged();
         }
@@ -183,9 +208,37 @@ else
         }
     }
 
+    // Another zone's tab: the same page, with its records.
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!_live || _shown == ZoneQuery)
+        {
+            return;
+        }
+
+        _shown = ZoneQuery;
+        (_view, _editing, _name, _target, _problem) = (null, null, null, null, null);
+        try
+        {
+            await LoadAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
     private async Task LoadAsync()
     {
-        _view = await Dns.ListAsync(null, _cts.Token);
+        var zone = _zones.FirstOrDefault(z => z.Zone == ZoneQuery) ?? (_zones.Count > 0 ? _zones[0] : null);
+        var view = zone is null ? await Dns.ListAsync(null, _cts.Token) : await Dns.ListAsync(zone.Host.Id, zone.Zone, _cts.Token);
+        // A slower zone must not replace the one picked since.
+        if (zone is not null && zone.Zone != (_zones.FirstOrDefault(z => z.Zone == ZoneQuery) ?? _zones[0]).Zone)
+        {
+            return;
+        }
+
+        _view = view;
         _target ??= DefaultTarget();
     }
 
@@ -212,6 +265,7 @@ else
         var names = _view.Records.Where(r => r.Type is "A" or "AAAA" or "CNAME").Select(r => r.FullName.TrimEnd('.').ToLowerInvariant()).ToHashSet();
         return [.. _report.Apps.SelectMany(a => a.Status.Address.Hosts.Select(h => (Name: h, Row: a)))
             .Where(p => p.Name.EndsWith($".{zone}", StringComparison.OrdinalIgnoreCase)
+                && !_zones.Any(z => z.Zone.Length > zone.Length && p.Name.EndsWith($".{z.Zone}", StringComparison.OrdinalIgnoreCase))
                 && !names.Contains(p.Name)
                 && !names.Contains("*" + p.Name[p.Name.IndexOf('.', StringComparison.Ordinal)..]))
             .DistinctBy(p => p.Name)];
@@ -237,20 +291,35 @@ else
         (_editing, _name, _target) = (null, null, DefaultTarget());
     }
 
-    private Task SaveAsync() => ChangeAsync(async actor =>
+    private Task SaveAsync()
     {
-        var change = await Dns.SaveAsync(_view!.HostId, _name!.Trim(), _target!.Trim(), actor, CancellationToken.None);
-        if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+        // Taken now: a tab switch while this runs must not move the record to another zone.
+        var (hostId, zone) = (_view!.HostId, _view.Zone!);
+        var typed = _name!.Trim().TrimEnd('.');
+        // In full, so it lands in the zone on screen and not the first one.
+        var full = typed.Equals(zone, StringComparison.OrdinalIgnoreCase) || typed.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase)
+            ? typed
+            : $"{typed}.{zone}";
+        var target = _target!.Trim();
+        return ChangeAsync(zone, async actor =>
         {
-            Snackbar.Add(change.State == DnsStates.Unchanged ? "It was already set that way." : $"Saved {change.Name}.", Severity.Success);
-            (_editing, _name) = (null, null);
-        }
+            var change = await Dns.SaveAsync(hostId, full, target, actor, CancellationToken.None);
+            if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+            {
+                Snackbar.Add(change.State == DnsStates.Unchanged ? "It was already set that way." : $"Saved {change.Name}.", Severity.Success);
+                if (_view?.Zone == zone)
+                {
+                    (_editing, _name) = (null, null);
+                }
+            }
 
-        return change;
-    });
+            return change;
+        });
+    }
 
     private async Task DeleteAsync(DnsRecordInfo record)
     {
+        var (hostId, zone) = (_view!.HostId, _view.Zone!);
         var confirmed = await Dialogs.ShowMessageBoxAsync(
             $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", yesText: "Delete", cancelText: "Cancel");
         if (confirmed != true)
@@ -258,9 +327,9 @@ else
             return;
         }
 
-        await ChangeAsync(async actor =>
+        await ChangeAsync(zone, async actor =>
         {
-            var change = await Dns.DeleteAsync(_view!.HostId, _view.Zone, record.FullName, record.Type, actor, CancellationToken.None);
+            var change = await Dns.DeleteAsync(hostId, zone, record.FullName, record.Type, actor, CancellationToken.None);
             if (change.State is DnsStates.Applied or DnsStates.Unchanged)
             {
                 Snackbar.Add($"Deleted {record.FullName}.", Severity.Success);
@@ -270,7 +339,7 @@ else
         });
     }
 
-    private async Task ChangeAsync(Func<Actor, Task<DnsChange>> change)
+    private async Task ChangeAsync(string zone, Func<Actor, Task<DnsChange>> change)
     {
         _busy = true;
         _problem = null;
@@ -283,7 +352,19 @@ else
             }
 
             var result = await change(actor);
-            if (result.State is not (DnsStates.Applied or DnsStates.Unchanged))
+            var failed = result.State is not (DnsStates.Applied or DnsStates.Unchanged);
+            if (_view?.Zone != zone)
+            {
+                // Another zone is on screen now, so its form and warnings are left alone.
+                if (failed)
+                {
+                    Snackbar.Add($"{zone}: {result.Message}", Severity.Warning);
+                }
+
+                return;
+            }
+
+            if (failed)
             {
                 _problem = result.Message;
             }
