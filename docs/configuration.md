@@ -116,6 +116,13 @@ add `User.Read` to the provider's scopes, with the delegated permission on the a
 `displayName` and `thumbnailPhoto` from the directory. Pictures are kept in `<data>/avatars`; one you upload is never
 replaced.
 
+## Local account options
+
+**Sign-in > Local account options** sets the lockout (failed attempts and how long), "Remember me", registration with a
+registration password (accounts wait for approval on Users), and "Forgot password?" by email (SMTP; links work once, for
+30 minutes, and only from the local networks). On **Your account** a local admin changes their password and email and
+makes recovery codes, which stand in for the authenticator once each.
+
 ## Signing in with a directory account (LDAP)
 
 Off by default; set it up in **Settings > Sign-in > Set up LDAP**: the `ldaps://` servers, the base DN, a read-only

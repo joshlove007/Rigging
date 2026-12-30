@@ -8,6 +8,8 @@
 @inject AvatarFiles Files
 @inject SignInSettings Settings
 @inject IDataProtectionProvider Protection
+@inject SignInThrottle Throttle
+@inject CircuitClient Client
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 
@@ -42,6 +44,41 @@
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveNameAsync">Save</MudButton>
         </div>
     </MudPaper>
+
+    @if (admin.PasswordHash is not null)
+    {
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Password, email and recovery codes</MudText>
+        <Rigging.Web.Components.Tokens.TopLevelOnly>
+            <ChildContent>
+                <MudTextField @bind-Value="_current_password" Label="Current password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" autocomplete="current-password" Immediate="true" />
+                <div class="rg-field-row mt-4">
+                    <MudTextField @bind-Value="_newPassword" Label="New password" InputType="InputType.Password" Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ChangePasswordAsync">Change password</MudButton>
+                </div>
+                <div class="rg-field-row mt-4">
+                    <MudTextField @bind-Value="_email" Label="Email (for password recovery)" Variant="Variant.Outlined" Immediate="true" />
+                    <MudButton Variant="Variant.Outlined" OnClick="SaveEmailAsync">Save email</MudButton>
+                </div>
+                <MudText Typo="Typo.body2" Class="rg-muted mt-4">
+                    Recovery codes sign you in when you don't have your authenticator. Each works once.
+                    @(admin.RecoveryCodes is { Length: > 0 } left ? $"{left.Split(' ').Length} left." : "You have none.")
+                </MudText>
+                <MudButton Variant="Variant.Outlined" OnClick="NewCodesAsync" Class="mt-2">New recovery codes</MudButton>
+                @if (_codes is not null)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mt-4" ContentAlignment="HorizontalAlignment.Left">
+                        Save these now; they won't be shown again.
+                        <pre class="rg-codes">@string.Join('\n', _codes)</pre>
+                    </MudAlert>
+                }
+            </ChildContent>
+            <Otherwise>
+                <a class="rg-button rg-button-link" href="/account" target="_blank" rel="noopener">Open your account in a new tab</a>
+            </Otherwise>
+        </Rigging.Web.Components.Tokens.TopLevelOnly>
+        </MudPaper>
+    }
 
     <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
         <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in</MudText>
@@ -105,6 +142,10 @@
 
     private Admin? _admin;
     private string? _name;
+    private string? _email;
+    private string? _current_password;
+    private string? _newPassword;
+    private IReadOnlyList<string>? _codes;
     private string? _current;
     private string _methods = string.Empty;
     private List<AdminSession> _sessions = [];
@@ -120,6 +161,7 @@
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _admin = await db.Admins.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
         _name = _admin?.DisplayName;
+        _email = _admin?.Email;
         var providers = await db.AdminLinks.AsNoTracking().Where(l => l.AdminId == id).Select(l => l.Provider).Distinct().ToListAsync();
         _methods = providers.Count == 0 ? "a Rigging password and authenticator code"
             : string.Join(" or ", providers.Select(p => p == AdminOrigins.Ldap ? "LDAP" : Settings.Provider(p)?.Name ?? p));
@@ -188,6 +230,111 @@
                 .SetProperty(a => a.DisplayNameChosen, name != null))))
         {
             Navigation.Refresh(forceReload: true);
+        }
+    }
+
+    // A local admin's password changes, checked against the current one as it is now (and limited like sign-in codes).
+    // The change then applies only while the credential stamp is still the one checked, in one transaction.
+    private async Task<bool> ConfirmedChangeAsync(Func<RiggingDb, IQueryable<Admin>, Task<int>> change, string? audit = null)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var user = (await AuthenticationState).User;
+        if (await LiveSession.ActorAsync(db, user) is null || user.AdminId() is not { } id)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/account"), forceLoad: true);
+            return false;
+        }
+
+        var admin = await db.Admins.AsNoTracking().FirstAsync(a => a.Id == id);
+        if (Throttle.StartCode(admin.UserName) is not { } attempt)
+        {
+            Snackbar.Add(SignInMessages.TooMany, Severity.Error);
+            return false;
+        }
+
+        if (!AdminPasswords.Verify(_current_password, admin.PasswordHash))
+        {
+            Snackbar.Add("That isn't your current password.", Severity.Error);
+            return false;
+        }
+
+        attempt.Succeeded();
+        await using var transaction = await db.Database.BeginTransactionAsync();
+        if (await change(db, db.Admins.Where(a => a.Id == id && a.CredentialStamp == admin.CredentialStamp)) != 1)
+        {
+            Snackbar.Add("Your account changed meanwhile. Try again.", Severity.Error);
+            return false;
+        }
+
+        if (audit is not null)
+        {
+            Rigging.Web.Audit.AuditLog.Add(db, $"admin {admin.UserName}", audit, null, Client.Address);
+            await db.SaveChangesAsync();
+        }
+
+        await transaction.CommitAsync();
+        return true;
+    }
+
+    private async Task ChangePasswordAsync()
+    {
+        if (AdminPasswords.Problem(_newPassword) is { } problem)
+        {
+            Snackbar.Add(problem, Severity.Error);
+            return;
+        }
+
+        var password = _newPassword!;
+        var changed = await ConfirmedChangeAsync(async (db, admin) =>
+        {
+            var hash = AdminPasswords.Hash(password);
+            var stamp = CredentialStamps.New();
+            var rows = await admin.ExecuteUpdateAsync(s => s.SetProperty(a => a.PasswordHash, hash).SetProperty(a => a.CredentialStamp, stamp));
+            // Every other session ends; this one stays.
+            var now = DateTimeOffset.UtcNow;
+            await db.AdminSessions.Where(s => s.AdminId == _admin!.Id && s.Id != _current && s.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now));
+            return rows;
+        }, "admin.password.changed");
+        if (!changed)
+        {
+            return;
+        }
+
+        _current_password = _newPassword = null;
+        await LoadAsync();
+        Snackbar.Add("Password changed. Your other sessions are signed out.", Severity.Success);
+    }
+
+    private async Task SaveEmailAsync()
+    {
+        var email = _email?.Trim() is { Length: > 0 } given ? given : null;
+        if (email is not null && !Rigging.Web.Mail.MailAddresses.IsUsable(email))
+        {
+            Snackbar.Add("That isn't an email address.", Severity.Error);
+            return;
+        }
+
+        // A new stamp, so reset links sent to the old address stop working.
+        var stamp = CredentialStamps.New();
+        if (await ConfirmedChangeAsync((_, admin) => admin.ExecuteUpdateAsync(s => s.SetProperty(a => a.Email, email).SetProperty(a => a.CredentialStamp, stamp))))
+        {
+            _current_password = null;
+            await LoadAsync();
+            Snackbar.Add("Saved.", Severity.Success);
+        }
+    }
+
+    private async Task NewCodesAsync()
+    {
+        var codes = Totp.NewRecoveryCodes();
+        var stored = Totp.HashRecoveryCodes(codes);
+        if (await ConfirmedChangeAsync((_, admin) => admin.ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryCodes, stored))))
+        {
+            _current_password = null;
+            _codes = codes;
+            await LoadAsync();
         }
     }
 

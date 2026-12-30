@@ -3,6 +3,7 @@
 @inject NavigationManager Navigation
 @inject SignInSettings Settings
 @inject SignInProviderStore Store
+@inject LocalSignInStore Local
 @inject IServiceScopeFactory Scopes
 
 <PageTitle>Sign in · Rigging</PageTitle>
@@ -34,8 +35,27 @@
         @* The password is never written back into the page. *@
         <input id="signin-password" name="Password" type="password" autocomplete="current-password"
                maxlength="@AdminPasswords.MaxLength" required autofocus="@(!string.IsNullOrEmpty(UserName))" />
+        <label class="rg-signin-remember">
+            @* An unticked box posts nothing: after a post, that means unticked, not the default. *@
+            <input type="checkbox" name="Remember" value="true"
+                   checked="@(HttpMethods.IsPost(HttpContext.Request.Method) ? Remember == true : Local.Current.RememberMeDefault)" />
+            Remember me for @Local.Current.RememberMeDays days
+        </label>
         <button type="submit" class="rg-button">Continue</button>
     </form>
+    @if (LocalAccess.Allows(HttpContext, Settings) && (Local.Current.Recovery || Local.Current.Registration))
+    {
+        <p class="rg-signin-links">
+            @if (Local.Current.Recovery)
+            {
+                <a href="/signin/recover">Forgot password?</a>
+            }
+            @if (Local.Current.Registration)
+            {
+                <a href="/signin/register">Create account</a>
+            }
+        </p>
+    }
 </section>
 
 @code {
@@ -55,6 +75,9 @@
 
     [SupplyParameterFromForm(FormName = "signin")]
     private string? Password { get; set; }
+
+    [SupplyParameterFromForm(FormName = "signin")]
+    private bool? Remember { get; set; }
 
     [SupplyParameterFromForm(FormName = "signin")]
     private string? ReturnUrl { get; set; }
@@ -91,7 +114,7 @@
 
     private async Task SignInAsync()
     {
-        switch (await Directory.CheckPasswordAsync(HttpContext, UserName, Password, _returnUrl))
+        switch (await Directory.CheckPasswordAsync(HttpContext, UserName, Password, _returnUrl, Remember == true))
         {
             case SignInResult.NeedsCode:
                 Navigation.NavigateTo(SignInPaths.Code);

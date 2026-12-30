@@ -23,7 +23,8 @@ internal sealed record ExternalIdentity(
     string? ReturnUrl = null,
     string? ProviderSid = null,
     string? IdToken = null,
-    Profiles.ProviderProfile? Profile = null)
+    Profiles.ProviderProfile? Profile = null,
+    bool? Remember = null)
 {
     // The ID token is only a hint for logout and renewal; it never goes in a log line.
     public override string ToString() => $"ExternalIdentity {{ Provider = {Provider}, Issuer = {Issuer}, Subject = {Subject} }}";
@@ -207,7 +208,7 @@ internal sealed class ExternalSignIn(
                 await transaction.CommitAsync(ct);
                 var providerSession = new SignInFlow.ProviderSession(person.Issuer, person.ProviderSid, ProtectIdToken(person.IdToken));
                 outcome = flow.StartSecondFactor(
-                    http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, settings.PolicyFor(person.Provider), providerSession) == SignInResult.NeedsSetup
+                    http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, settings.PolicyFor(person.Provider), providerSession, person.Remember) == SignInResult.NeedsSetup
                     ? ExternalOutcome.NeedsSetup
                     : ExternalOutcome.NeedsCode;
                 return outcome;

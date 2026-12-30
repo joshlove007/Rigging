@@ -20,6 +20,7 @@ internal static class FramedTokensNotice
         (ApiTokensPage.Path, "API tokens", "API tokens are only made and revoked on their own page", ApiTokensPage.NewTabText),
         (SignInSettingsPage.Path, "Sign-in", "sign-in settings are only changed on their own page", SignInSettingsPage.NewTabText),
         (UsersPage.Path, "Users", "users are only managed on their own page", UsersPage.NewTabText),
+        ("/account", "Your account", "your account is only changed on its own page", "Open your account in a new tab"),
     ];
 
     /// <summary>Goes after the security headers and authorization, so only a signed-in admin's framed request gets here.</summary>
