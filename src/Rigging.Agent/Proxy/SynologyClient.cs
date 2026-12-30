@@ -7,7 +7,10 @@ using System.Text.Json.Nodes;
 namespace Rigging.Agent.Proxy;
 
 /// <summary>What DSM refused, in words; DSM's own text is never repeated.</summary>
-internal sealed class SynologyException(string message) : Exception(message);
+internal sealed class SynologyException(string message) : Exception(message)
+{
+    public bool Rejected { get; init; }
+}
 
 /// <summary>
 /// DSM's WebAPI for Control Panel &gt; Login Portal &gt; Advanced &gt; Reverse Proxy. The API isn't published; its shape
@@ -130,7 +133,7 @@ internal sealed class SynologyClient(HttpClient http, Uri address) : IDisposable
         }
 
         var code = body?["error"]?["code"]?.GetValueKind() == JsonValueKind.Number ? (int)body["error"]!["code"]! : 0;
-        throw new SynologyException(code switch
+        var message = code switch
         {
             400 or 401 when login => "DSM refused the account or password, or the account is disabled.",
             402 when login => "That DSM account isn't allowed to sign in.",
@@ -140,6 +143,8 @@ internal sealed class SynologyClient(HttpClient http, Uri address) : IDisposable
             4154 => "DSM already has a rule for that name and port.",
             0 => "DSM's answer couldn't be read.",
             _ => $"DSM refused the request (error {code}).",
-        });
+        };
+        // Only an answer with DSM's error code says for certain that nothing was done.
+        throw new SynologyException(message) { Rejected = code != 0 };
     }
 }

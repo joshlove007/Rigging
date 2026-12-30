@@ -106,10 +106,10 @@ internal sealed partial class ProxyOperations(
                 Set(Child(entry, "backend"), destination, args.DestinationPort, args.DestinationScheme);
 
                 // A rule known only by its pending note gets its own mark first, so a refused change doesn't lose it.
-                var pending = PendingKey(connection.Id, source, args.SourcePort);
+                var pending = PendingKey(connection, source, args.SourcePort);
                 if (existing.Rule is { } held && existing.Entry is not null)
                 {
-                    marks[Key(connection.Id, held.Id)] = Mark(existing.Entry);
+                    marks[Key(connection, held.Id)] = Mark(existing.Entry);
                 }
 
                 // Noted before DSM is asked, so a rule it takes is still Rigging's if the answer gets lost. Once asked,
@@ -128,7 +128,7 @@ internal sealed partial class ProxyOperations(
                         await dsm.UpdateAsync(entry, writing.Token);
                     }
                 }
-                catch (SynologyException)
+                catch (SynologyException e) when (e.Rejected)
                 {
                     marks.Remove(pending);
                     Save(marks);
@@ -150,7 +150,7 @@ internal sealed partial class ProxyOperations(
                 }
 
                 marks.Remove(pending);
-                marks[Key(connection.Id, made.Rule.Id)] = Mark(made.Entry);
+                marks[Key(connection, made.Rule.Id)] = Mark(made.Entry);
                 Save(marks);
                 return new ProxyChange(true,
                     $"{source} goes to {args.DestinationScheme}://{destination}:{args.DestinationPort} on {connection.Name}.",
@@ -195,8 +195,8 @@ internal sealed partial class ProxyOperations(
 
                 using var writing = new CancellationTokenSource(WriteLimit);
                 await dsm.DeleteAsync(args.Id, writing.Token);
-                marks.Remove(Key(connection.Id, args.Id));
-                marks.Remove(PendingKey(connection.Id, rule.SourceHost, rule.SourcePort));
+                marks.Remove(Key(connection, args.Id));
+                marks.Remove(PendingKey(connection, rule.SourceHost, rule.SourcePort));
                 Save(marks);
                 return new ProxyChange(true, $"Removed the rule for {rule.SourceHost}.", connection.Id, args.Id);
             }, ct);
@@ -303,8 +303,8 @@ internal sealed partial class ProxyOperations(
                 (int?)back["protocol"] == 1 ? "https" : "http", back["fqdn"]?.ToString() ?? "", (int?)back["port"] ?? 0, false);
             return rule with
             {
-                Owned = marks.GetValueOrDefault(Key(connection.Id, id)) == Mark(entry)
-                    || (marks.GetValueOrDefault(PendingKey(connection.Id, rule.SourceHost, rule.SourcePort)) is { } sent
+                Owned = marks.GetValueOrDefault(Key(connection, id)) == Mark(entry)
+                    || (marks.GetValueOrDefault(PendingKey(connection, rule.SourceHost, rule.SourcePort)) is { } sent
                         && JsonNode.Parse(sent) is JsonObject asked && Holds(entry, asked)),
             };
         }
@@ -314,10 +314,16 @@ internal sealed partial class ProxyOperations(
         }
     }
 
-    private static string Key(string connectionId, string id) => $"{connectionId}/{id}";
+    // Tied to the DSM address too: a connection pointed at another NAS owns nothing there.
+    private static string Key(ConnectionValues connection, string id) => $"{Scope(connection)}/{id}";
 
-    private static string PendingKey(string connectionId, string source, int port) =>
-        $"pending:{connectionId}/{source.ToLowerInvariant()}:{port}";
+    private static string PendingKey(ConnectionValues connection, string source, int port) =>
+        $"pending:{Scope(connection)}/{source.ToLowerInvariant()}:{port}";
+
+    private static string Scope(ConnectionValues connection) =>
+        Uri.TryCreate(connection.Value("url"), UriKind.Absolute, out var uri)
+            ? $"{connection.Id}@{uri.Authority.ToLowerInvariant()}"
+            : connection.Id;
 
     // The whole entry, so any edit in DSM (access control, headers, description) makes it no longer Rigging's.
     private static string Mark(JsonObject entry) => Hash(Canonical(entry));
