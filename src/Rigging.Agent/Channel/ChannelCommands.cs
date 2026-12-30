@@ -78,17 +78,25 @@ internal static class ChannelCommands
         {
             var settings = new AgentSettings(state.Directory, Environment.GetEnvironmentVariable);
             using var jobs = new AgentJobs(Console.Out, TimeProvider.System);
-            using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System);
+            var connections = new ConnectionStore(state.Directory, settings);
+            using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
+            {
+                Connections = connections,
+            };
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
+            using var arcaneHandler = ArcaneClient.CreateHandler();
+            var connectionOps = new ConnectionOperations(connections, settings,
+                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler)], pairing.HostId, state.SealingKeyPath);
             using var library = new LibraryInstaller(
-                () => settings.Arcane().Settings, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
-                () => settings.Arcane().Settings, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
                 Settings = settingsOps,
+                Connections = connectionOps,
                 Library = library,
                 Apps = apps,
                 Jobs = jobs,

@@ -50,6 +50,9 @@ internal sealed class AgentChannel(
     /// <summary>The Arcane app ops.</summary>
     internal AppActions? Apps { get; init; }
 
+    /// <summary>The connection ops.</summary>
+    internal ConnectionOperations? Connections { get; init; }
+
     /// <summary><c>job.status</c>.</summary>
     internal AgentJobs? Jobs { get; init; }
 
@@ -252,7 +255,7 @@ internal sealed class AgentChannel(
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.DnsList when Dns is not null:
-                return Ok(await Dns.ListAsync(ct));
+                return Ok(await Dns.ListAsync(ChannelMessages.ReadBody<DnsListArgs>(args) ?? new(), ct));
             case AgentOps.DnsUpsert when Dns is not null:
                 var dns = ChannelMessages.ReadBody<DnsUpsertArgs>(args);
                 if (dns is not { Name.Length: > 0 and <= 253, Target.Length: > 0 and <= 253 })
@@ -283,6 +286,22 @@ internal sealed class AgentChannel(
                 return ChannelMessages.ReadBody<SettingsArgs>(args) is { Section: not null } test
                     ? Ok(await Settings.TestAsync(test, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ConnectionsList when Connections is not null:
+                return Ok(Connections.List());
+            case AgentOps.ConnectionsTest when Connections is not null:
+                return ReadConnection(args) is { } tried
+                    ? Ok(await Connections.TestAsync(tried, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ConnectionsSave when Connections is not null:
+                return ReadConnection(args) is { } kept
+                    ? Ok(await ChangedAsync(Task.FromResult(Connections.Save(kept)), r =>
+                        $"connections.save {ReadCommands.TerminalSafe(kept.Provider)} {r.Id}: {(r.Ok ? "saved" : r.Message)}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ConnectionsDelete when Connections is not null:
+                return ChannelMessages.ReadBody<ConnectionIdArgs>(args) is { Id.Length: > 0 and <= 64 } gone
+                    ? Ok(await ChangedAsync(Task.FromResult(Connections.Delete(gone.Id)),
+                        r => $"connections.delete {ReadCommands.TerminalSafe(gone.Id)}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job
                     ? Ok(Jobs.Get(job.Id))
@@ -301,6 +320,15 @@ internal sealed class AgentChannel(
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);
         }
     }
+
+    private static ConnectionArgs? ReadConnection(JsonElement args) =>
+        ChannelMessages.ReadBody<ConnectionArgs>(args) is
+        {
+            Id: null or { Length: <= 64 }, Provider.Length: > 0 and <= 40, Name: not null and { Length: <= 100 },
+            Values: not null and { Count: <= 20 },
+        } connection
+            ? connection
+            : null;
 
     // Every change is written to the agent's own log too, so the host has its own record.
     private async Task<T> ChangedAsync<T>(Task<T> change, Func<T, string> describe)

@@ -146,10 +146,10 @@ public sealed partial class WirePipeline(
         var name = row.Status.Known?.Name ?? row.Status.Name;
         var label = row.Status.Known?.Suggest ?? row.Status.Name;
         var hostName = WiringDefaults.Host(label, connection.Url, publicUrl.Base);
-        var zone = (await dns.FindHostAsync(ct))?.Zone;
-        if (zone is not null && !hostName.EndsWith("." + zone, StringComparison.Ordinal))
+        var zones = await dns.ZonesAsync(ct);
+        if (zones.Count > 0 && !zones.Any(z => hostName.EndsWith("." + z.Zone, StringComparison.Ordinal)))
         {
-            hostName = WiringDefaults.Host(label, new Uri($"https://any.{zone}"));
+            hostName = WiringDefaults.Host(label, new Uri($"https://any.{zones[0].Zone}"));
         }
 
         IReadOnlyList<HomePortGroup> groups = [new(0, "Admins only")];
@@ -324,17 +324,22 @@ public sealed partial class WirePipeline(
             return record;
         }
 
-        if (await dns.FindHostAsync(ct) is not var (host, zone))
+        var zones = await dns.ZonesAsync(ct);
+        if (zones.Count == 0)
         {
             Set(run, WireSteps.Dns, StepState.Skipped, $"Azure DNS isn't set up, so add a record for {name} yourself.");
             return record;
         }
 
-        if (!name.EndsWith("." + zone, StringComparison.Ordinal))
+        if (zones.Where(z => name.EndsWith("." + z.Zone, StringComparison.Ordinal)).MaxBy(z => z.Zone.Length) is not { } managed)
         {
-            Set(run, WireSteps.Dns, StepState.Skipped, $"{name} is outside the zone {zone}, so add its record yourself.");
+            var names = string.Join(", ", zones.Select(z => z.Zone));
+            Set(run, WireSteps.Dns, StepState.Skipped,
+                $"{name} is outside the zone{(zones.Count == 1 ? "" : "s")} {names}, so add its record yourself.");
             return record;
         }
+
+        var (host, zone) = (managed.Host, managed.Zone);
 
         var target = string.IsNullOrWhiteSpace(request.DnsTarget)
             ? await DnsTargetAsync(db, connection, name, ct)
@@ -348,9 +353,9 @@ public sealed partial class WirePipeline(
 
         ct.ThrowIfCancellationRequested();
         var intent = new WiringDns(host.Id, name,
-            IPAddress.TryParse(target, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? "A" : "CNAME");
+            IPAddress.TryParse(target, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? "A" : "CNAME", zone);
         // One record is tracked per wiring, so another kind, or another agent, would lose sight of one of them.
-        if (record?.Dns is { } made && made != intent)
+        if (record?.Dns is { } made && made with { Zone = zone } != intent)
         {
             Set(run, WireSteps.Dns, StepState.Failed,
                 $"This wiring already made a {made.Type} record for {made.Name}. Unwire it before changing where it points.");
@@ -622,7 +627,7 @@ public sealed partial class WirePipeline(
             await SaveAsync(db, key, record with { OwnerRef = reference, Wire = new PlanRef(reference, Direct: true), Unwire = null },
                 isNew: false, actor, "wiring.unwire");
             Set(run, WireSteps.Dns, StepState.Running);
-            var change = await dns.DeleteAsync(made.HostId, made.Name, made.Type, actor, ct);
+            var change = await dns.DeleteAsync(made.HostId, made.Zone, made.Name, made.Type, actor, ct);
             if (change.State is DnsStates.Refused or DnsStates.Unknown)
             {
                 Set(run, WireSteps.Dns, StepState.Failed, change.Message);

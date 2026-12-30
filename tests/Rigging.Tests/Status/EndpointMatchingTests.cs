@@ -91,6 +91,11 @@ public sealed class EndpointMatchingTests
         Assert.Contains("isn't on the host network", bridged.Address.Text, StringComparison.Ordinal);
         Assert.Equal(AddressState.Unknown, noEdgeContainer.Address.State);
         Assert.Equal(AddressState.Unknown, noEdgeHost.Address.State);
+
+        // Another HomePort runs somewhere Rigging doesn't know, so this host's edge says nothing about its routes.
+        var elsewhere = HomePort(Gate("photos.example.com", "http://127.0.0.1:2283") with { OtherPortal = true });
+        Assert.Equal(AddressState.Unknown,
+            Compute(elsewhere, Host("h1", Snapshot(app, EdgeOnHostNetwork()), Lan, edge: true)).App("container:immich").Address.State);
     }
 
     [Theory]
