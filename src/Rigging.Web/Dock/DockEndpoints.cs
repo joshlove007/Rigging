@@ -68,6 +68,7 @@ internal static class DockEndpoints
             Section("apps", "Apps", "/apps"),
             Section("hosts", "Hosts", "/hosts"),
             Section("dns", "DNS", "/dns"),
+            Section("network", "Network", "/network"),
             Section("library", "Install apps", "/library"),
             Section("settings", "Settings", "/settings"),
         ],

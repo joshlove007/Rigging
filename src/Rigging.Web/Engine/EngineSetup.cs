@@ -2,6 +2,7 @@ using Rigging.Web.Apps;
 using Rigging.Web.Connections;
 using Rigging.Web.DnsRecords;
 using Rigging.Web.Library;
+using Rigging.Web.Network;
 using Rigging.Web.Wiring;
 
 namespace Rigging.Web.Engine;
@@ -14,6 +15,7 @@ public static class EngineSetup
         services.AddSingleton<ConnectionsService>();
         services.AddSingleton<AzureSetupService>();
         services.AddSingleton<DnsService>();
+        services.AddSingleton<NetworkService>();
         services.AddSingleton<LibraryService>();
         services.AddSingleton<AppsService>();
         services.AddSingleton<WirePipeline>();

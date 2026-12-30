@@ -13,6 +13,7 @@ const SECTIONS = [
   { id: 'apps', label: 'Apps', path: '/apps', icon: '/dock/sections/apps.svg' },
   { id: 'hosts', label: 'Hosts', path: '/hosts', icon: '/dock/sections/hosts.svg' },
   { id: 'dns', label: 'DNS', path: '/dns', icon: '/dock/sections/dns.svg' },
+  { id: 'network', label: 'Network', path: '/network', icon: '/dock/sections/network.svg' },
   { id: 'library', label: 'Install apps', path: '/library', icon: '/dock/sections/library.svg' },
   { id: 'settings', label: 'Settings', path: '/settings', icon: '/dock/sections/settings.svg' },
 ];

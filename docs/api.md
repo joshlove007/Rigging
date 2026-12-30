@@ -116,7 +116,7 @@ The docked tab loads `/dock/start` (`embed.url`). A signed-in admin is sent on t
 "You're signed out" page with a link that opens sign-in in a new tab. Both are framable by the paired hosts, so a
 host's framing check (one GET with no credentials, following redirects on Rigging's origin, with or without
 `Sec-Fetch-Dest: iframe`, judged on the final answer) passes either way. The sections are Overview, Apps, Hosts, DNS,
-Install apps and Settings (which holds the audit log). Docked, Rigging hides its header and keeps its side menu;
+Network, Install apps and Settings (which holds the audit log). Docked, Rigging hides its header and keeps its side menu;
 with **Settings > Portals > Show navigation in HomePort's top bar when docked** on, it sends these sections and hides
 the menu, and otherwise it sends an empty list. Every section `requires` `admin`, so a host shows none before the live
 list arrives. Each section declares an icon (the side menu's, at `/dock/sections/<id>.svg`, public like the manifest,
