@@ -20,14 +20,14 @@ internal sealed partial class DirectorySignIn(
 {
     public const string BindPasswordPurpose = "Rigging.Settings.LdapBindPassword";
 
-    public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl)
+    public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl, bool? remember = null)
     {
         var ldap = settings.Ldap;
         var login = userName?.Trim();
         // An empty password would be an "unauthenticated bind", which the directory answers with success.
         if (!ldap.Enabled || string.IsNullOrEmpty(password) || string.IsNullOrEmpty(login) || login.Length > 256)
         {
-            return await flow.CheckPasswordAsync(http, userName, password, returnUrl);
+            return await flow.CheckPasswordAsync(http, userName, password, returnUrl, remember);
         }
 
         var ct = http.RequestAborted;
@@ -35,7 +35,7 @@ internal sealed partial class DirectorySignIn(
         var sso = await SsoSwitch.ReadAsync(db, ct);
         if (sso.Off || (name is not null && await db.Admins.AnyAsync(a => a.UserName == name && a.PasswordHash != null, ct)))
         {
-            return await flow.CheckPasswordAsync(http, userName, password, returnUrl);
+            return await flow.CheckPasswordAsync(http, userName, password, returnUrl, remember);
         }
 
         var started = time.GetUtcNow();

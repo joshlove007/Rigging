@@ -14,7 +14,7 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261230005316_AdminProfiles";
+    public override string LastMigrationId => "20261230012109_LocalAccounts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -79,6 +79,9 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
 
                 b.Property<string>("Picture")
                     .HasMaxLength(64)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("RecoveryCodes")
                     .HasColumnType("TEXT");
 
                 b.Property<string>("Status")
@@ -182,6 +185,9 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
 
                 b.Property<string>("ProviderSid")
                     .HasColumnType("TEXT");
+
+                b.Property<int?>("RememberDays")
+                    .HasColumnType("INTEGER");
 
                 b.Property<long?>("RevokedAt")
                     .HasColumnType("INTEGER");

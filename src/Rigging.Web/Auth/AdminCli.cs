@@ -237,6 +237,7 @@ internal static class AdminCli
                     case "reset-totp":
                         admin.TotpSecretProtected = null;
                         admin.LastTotpStep = null;
+                        admin.RecoveryCodes = null;
                         // External sign-ins already under way (they don't carry the stamp) can't finish after this.
                         admin.DeauthorizedAt = now;
                         AuditLog.Add(db, Actor, "admin.totp.reset", $"admin {name}");

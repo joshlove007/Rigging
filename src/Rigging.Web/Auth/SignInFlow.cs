@@ -46,7 +46,7 @@ internal enum EnrollmentCheck
 /// </summary>
 internal sealed class SignInFlow(
     RiggingDb db, IDataProtectionProvider protection, SignInThrottle throttle, SignInSettings settings, TimeProvider time,
-    ProviderSessionStash providerSessions)
+    ProviderSessionStash providerSessions, LocalSignInStore local)
 {
     public const string Issuer = "Rigging";
     public const string TotpPurpose = "Rigging.Auth.TotpSecret";
@@ -62,7 +62,7 @@ internal sealed class SignInFlow(
     /// </summary>
     public sealed record Pending(
         Admin Admin, string ReturnUrl, string Stamp, string Nonce, string Method = SessionMethods.Password,
-        DateTimeOffset StartedAt = default, long Generation = 0, string Policy = "")
+        DateTimeOffset StartedAt = default, long Generation = 0, string Policy = "", bool? Remember = null)
     {
         // The nonce ties setup keys to this sign-in; it never goes in a log line.
         public override string ToString() => $"Pending {{ Admin = {Admin.UserName}, ReturnUrl = {ReturnUrl}, Method = {Method} }}";
@@ -88,7 +88,8 @@ internal sealed class SignInFlow(
                 "Rigging.Auth.TotpSetup", pending.Admin.Id.ToString(CultureInfo.InvariantCulture), pending.Stamp, pending.Nonce)
             .ToTimeLimitedDataProtector();
 
-    public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl)
+    /// <param name="remember">A password sign-in's "remember me": false keeps the cookie only until the browser closes.</param>
+    public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl, bool? remember = null)
     {
         // An empty password is refused before anything else, for every name: no lookup, no key derivation, no throttle.
         if (string.IsNullOrEmpty(password))
@@ -121,7 +122,7 @@ internal sealed class SignInFlow(
         }
 
         attempt.Succeeded();
-        return StartSecondFactor(http, admin, returnUrl, SessionMethods.Password, default, 0, string.Empty);
+        return StartSecondFactor(http, admin, returnUrl, SessionMethods.Password, default, 0, string.Empty, remember: remember);
     }
 
     /// <summary>
@@ -130,7 +131,7 @@ internal sealed class SignInFlow(
     /// </summary>
     internal SignInResult StartSecondFactor(
         HttpContext http, Admin admin, string? returnUrl, string method, DateTimeOffset startedAt, long generation, string policy,
-        ProviderSession? providerSession = null)
+        ProviderSession? providerSession = null, bool? remember = null)
     {
         var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
         if (providerSession is not null)
@@ -140,7 +141,8 @@ internal sealed class SignInFlow(
 
         var payload = string.Join('\n',
             admin.Id.ToString(CultureInfo.InvariantCulture), admin.CredentialStamp, nonce, SignInPaths.LocalOrHome(returnUrl), method,
-            startedAt.UtcTicks.ToString(CultureInfo.InvariantCulture), generation.ToString(CultureInfo.InvariantCulture), policy);
+            startedAt.UtcTicks.ToString(CultureInfo.InvariantCulture), generation.ToString(CultureInfo.InvariantCulture), policy,
+            remember?.ToString() ?? string.Empty);
         AuthCookies.Write(http, AuthCookies.Pending, PendingProtector.Protect(payload, PendingLifetime), time.GetUtcNow() + PendingLifetime);
         return admin.TotpSecretProtected is null ? SignInResult.NeedsSetup : SignInResult.NeedsCode;
     }
@@ -163,7 +165,7 @@ internal sealed class SignInFlow(
             return null;
         }
 
-        if (parts is not [var idText, var stamp, var nonce, var returnUrl, var method, var startedText, var generationText, var policy] ||
+        if (parts is not [var idText, var stamp, var nonce, var returnUrl, var method, var startedText, var generationText, var policy, var rememberText] ||
             !int.TryParse(idText, NumberStyles.None, CultureInfo.InvariantCulture, out var id) ||
             !long.TryParse(startedText, NumberStyles.None, CultureInfo.InvariantCulture, out var startedTicks) ||
             !long.TryParse(generationText, NumberStyles.None, CultureInfo.InvariantCulture, out var generation) ||
@@ -175,7 +177,8 @@ internal sealed class SignInFlow(
         }
 
         return new Pending(
-            admin, SignInPaths.LocalOrHome(returnUrl), stamp, nonce, method, new DateTimeOffset(startedTicks, TimeSpan.Zero), generation, policy);
+            admin, SignInPaths.LocalOrHome(returnUrl), stamp, nonce, method, new DateTimeOffset(startedTicks, TimeSpan.Zero), generation, policy,
+            bool.TryParse(rememberText, out var remember) ? remember : null);
     }
 
     public async Task<SignInResult> VerifyCodeAsync(HttpContext http, Pending pending, string? code)
@@ -199,8 +202,21 @@ internal sealed class SignInFlow(
 
         var step = key is null ? null : Totp.Match(key, code, DateTimeOffset.UtcNow, admin.LastTotpStep);
         var stamp = pending.Stamp;
+        var recovery = admin.RecoveryCodes;
         // Claim the step in one statement, so the same code can't win twice even when two requests race, and only while
         // the admin is enabled and no credential changed since the password was checked.
+        if (step is null && Totp.UseRecoveryCode(recovery, code) is { } remaining)
+        {
+            // A recovery code works once, the same way.
+            if (await CompleteAsync(http, pending, "admin.totp.recovery-code", ct => db.Admins
+                    .Where(a => a.Id == admin.Id && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp && a.RecoveryCodes == recovery)
+                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryCodes, remaining), ct)))
+            {
+                attempt.Succeeded();
+                return SignInResult.SignedIn;
+            }
+        }
+
         if (step is null || !await CompleteAsync(http, pending, null, ct => db.Admins
                 .Where(a => a.Id == admin.Id && !a.Disabled && a.Status == AdminStatuses.Active && a.CredentialStamp == stamp &&
                             (a.LastTotpStep == null || a.LastTotpStep < step))
@@ -312,7 +328,8 @@ internal sealed class SignInFlow(
                     .SetProperty(a => a.LastTotpStep, step)
                     .SetProperty(a => a.EnrollmentCodeHash, (string?)null)
                     .SetProperty(a => a.EnrollmentCodeExpiresAt, (DateTimeOffset?)null)
-                    .SetProperty(a => a.CredentialStamp, newStamp), ct)))
+                    .SetProperty(a => a.CredentialStamp, newStamp)
+                    .SetProperty(a => a.RecoveryCodes, (string?)null), ct)))
         {
             AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"admin {admin.UserName}, wrong code while setting up two-factor");
             await db.SaveChangesAsync(http.RequestAborted);
@@ -360,7 +377,8 @@ internal sealed class SignInFlow(
 
             pending.Admin.LastSignInAt = time.GetUtcNow();
             AuditLog.Add(db, http, actor, "admin.signin", pending.Method == SessionMethods.Password ? null : $"{pending.Method}, Rigging's two-factor code");
-            token = AdminSessions.Add(db, pending.Admin, http, pending.Method, SecondFactors.Totp);
+            int? days = pending.Remember == true ? local.Current.RememberMeDays : null;
+            token = AdminSessions.Add(db, pending.Admin, http, pending.Method, SecondFactors.Totp, days);
             if (pending.Method != SessionMethods.Password && providerSessions.Get(pending.Nonce) is { } provider)
             {
                 var session = db.AdminSessions.Local.First(s => s.Id == AdminSessions.HashToken(token));
@@ -375,7 +393,7 @@ internal sealed class SignInFlow(
         }
 
         providerSessions.Remove(pending.Nonce);
-        AdminSessions.WriteCookie(http, token);
+        AdminSessions.WriteCookie(http, token, pending.Remember == true ? local.Current.RememberMeDays : null, persistent: pending.Remember != false);
         AuthCookies.Delete(http, AuthCookies.Pending);
         return true;
     }

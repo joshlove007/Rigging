@@ -38,8 +38,7 @@ namespace Rigging.Web.Auth;
 /// most once a minute, and every table is bounded.
 /// </para>
 /// </summary>
-internal sealed class SignInThrottle(
-    TimeProvider? time = null, int capacity = SignInThrottle.DefaultCapacity, int pairCapacity = SignInThrottle.PairCapacity)
+internal sealed class SignInThrottle
 {
     public const int DefaultCapacity = 50_000;
     public const int PairCapacity = 10_000;
@@ -54,29 +53,52 @@ internal sealed class SignInThrottle(
 
     private const int NameSlots = 16_384;
 
-    private static readonly TimeSpan Window = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan GraceInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan PruneInterval = TimeSpan.FromMinutes(1);
 
-    private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly int _capacity = capacity;
+    // The lockout, which Settings can change (LocalSignIn).
+    private TimeSpan _window = TimeSpan.FromMinutes(15);
+    private int _pairLimit = AddressAndUserLimit;
+
+    public SignInThrottle(TimeProvider? time = null, int capacity = DefaultCapacity, int pairCapacity = PairCapacity)
+    {
+        _time = time ?? TimeProvider.System;
+        _capacity = capacity;
+        _address = new(capacity, () => _window);
+        _pairs = new(pairCapacity, () => _window);
+        _failed = new(capacity, () => _window);
+        _code = new(capacity, () => _window);
+    }
+
+    /// <summary>Failed attempts per address and name before a lockout, and how long it lasts.</summary>
+    public void Configure(int attempts, TimeSpan lockout)
+    {
+        lock (_gate)
+        {
+            _pairLimit = attempts;
+            _window = lockout;
+        }
+    }
+
+    private readonly TimeProvider _time;
+    private readonly int _capacity;
     private readonly Lock _gate = new();
 
     // Every failure, by address, and by (address, name). Both make room by dropping entries under the limit (TryMakeRoom).
-    private readonly Counter _address = new(capacity);
-    private readonly Counter _pairs = new(pairCapacity);
+    private readonly Counter _address;
+    private readonly Counter _pairs;
 
     // Which (address, name) pairs failed in their current window, for the 30-second attempts only. It's kept apart from
     // _pairs, whose entries can be dropped or never stored in a flood, and always has room: when full it forgets the
     // pair whose window started first.
-    private readonly FailureHistory _failed = new(capacity);
+    private readonly FailureHistory _failed;
 
     // The per-name limit, in slots that are never dropped.
     private readonly (DateTimeOffset Start, int Count, long Generation)[] _names = new (DateTimeOffset, int, long)[NameSlots];
     private long _nameGeneration;
 
     // Codes are only checked for real admins, after their password, so this table only ever holds real names.
-    private readonly Counter _code = new(capacity);
+    private readonly Counter _code;
     private readonly Dictionary<string, DateTimeOffset> _graceUsed = new(StringComparer.Ordinal);
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
 
@@ -133,7 +155,7 @@ internal sealed class SignInThrottle(
         {
             PruneIfDue(now);
             var forThisName = _pairs.Failures(pair, now);
-            if (_address.Failures(address, now) >= AddressLimit || forThisName >= AddressAndUserLimit)
+            if (_address.Failures(address, now) >= AddressLimit || forThisName >= _pairLimit)
             {
                 return null;
             }
@@ -161,7 +183,7 @@ internal sealed class SignInThrottle(
 
             // The (address, name) count is kept if there's room. When there isn't, even after making some, every entry is
             // at its limit (a large flood), and this attempt is only counted against the address and the name.
-            var recordPair = _pairs.TryMakeRoom(pair, now, AddressAndUserLimit);
+            var recordPair = _pairs.TryMakeRoom(pair, now, _pairLimit);
 
             // Each place remembers which window's bucket it took, so a late success can't give back to a newer one.
             var addressBucket = _address.Add(address, now);
@@ -225,7 +247,7 @@ internal sealed class SignInThrottle(
     private int NameFailures(string user, DateTimeOffset now)
     {
         var (start, count, _) = _names[Slot(user)];
-        return now - start < Window ? count : 0;
+        return now - start < _window ? count : 0;
     }
 
     private long AddName(string user, DateTimeOffset now)
@@ -304,7 +326,7 @@ internal sealed class SignInThrottle(
     /// Failures per key in a fixed 15-minute window that starts at the key's first failure (not a sliding one). Each new window's bucket gets its own generation, which
     /// <see cref="Add"/> returns and <see cref="Remove"/> checks. Not thread-safe; the throttle's lock guards it.
     /// </summary>
-    private sealed class Counter(int capacity)
+    private sealed class Counter(int capacity, Func<TimeSpan> window)
     {
         private readonly Dictionary<string, (DateTimeOffset Start, int Count, long Generation)> _buckets = new(StringComparer.Ordinal);
         private long _generation;
@@ -318,7 +340,7 @@ internal sealed class SignInThrottle(
         public bool OverCapacity => _buckets.Count > capacity;
 
         public int Failures(string key, DateTimeOffset now) =>
-            _buckets.TryGetValue(key, out var bucket) && now - bucket.Start < Window ? bucket.Count : 0;
+            _buckets.TryGetValue(key, out var bucket) && now - bucket.Start < window() ? bucket.Count : 0;
 
         /// <summary>Whether <paramref name="key"/> is there or fits, allowing <paramref name="reserve"/> keys past the capacity.</summary>
         public bool HasRoomFor(string key, int reserve = 0) => _buckets.ContainsKey(key) || _buckets.Count < capacity + reserve;
@@ -386,7 +408,7 @@ internal sealed class SignInThrottle(
         {
             foreach (var (key, bucket) in _buckets)
             {
-                if (now - bucket.Start >= Window)
+                if (now - bucket.Start >= window())
                 {
                     _buckets.Remove(key);
                 }
@@ -400,7 +422,7 @@ internal sealed class SignInThrottle(
     /// first, so pushing one out takes as many newer failing keys as it holds. Not thread-safe; the throttle's lock
     /// guards it.
     /// </summary>
-    private sealed class FailureHistory(int capacity)
+    private sealed class FailureHistory(int capacity, Func<TimeSpan> window)
     {
         private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
         private readonly LinkedList<Entry> _order = new();
@@ -409,14 +431,14 @@ internal sealed class SignInThrottle(
         public int Count => _entries.Count;
 
         public bool HasFailed(string key, DateTimeOffset now) =>
-            _entries.TryGetValue(key, out var node) && now - node.Value.Start < Window;
+            _entries.TryGetValue(key, out var node) && now - node.Value.Start < window();
 
         /// <summary>Records one failure and returns the generation of the window it went into.</summary>
         public long Add(string key, DateTimeOffset now)
         {
             if (_entries.TryGetValue(key, out var node))
             {
-                if (now - node.Value.Start < Window)
+                if (now - node.Value.Start < window())
                 {
                     node.Value = node.Value with { Count = node.Value.Count + 1 };
                     return node.Value.Generation;
@@ -457,7 +479,7 @@ internal sealed class SignInThrottle(
             for (var node = _order.First; node is not null;)
             {
                 var next = node.Next;
-                if (now - node.Value.Start >= Window)
+                if (now - node.Value.Start >= window())
                 {
                     Drop(node);
                 }
