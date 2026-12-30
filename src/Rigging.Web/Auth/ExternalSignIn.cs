@@ -141,7 +141,8 @@ internal sealed class ExternalSignIn(
                 {
                     // HomePort's "link admins": off unless the provider says so, and only once the second step is proven.
                     problem = provider is not { LinkByUserName: true } ? $"user name {name} is taken"
-                        : !mfa ? $"user name {name} is taken; linking it here needs the provider's proof of MFA (or Link my account)"
+                        // The token's own proof, even under trust-provider: this takes over a password-and-code account.
+                        : !person.MfaProven ? $"user name {name} is taken; linking it here needs the provider's proof of MFA (or Link my account)"
                         : existing.Disabled || existing.Status != AdminStatuses.Active || existing.DeauthorizedAt > person.StartedAt ? $"admin {name} can't be linked now"
                         : await db.AdminLinks.AnyAsync(l => l.AdminId == existing.Id, ct) ? $"admin {name} already signs in through a provider"
                         : await AdminAccess.IsLastLocalAdminAsync(db, existing, ct) ? $"admin {name} is the last local admin, so it stays local"
