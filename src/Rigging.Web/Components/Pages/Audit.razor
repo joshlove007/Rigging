@@ -1,11 +1,13 @@
+@page "/settings/audit"
 @page "/audit"
+@attribute [SettingsNav("Audit log", Group = SettingsGroups.Access, Order = 40, Icon = Icons.Material.Outlined.History)]
 @using System.Globalization
 @using Microsoft.EntityFrameworkCore
 @inject IServiceScopeFactory Scopes
 
-<PageTitle>Activity · Rigging</PageTitle>
+<PageTitle>Audit log · Rigging</PageTitle>
 
-<PageHeader Title="Activity" Subtitle="Every change and sign-in, newest first. Hover over an entry for its technical name." />
+<PageHeader Title="Audit log" Subtitle="Every change and sign-in, newest first. Hover over an entry for its technical name." />
 
 <MudTable T="AuditEntry" ServerData="LoadAsync" Dense="true" Hover="true" Outlined="true" Elevation="0" RowsPerPage="25">
     <HeaderContent>
@@ -83,6 +85,7 @@
         ["settings.arcane.refused"] = "Arcane settings refused",
         ["settings.homeport.url"] = "HomePort address changed",
         ["settings.homeport.token"] = "HomePort token changed",
+        ["settings.dock"] = "Docked menu changed",
         ["settings.dns.expected"] = "Public IP changed",
     };
 

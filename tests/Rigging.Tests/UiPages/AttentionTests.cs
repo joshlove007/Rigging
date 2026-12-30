@@ -53,7 +53,7 @@ public sealed class AttentionTests
 
         var issue = Assert.Single(Attention.Find(report, []));
 
-        Assert.Equal(("HomePort isn't connected", "/settings"), (issue.Title, issue.Href));
+        Assert.Equal(("HomePort isn't connected", "/settings/portals"), (issue.Title, issue.Href));
     }
 
     [Theory]

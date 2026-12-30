@@ -87,7 +87,7 @@ else
         {
             <span class="rg-muted rg-small">
                 Start, stop, restart and redeploy work through Arcane. @_details.ActionsProblem
-                <a href="/settings#arcane">Connect Arcane</a>
+                <a href="/settings/containers">Connect Arcane</a>
             </span>
         }
         else
@@ -471,7 +471,7 @@ else
         }
         catch (Exception)
         {
-            result = new JobResult(null, JobStates.Failed, "Rigging couldn't finish that. Check Activity and try again.");
+            result = new JobResult(null, JobStates.Failed, "Rigging couldn't finish that. Check the audit log and try again.");
         }
 
         if (hostId == HostId && appId == AppId)

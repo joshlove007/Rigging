@@ -296,7 +296,7 @@ scope. It always tries the direct write first and falls back to a plan when Home
 name outside your domain, one a tab already uses, something that isn't Rigging's, or a HomePort without the switch.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
-Enter both on Rigging's **Connections** page, under HomePort (the **HomePort service token** field; Rigging's own API
+Enter both in Rigging under **Settings > Portals** (the **HomePort service token** field; Rigging's own API
 tokens are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
 shows whether one is set, and lets you replace or remove it.
 
@@ -401,8 +401,9 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 - In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
   HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
   and asks you to acknowledge that.
-- Docked, Rigging's sections (Overview, Apps, Hosts, DNS, Install apps, Settings, Activity) sit in HomePort's bar,
-  Rigging hides its own header and menu, and light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Docked, HomePort's top bar is the only one: Rigging hides its own and keeps its side menu. **Settings > Portals >
+  Show navigation in HomePort's top bar when docked** moves the menu (Overview, Apps, Hosts, DNS, Network, Install apps,
+  Settings) into HomePort's bar instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
 - Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
@@ -441,7 +442,8 @@ How to run it is in [deploy/README.md](../deploy/README.md).
 
 ## Connections
 
-Connections are added under **Connections** in Rigging's UI, and there can be several of each kind:
+Connections are added in Rigging under **Settings** (DNS providers, Container managers, Portals, Reverse proxies), and
+there can be several of each kind:
 
 - **DNS:** Azure DNS. One connection can cover several zones, one per line as `subscription ID/resource group/zone`.
 - **Container managers:** Arcane. A host's actions use the first one that's set up.
@@ -459,7 +461,7 @@ too. There's no approval step on the host.
 
 ## DNS records (Azure DNS)
 
-Optional. With Azure DNS set up on a host (under **Connections**, or with these variables on the **agent**), Rigging
+Optional. With Azure DNS set up on a host (under **Settings > DNS providers**, or with these variables on the **agent**), Rigging
 lists the zone's records and creates, updates and deletes A and CNAME records of its own. With several zones, a name
 goes to the longest zone it ends in.
 
@@ -495,7 +497,7 @@ metadata hash of exactly what it wrote; a record changed by hand since is left a
 
 ## Arcane
 
-Optional. With Arcane set up on a host (under **Connections**, or with the variables below), Rigging installs from the
+Optional. With Arcane set up on a host (under **Settings > Container managers**, or with the variables below), Rigging installs from the
 *Library* through it and starts, stops, restarts and redeploys apps. It needs Arcane 3, and the Arcane environment must
 be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that the container
 runs.
@@ -510,7 +512,7 @@ runs.
    | `projects:create`, `projects:deploy` | Library installs; redeploying a project |
    | `containers:start`, `containers:stop`, `containers:restart` | Starting, stopping and restarting an app |
    | `containers:redeploy` | Redeploying an app that isn't an Arcane project |
-2. Under **Connections**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
+2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
    entered for.

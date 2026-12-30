@@ -1,17 +1,33 @@
 @using Rigging.Web.Dock
+@using Rigging.Web.Settings
 @inject IConfiguration Configuration
+@inject IServiceScopeFactory Scopes
 
 @* The Dock helper, only when some host may frame Rigging (Rigging:FrameAncestors). It does nothing unless the page is
    framed by one of those hosts and that host answers the handshake. *@
 @if (_hosts.Length > 0)
 {
     <meta name="rigging-dock-hosts" content="@_hosts" />
+    @if (_navigationInHost)
+    {
+        <meta name="rigging-dock-nav" content="host" />
+    }
     <link rel="stylesheet" href="@DockScript.ThemeCssUrl" />
     <script type="module" src="@Assets["js/dock.js"]"></script>
 }
 
 @code {
     private string _hosts = string.Empty;
+    private bool _navigationInHost;
 
-    protected override void OnInitialized() => _hosts = DockScript.HostOrigins(Configuration);
+    protected override async Task OnInitializedAsync()
+    {
+        _hosts = DockScript.HostOrigins(Configuration);
+        if (_hosts.Length > 0)
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            _navigationInHost = await DockSettings.NavigationInHostAsync(
+                scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>(), CancellationToken.None);
+        }
+    }
 }

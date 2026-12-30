@@ -10,7 +10,7 @@ public sealed record DockIcon(string Src, string Sizes, string Type);
 
 public sealed record DockEmbed(string Url, bool SameSiteRequired, string? HostGate = null);
 
-public sealed record DockSection(string Id, string Label, string Path, string? Requires = null);
+public sealed record DockSection(string Id, string Label, string Path, string? Requires = null, string? Icon = null);
 
 public sealed record DockLink(string Rel, string Path, string? Label = null);
 
@@ -60,19 +60,31 @@ internal static class DockEndpoints
         // HostGate: HomePort's own gate serves Rigging, so it may dock it that way too (protocol §13.7).
         Embed: new DockEmbed(StartPath, SameSiteRequired: true, HostGate: "allowed"),
         Capabilities: DockScript.Capabilities,
+        // Every page needs an admin, so a host shows none until Rigging sends the live list, which is empty unless the
+        // menu is set to move into the host's bar.
         Sections:
         [
-            new DockSection("overview", "Overview", "/"),
-            new DockSection("apps", "Apps", "/apps"),
-            new DockSection("hosts", "Hosts", "/hosts"),
-            new DockSection("dns", "DNS", "/dns"),
-            new DockSection("library", "Install apps", "/library"),
-            new DockSection("settings", "Settings", "/settings", Requires: "admin"),
-            new DockSection("audit", "Activity", "/audit", Requires: "admin"),
+            Section("overview", "Overview", "/"),
+            Section("apps", "Apps", "/apps"),
+            Section("hosts", "Hosts", "/hosts"),
+            Section("dns", "DNS", "/dns"),
+            Section("network", "Network", "/network"),
+            Section("library", "Install apps", "/library"),
+            Section("settings", "Settings", "/settings"),
         ],
         Links: [new DockLink("status", "/apps", "Apps")]);
 
     private static readonly byte[] Icon = ReadIcon();
+
+    private static DockSection Section(string id, string label, string path) =>
+        new(id, label, path, Requires: "admin", Icon: $"/dock/sections/{id}.svg");
+
+    // The side menu's own icon for the section, as a file a host can show in its bar. A mid-grey reads on light and dark.
+    private static string SectionSvg(string path)
+    {
+        var icon = Components.Layout.Nav.Main.FirstOrDefault(e => e.Href == path)?.Icon ?? MudBlazor.Icons.Material.Outlined.Settings;
+        return $"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="#7b879a">{icon}</svg>""";
+    }
 
     public static void MapDock(this IEndpointRouteBuilder app)
     {
@@ -88,14 +100,23 @@ internal static class DockEndpoints
 
         app.MapGet(IconPath, (HttpContext http) =>
             {
-                var headers = http.Response.Headers;
-                headers.CacheControl = "max-age=86400";
-                // Hosts on the same site may show it straight from here (protocol §11.3).
-                headers["Cross-Origin-Resource-Policy"] = "same-site";
+                AssetHeaders(http);
                 return TypedResults.Bytes(Icon, "image/svg+xml");
             })
             .AllowAnonymous()
             .ExcludeFromDescription();
+
+        foreach (var section in Manifest.Sections)
+        {
+            var svg = SectionSvg(section.Path);
+            app.MapGet(section.Icon!, (HttpContext http) =>
+                {
+                    AssetHeaders(http);
+                    return TypedResults.Text(svg, "image/svg+xml");
+                })
+                .AllowAnonymous()
+                .ExcludeFromDescription();
+        }
 
         app.MapGet(StartPath, async (HttpContext http) =>
             {
@@ -113,6 +134,15 @@ internal static class DockEndpoints
             .ExcludeFromDescription();
 
         app.MapDockScript();
+    }
+
+    // Public like the manifest; hosts on the same site may also show it straight from here (protocol §11.3).
+    private static void AssetHeaders(HttpContext http)
+    {
+        var headers = http.Response.Headers;
+        headers.CacheControl = "max-age=86400";
+        headers.AccessControlAllowOrigin = "*";
+        headers["Cross-Origin-Resource-Policy"] = "same-site";
     }
 
     private static byte[] ReadIcon()

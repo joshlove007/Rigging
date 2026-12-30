@@ -265,6 +265,113 @@ code, .rg-secret {
   border-right: 1px solid var(--mud-palette-divider);
 }
 
+/* Settings (Nav.InSettings): a way back in the header, and the sidebar grouped by heading. */
+.rg-back-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  margin: 0 4px 0 8px;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 999px;
+  color: inherit;
+  font-weight: 600;
+  font-size: .875rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.rg-back-pill:hover {
+  background: var(--mud-palette-action-default-hover);
+}
+
+/* The dock stylesheet shows this one instead, when the header is hidden. */
+.rg-drawer-back {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.rg-nav-heading {
+  display: block;
+  margin: 14px 16px 4px;
+  color: var(--mud-palette-text-secondary);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.rg-dock-menu.mud-button-root {
+  display: none;
+  margin-bottom: 12px;
+}
+
+.rg-section-title {
+  font-size: 1.05rem;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+
+.rg-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.rg-tile {
+  display: block;
+  padding: 16px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 12px;
+  background: var(--mud-palette-surface);
+  color: inherit;
+  text-decoration: none;
+}
+
+.rg-tile:hover {
+  border-color: var(--mud-palette-primary);
+}
+
+.rg-tile header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rg-tile h3 {
+  font-size: 1rem;
+  font-weight: 650;
+  margin: 0;
+}
+
+.rg-tile p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Rows that open on click (rows.js). */
+.rg-table tbody tr:has(.rg-row-link),
+.rg-table tbody tr:has(> td:first-child a[href]),
+.mud-table-row:has(.rg-row-link),
+.rg-clickable,
+.rg-issue:has(.rg-row-link),
+.rg-list li:has(.rg-row-link) {
+  cursor: pointer;
+}
+
+.rg-issue:has(.rg-row-link):hover,
+.rg-list li:has(.rg-row-link):hover {
+  background: rgba(var(--mud-palette-primary-rgb), .04);
+}
+
 .rg-menu-form {
   margin: 0;
 }

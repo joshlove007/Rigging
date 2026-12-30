@@ -1,4 +1,6 @@
+@page "/settings/system"
 @page "/system"
+@attribute [SettingsNav("System settings", Group = SettingsGroups.System, Order = 10, Icon = Icons.Material.Outlined.Tune)]
 @using Rigging.Web.Api
 @using Rigging.Web.Connections
 @using Rigging.Web.HomePort
@@ -6,16 +8,16 @@
 @inject IConfiguration Configuration
 @inject ConnectionsService Connections
 
-<PageTitle>System · Rigging</PageTitle>
+<PageTitle>System settings · Rigging</PageTitle>
 
-<PageHeader Title="System" Subtitle="Everything Rigging is configured with and where each value comes from. Secrets are never shown." />
+<PageHeader Title="System settings" Subtitle="Everything Rigging is configured with and where each value comes from. Secrets are never shown." />
 
 <section class="rg-panel mb-4" aria-labelledby="does">
     <h2 id="does" class="rg-panel-title">What Rigging does on its own</h2>
     <ul class="rg-plain-list">
         <li><strong>Asks each agent what's running</strong>: containers, images, ports, networks, mounts. Never environment variables or file contents.</li>
         <li><strong>While a page is open, checks every minute</strong>: HomePort's gate routes and tabs, DNS for each web address, and the certificate it serves.</li>
-        <li><strong>Changes nothing by itself.</strong> Publishing, DNS records and installs happen only when you click, and each one is recorded in <a href="/audit">Activity</a>.</li>
+        <li><strong>Changes nothing by itself.</strong> Publishing, DNS records and installs happen only when you click, and each one is recorded in the <a href="/settings/audit">Audit log</a>.</li>
     </ul>
 </section>
 
@@ -37,7 +39,7 @@
             </tbody>
         </table>
     </div>
-    <div class="rg-muted rg-small mt-2">These come from the server's compose file or settings files and need a restart to change. Connections are set on the <a href="/settings">Connections page</a>.</div>
+    <div class="rg-muted rg-small mt-2">These come from the server's compose file or settings files and need a restart to change. Connections are set on their <a href="/settings">Settings tabs</a>.</div>
 </section>
 
 <section class="rg-panel" aria-labelledby="agents">
@@ -127,7 +129,7 @@
 
     private static string From(SettingSource source) => source switch
     {
-        SettingSource.Ui => "Saved on the Connections page",
+        SettingSource.Ui => "Saved in Settings",
         SettingSource.Environment => "Agent's compose file",
         SettingSource.Default => "Default",
         _ => "–",

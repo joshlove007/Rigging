@@ -3,6 +3,7 @@
 @inject IJSRuntime JS
 @inject IConfiguration Configuration
 @inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
 @using Microsoft.EntityFrameworkCore
 
 @* Every admin page: the 64px header with the logo and the theme and account menus, the menu on the left. Live
@@ -20,6 +21,10 @@
     <MudAppBar Elevation="0" Fixed="true" Class="rg-header">
         <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer"
                        aria-label="Menu" aria-expanded="@(_drawerOpen ? "true" : "false")" />
+        @if (InSettings)
+        {
+            <a href="/" class="rg-back-pill"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Overview</a>
+        }
         <a href="/" class="rg-brand">
             <img src="@Assets["rigging-logo.svg"]" alt="" width="32" height="32" />
             <span>Rigging</span>
@@ -52,35 +57,59 @@
             </ChildContent>
         </MudMenu>
     </MudAppBar>
-    <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0" Class="rg-drawer">
-        <MudNavMenu aria-label="Main">
-            <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Dashboard">Overview</MudNavLink>
-            <MudNavLink Href="/apps" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Apps">Apps</MudNavLink>
-            <MudNavLink Href="/hosts" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Dns">Hosts</MudNavLink>
-            <MudNavLink Href="/dns" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Public">DNS</MudNavLink>
-            <MudNavLink Href="/network" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Router">Network</MudNavLink>
-            <MudNavLink Href="/library" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.LibraryAdd">Install apps</MudNavLink>
-            <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Cable">Connections</MudNavLink>
-            <MudNavLink Href="/settings/sign-in" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Login">Sign-in</MudNavLink>
-            <MudNavLink Href="/settings/users" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.People">Users</MudNavLink>
-            <MudNavLink Href="/system" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Tune">System</MudNavLink>
-            @* Token management only ever opens at the top level: inside a frame (a Dock host) this link opens a new tab. *@
-            <Rigging.Web.Components.Tokens.TopLevelOnly>
-                <ChildContent>
-                    <MudNavLink Href="@Rigging.Web.Components.Tokens.ApiTokensPage.Path" Match="NavLinkMatch.All"
-                                Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
-                </ChildContent>
-                <Otherwise>
-                    <MudNavLink Href="@Rigging.Web.Components.Tokens.ApiTokensPage.Path" Target="_blank"
-                                Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
-                </Otherwise>
-            </Rigging.Web.Components.Tokens.TopLevelOnly>
-            <MudNavLink Href="/audit" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.History">Activity</MudNavLink>
-        </MudNavMenu>
+    <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0"
+               Class="@(InSettings ? "rg-drawer rg-drawer-settings" : "rg-drawer")">
+        @if (InSettings)
+        {
+            @* Shown only when docked: the header, which has its own, is gone then. *@
+            <a href="/" class="rg-drawer-back"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Back</a>
+            <MudNavMenu aria-label="Settings" Class="rg-settings-nav">
+                @foreach (var group in Nav.Settings.GroupBy(e => e.Group))
+                {
+                    @if (group.Key.Length > 0)
+                    {
+                        <span class="rg-nav-heading">@group.Key</span>
+                    }
+                    @foreach (var entry in group)
+                    {
+                        @if (entry.TopLevelOnly)
+                        {
+                            <Rigging.Web.Components.Tokens.TopLevelOnly @key="entry.Href">
+                                <ChildContent>
+                                    <MudNavLink Href="@entry.Href" Match="NavLinkMatch.Prefix" Icon="@entry.Icon">@entry.Label</MudNavLink>
+                                </ChildContent>
+                                <Otherwise>
+                                    <MudNavLink Href="@entry.Href" Target="_blank" Icon="@entry.Icon">@entry.Label</MudNavLink>
+                                </Otherwise>
+                            </Rigging.Web.Components.Tokens.TopLevelOnly>
+                        }
+                        else
+                        {
+                            <MudNavLink @key="entry.Href" Href="@entry.Href" Match="@(entry.Href == "/settings" ? NavLinkMatch.All : NavLinkMatch.Prefix)"
+                                        Icon="@entry.Icon">@entry.Label</MudNavLink>
+                        }
+                    }
+                }
+            </MudNavMenu>
+        }
+        else
+        {
+            <MudNavMenu aria-label="Main">
+                @foreach (var entry in Nav.Main)
+                {
+                    <MudNavLink @key="entry.Href" Href="@entry.Href" Match="@(entry.Href == "/" ? NavLinkMatch.All : NavLinkMatch.Prefix)"
+                                Icon="@entry.Icon">@entry.Label</MudNavLink>
+                }
+                <MudNavLink Href="/settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
+            </MudNavMenu>
+        }
     </MudDrawer>
     <MudMainContent>
         <MudContainer MaxWidth="MaxWidth.False" Class="py-6 rg-content">
             <SignInBanners />
+            @* Only shown docked on a narrow screen, where the header that opens the menu is gone. *@
+            <MudButton Class="rg-dock-menu" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Menu"
+                       OnClick="ToggleDrawer">Menu</MudButton>
             @Body
         </MudContainer>
     </MudMainContent>
@@ -114,6 +143,8 @@
     private bool _systemKnown;
     private string _userName = string.Empty;
     private string? _picture;
+
+    private bool InSettings => Nav.InSettings(Navigation.ToBaseRelativePath(Navigation.Uri));
 
     private bool FollowsSystem => ThemeChoice.From(Theme) == ThemeChoice.System;
 

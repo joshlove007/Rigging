@@ -7,22 +7,25 @@ const WIRE_VERSION = 1;
 const CAPABILITIES = ['theme', 'navigate', 'sections'];
 const MAX_MESSAGE = 16 * 1024;
 const TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+// Each icon is the exact path the manifest declares (§8.2); a host ignores any other.
 const SECTIONS = [
-  { id: 'overview', label: 'Overview', path: '/' },
-  { id: 'apps', label: 'Apps', path: '/apps' },
-  { id: 'hosts', label: 'Hosts', path: '/hosts' },
-  { id: 'dns', label: 'DNS', path: '/dns' },
-  { id: 'library', label: 'Install apps', path: '/library' },
-  { id: 'settings', label: 'Settings', path: '/settings' },
-  { id: 'audit', label: 'Activity', path: '/audit' },
+  { id: 'overview', label: 'Overview', path: '/', icon: '/dock/sections/overview.svg' },
+  { id: 'apps', label: 'Apps', path: '/apps', icon: '/dock/sections/apps.svg' },
+  { id: 'hosts', label: 'Hosts', path: '/hosts', icon: '/dock/sections/hosts.svg' },
+  { id: 'dns', label: 'DNS', path: '/dns', icon: '/dock/sections/dns.svg' },
+  { id: 'network', label: 'Network', path: '/network', icon: '/dock/sections/network.svg' },
+  { id: 'library', label: 'Install apps', path: '/library', icon: '/dock/sections/library.svg' },
+  { id: 'settings', label: 'Settings', path: '/settings', icon: '/dock/sections/settings.svg' },
 ];
 // Other addresses that are part of a section.
-const ALIASES = { '/wire': 'apps', '/connections': 'settings', '/system': 'settings' };
+const ALIASES = { '/wire': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
 // Pages the host may never send us to (protocol §8.1): passwords, sign-out, token management, and actions in a query.
 const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users', '/account'];
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
+// Off by default: Rigging keeps its side menu and the host's bar gets no sections (Settings > Portals).
+const navInHost = document.querySelector('meta[name="rigging-dock-nav"]')?.content === 'host';
 
 let host = null;     // the host origin that welcomed us
 let granted = [];
@@ -100,8 +103,10 @@ function onWelcome(message, origin) {
   if (message.theme !== undefined && (message.theme === null || typeof message.theme !== 'object')) return;
   host = origin;
   granted = tokens;
+  // Docked: the host's top bar is the only one.
+  document.documentElement.dataset.docked = '';
   if (granted.includes('theme') && message.theme) applyTheme(message.theme.mode);
-  if (granted.includes('sections')) document.documentElement.dataset.dockSections = '';
+  if (navInHost && granted.includes('sections')) document.documentElement.dataset.dockSections = '';
   if (granted.includes('navigate') || granted.includes('sections')) watchLocation();
   report();
 }
@@ -198,12 +203,14 @@ function report() {
     }
   }
   if (granted.includes('sections')) {
+    // An empty list when the menu stays in Rigging, so the host shows none of the manifest's either.
     const path = location.pathname.toLowerCase();
-    const current = SECTIONS.find(s => path === s.path || (s.path !== '/' && path.startsWith(s.path + '/')))?.id
-      ?? ALIASES[path] ?? null;
+    const current = navInHost
+      ? SECTIONS.find(s => path === s.path || (s.path !== '/' && path.startsWith(s.path + '/')))?.id ?? ALIASES[path] ?? null
+      : null;
     if (current !== lastSectionsCurrent) {
       lastSectionsCurrent = current;
-      send({ type: 'dock:sections', items: SECTIONS, current });
+      send({ type: 'dock:sections', items: navInHost ? SECTIONS : [], current });
     }
   }
 }
