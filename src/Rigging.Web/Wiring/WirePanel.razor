@@ -138,11 +138,11 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
         }
         <div class="rg-actions mt-3">
-            @if (!Unfinished(record) && !record.Done && _options is not null)
+            @if (!Unfinished(record) && (record.Done || _options is not null))
             {
                 @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
-                           OnClick="@(record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
+                           OnClick="@(record.Done || record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
             }
             <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnrigAsync">Unrig</MudButton>
             <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/proxy">See the whole route</MudButton>
@@ -452,7 +452,13 @@ else if (_options is { } options)
                 var after = options.Suggestion;
                 (_options, _portal) = (options, portal);
                 await using var scope = Scopes.CreateAsyncScope();
+                var wasReady = _homePort;
                 _homePort = await HomePortReadyAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), portal);
+                // Without a token there's no gate or tab to offer; they come back with a portal that has one.
+                if (_homePort != wasReady)
+                {
+                    (_gate, _tab) = (_homePort, _homePort);
+                }
                 // What wasn't edited follows the new portal's suggestion.
                 _dnsTarget = _dnsTarget == before.DnsTarget ? after.DnsTarget : _dnsTarget;
                 _upstream = _upstream == before.Upstream ? after.Upstream : _upstream;
@@ -589,11 +595,11 @@ else if (_options is { } options)
     }
 
     // A record already applied only gets its address checked. Its choices stand: no DNS record it didn't make,
-    // and no gate where HomePort has none.
+    // no gate where HomePort has none, and nothing in HomePort where none was wanted.
     private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
         new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName,
             Upstream: _routedUpstream, Image: _options?.Suggestion.Image, SkipDns: _record.Dns is null,
-            Gate: _routedUpstream is not null && _record.Proxy is not { ToGate: false },
+            Gate: !_record.Done && _routedUpstream is not null && _record.Proxy is not { ToGate: false }, Tab: !_record.Done,
             HealthPath: _record.HealthPath, Portal: _record.Portal), actor));
 
     private async Task UnrigAsync()
