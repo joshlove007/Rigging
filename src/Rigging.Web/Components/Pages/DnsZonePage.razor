@@ -44,6 +44,12 @@ else if (_view.HostId is null)
         <Action><MudButton Href="/settings/dns" Variant="Variant.Filled" Color="Color.Primary">Set up Azure DNS</MudButton></Action>
     </EmptyState>
 }
+else if (_view.Zone is null)
+{
+    @* Without the zone there's nothing to add to: a record typed here could land in another one. *@
+    <MudAlert Severity="Severity.Error" Class="mb-4">@(_view.Problem ?? "That zone couldn't be read.") <a href="/settings/dns">Check the Azure DNS connection</a></MudAlert>
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadAsync">Try again</MudButton>
+}
 else
 {
     @if (_view.Problem is { } problem)
@@ -285,26 +291,35 @@ else
         (_editing, _name, _target) = (null, null, DefaultTarget());
     }
 
-    private Task SaveAsync() => ChangeAsync(async actor =>
+    private Task SaveAsync()
     {
-        // In full, so it lands in the zone on screen and not the first one.
+        // Taken now: a tab switch while this runs must not move the record to another zone.
+        var (hostId, zone) = (_view!.HostId, _view.Zone!);
         var typed = _name!.Trim().TrimEnd('.');
-        var zone = _view!.Zone!;
+        // In full, so it lands in the zone on screen and not the first one.
         var full = typed.Equals(zone, StringComparison.OrdinalIgnoreCase) || typed.EndsWith("." + zone, StringComparison.OrdinalIgnoreCase)
             ? typed
             : $"{typed}.{zone}";
-        var change = await Dns.SaveAsync(_view.HostId, full, _target!.Trim(), actor, CancellationToken.None);
-        if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+        var target = _target!.Trim();
+        return ChangeAsync(zone, async actor =>
         {
-            Snackbar.Add(change.State == DnsStates.Unchanged ? "It was already set that way." : $"Saved {change.Name}.", Severity.Success);
-            (_editing, _name) = (null, null);
-        }
+            var change = await Dns.SaveAsync(hostId, full, target, actor, CancellationToken.None);
+            if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+            {
+                Snackbar.Add(change.State == DnsStates.Unchanged ? "It was already set that way." : $"Saved {change.Name}.", Severity.Success);
+                if (_view?.Zone == zone)
+                {
+                    (_editing, _name) = (null, null);
+                }
+            }
 
-        return change;
-    });
+            return change;
+        });
+    }
 
     private async Task DeleteAsync(DnsRecordInfo record)
     {
+        var (hostId, zone) = (_view!.HostId, _view.Zone!);
         var confirmed = await Dialogs.ShowMessageBoxAsync(
             $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", yesText: "Delete", cancelText: "Cancel");
         if (confirmed != true)
@@ -312,9 +327,9 @@ else
             return;
         }
 
-        await ChangeAsync(async actor =>
+        await ChangeAsync(zone, async actor =>
         {
-            var change = await Dns.DeleteAsync(_view!.HostId, _view.Zone, record.FullName, record.Type, actor, CancellationToken.None);
+            var change = await Dns.DeleteAsync(hostId, zone, record.FullName, record.Type, actor, CancellationToken.None);
             if (change.State is DnsStates.Applied or DnsStates.Unchanged)
             {
                 Snackbar.Add($"Deleted {record.FullName}.", Severity.Success);
@@ -324,7 +339,7 @@ else
         });
     }
 
-    private async Task ChangeAsync(Func<Actor, Task<DnsChange>> change)
+    private async Task ChangeAsync(string zone, Func<Actor, Task<DnsChange>> change)
     {
         _busy = true;
         _problem = null;
@@ -337,7 +352,19 @@ else
             }
 
             var result = await change(actor);
-            if (result.State is not (DnsStates.Applied or DnsStates.Unchanged))
+            var failed = result.State is not (DnsStates.Applied or DnsStates.Unchanged);
+            if (_view?.Zone != zone)
+            {
+                // Another zone is on screen now, so its form and warnings are left alone.
+                if (failed)
+                {
+                    Snackbar.Add($"{zone}: {result.Message}", Severity.Warning);
+                }
+
+                return;
+            }
+
+            if (failed)
             {
                 _problem = result.Message;
             }
