@@ -129,7 +129,12 @@ domain (keep the domain's lockout threshold above 3).
 
 ## Signing in with a provider (OIDC)
 
-Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).
+Admins can sign in with Microsoft Entra ID, SHIP, Synology SSO, Authentik, Keycloak, Pocket ID, Zitadel, Google or
+another OpenID Connect provider.
+
+**Your account** can link you to a provider (from then on you sign in there) and sign out your other sessions. A provider
+can also link an existing local admin with the same user name at their first sign-in: off by default, only with a group
+mapping and the provider's proof of MFA, and never the last local admin.
 
 Providers are set up in **Settings > Sign-in**: add, change, turn on or off and delete them without a restart. Client
 secrets are stored encrypted, and for Entra Rigging can make a certificate and give you its public `.cer` to upload.
@@ -262,7 +267,7 @@ Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan
 **Without approval.** A newer HomePort lets an Admin turn on **Apply without approval** for that token (*Admin > API
 tokens*, confirmed with their two-factor code). Rigging then writes its own gate apps and tabs directly, with no new
 scope. It always tries the direct write first and falls back to a plan when HomePort refuses, for example for a host
-name outside your domain, one a tab already uses, or a HomePort without the switch.
+name outside your domain, one a tab already uses, something that isn't Rigging's, or a HomePort without the switch.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
 Enter both in Rigging under **Settings > Portals** (the **HomePort service token** field; Rigging's own API
@@ -433,6 +438,14 @@ too. There's no approval step on the host.
 Optional. With Azure DNS set up on a host (under **Settings > DNS providers**, or with these variables on the **agent**), Rigging
 lists the zone's records and creates, updates and deletes A and CNAME records of its own. With several zones, a name
 goes to the longest zone it ends in.
+
+**Sign in with Azure.** Instead of typing IDs, sign in from **Connections**: Rigging shows a code to enter at
+Microsoft's device sign-in page, lists the DNS zones your account can see, and for the zones you tick creates an app
+registration with a secret (valid two years) and **DNS Zone Contributor** on those zones only. Your account needs to be
+allowed to register apps and to assign roles on the zones (Owner or User Access Administrator). The host's agent does
+all of it: your tokens stay in its memory until the connection is made (at most 20 minutes), and the new secret is
+stored only on the agent. It signs in with the Azure CLI's public client; set another in the sign-in form or with
+`RIGGING_AZURE_CLIENT_ID` on the agent. Conditional access policies that block device code sign-in will refuse it.
 
 | Setting (variable) | What it is |
 | --- | --- |

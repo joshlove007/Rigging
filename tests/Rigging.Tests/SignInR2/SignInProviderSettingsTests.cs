@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
+using IDataProtectionProvider = Microsoft.AspNetCore.DataProtection.IDataProtectionProvider;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -158,7 +159,80 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
         using var entraClient = _fixture.Client();
         using var entra = await SignInAsync(entraClient, "entra", _fixture.Entra, "entra-cert");
         Assert.Equal("/settings", await NavigationTargetAsync(entra));
+        // The keys that sign this app's tokens, not just the tenant's (HomePort).
+        Assert.Contains(_fixture.Backchannel.Requests, r => r.Query == "?appid=entra-client");
     }
+
+    [Fact]
+    public async Task An_existing_local_admin_is_linked_by_name_only_when_allowed_with_proof_of_mfa_and_another_local_admin_remains()
+    {
+        await AddLocalAdminAsync("lina");
+        var ship = Settings.Provider("ship")!;
+        Assert.Null(await Store.SaveAsync(ship with { LinkByUserName = true }, null, create: false, "admin test", null, Ct));
+        _fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["preferred_username"] = "lina@example.com"; c["acr"] = "mfa"; };
+
+        using (var alone = await SignInAsync(_fixture.Client(), "ship", _fixture.Ship, "guid-lina"))
+        {
+            Assert.Equal("/signin?status=refused", await NavigationTargetAsync(alone));
+        }
+
+        await AddLocalAdminAsync("spare");
+        using var linked = await SignInAsync(_fixture.Client(), "ship", _fixture.Ship, "guid-lina");
+
+        Assert.Equal("/settings", await NavigationTargetAsync(linked));
+        var after = await DbAsync(db => db.Admins.SingleAsync(a => a.UserName == "lina", Ct));
+        Assert.Equal((null, "oidc:ship"), (after.PasswordHash, after.Origin));
+    }
+
+    [Fact]
+    public async Task Link_my_account_links_the_signed_in_admin_and_groups_can_come_from_userinfo()
+    {
+        var container = new CookieContainer();
+        var admin = await AddLocalAdminAsync("kim");
+        await AddLocalAdminAsync("spare");
+        var token = "kim-session-token";
+        var sessionId = AdminSessions.HashToken(token);
+        await DbAsync(async db =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            db.AdminSessions.Add(new AdminSession { Id = sessionId, AdminId = admin, CreatedAt = now, LastSeenAt = now, ExpiresAt = now.AddHours(1) });
+            return await db.SaveChangesAsync(Ct);
+        });
+        container.Add(new Uri("https://localhost"), new Cookie("__Host-rigging", token, "/") { Secure = true });
+        using var client = _fixture.Client(container);
+        var intent = AccountLinker.Intent(_fixture.App.Services.GetRequiredService<IDataProtectionProvider>(), sessionId);
+        // Groups only in userinfo, as some homelab providers send them.
+        _fixture.Ship.UserInfo = new() { ["groups"] = new[] { "Rigging-Admins" } };
+        _fixture.Ship.Claims = c => c["acr"] = "mfa";
+        try
+        {
+            // Without the account page's intent (another site, a sibling subdomain), nothing starts.
+            using (var forged = await client.GetAsync(new Uri("/signin/oidc/ship?link=made-up", UriKind.Relative), Ct))
+            {
+                Assert.Equal("/account?result=expired", Path(forged.Headers.Location));
+            }
+
+            using var start = await client.GetAsync(new Uri($"/signin/oidc/ship?link={Uri.EscapeDataString(intent)}", UriKind.Relative), Ct);
+            var callback = new Uri(_fixture.Ship.Authorize(start.Headers.Location!, "guid-kim"));
+            using var done = await client.GetAsync(new Uri(callback.PathAndQuery, UriKind.Relative), Ct);
+
+            Assert.Equal("/signin?status=linked", await NavigationTargetAsync(done));
+            var link = await DbAsync(db => db.AdminLinks.SingleAsync(l => l.AdminId == admin, Ct));
+            Assert.Equal(("ship", "guid-kim", LinkGrants.Cli), (link.Provider, link.Subject, link.Grant));
+        }
+        finally
+        {
+            _fixture.Ship.UserInfo = null;
+        }
+    }
+
+    private Task<int> AddLocalAdminAsync(string name) => DbAsync(async db =>
+    {
+        var admin = new Admin { UserName = name, PasswordHash = "x", TotpSecretProtected = "y", CredentialStamp = "s", CreatedAt = DateTimeOffset.UtcNow };
+        db.Admins.Add(admin);
+        await db.SaveChangesAsync(Ct);
+        return admin.Id;
+    });
 
     [Fact]
     public async Task A_providers_name_and_picture_are_shown_until_the_person_picks_their_own()

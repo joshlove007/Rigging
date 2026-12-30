@@ -29,6 +29,12 @@ internal static class ClientCredentials
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(form);
         form.Remove("client_secret");
+        if (provider.ClientAuth == "none")
+        {
+            // A public client: PKCE alone (the handler's client_id is in the form already).
+            return;
+        }
+
         if (provider.ClientAuth == "secret")
         {
             var secret = provider.SecretProtected is { } stored

@@ -21,6 +21,7 @@ public sealed class WirePipelineTests
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, "auth.high-risk")]
     [InlineData(HttpStatusCode.Forbidden, "auth.scope")]
+    [InlineData(HttpStatusCode.Forbidden, "owner.not-yours")]
     [InlineData(HttpStatusCode.NotFound, "not-found")]
     public async Task A_refused_direct_write_becomes_a_plan_that_waits_for_approval_and_unwire_reverses_it(
         HttpStatusCode refused, string code)

@@ -251,7 +251,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                 continue;
             }
 
-            if (answer.Status is HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk"
+            if (answer.Status is HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk" or "owner.not-yours"
                 || answer.Status is HttpStatusCode.NotFound)
             {
                 var body = draft.Body.DeepClone().AsObject();

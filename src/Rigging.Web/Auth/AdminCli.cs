@@ -353,7 +353,9 @@ internal static class AdminCli
             return 0;
         }
 
-        public async Task<int> LinkAsync(string name, string providerId, string subject, string? issuerOption, bool replace)
+        /// <param name="allowed">Checked inside the link's transaction, so nothing that takes access away slips in between.</param>
+        public async Task<int> LinkAsync(
+            string name, string providerId, string subject, string? issuerOption, bool replace, Func<Task<bool>>? allowed = null)
         {
             if (settings.Provider(providerId) is not { } provider)
             {
@@ -391,6 +393,11 @@ internal static class AdminCli
             string message;
             await using (var transaction = await db.Database.BeginTransactionAsync())
             {
+                if (allowed is not null && !await allowed())
+                {
+                    return 1;
+                }
+
                 var holder = await db.AdminLinks.FirstOrDefaultAsync(l => l.Provider == providerId && l.Issuer == issuer && l.Subject == subject);
                 var admin = await db.Admins.FirstOrDefaultAsync(a => a.UserName == name);
                 if (holder is not null && holder.AdminId != admin?.Id)
@@ -424,7 +431,7 @@ internal static class AdminCli
                         return 1;
                     }
 
-                    if (await IsLastLocalAdminAsync(admin))
+                    if (await AdminAccess.IsLastLocalAdminAsync(db, admin))
                     {
                         await error.WriteLineAsync(
                             $"{name} is the last local admin with two-factor set up. Keep one for when the provider is down; create another first.");
@@ -620,13 +627,6 @@ internal static class AdminCli
 
         private async Task<string?> LinkedProviderAsync(int adminId) =>
             await db.AdminLinks.Where(l => l.AdminId == adminId).Select(l => l.Provider).FirstOrDefaultAsync();
-
-        // Whether this is a usable local admin (enabled, with a password and an authenticator, no link) and the only one.
-        private async Task<bool> IsLastLocalAdminAsync(Admin admin) =>
-            !admin.Disabled && admin.PasswordHash is not null && admin.TotpSecretProtected is not null &&
-            !await db.AdminLinks.AnyAsync(l => l.AdminId == admin.Id) &&
-            !await db.Admins.AnyAsync(a => a.Id != admin.Id && !a.Disabled && a.PasswordHash != null && a.TotpSecretProtected != null &&
-                                           !db.AdminLinks.Any(l => l.AdminId == a.Id));
 
         private static string EnrollmentLine(Admin admin, DateTimeOffset now) =>
             $"Their enrollment code for setting up two-factor sign-in (valid 24 hours, shown once): {EnrollmentCodes.Issue(admin, now)}";

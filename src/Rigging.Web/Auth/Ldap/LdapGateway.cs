@@ -297,6 +297,11 @@ internal class LdapGateway(LdapCertificateAuthority? authority = null)
         var request = lookup.Dn is { Length: > 0 } dn
             ? new SearchRequest(dn, "(objectClass=*)", SearchScope.Base, attributes)
             : new SearchRequest(lookup.BaseDn, LdapFilter.ForLoginName(lookup.LoginName ?? string.Empty), SearchScope.Subtree, attributes) { SizeLimit = 1 };
+        if (activeDirectory)
+        {
+            // As for group searches: without it a search at the top of the domain is answered with references too.
+            request.Controls.Add(new DomainScopeControl { IsCritical = false });
+        }
 
         try
         {
