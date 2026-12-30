@@ -43,6 +43,81 @@ internal sealed class AppActions(
         }
     }
 
+    // Longer than any compose file should be, and well inside one channel message.
+    private const int MaxText = 100_000;
+
+    private const int MaxInput = 1_000_000;
+
+    /// <summary>The app's Arcane project, links and masked compose file.</summary>
+    public async Task<ArcaneAppInfo> DetailAsync(ArcaneAppArgs args, CancellationToken ct)
+    {
+        var settings = arcane();
+        if (settings.Problem() is { } problem)
+        {
+            return new(false, problem);
+        }
+
+        // Arcane's detail pages answer 404 without the environment.
+        var query = $"?env={Uri.EscapeDataString(settings.Environment)}";
+        return await LookUpAsync(settings, args, query, ct) with { Environment = settings.Environment };
+    }
+
+    private async Task<ArcaneAppInfo> LookUpAsync(ArcaneSettings settings, ArcaneAppArgs args, string query, CancellationToken ct)
+    {
+        var web = settings.WebUrl?.TrimEnd('/');
+        if (args.Project is not { } name)
+        {
+            return new(true, WebUrl: web);
+        }
+
+        try
+        {
+            using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(20) };
+            var client = Client(http, settings);
+            if ((await client.ListProjectsAsync(ct)).FirstOrDefault(p => p.Is(name)) is not { } project)
+            {
+                return new(true, "Arcane has no project for this app.", web);
+            }
+
+            var link = $"{web}/projects/{Uri.EscapeDataString(project.Id)}{query}";
+            try
+            {
+                var (file, compose, env) = await client.ComposeAsync(project.Id, ct);
+                return new(true, null, web, link, file, Masked(compose), Masked(env));
+            }
+            catch (ArcaneException e)
+            {
+                return new(true, e.Message, web, link);
+            }
+        }
+        catch (ArcaneException e)
+        {
+            return new(true, e.Message, web);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException
+            || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return new(true, "The agent couldn't reach Arcane.", web);
+        }
+
+        // Masked whole, then cut: a cut first could leave half a secret that no rule recognises.
+        static string? Masked(string? text)
+        {
+            if (text is null)
+            {
+                return null;
+            }
+
+            if (text.Length > MaxInput)
+            {
+                text = text[..(text.LastIndexOf('\n', MaxInput) + 1)];
+            }
+
+            var masked = SecretMask.Apply(text);
+            return masked.Length <= MaxText ? masked : masked[..MaxText];
+        }
+    }
+
     /// <summary>Starts the action as a job. Null when the arguments don't name exactly one app.</summary>
     public JobResult? Request(AppActionArgs args)
     {

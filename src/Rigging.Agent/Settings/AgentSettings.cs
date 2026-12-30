@@ -125,7 +125,10 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
             }
 
             // Read now, with its address: a save meanwhile must not pair a new key with this address.
-            var settings = new ArcaneSettings(url, keyFile, environmentId, trialKey);
+            var settings = new ArcaneSettings(url, keyFile, environmentId, trialKey)
+            {
+                WebUrl = Value(trial?.WebUrl ?? saved.WebUrl, "RIGGING_ARCANE_WEB_URL").Value ?? url,
+            };
             settings = settings with { ApiKey = settings.ReadApiKey() };
             var problem = keyProblem ?? settings.Problem();
             var view = new ArcaneSettingsView(problem is null, problem, Value(ui.Url, "RIGGING_ARCANE_URL"),

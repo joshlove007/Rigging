@@ -1,0 +1,257 @@
+using System.Text.RegularExpressions;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Library;
+
+/// <summary>
+/// Hides secret-looking values in compose and <c>.env</c> text before it leaves the host. A line that mentions anything
+/// secret-sounding loses its whole value (and what continues below it), a command with a credential flag is hidden
+/// whole, and URL credentials, private keys, tokens and long random strings go wherever they are. It errs towards
+/// hiding, and still can't know every secret.
+/// </summary>
+internal static partial class SecretMask
+{
+    private const string Hidden = SettingValue.Masked;
+    private const int MaxLine = 2000;
+
+    // Their values name things (images, hosts, other services), even when the name sounds secret.
+    private static readonly HashSet<string> Names = new(StringComparer.Ordinal)
+    {
+        "image", "container_name", "hostname", "restart", "platform", "name", "networks", "depends_on", "volumes", "ports",
+        "secrets", "extends", "env_file",
+    };
+
+    public static string Apply(string text)
+    {
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        (int Indent, bool Lists)? below = null;
+        (int Indent, bool Lists)? names = null;
+        char? quote = null;
+        var pem = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i];
+            var trimmed = line.Trim();
+            var indent = Indent(line);
+            if (pem)
+            {
+                pem = !line.Contains("-----END", StringComparison.Ordinal);
+                lines[i] = Hide(line);
+                continue;
+            }
+
+            if (quote is { } open)
+            {
+                // Only an unescaped quote closes it.
+                quote = line.Replace("\\" + open, "", StringComparison.Ordinal).Count(c => c == open) % 2 == 1 ? null : open;
+                lines[i] = Hide(line);
+                continue;
+            }
+
+            if (below is { } block)
+            {
+                if (trimmed.Length == 0)
+                {
+                    continue;
+                }
+
+                if (Continues(line, block.Indent, block.Lists))
+                {
+                    lines[i] = Hide(line);
+                    continue;
+                }
+
+                below = null;
+            }
+
+            if (names is { } list)
+            {
+                if (trimmed.Length == 0 || Continues(line, list.Indent, list.Lists))
+                {
+                    lines[i] = Scrub(line);
+                    continue;
+                }
+
+                names = null;
+            }
+
+            if (line.Contains("-----BEGIN", StringComparison.Ordinal))
+            {
+                pem = !line.Contains("-----END", StringComparison.Ordinal);
+                lines[i] = Hide(line);
+                continue;
+            }
+
+            if (line.Length > MaxLine)
+            {
+                lines[i] = Hide(line);
+                continue;
+            }
+
+            if (Command().Match(line) is { Success: true } command)
+            {
+                i = MaskCommand(lines, i, command) - 1;
+                continue;
+            }
+
+            if (!SecretName().IsMatch(line))
+            {
+                lines[i] = Scrub(line);
+                continue;
+            }
+
+            if (Assignment().Match(line) is { Success: true } match)
+            {
+                var key = match.Groups["key"].Value;
+                var value = match.Groups["value"].Value.Trim();
+                // Top-level "secrets:" defines them, maybe with their content; under a service it only lists names.
+                if (Names.Contains(key) && !(key == "secrets" && indent == 0))
+                {
+                    lines[i] = Scrub(line);
+                    if (value.Length == 0)
+                    {
+                        // What's listed under it are names too.
+                        names = (indent, !trimmed.StartsWith('-'));
+                    }
+                }
+                else if (value.Length == 0 || BlockHeader().IsMatch(value))
+                {
+                    if (SecretName().IsMatch(key))
+                    {
+                        below = (indent, !trimmed.StartsWith('-'));
+                    }
+                }
+                else if (!IsHarmless(key, value))
+                {
+                    lines[i] = match.Groups["lead"].Value + Hidden;
+                    quote = Unclosed(value);
+                    below = (indent, false);
+                }
+
+                continue;
+            }
+
+            if (Mapping().IsMatch(trimmed))
+            {
+                lines[i] = Scrub(line);
+                continue;
+            }
+
+            lines[i] = line[..indent] + (trimmed.StartsWith("- ", StringComparison.Ordinal) ? "- " : "") + Hidden;
+            quote = line.Count(c => c == '"') % 2 == 1 ? '"' : null;
+            below = (indent, false);
+        }
+
+        return string.Join('\n', lines);
+    }
+
+    // A command, entrypoint or healthcheck test with everything under it: hidden whole if any of it looks secret.
+    private static int MaskCommand(string[] lines, int start, Match command)
+    {
+        var indent = Indent(lines[start]);
+        var lists = !lines[start].TrimStart().StartsWith('-');
+        var brackets = Brackets(command.Groups["value"].Value);
+        var end = start + 1;
+        while (end < lines.Length
+            && (brackets > 0 || lines[end].Trim().Length == 0 || Continues(lines[end], indent, lists)))
+        {
+            brackets += Brackets(lines[end]);
+            end++;
+        }
+
+        var secret = lines[start..end].Any(l => l.Length > MaxLine || SecretName().IsMatch(l) || CredentialFlag().IsMatch(l)
+            || l.Contains("-----BEGIN", StringComparison.Ordinal));
+        if (!secret)
+        {
+            for (var i = start; i < end; i++)
+            {
+                lines[i] = Scrub(lines[i]);
+            }
+
+            return end;
+        }
+
+        lines[start] = command.Groups["lead"].Value + Hidden;
+        for (var i = start + 1; i < end; i++)
+        {
+            if (lines[i].Trim().Length > 0)
+            {
+                lines[i] = Hide(lines[i]);
+            }
+        }
+
+        return end;
+    }
+
+    private static int Indent(string line) => line.Length - line.TrimStart().Length;
+
+    private static int Brackets(string text) => text.Count(c => c == '[') - text.Count(c => c == ']');
+
+    // Deeper lines, and list items at the key's own depth, belong to it.
+    private static bool Continues(string line, int indent, bool lists) =>
+        Indent(line) > indent || (lists && Indent(line) == indent && line.TrimStart().StartsWith("- ", StringComparison.Ordinal));
+
+    private static string Hide(string line) => line[..Indent(line)] + Hidden;
+
+    private static string Scrub(string line)
+    {
+        line = UrlUser().Replace(line, Hidden + "@");
+        line = Jwt().Replace(line, Hidden);
+        return LongToken().Replace(line, m => LooksRandom(m.Value) ? Hidden : m.Value);
+    }
+
+    private static char? Unclosed(string value) =>
+        value[0] is '"' or '\'' && value.Replace("\\" + value[0], "", StringComparison.Ordinal).Count(c => c == value[0]) % 2 == 1
+            ? value[0]
+            : null;
+
+    // Switches, references to other variables and paths to secret files aren't secrets themselves.
+    private static bool IsHarmless(string name, string value)
+    {
+        // Single quotes make a $ literal.
+        var literal = value.StartsWith('\'');
+        var v = value.Trim('"', '\'');
+        return v.Length == 0 || v is "true" or "false" or "null" or "~"
+            || (!literal && Reference().IsMatch(v))
+            || (name.EndsWith("_FILE", StringComparison.OrdinalIgnoreCase) && v.StartsWith('/') && !v.Contains(' ', StringComparison.Ordinal))
+            || (v.StartsWith("/run/secrets/", StringComparison.Ordinal) && !v.Contains(' ', StringComparison.Ordinal));
+    }
+
+    private static bool LooksRandom(string value) =>
+        value.Any(char.IsAsciiDigit) && value.Any(char.IsAsciiLetterUpper) && value.Any(char.IsAsciiLetterLower)
+        || (value.Length >= 40 && value.All(char.IsAsciiHexDigit));
+
+    [GeneratedRegex(@"pass|pwd|psw|(?<![a-z])(pw|pin)(?![a-z])|secret|token|key|cred|auth|salt|cookie|session|dsn|connection_?str|webhook|licen[cs]e|seed|mnemonic", RegexOptions.IgnoreCase)]
+    private static partial Regex SecretName();
+
+    // KEY=value or key: value, in a .env file or a YAML mapping or list.
+    [GeneratedRegex(@"^(?<lead>\s{0,200}#?\s{0,20}(?:-\s{1,20})?(?:export\s{1,20})?[""']?(?<key>[A-Za-z0-9_.\-]{1,200})[""']?\s{0,20}[:=]\s{0,20})(?<value>.*)$")]
+    private static partial Regex Assignment();
+
+    [GeneratedRegex(@"^(?<lead>\s{0,200}(?:-\s{1,20})?[""']?(?:command|entrypoint|test)[""']?\s{0,20}:\s{0,20})(?<value>.*)$")]
+    private static partial Regex Command();
+
+    // A list item that maps a port or a folder.
+    [GeneratedRegex(@"^-\s{1,20}[""']?[./~0-9$][^\s:]*:[^\s]*$")]
+    private static partial Regex Mapping();
+
+    // -p, -a, -u and --user take passwords in redis-cli, mysql, curl and the like.
+    [GeneratedRegex(@"(?:^|[\s""'\[,])(?:-[pau](?:[\s""'=,]|[^\s""',\]\-])|--(?:proxy-)?user(?:[\s""'=,]|$))")]
+    private static partial Regex CredentialFlag();
+
+    [GeneratedRegex(@"^(?:[&!]\S{0,100}\s{1,20})*(?:[|>][0-9+\-]{0,4}|[&!]\S{0,100})?\s{0,20}(?:#.*)?$")]
+    private static partial Regex BlockHeader();
+
+    [GeneratedRegex(@"(?<=://)[^\s""']{0,500}@")]
+    private static partial Regex UrlUser();
+
+    [GeneratedRegex(@"^""?\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)""?$")]
+    private static partial Regex Reference();
+
+    [GeneratedRegex(@"eyJ[A-Za-z0-9_\-]{10,500}\.[A-Za-z0-9_\-]{1,1000}\.[A-Za-z0-9_\-]{1,500}")]
+    private static partial Regex Jwt();
+
+    // Not after "sha256:", which is an image digest.
+    [GeneratedRegex(@"(?<!sha256:)(?<![A-Za-z0-9+_\-])[A-Za-z0-9+_\-]{32,}(?![A-Za-z0-9+_\-])")]
+    private static partial Regex LongToken();
+}

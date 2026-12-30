@@ -58,7 +58,7 @@ public static class WiringStore
             }
 
             setting.Value = JsonSerializer.Serialize(record);
-        }, actor, address, action, $"{record.AppName} at {record.Address} (plan {(record.Unwire ?? record.Wire).PlanId ?? "not known yet"})", ct);
+        }, actor, address, action, $"{record.AppName} at {record.Address} (plan {(record.Unwire ?? record.Wire).PlanId ?? "not known yet"}) [{key}]", ct);
     }
 
     public static async Task DeleteAsync(RiggingDb db, string key, string actor, string? address, CancellationToken ct)

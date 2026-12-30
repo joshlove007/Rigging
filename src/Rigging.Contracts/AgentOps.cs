@@ -27,6 +27,9 @@ public static class AgentOps
     /// <summary>Starts, stops, restarts or redeploys one app through Arcane.</summary>
     public const string ArcaneAction = "arcane.action";
 
+    /// <summary>One app's Arcane project, links and masked compose file.</summary>
+    public const string ArcaneApp = "arcane.app";
+
     /// <summary>The connections this agent holds, without their secrets.</summary>
     public const string ConnectionsList = "connections.list";
 
@@ -58,7 +61,7 @@ public static class AgentOps
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
-        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>

@@ -95,6 +95,25 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
             item.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : 0;
     }
 
+    /// <summary>The project's compose file and <c>.env</c>.</summary>
+    public async Task<(string? FileName, string? Compose, string? Env)> ComposeAsync(string projectId, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get, $"{_projects}/{Uri.EscapeDataString(projectId)}/compose", null,
+            "projects:read", ct);
+        try
+        {
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            var data = document.RootElement.GetProperty("data");
+            string? Text(string name) =>
+                data.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            return (Text("composeFileName"), Text("composeContent"), Text("envContent"));
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new ArcaneException("Arcane's answer made no sense. Check its address.");
+        }
+    }
+
     /// <summary><c>start</c>, <c>stop</c> or <c>restart</c> one container.</summary>
     public async Task ContainerActionAsync(string containerId, string action, CancellationToken ct)
     {
