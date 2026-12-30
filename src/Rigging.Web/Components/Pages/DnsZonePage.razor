@@ -15,7 +15,7 @@
 <PageTitle>DNS · Rigging</PageTitle>
 
 @* Record names and values come from Azure and are shown as text only. *@
-<PageHeader Title="DNS" Subtitle="@(_view?.Zone is { } z ? $"The records in {z}. Rigging changes only the ones it made." : "Your zones: what's in them and which app each name belongs to.")">
+<PageHeader Title="DNS" Subtitle="@(_view?.Zone is not { } z ? "Your zones: what's in them and which app each name belongs to." : Duck ? $"Where {z} and every name under it point." : $"The records in {z}. Rigging changes only the ones it made.")">
     @if (_view is { Zone: not null })
     {
         <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_busy" OnClick="LoadAsync">Reload</MudButton>
@@ -119,7 +119,10 @@ else
         {
             <div class="rg-table-scroll">
                 <table class="rg-table rg-table-cards">
-                    <thead><tr><th>Name</th><th>Type</th><th>Points to</th><th>Used by</th><th>Managed by</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+                    <thead><tr><th>Name</th><th>Type</th><th>Points to</th><th>Used by</th>@if (!Duck)
+                    {
+                        <th>Managed by</th>
+                    }<th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
                     <tbody>
                         @foreach (var record in _view.Records)
                         {
@@ -143,6 +146,8 @@ else
                                         <span class="rg-muted">–</span>
                                     }
                                 </td>
+                                @if (!Duck)
+                                {
                                 <td data-label="Managed by">
                                     @switch (record.Owner)
                                     {
@@ -157,6 +162,7 @@ else
                                             break;
                                     }
                                 </td>
+                                }
                                 <td class="rg-row-actions">
                                     @if (record.Owner == DnsRecordOwner.Rigging)
                                     {
@@ -234,7 +240,7 @@ else
         }
 
         _shown = ZoneQuery;
-        (_view, _editing, _name, _target, _problem) = (null, null, null, null, null);
+        (_view, _editing, _name, _target, _problem, _duckAddress) = (null, null, null, null, null, null);
         try
         {
             await LoadAsync();
@@ -274,7 +280,8 @@ else
     // App addresses inside this zone that no record (or wildcard) covers.
     private List<(string Name, AppRow Row)> Missing()
     {
-        if (_view is not { Zone: { } zone, Problem: null } || _report is null)
+        // DuckDNS answers for every name under it, so none can be missing.
+        if (Duck || _view is not { Zone: { } zone, Problem: null } || _report is null)
         {
             return [];
         }
@@ -313,6 +320,14 @@ else
         // Saving the name itself is the only way DuckDNS's address is replaced; "auto" is the host's public one.
         var (hostId, zone) = (_view!.HostId, _view.Zone!);
         var target = string.IsNullOrWhiteSpace(_duckAddress) ? "auto" : _duckAddress.Trim();
+        // Shorthand like 203.0.113 parses as a different address, so IPv4 takes all four parts.
+        if (target != "auto" && !(System.Net.IPAddress.TryParse(target, out var ip)
+            && (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 || ip.ToString() == target)))
+        {
+            _problem = $"{target} isn't a full IP address.";
+            return Task.CompletedTask;
+        }
+
         return ChangeAsync(zone, async actor =>
         {
             var change = await Dns.SaveAsync(hostId, zone, target, actor, CancellationToken.None);
