@@ -14,6 +14,22 @@ public sealed class SecretMaskTests
     [InlineData("      VALUE: aZ3kP9qL2mX8vB1nC7dF4gH6jK0sT5wR", "aZ3kP9qL2mX8vB1nC7dF4gH6jK0sT5wR")]
     [InlineData("      CLIENT_SECRET: |\n        line-one-of-it\n        line-two", "line-two")]
     [InlineData("    command:\n      - --password\n      - letmein", "letmein")]
+    [InlineData("      - JAVA_OPTS=-Djavax.net.ssl.trustStorePassword=changeit", "changeit")]
+    [InlineData("    environment: [DB_PASSWORD=hunter2]", "hunter2")]
+    [InlineData("API=https://x/api?apikey=hunter2", "hunter2")]
+    [InlineData("PRIVATE_KEY=\"abc\ndef123\"", "def123")]
+    [InlineData("      CLIENT_SECRET: |2- # it\n        hunter2", "hunter2")]
+    [InlineData("      API_KEYS:\n      - hunter2\n      - swordfish", "swordfish")]
+    [InlineData("      PASSWORD: correct\n        horse battery", "battery")]
+    [InlineData("    command: run --requirepass \"my secret phrase\"", "phrase")]
+    [InlineData("    test: [\"CMD\", \"redis-cli\", \"-a\", \"hunter2\", \"ping\"]", "hunter2")]
+    [InlineData("      test: mysqladmin ping -u root -phunter2", "hunter2")]
+    [InlineData("    command: [\n      \"--requirepass\",\n      \"hunter2\"\n    ]", "hunter2")]
+    [InlineData("    command: >\n      redis-server\n      --requirepass\n      hunter2", "hunter2")]
+    [InlineData("URL=postgres://app:pa@55word@db/x", "55word")]
+    [InlineData("REPO=https://ghp_short123@github.com/x/y", "ghp_short123")]
+    [InlineData("DB_PW=hunter2", "hunter2")]
+    [InlineData("DB_PASSWORD='$ecret'", "ecret")]
     public void Secret_looking_values_are_hidden(string text, string secret)
     {
         var masked = SecretMask.Apply(text);
@@ -35,6 +51,10 @@ public sealed class SecretMaskTests
                   DB_PASSWORD_FILE: /run/secrets/db
                 ports:
                   - "8080:80"
+                volumes:
+                  - ./keys:/keys
+                healthcheck:
+                  test: ["CMD", "curl", "-f", "http://localhost/health"]
                 secrets:
                   - db_password
             """;

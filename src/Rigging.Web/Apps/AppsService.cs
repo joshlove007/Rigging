@@ -164,7 +164,7 @@ public sealed class AppsService(
             await HistoryAsync(hostId, appId, row, ct));
     }
 
-    // App actions name the app and its agent; wiring changes name its stored key or address.
+    // App actions name the app and its agent; wiring changes carry its key, which outlives the wiring record.
     private async Task<IReadOnlyList<AppEvent>> HistoryAsync(string hostId, string appId, AppRow row, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -172,11 +172,10 @@ public sealed class AppsService(
         var action = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}";
         var withMessage = action + ":";
         var key = WiringStore.Key(hostId, appId);
-        var address = (await WiringStore.GetAsync(db, key, ct))?.Address;
-        var named = address is null ? null : $"{row.Status.Name} at {address} ";
+        var tagged = $"[{key}]";
         var events = await db.Audit.AsNoTracking()
             .Where(a => (a.Action.StartsWith("app.") && (a.Details == action || a.Details!.StartsWith(withMessage)))
-                || (a.Action.StartsWith("wiring.") && (a.Details == key || (named != null && a.Details!.StartsWith(named)))))
+                || (a.Action.StartsWith("wiring.") && (a.Details == key || a.Details!.EndsWith(tagged))))
             .OrderByDescending(a => a.Id)
             .Take(100)
             .ToListAsync(ct);
