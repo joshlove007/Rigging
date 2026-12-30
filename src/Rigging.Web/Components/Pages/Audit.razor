@@ -89,7 +89,7 @@
         ["settings.dns.expected"] = "Public IP changed",
     };
 
-    private static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;
+    internal static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;
 
     // Newest first, one page at a time from the database.
     private async Task<TableData<AuditEntry>> LoadAsync(TableState state, CancellationToken cancellationToken)

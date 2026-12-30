@@ -17,7 +17,7 @@ public sealed record Access(string Label, Tone Tone, string Detail);
 public static class Links
 {
     public static string App(string hostId, string appId, string? section = null) =>
-        $"/apps/{Uri.EscapeDataString(hostId)}/{Uri.EscapeDataString(appId)}" + (section is null ? "" : $"#{section}");
+        $"/apps/{Uri.EscapeDataString(hostId)}/{Uri.EscapeDataString(appId)}" + (section switch { null => "", "containers" or "ports" => $"?tab={section}", _ => $"#{section}" });
 
     public static string Publish(string hostId, string appId) =>
         $"/wire?host={Uri.EscapeDataString(hostId)}&app={Uri.EscapeDataString(appId)}";
@@ -185,7 +185,10 @@ public static class AppFacts
             };
             if (title is not null)
             {
-                issues.Add(new Issue(severity, title, warning.Text, containers, "See containers"));
+                var ports = warning.Kind is ExposureKind.PublishedPort or ExposureKind.PublicSubnet or ExposureKind.DefaultBridge;
+                issues.Add(ports
+                    ? new Issue(severity, title, warning.Text, Links.App(app.HostId, app.AppId, "ports"), "See ports")
+                    : new Issue(severity, title, warning.Text, containers, "See containers"));
             }
         }
 
