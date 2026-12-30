@@ -191,8 +191,10 @@ public sealed class WirePipelineTests
         var extras = (await apps.GetExtrasAsync(h.HostId, "compose:who", h.Ct))!;
 
         Assert.Null(extras.Problem);
-        Assert.Equal("http://192.168.1.10:3552/projects/p1", extras.ProjectUrl);
-        Assert.StartsWith("http://192.168.1.10:3552/containers/", Assert.Single(extras.ContainerUrls).Url, StringComparison.Ordinal);
+        Assert.Equal("http://192.168.1.10:3552/projects/p1?env=0", extras.ProjectUrl);
+        var container = Assert.Single(extras.ContainerUrls).Url;
+        Assert.StartsWith("http://192.168.1.10:3552/containers/", container, StringComparison.Ordinal);
+        Assert.EndsWith("?env=0", container, StringComparison.Ordinal);
         Assert.DoesNotContain("abc123", extras.Compose!, StringComparison.Ordinal);
         Assert.DoesNotContain("hunter2", extras.Env!, StringComparison.Ordinal);
         Assert.Contains("TZ=Europe/Paris", extras.Env!, StringComparison.Ordinal);

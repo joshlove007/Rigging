@@ -55,6 +55,13 @@ internal sealed class AppActions(
             return new(false, problem);
         }
 
+        // Arcane's detail pages answer 404 without the environment.
+        var query = $"?env={Uri.EscapeDataString(settings.Environment)}";
+        return await LookUpAsync(settings, args, query, ct) with { Environment = settings.Environment };
+    }
+
+    private async Task<ArcaneAppInfo> LookUpAsync(ArcaneSettings settings, ArcaneAppArgs args, string query, CancellationToken ct)
+    {
         var web = settings.WebUrl?.TrimEnd('/');
         if (args.Project is not { } name)
         {
@@ -70,7 +77,7 @@ internal sealed class AppActions(
                 return new(true, "Arcane has no project for this app.", web);
             }
 
-            var link = $"{web}/projects/{Uri.EscapeDataString(project.Id)}";
+            var link = $"{web}/projects/{Uri.EscapeDataString(project.Id)}{query}";
             try
             {
                 var (file, compose, env) = await client.ComposeAsync(project.Id, ct);

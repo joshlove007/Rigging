@@ -158,7 +158,8 @@ public sealed class AppsService(
         }
 
         var links = info.WebUrl is { } web
-            ? row.Containers.Select(c => new ContainerLink(c.Name.TrimStart('/'), $"{web}/containers/{c.Id}")).ToList()
+            ? row.Containers.Select(c => new ContainerLink(c.Name.TrimStart('/'),
+                $"{web}/containers/{c.Id}?env={Uri.EscapeDataString(info.Environment ?? "0")}")).ToList()
             : [];
         return new(info.Problem, info.ProjectUrl, links, info.ComposeFileName, info.Compose, info.Env,
             await HistoryAsync(hostId, appId, row, ct));
