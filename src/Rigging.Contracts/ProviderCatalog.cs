@@ -4,7 +4,11 @@ public enum ConnectionKind { Dns, Containers, Portal, ReverseProxy, Router }
 
 /// <summary>One setting of a connection. Secrets are write-only.</summary>
 public sealed record ProviderField(
-    string Key, string Label, bool Secret = false, bool Required = true, string? Default = null, string? Help = null);
+    string Key, string Label, bool Secret = false, bool Required = true, string? Default = null, string? Help = null)
+{
+    /// <summary>A password a person chose: kept exactly, spaces and all (an API key or token is trimmed).</summary>
+    public bool Password { get; init; }
+}
 
 /// <summary>A kind of connection Rigging knows. <see cref="OnAgent"/> ones are kept by a host's agent.</summary>
 /// <param name="Derived">Comes with another connection (HomePort's gate); it can't be added on its own.</param>
@@ -43,6 +47,13 @@ public static class ProviderCatalog
             new("token", "Service token", Secret: true),
         ]),
         new(HomePortGate, ConnectionKind.ReverseProxy, "HomePort gate", false, [], Derived: true),
+        new(SynologyProxy, ConnectionKind.ReverseProxy, "Synology DSM", true,
+        [
+            new("url", "DSM address", Help: "Such as https://192.168.1.10:5001"),
+            new("account", "Account", Help: "A dedicated DSM account in the administrators group, without 2-step verification"),
+            new("password", "Password", Secret: true) { Password = true },
+            new("fingerprint", "Certificate SHA-256", Required: false, Help: "For DSM with a self-signed certificate"),
+        ]),
         new(Unifi, ConnectionKind.Router, "UniFi", true,
         [
             new("url", "Console address"),

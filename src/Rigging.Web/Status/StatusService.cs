@@ -353,7 +353,7 @@ public sealed partial class StatusService(
     }
 
     /// <summary>The stored snapshot, or null when it isn't JSON or lacks a field the status needs.</summary>
-    private static InventorySnapshot? ReadSnapshot(string json)
+    internal static InventorySnapshot? ReadSnapshot(string json)
     {
         try
         {
@@ -369,7 +369,7 @@ public sealed partial class StatusService(
     }
 
     /// <summary>Every portal's gate apps and tabs together. Ids from the second portal on are offset so they stay unique.</summary>
-    private static async Task<(HomePortSnapshot?, HomePortState)> ReadHomePortAsync(
+    internal static async Task<(HomePortSnapshot?, HomePortState)> ReadHomePortAsync(
         IServiceProvider services, RiggingDb db, CancellationToken ct)
     {
         var portals = (await Portals.ListAsync(db, services.GetRequiredService<IDataProtectionProvider>(), ct))

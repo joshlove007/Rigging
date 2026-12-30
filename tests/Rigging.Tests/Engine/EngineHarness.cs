@@ -8,6 +8,7 @@ using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Agent.Network;
+using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
 using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
@@ -30,6 +31,8 @@ internal sealed class EngineHarness : IAsyncDisposable
     public FakeAzure Azure { get; } = new();
 
     public FakeArcane Arcane { get; } = new();
+
+    public FakeSynology Synology { get; } = new();
 
     public FakeDocker Docker { get; } = new();
 
@@ -72,8 +75,9 @@ internal sealed class EngineHarness : IAsyncDisposable
         var store = new ConnectionStore(state.Directory, settings);
         var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store };
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
+        var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
         var connectionOps = new ConnectionOperations(store, settings,
-            [new AzureDnsTest(dns), new ArcaneTest(h.Arcane), new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+            [new AzureDnsTest(dns), new ArcaneTest(h.Arcane), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
@@ -92,12 +96,13 @@ internal sealed class EngineHarness : IAsyncDisposable
             Settings = settingsOps,
             Connections = connectionOps,
             Azure = azureSetup,
+            Proxy = proxy,
             Library = library,
             Apps = apps,
             Jobs = jobs,
             Router = router,
         };
-        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, router]);
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();
