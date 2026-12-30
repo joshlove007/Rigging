@@ -267,7 +267,7 @@ Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan
 **Without approval.** A newer HomePort lets an Admin turn on **Apply without approval** for that token (*Admin > API
 tokens*, confirmed with their two-factor code). Rigging then writes its own gate apps and tabs directly, with no new
 scope. It always tries the direct write first and falls back to a plan when HomePort refuses, for example for a host
-name outside your domain, one a tab already uses, or a HomePort without the switch.
+name outside your domain, one a tab already uses, something that isn't Rigging's, or a HomePort without the switch.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
 Enter both on Rigging's **Connections** page, under HomePort (the **HomePort service token** field; Rigging's own API
