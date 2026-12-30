@@ -103,7 +103,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     }
 
     public static ArcaneSettings ArcaneFrom(ConnectionValues c) =>
-        new(c.Value("url"), null, c.Value("environment") ?? "0", c.Secret("apiKey"));
+        new(c.Value("url"), null, c.Value("environment") ?? "0", c.Secret("apiKey")) { WebUrl = c.Value("webUrl") ?? c.Value("url") };
 
     /// <summary>One <see cref="DnsSettings"/> per zone line; lines that aren't usable are left out.</summary>
     public static IEnumerable<DnsSettings> AzureZones(ConnectionValues c)

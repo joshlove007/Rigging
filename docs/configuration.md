@@ -518,7 +518,7 @@ runs.
 
    | Permission | For |
    | --- | --- |
-   | `projects:list`, `projects:read` | Showing each app's Arcane project |
+   | `projects:list`, `projects:read` | Showing each app's Arcane project and compose file (secrets masked) |
    | `projects:create`, `projects:deploy` | Library installs; redeploying a project |
    | `containers:start`, `containers:stop`, `containers:restart` | Starting, stopping and restarting an app |
    | `containers:redeploy` | Redeploying an app that isn't an Arcane project |
@@ -532,6 +532,7 @@ runs.
 | `RIGGING_ARCANE_URL` | not set | Arcane's `http` or `https` address. Redirects and proxies aren't followed |
 | `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654 |
 | `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to use (`0` is Arcane's local one) |
+| `RIGGING_ARCANE_WEB_URL` | the address above | Where people open Arcane, for links |
 
 The *Library* installs Uptime Kuma or whoami as a new project as soon as you ask. Rigging can't remove what it
 installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying

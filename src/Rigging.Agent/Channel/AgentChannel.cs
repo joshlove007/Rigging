@@ -350,6 +350,12 @@ internal sealed class AgentChannel(
                     ? Ok(await ChangedAsync(Proxy.DeleteAsync(drop, ct),
                         r => $"proxy.delete {ReadCommands.TerminalSafe(drop.Id ?? drop.SourceHost!)}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ArcaneApp when Apps is not null:
+                return ChannelMessages.ReadBody<ArcaneAppArgs>(args) is { } asked
+                    && (asked.Project is null) != (asked.Container is null)
+                    && (asked.Project ?? asked.Container)!.Length is > 0 and <= 256
+                    ? Ok(await Apps.DetailAsync(asked, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job
                     ? Ok(Jobs.Get(job.Id))
