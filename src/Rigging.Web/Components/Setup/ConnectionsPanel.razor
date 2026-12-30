@@ -129,10 +129,10 @@ else
             @if (_editResult is { } result)
             {
                 <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
-                if (!result.Ok && edit.Type.Id == ProviderCatalog.Unifi && Fingerprint().Match(result.Message) is { Success: true } seen)
+                if (!result.Ok && edit.Type.Fields.Any(f => f.Key == "fingerprint") && Fingerprint().Match(result.Message) is { Success: true } seen)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" OnClick="() => Pin(seen.Value)">
-                        It matches my console: pin this certificate
+                        It matches: pin this certificate
                     </MudButton>
                 }
             }
@@ -270,6 +270,7 @@ else
                 "url" when edit.Type.Id == ProviderCatalog.HomePort => "https://homeport.example.com",
                 "url" when edit.Type.Id == ProviderCatalog.Arcane => "http://192.168.1.10:3552",
                 "url" when edit.Type.Id == ProviderCatalog.Unifi => "https://192.168.1.1",
+                "url" when edit.Type.Id == ProviderCatalog.SynologyProxy => "https://192.168.1.10:5001",
                 "webUrl" => "https://containers.example.com",
                 "zones" => "subscription-id/resource-group/example.com",
                 _ => field.Default,
@@ -392,9 +393,10 @@ else
             values.TryAdd("webUrl", "");
         }
 
+        // A password is kept exactly; an address, key or token is trimmed.
         return new(edit.Type.Id, edit.Name.Trim(), values,
-            edit.Type.Fields.Where(f => f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
-                .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim()),
+            edit.Type.Fields.Where(f => f.Secret && !(f.Password ? string.IsNullOrEmpty(edit.Values.GetValueOrDefault(f.Key)) : string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key))))
+                .ToDictionary(f => f.Key, f => f.Password ? edit.Values[f.Key]! : edit.Values[f.Key]!.Trim()),
             HostId: edit.Type.OnAgent ? edit.HostId : null, Key: edit.Key);
     }
 

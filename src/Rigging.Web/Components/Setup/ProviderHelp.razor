@@ -36,6 +36,16 @@
             </p>
         </details>
         break;
+    case ProviderCatalog.SynologyProxy:
+        <details class="rg-notes">
+            <summary>Which account?</summary>
+            <p class="rg-small">
+                A DSM account in the <em>administrators</em> group that doesn't use two-factor sign-in, used only for this.
+                The address is DSM's own, such as <code>https://192.168.1.10:5001</code>. If its certificate is
+                self-signed, press Test to see its SHA-256 fingerprint, compare it, then pin it.
+            </p>
+        </details>
+        break;
     case ProviderCatalog.Unifi:
         <details class="rg-notes">
             <summary>How to make the API key</summary>
