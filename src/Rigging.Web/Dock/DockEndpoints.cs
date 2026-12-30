@@ -66,10 +66,11 @@ internal static class DockEndpoints
         [
             Section("overview", "Overview", "/"),
             Section("apps", "Apps", "/apps"),
+            Section("containers", "Containers", "/containers"),
             Section("hosts", "Hosts", "/hosts"),
             Section("dns", "DNS", "/dns"),
+            Section("proxy", "Reverse proxy", "/proxy"),
             Section("network", "Network", "/network"),
-            Section("library", "Install apps", "/library"),
             Section("settings", "Settings", "/settings"),
         ],
         Links: [new DockLink("status", "/apps", "Apps")]);

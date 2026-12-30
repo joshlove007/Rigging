@@ -325,6 +325,116 @@ code, .rg-secret {
   user-select: all;
 }
 
+/* Containers: a panel per host, containers indented under their project. */
+.rg-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+  padding: 14px 12px 4px;
+}
+
+.rg-group-head .rg-panel-title {
+  margin: 0;
+}
+
+.rg-group-head .rg-panel-title a {
+  color: inherit;
+}
+
+.rg-toggle-space {
+  width: 30px;
+  flex: none;
+}
+
+.rg-subrow td {
+  background: var(--mud-palette-background);
+}
+
+.rg-sub-name {
+  display: inline-block;
+  padding-left: 40px;
+}
+
+/* Reverse proxy: each name and the steps behind it. */
+.rg-route {
+  padding: 12px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+}
+
+.rg-route:first-child {
+  border-top: 0;
+}
+
+.rg-route-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: baseline;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.rg-chain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rg-hop {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 8px;
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+
+.rg-hop + .rg-hop::before {
+  content: "";
+}
+
+.rg-hop:not(:last-child) {
+  margin-right: 26px;
+  position: relative;
+}
+
+.rg-hop:not(:last-child)::after {
+  content: "→";
+  position: absolute;
+  right: -20px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-hop-via {
+  font-size: .6875rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-hop-container {
+  border-color: var(--mud-palette-success);
+}
+
+.rg-hop-missing {
+  border-style: dashed;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-rule-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0 10px;
+}
+
 .rg-section-title {
   font-size: 1.05rem;
   font-weight: 650;
@@ -925,6 +1035,7 @@ a.rg-list-row:hover {
     content: attr(data-label);
     color: var(--mud-palette-text-secondary);
     font-size: .75rem;
+    white-space: nowrap;
   }
 
   .rg-table-cards td.rg-row-actions {
