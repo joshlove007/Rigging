@@ -18,7 +18,12 @@ public sealed record ProxySaveArgs(
     string? ConnectionId, string SourceHost, string DestinationScheme, string DestinationHost, int DestinationPort,
     string Description, int SourcePort = 443);
 
-/// <summary><c>proxy.delete</c>: removes a rule Rigging made.</summary>
-public sealed record ProxyDeleteArgs(string ConnectionId, string Id);
+/// <summary>
+/// <c>proxy.delete</c>: removes a rule Rigging made, by id or else by the name and port it's for.
+/// </summary>
+/// <param name="ConnectionId">Null for the first reverse proxy.</param>
+public sealed record ProxyDeleteArgs(string? ConnectionId, string? Id, string? SourceHost = null, int SourcePort = 443);
 
-public sealed record ProxyChange(bool Ok, string Message, string? ConnectionId = null, string? Id = null, bool Created = false);
+/// <param name="Kept">Rigging can't ever remove it (not its own, or the proxy is gone), so there's nothing to retry.</param>
+public sealed record ProxyChange(
+    bool Ok, string Message, string? ConnectionId = null, string? Id = null, bool Created = false, bool Kept = false);

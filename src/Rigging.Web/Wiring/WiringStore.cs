@@ -8,14 +8,21 @@ namespace Rigging.Web.Wiring;
 
 /// <summary>
 /// What Rigging made for one app. <see cref="OwnerRef"/> is on every HomePort item of the wiring, which is how
-/// Unwire finds them again; <see cref="Dns"/> is a record this wiring created.
+/// Unwire finds them again; <see cref="Dns"/> is a record and <see cref="Proxy"/> a reverse proxy rule this wiring
+/// created. <see cref="Done"/>: finished without anything in HomePort, as asked.
 /// </summary>
 public sealed record WiringRecord(
-    string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null);
+    string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null,
+    WiringProxy? Proxy = null, string? Portal = null, string? HealthPath = null, bool Done = false);
 
 /// <param name="Name">The full name.</param>
 /// <param name="Zone">The zone it was made in; null for wirings from before there could be several.</param>
 public sealed record WiringDns(string HostId, string Name, string Type, string? Zone = null);
+
+/// <param name="ConnectionId">Null when the save's answer never came: the agent's first proxy.</param>
+/// <param name="RuleId">Null until DSM has confirmed the rule; it's then found by the wiring's name.</param>
+/// <param name="ToGate">DSM confirmed the rule points at HomePort's gate rather than the app.</param>
+public sealed record WiringProxy(string HostId, string? ConnectionId = null, string? RuleId = null, bool ToGate = false);
 
 /// <summary>Stored as settings, <c>wiring:&lt;host id&gt;:&lt;app id&gt;</c>, so it needs no schema of its own.</summary>
 public static class WiringStore

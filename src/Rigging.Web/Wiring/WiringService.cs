@@ -9,8 +9,35 @@ using Rigging.Web.HomePort;
 
 namespace Rigging.Web.Wiring;
 
-/// <summary>What the admin asked for. <see cref="Group"/> is a HomePort group level (0 is Admins only).</summary>
-public sealed record WireForm(string Host, string Upstream, int Group, string TabName, string? Category, string Image);
+/// <summary>
+/// What the admin asked for. <see cref="Group"/> is a HomePort group level (0 is Admins only) and <see cref="Access"/>
+/// the gate's mode: <c>gate</c> (sign in), <c>lan</c> (no sign-in on the LAN), <c>lan-only</c> or <c>open</c>.
+/// </summary>
+public sealed record WireForm(
+    string Host, string Upstream, int Group, string TabName, string? Category, string Image,
+    string Access = "gate", bool Gate = true, bool Tab = true);
+
+public static class WireAccess
+{
+    public const string SignIn = "gate";
+    public const string LanOpen = "lan";
+    public const string LanOnly = "lan-only";
+    public const string Public = "open";
+
+    public static readonly IReadOnlyList<string> All = [SignIn, LanOpen, LanOnly, Public];
+
+    public static string Describe(string access, int group)
+    {
+        var who = group == 0 ? "Admins only" : $"group level {group} and above";
+        return access switch
+        {
+            LanOpen => $"no sign-in on the LAN, {who} from outside",
+            LanOnly => "LAN only",
+            Public => "public",
+            _ => who,
+        };
+    }
+}
 
 /// <summary>A plan ready to send, with one line per change for the preview.</summary>
 public sealed record PlanDraft(string ClientRef, JsonObject Body, IReadOnlyList<string> Lines);
@@ -70,8 +97,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, "The host name must be a full name like app.example.com.");
         }
 
-        if (!Uri.TryCreate(upstream, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https")
-            || target.UserInfo.Length + target.Query.Length + target.Fragment.Length > 0)
+        if (form.Gate && (!Uri.TryCreate(upstream, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https")
+            || target.UserInfo.Length + target.Query.Length + target.Fragment.Length > 0))
         {
             return new(null, "The upstream must be an address like http://192.168.0.20:8080.");
         }
@@ -81,6 +108,11 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, "The tab name is needed, and it and the category are at most 50 characters.");
         }
 
+        if (!WireAccess.All.Contains(form.Access))
+        {
+            return new(null, "Choose who gets in.");
+        }
+
         // An import updates an app that already has the host, so it has to be known that none does.
         var snapshot = await homePort.FetchAsync(url, token, ct);
         if (snapshot.GateApps is not { } gateApps)
@@ -88,12 +120,12 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, HomePortCheck.Problem(snapshot) ?? "Rigging couldn't read HomePort's gate apps.");
         }
 
-        if (gateApps.Any(a => a.Host == host))
+        if (form.Gate && gateApps.Any(a => a.Host == host))
         {
             return new(null, $"HomePort's gate already has an app at {host}. Choose another host name.");
         }
 
-        if (snapshot.Tabs?.Any(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
+        if (form.Tab && snapshot.Tabs?.Any(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
         {
             return new(null, $"HomePort already has a tab named {name}. Choose another name.");
         }
@@ -107,31 +139,33 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, Refusal(probe));
         }
 
-        var lines = new List<string>
+        var lines = new List<string>();
+        var steps = new JsonArray();
+        if (form.Gate)
         {
-            $"Gate app {host} → {upstream}, " + (form.Group == 0 ? "Admins only" : $"group level {form.Group} and above"),
-        };
-        var steps = new JsonArray(new JsonObject
-        {
-            ["op"] = "gate.import",
-            ["body"] = new JsonObject
+            lines.Add($"Gate app {host} → {upstream}, {WireAccess.Describe(form.Access, form.Group)}");
+            steps.Add((JsonNode)new JsonObject
             {
-                ["format"] = "homeport-gate/1.1",
-                ["apps"] = new JsonArray(new JsonObject
+                ["op"] = "gate.import",
+                ["body"] = new JsonObject
                 {
-                    ["host"] = host,
-                    ["upstream"] = upstream,
-                    ["mode"] = "gate",
-                    ["group"] = form.Group,
-                    ["identityHeaders"] = false,
-                    // The tab opens inside HomePort, which apps that refuse frames would otherwise break.
-                    ["framing"] = "allow-homeport",
-                    ["ownerRef"] = clientRef,
-                }),
-            },
-        });
+                    ["format"] = "homeport-gate/1.1",
+                    ["apps"] = new JsonArray(new JsonObject
+                    {
+                        ["host"] = host,
+                        ["upstream"] = upstream,
+                        ["mode"] = form.Access,
+                        ["group"] = form.Group,
+                        ["identityHeaders"] = false,
+                        // The tab opens inside HomePort, which apps that refuse frames would otherwise break.
+                        ["framing"] = "allow-homeport",
+                        ["ownerRef"] = clientRef,
+                    }),
+                },
+            });
+        }
 
-        if (category is not null)
+        if (form.Tab && category is not null)
         {
             var answer = await SendAsync(HttpMethod.Get, url, token, HomePortClient.CategoriesPath, null, ct);
             if (answer.Json is null)
@@ -154,27 +188,38 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             category = existing ?? category;
         }
 
-        var tab = new JsonObject
+        if (form.Tab)
         {
-            ["op"] = "tab.create",
-            ["body"] = new JsonObject
+            var tab = new JsonObject
             {
-                ["name"] = name,
-                ["url"] = $"https://{host}/",
-                ["image"] = form.Image,
-                ["group"] = form.Group,
-                ["ownerRef"] = clientRef,
-            },
-        };
-        if (category is not null)
-        {
-            tab["category"] = category;
+                ["op"] = "tab.create",
+                ["body"] = new JsonObject
+                {
+                    ["name"] = name,
+                    ["url"] = $"https://{host}/",
+                    ["image"] = form.Image,
+                    ["group"] = form.Group,
+                    ["ownerRef"] = clientRef,
+                },
+            };
+            if (category is not null)
+            {
+                tab["category"] = category;
+            }
+
+            steps.Add((JsonNode)tab);
+            lines.Add($"Tab {name} → https://{host}/" + (category is null ? "" : $" in {category}"));
         }
 
-        steps.Add((JsonNode)tab);
-        lines.Add($"Tab {name} → https://{host}/" + (category is null ? "" : $" in {category}"));
         var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = $"Rigging: wire {name} at {host}", ["steps"] = steps };
         return new(new PlanDraft(clientRef, body, lines));
+    }
+
+    /// <summary>The portal's tab categories, by name.</summary>
+    public async Task<IReadOnlyList<string>> CategoriesAsync(Uri url, string token, CancellationToken ct)
+    {
+        var answer = await SendAsync(HttpMethod.Get, url, token, HomePortClient.CategoriesPath, null, ct);
+        return [.. (Items(answer.Json) ?? []).Select(c => Text(c, "name")).OfType<string>()];
     }
 
     /// <summary>Deletes of the gate app and tab that carry <paramref name="ownerRef"/>. A category stays.</summary>
