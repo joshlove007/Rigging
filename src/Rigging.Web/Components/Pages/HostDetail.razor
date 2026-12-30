@@ -73,7 +73,7 @@ else
         <section class="rg-panel" aria-labelledby="network">
             <h2 id="network" class="rg-panel-title">Network</h2>
             <MudTextField T="string" @bind-Value="_addresses" Label="This host's IP address" Placeholder="192.168.1.10" Variant="Variant.Outlined"
-                          Margin="Margin.Dense" autocomplete="off" HelperText="Used for links to apps and for publishing them. Separate several with commas." />
+                          Margin="Margin.Dense" autocomplete="off" HelperText="Used for links to apps and for rigging them. Separate several with commas." />
             @if (_suggested is not null && string.IsNullOrWhiteSpace(_addresses))
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">

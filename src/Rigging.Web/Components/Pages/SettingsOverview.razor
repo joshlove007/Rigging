@@ -138,7 +138,7 @@ else
         new(_hostCount > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
         new(Of(ConnectionKind.Portal).Count > 0, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
         .. Zones().Count > 0 || !Unread
-            ? [new Step(Zones().Count > 0, "Connect DNS", "Azure DNS, so publishing can make the records.", "/settings/dns")]
+            ? [new Step(Zones().Count > 0, "Connect DNS", "Azure DNS, so rigging an app can make its records.", "/settings/dns")]
             : Array.Empty<Step>(),
         .. Managers().Count > 0 || !Unread
             ? [new Step(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers")]

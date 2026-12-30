@@ -133,7 +133,7 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
         {
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
         }
-        <div class="rg-actions">
+        <div class="rg-actions mt-3">
             @if (!Unfinished(record) && !record.Done && _options is not null)
             {
                 @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
@@ -141,6 +141,7 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
                            OnClick="@(record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
             }
             <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnrigAsync">Unrig</MudButton>
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/proxy">See the whole route</MudButton>
         </div>
     </section>
 }
@@ -223,7 +224,7 @@ else if (_options is { } options)
                 }
                 @if (UsesGroup)
                 {
-                    <MudSelect T="int" @bind-Value="_group" Label="@(_gate ? "Who gets in" : "Who sees the tab")" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelect T="int" @bind-Value="_group" Label="@(_gate ? "Which group" : "Who sees the tab")" Variant="Variant.Outlined" Margin="Margin.Dense">
                         @foreach (var group in suggestion.Groups)
                         {
                             <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
@@ -310,7 +311,7 @@ else if (_options is { } options)
             </ol>
             @if (_tab && _homePort)
             {
-                <p class="rg-small">
+                <p class="rg-small mt-3">
                     Plus a tab <strong>@_tabName</strong>@(CategoryText is { } c ? $" in {c}" : "") on @PortalName.
                 </p>
             }

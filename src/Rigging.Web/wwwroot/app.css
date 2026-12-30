@@ -429,6 +429,35 @@ code, .rg-secret {
   color: var(--mud-palette-text-secondary);
 }
 
+.rg-chain-down {
+  flex-direction: column;
+  gap: 24px;
+}
+
+.rg-chain-down .rg-hop:not(:last-child) {
+  margin-right: 0;
+}
+
+.rg-chain-down .rg-hop:not(:last-child)::after {
+  content: "↓";
+  right: auto;
+  left: 14px;
+  top: auto;
+  bottom: -22px;
+  transform: none;
+}
+
+.rg-rig-plan {
+  position: sticky;
+  top: 16px;
+}
+
+@media (max-width: 1100px) {
+  .rg-rig-plan {
+    position: static;
+  }
+}
+
 .rg-rule-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
