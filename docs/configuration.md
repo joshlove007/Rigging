@@ -129,7 +129,12 @@ domain (keep the domain's lockout threshold above 3).
 
 ## Signing in with a provider (OIDC)
 
-Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).
+Admins can sign in with Microsoft Entra ID, SHIP, Synology SSO, Authentik, Keycloak, Pocket ID, Zitadel, Google or
+another OpenID Connect provider.
+
+**Your account** can link you to a provider (from then on you sign in there) and sign out your other sessions. A provider
+can also link an existing local admin with the same user name at their first sign-in: off by default, only with a group
+mapping and the provider's proof of MFA, and never the last local admin.
 
 Providers are set up in **Settings > Sign-in**: add, change, turn on or off and delete them without a restart. Client
 secrets are stored encrypted, and for Entra Rigging can make a certificate and give you its public `.cer` to upload.
