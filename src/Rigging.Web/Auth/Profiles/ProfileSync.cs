@@ -42,7 +42,9 @@ internal sealed partial class ProfileSync(IServiceScopeFactory scopes, AvatarFil
                 await db.Admins.Where(a => a.Id == id).ExecuteUpdateAsync(s => s.SetProperty(a => a.Email, email), cancellationToken);
             }
 
-            if (profile.Photo is null)
+            // An upload is never replaced, so there's nothing to fetch for it.
+            if (profile.Photo is null ||
+                AvatarFiles.IsUpload(await db.Admins.AsNoTracking().Where(a => a.Id == id).Select(a => a.Picture).FirstOrDefaultAsync(cancellationToken)))
             {
                 return;
             }

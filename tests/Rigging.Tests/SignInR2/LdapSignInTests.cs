@@ -51,6 +51,7 @@ public sealed class LdapSignInTests
             Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         }
 
+        string saved;
         await using (var scope = app.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -65,12 +66,13 @@ public sealed class LdapSignInTests
             using var picture = await GetWithSessionAsync(app.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false }), "/avatars/" + pia.Picture, token);
             Assert.Equal("image/png", picture.Content.Headers.ContentType?.MediaType);
             Assert.Equal(Pixel, await picture.Content.ReadAsByteArrayAsync(Ct));
+            saved = pia.Picture!;
         }
 
         using (var anonymous = app.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false }))
         {
-            using var refused = await anonymous.GetAsync(new Uri("/avatars/upload-00000000000000000000000000000000.png", UriKind.Relative), Ct);
-            Assert.NotEqual(HttpStatusCode.OK, refused.StatusCode);
+            using var refused = await anonymous.GetAsync(new Uri("/avatars/" + saved, UriKind.Relative), Ct);
+            Assert.Equal(HttpStatusCode.Unauthorized, refused.StatusCode);
         }
 
         using var approved = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = "pia", ["Password"] = "pia-pass" });
