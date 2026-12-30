@@ -14,7 +14,7 @@
 
 <PageTitle>Install apps · Rigging</PageTitle>
 
-<PageHeader Title="Install apps" Subtitle="One click installs an app as a new Compose project through your Arcane, then you can publish it." />
+<PageHeader Title="Install apps" Subtitle="One click installs an app as a new Compose project through your Arcane, then you can rig it to the web." />
 
 @if (_hosts is null)
 {
@@ -79,7 +79,7 @@ else
                     else if (result.State == LibraryStates.Running)
                     {
                         <MudAlert Severity="Severity.Success" Dense="true" Class="mb-2">
-                            Running. <a href="@Links.App(_hostId!, $"compose:{form.Installed}")">Open its page</a> to publish it on the web
+                            Running. <a href="@Links.App(_hostId!, $"compose:{form.Installed}")">Open its page</a> to rig it to the web
                             (it can take a minute to appear).
                         </MudAlert>
                     }

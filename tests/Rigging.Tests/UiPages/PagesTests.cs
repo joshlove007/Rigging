@@ -141,13 +141,15 @@ public sealed class PagesTests
         Assert.Contains("linuxserver/sonarr:latest", appBody, StringComparison.Ordinal);
         Assert.Contains("How people reach it", appBody, StringComparison.Ordinal);
 
-        // The Apps page's Publish button opens the form, filled in from what's known about the app.
+        // The Apps page's Rig button opens the form, filled in from what's known about the app. Without a HomePort
+        // token there's no gate or tab to offer, so it says how to get them.
         Assert.Contains("href=\"/wire?host=h1&amp;app=", appsBody, StringComparison.Ordinal);
         var link = WebUtility.HtmlDecode(Regex.Match(appsBody, "href=\"(/wire\\?[^\"]*sonarr[^\"]*)\"").Groups[1].Value);
         using var wire = await GetWithSessionAsync(client, link, token);
         var wireBody = await wire.Content.ReadAsStringAsync(Ct);
         Assert.Equal(HttpStatusCode.OK, wire.StatusCode);
         Assert.Contains("Who gets in", wireBody, StringComparison.Ordinal);
-        Assert.Contains("value=\"Sonarr\"", wireBody, StringComparison.Ordinal);
+        Assert.Contains("Rig Sonarr", wireBody, StringComparison.Ordinal);
+        Assert.Contains("Connect HomePort", wireBody, StringComparison.Ordinal);
     }
 }

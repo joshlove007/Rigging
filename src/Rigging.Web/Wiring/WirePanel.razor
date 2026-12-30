@@ -1,32 +1,29 @@
 @using Microsoft.AspNetCore.DataProtection
 @using Rigging.Web.Components.Layout
 @using Rigging.Web.Components.Parts
-@using Rigging.Web.DnsRecords
+@using Rigging.Web.Connections
 @using Rigging.Web.Engine
-@using Rigging.Web.HomePort
-@using Rigging.Web.Settings
 @implements IDisposable
 @inject IServiceScopeFactory Scopes
 @inject WirePipeline Pipeline
 @inject Rigging.Web.Status.StatusService Status
-@inject DnsService Dns
-@inject IDataProtectionProvider Protection
 @inject IDialogService Dialogs
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject IDataProtectionProvider Protection
 
-@* App names, tab names and addresses are untrusted text: Blazor renders them as text. *@
-<a class="rg-back" href="@(_suggestion is null && _record is null ? "/apps" : Links.App(HostId!, AppId!))">← Back to the app</a>
-<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Publish @(_record?.AppName ?? _suggestion?.AppName)</MudText>
-<MudText Typo="Typo.body2" Class="rg-muted mb-4 rg-settings">
-    One button gives the app a web address: a DNS record, a route through HomePort's sign-in gate and a tab in HomePort.
+@* App names, tab names, categories and addresses are untrusted text: Blazor renders them as text. *@
+<a class="rg-back" href="@(_options is null && _record is null ? "/apps" : Links.App(HostId!, AppId!))">← Back to the app</a>
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Rig @(_record?.AppName ?? _options?.Suggestion.AppName)</MudText>
+<MudText Typo="Typo.body2" Class="rg-muted mb-4">
+    Choose how people reach it. One button makes everything, and Unrig takes it away again; the app keeps running either way.
 </MudText>
 
 @if (!_loaded)
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
 }
-else if (_suggestion is null && _record is null && _run is null)
+else if (_options is null && _record is null && _run is null)
 {
     @if (_message is not null)
     {
@@ -77,13 +74,13 @@ else if (_run is not null)
             @if (Worked(_run) && !_run.Unwire)
             {
                 <MudAlert Severity="Severity.Success" Class="mb-3">
-                    @_run.AppName is published at
+                    @_run.AppName is rigged at
                     <a href="@($"https://{_run.Address}/")" target="_blank" rel="noopener noreferrer">@_run.Address</a>.
                 </MudAlert>
             }
             else if (Worked(_run))
             {
-                <MudAlert Severity="Severity.Success" Class="mb-3">Unpublished. The app itself keeps running.</MudAlert>
+                <MudAlert Severity="Severity.Success" Class="mb-3">Unrigged. The app itself keeps running.</MudAlert>
             }
             <div class="rg-actions">
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@Links.App(HostId!, AppId!)">Open the app's page</MudButton>
@@ -103,17 +100,27 @@ else if (_run is not null)
         }
     </section>
 }
-else if (_record is { } record && (!(Unfinished(record) || _review) || _suggestion is null))
+else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null || RuleUnconfirmed(record)))
 {
     <section class="rg-panel rg-settings">
         <h2 class="rg-panel-title">@RecordTitle(record)</h2>
         <p>
             <a href="@($"https://{record.Address}/")" target="_blank" rel="noopener noreferrer">@record.Address</a>
+        </p>
+        <ul class="rg-small">
             @if (record.Dns is { } made)
             {
-                <span class="rg-muted"> · Rigging made its @made.Type record</span>
+                <li>Rigging made its DNS @made.Type record.</li>
             }
-        </p>
+            @if (record.Proxy is { RuleId: not null } rule)
+            {
+                <li>A reverse proxy rule sends it @(rule.ToGate ? "to HomePort's gate" : "to the app").</li>
+            }
+        </ul>
+        @if (RuleUnconfirmed(record))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">The reverse proxy never confirmed its rule. Unrig, then rig it again.</MudAlert>
+        }
         @if (record.Unwire?.ApprovalUrl is { } removal)
         {
             <p class="rg-small"><a href="@removal" target="_blank" rel="noopener noreferrer">Approve the removal in HomePort</a></p>
@@ -123,103 +130,212 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _suggesti
             <p class="rg-small"><a href="@approval" target="_blank" rel="noopener noreferrer">See the plan in HomePort</a></p>
         }
         <p class="rg-small rg-muted">
-            <strong>Check it</strong> finishes anything missing and tests the address. <strong>Unpublish</strong> removes the HomePort
-            gate and tab@(record.Dns is null ? "" : " and the DNS record"); the app keeps running.
+            <strong>Check it</strong> tests the address and finishes anything missing. <strong>Unrig</strong> removes what
+            Rigging made: the HomePort gate and tab, and any DNS record or proxy rule. The app keeps running.
         </p>
         @if (_message is not null)
         {
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
         }
-        <div class="rg-actions">
-            @if (!Unfinished(record) && !record.Done && _suggestion is not null)
+        <div class="rg-actions mt-3">
+            @if (!Unfinished(record) && (record.Done || _options is not null))
             {
                 @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
-                           OnClick="@(record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
+                           OnClick="@(record.Done || record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
             }
-            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnpublishAsync">Unpublish</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnrigAsync">Unrig</MudButton>
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/proxy">See the whole route</MudButton>
         </div>
     </section>
 }
-else if (_suggestion is { } suggestion)
+else if (_options is { } options)
 {
-    <div class="rg-grid-half">
-        <section class="rg-panel">
-            @if (_record is { } partial)
+    var suggestion = options.Suggestion;
+    if (_record is { } partial)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+            @if (Unfinished(partial))
             {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
-                    @if (Unfinished(partial))
-                    {
-                        <span>An earlier attempt at @partial.Address stopped part way. Publish again to finish it, or</span>
-                    }
-                    else
-                    {
-                        <span>Publish follows HomePort's plan for @partial.Address. If HomePort no longer has it, a new one uses the
-                            choices below, so check who gets in. Or</span>
-                    }
-                    <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="UnpublishAsync">remove what it made</MudButton>
-                </MudAlert>
+                <span>An earlier attempt at @partial.Address stopped part way. Rig it again to finish, or</span>
             }
-            @if (_message is not null)
+            else
             {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
+                <span>This follows HomePort's plan for @partial.Address. If HomePort no longer has it, a new one uses the
+                    choices below, so check who gets in. Or</span>
             }
-            <MudTextField @bind-Value="_host" Immediate="true" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined"
-                          Margin="Margin.Dense" HelperText="Where people will open it." Disabled="_record is not null" autocomplete="off" />
-            <MudSelect T="int" @bind-Value="_group" Label="Who gets in" Variant="Variant.Outlined" Margin="Margin.Dense">
-                @foreach (var group in suggestion.Groups)
-                {
-                    <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
-                }
-            </MudSelect>
-            <MudTextField @bind-Value="_tabName" Immediate="true" Label="Tab name in HomePort" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
-            <MudTextField @bind-Value="_category" Immediate="true" Label="Tab category (optional)" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
-            <details class="rg-notes">
-                <summary>Advanced: where it listens and where DNS points</summary>
-                <MudTextField @bind-Value="_upstream" Immediate="true" Label="Where the app listens" Placeholder="Rigging picks it" Variant="Variant.Outlined"
-                              Margin="Margin.Dense" HelperText="@suggestion.UpstreamNote" Class="mt-2" autocomplete="off" />
-                <MudTextField @bind-Value="_dnsTarget" Immediate="true" Label="A new DNS record points to" Placeholder="Your public IP or HomePort's name"
-                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
-            </details>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" Size="Size.Large" FullWidth="true"
-                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_host) || string.IsNullOrWhiteSpace(_tabName))" OnClick="PublishAsync">
-                Publish @suggestion.AppName
-            </MudButton>
-        </section>
+            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="UnrigAsync">remove what it made</MudButton>
+        </MudAlert>
+    }
+    @if (_message is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
+    }
+    <div class="rg-grid-main">
+        <div>
+            <section class="rg-panel mb-3" aria-labelledby="address">
+                <h2 id="address" class="rg-panel-title">Web address</h2>
+                <MudTextField T="string" @bind-Value="_host" Immediate="true" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" HelperText="Where people will open it." Disabled="_record is not null" autocomplete="off" />
+                <MudSwitch T="bool" @bind-Value="_dns" Color="Color.Primary" Label="Make the DNS record if the name doesn't resolve yet" />
+                <div class="rg-small rg-muted">@DnsSentence()</div>
+            </section>
 
-        <section class="rg-panel" aria-labelledby="plan">
-            <h2 id="plan" class="rg-panel-title">What happens when you press Publish</h2>
-            <ol class="rg-steps">
-                <li>
-                    @if (string.IsNullOrWhiteSpace(_upstream))
+            <section class="rg-panel mb-3" aria-labelledby="proxy">
+                <h2 id="proxy" class="rg-panel-title">Reverse proxy</h2>
+                <MudSwitch T="bool" @bind-Value="_gate" Color="Color.Primary" Label="Put HomePort's gate in front" Disabled="!_homePort" />
+                <div class="rg-small rg-muted mb-2">
+                    @if (_homePort)
                     {
-                        <span>Rigging finds where the app listens. @suggestion.UpstreamNote</span>
+                        <span>The gate asks people to sign in and sends them on to the app.</span>
                     }
                     else
                     {
-                        <span>Visitors are sent to <code>@_upstream</code>.</span>
+                        <span><a href="/settings/portals">Connect HomePort</a> to use its gate and add a tab.</span>
                     }
-                </li>
-                <li>@DnsSentence()</li>
-                @if (_homePort)
+                </div>
+                @if (options.Proxies.Count > 0)
                 {
-                    <li>HomePort gets a gate at <code>https://@HostText/</code> letting in <strong>@GroupName</strong>, and a tab <strong>@_tabName</strong>.
-                        <span class="rg-small rg-muted">If your token can't write directly, you'll get a link to approve it in HomePort.</span></li>
+                    <MudSelect T="string" @bind-Value="_proxy" Label="Synology DSM rule in front" Variant="Variant.Outlined" Margin="Margin.Dense"
+                               HelperText="@(options.Proxy is null ? "Only if DSM receives this name first" : "DSM already sends HomePort's names on, so it's chosen")">
+                        <MudSelectItem T="string" Value="@("")">None</MudSelectItem>
+                        @foreach (var proxy in options.Proxies)
+                        {
+                            <MudSelectItem T="string" Value="@($"{proxy.HostId}/{proxy.ConnectionId}")">@proxy.Name (@proxy.HostName)</MudSelectItem>
+                        }
+                    </MudSelect>
                 }
                 else
                 {
-                    <li class="rg-text-warn">HomePort isn't connected, so no gate or tab is made. <a href="/settings/portals">Connect it first</a>.</li>
+                    <div class="rg-small rg-muted">Have a Synology DSM in front? <a href="/settings/proxies">Connect it</a> and Rigging can add its rule too.</div>
                 }
-                <li>Rigging opens <code>https://@HostText/</code> to check it answers.</li>
+            </section>
+
+            <section class="rg-panel mb-3" aria-labelledby="who">
+                <h2 id="who" class="rg-panel-title">Who gets in</h2>
+                @if (_gate && _homePort)
+                {
+                    <MudSelect T="string" @bind-Value="_access" Label="Sign-in" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem T="string" Value="@WireAccess.SignIn">Everyone signs in</MudSelectItem>
+                        <MudSelectItem T="string" Value="@WireAccess.LanOpen">No sign-in at home, sign-in from outside</MudSelectItem>
+                        <MudSelectItem T="string" Value="@WireAccess.LanOnly">Only from home, no sign-in</MudSelectItem>
+                        <MudSelectItem T="string" Value="@WireAccess.Public">Anyone on the internet, no sign-in</MudSelectItem>
+                    </MudSelect>
+                    @if (_access == WireAccess.Public)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">Anyone can open it. The app's own sign-in is the only protection.</MudAlert>
+                    }
+                }
+                @if (UsesGroup)
+                {
+                    <MudSelect T="int" @bind-Value="_group" Label="@(_gate ? "Which group" : "Who sees the tab")" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        @foreach (var group in suggestion.Groups)
+                        {
+                            <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                else if (!_gate)
+                {
+                    <div class="rg-small rg-muted">Without a gate or tab, the app's own sign-in decides.</div>
+                }
+            </section>
+
+            <section class="rg-panel mb-3" aria-labelledby="tab">
+                <h2 id="tab" class="rg-panel-title">Portal tab</h2>
+                @if (options.Portals.Count > 1)
+                {
+                    <MudSelect T="string" Value="@_portal" ValueChanged="PortalChangedAsync" Label="Portal" HelperText="Its gate and its tab" Variant="Variant.Outlined" Margin="Margin.Dense"
+                               Disabled="@(_busy || (_record is not null && HasHomePort(_record)))">
+                        @foreach (var portal in options.Portals)
+                        {
+                            <MudSelectItem T="string" Value="@portal.Id">@portal.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                <MudSwitch T="bool" @bind-Value="_tab" Color="Color.Primary" Label="Add a tab to the portal" Disabled="!_homePort" />
+                @if (_tab && _homePort)
+                {
+                    <MudTextField T="string" @bind-Value="_tabName" Immediate="true" Label="Tab name in HomePort" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                    <MudSelect T="string" @bind-Value="_category" Label="Tab category" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem T="string" Value="@("")">No category</MudSelectItem>
+                        @foreach (var category in options.Categories)
+                        {
+                            <MudSelectItem T="string" Value="@category">@category</MudSelectItem>
+                        }
+                        <MudSelectItem T="string" Value="@NewCategory">A new category…</MudSelectItem>
+                    </MudSelect>
+                    @if (_category == NewCategory)
+                    {
+                        <MudTextField T="string" @bind-Value="_newCategory" Immediate="true" Label="New category's name" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                    }
+                }
+            </section>
+
+            <details class="rg-notes mb-3">
+                <summary>Advanced: where it listens, where DNS points and what's checked</summary>
+                <MudTextField T="string" @bind-Value="_upstream" Immediate="true" Label="Where the app listens" Placeholder="Rigging picks it" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" HelperText="@suggestion.UpstreamNote" Class="mt-2" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_dnsTarget" Immediate="true" Label="A new DNS record points to" Placeholder="Your public IP or HomePort's name"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                @if (Proxy is not null)
+                {
+                    <MudTextField T="string" @bind-Value="_proxyTarget" Immediate="true" Label="DSM sends to" Placeholder="@(_gate ? "Where DSM already reaches HomePort" : "The app")"
+                                  Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                }
+                <MudTextField T="string" @bind-Value="_health" Immediate="true" Label="Page to check afterwards" Placeholder="/" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" HelperText="Rigging opens this path to see that it answers." autocomplete="off" />
+            </details>
+        </div>
+
+        <aside class="rg-panel rg-rig-plan" aria-labelledby="plan">
+            <h2 id="plan" class="rg-panel-title">What a visitor goes through</h2>
+            <ol class="rg-chain rg-chain-down">
+                <li class="rg-hop">
+                    <span class="rg-hop-via">Address</span><span>https://@HostText/</span>
+                </li>
+                <li class="rg-hop @(_dns ? "" : "rg-hop-missing")">
+                    <span class="rg-hop-via">DNS</span><span>@DnsHop()</span>
+                </li>
+                @if (Proxy is { } front)
+                {
+                    <li class="rg-hop">
+                        <span class="rg-hop-via">@front.Name</span>
+                        <span>Rule sends it to @(string.IsNullOrWhiteSpace(_proxyTarget) ? (_gate ? "HomePort's gate" : "the app") : _proxyTarget)</span>
+                    </li>
+                }
+                @if (_gate && _homePort)
+                {
+                    <li class="rg-hop">
+                        <span class="rg-hop-via">HomePort gate</span><span>@AccessText()</span>
+                    </li>
+                }
+                <li class="rg-hop rg-hop-container">
+                    <span class="rg-hop-via">@suggestion.AppName</span><span>@(string.IsNullOrWhiteSpace(_upstream) ? "Rigging finds where it listens" : _upstream)</span>
+                </li>
             </ol>
-            <MudAlert Severity="Severity.Info" Dense="true">
-                The app's own port stays open: someone on your network can still reach it directly, without signing in.
-            </MudAlert>
-        </section>
+            @if (_tab && _homePort)
+            {
+                <p class="rg-small mt-3">
+                    Plus a tab <strong>@_tabName</strong>@(CategoryText is { } c ? $" in {c}" : "") on @PortalName.
+                </p>
+            }
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Size="Size.Large" FullWidth="true"
+                       Disabled="@(_busy || !Ready)" OnClick="RigAsync">Rig @suggestion.AppName</MudButton>
+            <p class="rg-small rg-muted mt-2">
+                The app's own port stays open: someone on your network can still reach it directly.
+                @if (_gate && _homePort)
+                {
+                    <span>If your HomePort token can't write directly, you'll get a link to approve it.</span>
+                }
+            </p>
+        </aside>
     </div>
 }
 
 @code {
+    private const string NewCategory = "\u0001new";
+
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
@@ -233,22 +349,28 @@ else if (_suggestion is { } suggestion)
     private bool _review;
     private bool _busy;
     private bool _homePort;
-    private IReadOnlyList<string> _zones = [];
     private string? _message;
-    private WireSuggestion? _suggestion;
+    private RigOptions? _options;
     private WiringRecord? _record;
     private WireRun? _run;
-    private string? _host;
-    private string? _tabName;
-    private string? _category;
-    private string? _upstream;
-    private string? _dnsTarget;
-    private string? _routedUpstream;
+    private string? _host, _tabName, _upstream, _dnsTarget, _proxyTarget, _health, _routedUpstream, _newCategory;
+    private string _category = "", _access = WireAccess.SignIn, _proxy = "", _portal = "";
+    private bool _dns = true, _gate = true, _tab = true;
     private int _group;
 
     private string HostText => string.IsNullOrWhiteSpace(_host) ? "…" : _host.Trim().TrimEnd('.').ToLowerInvariant();
 
-    private string GroupName => _suggestion?.Groups.FirstOrDefault(g => g.Id == _group)?.Name ?? "Admins only";
+    private bool UsesGroup => _homePort && ((_gate && _access is WireAccess.SignIn or WireAccess.LanOpen) || _tab);
+
+    private RigProxy? Proxy => _options?.Proxies.FirstOrDefault(p => $"{p.HostId}/{p.ConnectionId}" == _proxy);
+
+    private string? CategoryText => _category == NewCategory ? (string.IsNullOrWhiteSpace(_newCategory) ? null : _newCategory.Trim())
+        : _category.Length == 0 ? null : _category;
+
+    private string PortalName => _options?.Portals.FirstOrDefault(p => p.Id == _portal)?.Name ?? "HomePort";
+
+    private bool Ready => !string.IsNullOrWhiteSpace(_host) && (!_tab || !string.IsNullOrWhiteSpace(_tabName))
+        && (_category != NewCategory || !_tab || !string.IsNullOrWhiteSpace(_newCategory));
 
     protected override async Task OnInitializedAsync()
     {
@@ -263,21 +385,34 @@ else if (_suggestion is { } suggestion)
         _loaded = true;
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(string? chosenPortal = null)
     {
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _record = await WiringStore.GetAsync(db, WiringStore.Key(HostId!, AppId!), CancellationToken.None);
-        _homePort = await HomePortSettings.GetAsync(db, Protection, CancellationToken.None) is { Url: not null, Token: not null };
         try
         {
-            _suggestion = await Pipeline.SuggestAsync(HostId!, AppId!, CancellationToken.None);
-            if (_suggestion is { } s)
+            // A wiring HomePort knows about stays in its portal; a DNS-only one can still move.
+            var portal = _record is { } r && HasHomePort(r) ? r.Portal : chosenPortal ?? _record?.Portal;
+            _options = await Pipeline.OptionsAsync(HostId!, AppId!, portal, CancellationToken.None);
+            if (_options is { } o)
             {
-                (_host, _tabName, _category) = (s.HostName, s.TabName, s.Category);
-                _upstream = s.Upstream;
-                _dnsTarget = s.DnsTarget;
-                _zones = [.. (await Dns.ZonesAsync(CancellationToken.None)).Select(z => z.Zone)];
+                var s = o.Suggestion;
+                _portal = o.Portal ?? "";
+                _homePort = await HomePortReadyAsync(db, o.Portal);
+                (_host, _tabName, _upstream, _dnsTarget) = (s.HostName, s.TabName, s.Upstream, s.DnsTarget);
+                _category = o.Categories.FirstOrDefault(c => string.Equals(c, s.Category, StringComparison.OrdinalIgnoreCase)) ?? "";
+                _proxy = ProxyKey(o.Proxy);
+                (_gate, _tab) = (_homePort, _homePort);
+                if (_record?.Proxy is { } old)
+                {
+                    // Another attempt has to keep the rule it made, or the pipeline refuses it.
+                    _proxy = ProxyKey(o.Proxies.FirstOrDefault(p => p.HostId == old.HostId
+                        && (old.ConnectionId is null || p.ConnectionId == old.ConnectionId)));
+                    // A rule DSM never confirmed doesn't say what was wanted.
+                    _gate = _gate && (old.RuleId is null || old.ToGate);
+                }
+
                 // Where HomePort already sends it, so "Check it" doesn't have to guess again.
                 var report = await Status.GetAsync(CancellationToken.None);
                 _routedUpstream = report.Apps.FirstOrDefault(a => a.Status.HostId == HostId && a.Status.AppId == AppId)?.Status
@@ -289,23 +424,107 @@ else if (_suggestion is { } suggestion)
             _message = "Rigging couldn't look this app up just now. Reload the page to try again.";
         }
 
-        if (_record is { } record && Unfinished(record))
+        if (_record is { } record)
         {
-            (_host, _tabName) = (record.Address, record.AppName);
+            (_host, _tabName, _health) = (record.Address, record.AppName, record.HealthPath);
+        }
+    }
+
+    private static string ProxyKey(RigProxy? proxy) => proxy is null ? "" : $"{proxy.HostId}/{proxy.ConnectionId}";
+
+    private static bool HasHomePort(WiringRecord record) => !record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal);
+
+    // Retrying past HomePort's route could send the name around its gate, so it starts over.
+    private static bool RuleUnconfirmed(WiringRecord record) => HasHomePort(record) && record.Proxy is { RuleId: null };
+
+    private async Task<bool> HomePortReadyAsync(RiggingDb db, string? portal) =>
+        portal is not null && await Portals.GetAsync(db, Protection, portal, CancellationToken.None) is { Url: not null, Token: not null };
+
+    private async Task PortalChangedAsync(string portal)
+    {
+        _busy = true;
+        try
+        {
+            if (await Pipeline.OptionsAsync(HostId!, AppId!, portal, CancellationToken.None) is { } options)
+            {
+                var before = _options!.Suggestion;
+                var beforeProxy = ProxyKey(_options.Proxy);
+                var after = options.Suggestion;
+                (_options, _portal) = (options, portal);
+                await using var scope = Scopes.CreateAsyncScope();
+                var wasReady = _homePort;
+                _homePort = await HomePortReadyAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), portal);
+                // Without a token there's no gate or tab to offer; they come back with a portal that has one.
+                if (_homePort != wasReady)
+                {
+                    (_gate, _tab) = (_homePort, _homePort);
+                }
+                // What wasn't edited follows the new portal's suggestion.
+                _dnsTarget = _dnsTarget == before.DnsTarget ? after.DnsTarget : _dnsTarget;
+                _upstream = _upstream == before.Upstream ? after.Upstream : _upstream;
+                if (_record is null)
+                {
+                    _host = _host == before.HostName ? after.HostName : _host;
+                    _proxy = _proxy == beforeProxy ? ProxyKey(options.Proxy) : _proxy;
+                }
+
+                if (_category != NewCategory && !options.Categories.Contains(_category))
+                {
+                    _category = "";
+                }
+
+                if (options.Suggestion.Groups.All(g => g.Id != _group))
+                {
+                    _group = 0;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            _message = "That portal's categories and groups couldn't be read.";
+        }
+        finally
+        {
+            _busy = false;
         }
     }
 
     private string DnsSentence()
     {
         var name = HostText;
-        if (_zones.Count == 0)
+        if (!_dns)
         {
-            return $"If {name} doesn't resolve yet, you add its DNS record yourself (or set up Azure DNS under Connections first).";
+            return "Rigging leaves DNS alone.";
         }
 
-        return _zones.Where(z => name.EndsWith("." + z, StringComparison.Ordinal)).MaxBy(z => z.Length) is { } zone
+        var zones = _options?.Zones ?? [];
+        if (zones.Count == 0)
+        {
+            return $"If {name} doesn't resolve yet, add its record yourself, or connect a DNS provider in Settings first.";
+        }
+
+        return Zone(name) is { } zone
             ? $"If {name} doesn't resolve yet, Rigging adds it to {zone}" + (string.IsNullOrWhiteSpace(_dnsTarget) ? "." : $", pointing at {_dnsTarget}.")
-            : $"{name} is outside your zone{(_zones.Count == 1 ? "" : "s")} {string.Join(", ", _zones)}, so add its DNS record yourself.";
+            : $"{name} is outside your zone{(zones.Count == 1 ? "" : "s")} {string.Join(", ", zones)}, so add its DNS record yourself.";
+    }
+
+    private string DnsHop() => !_dns ? "Left as it is"
+        : Zone(HostText) is { } zone ? $"Record in {zone}, if needed"
+        : "Add the record yourself";
+
+    private string? Zone(string name) =>
+        _options?.Zones.Where(z => name.EndsWith("." + z, StringComparison.Ordinal)).MaxBy(z => z.Length);
+
+    private string AccessText()
+    {
+        var group = _options?.Suggestion.Groups.FirstOrDefault(g => g.Id == _group)?.Name ?? "Admins only";
+        return _access switch
+        {
+            WireAccess.LanOpen => $"Open at home; {group} sign in from outside",
+            WireAccess.LanOnly => "Only from home",
+            WireAccess.Public => "Anyone, no sign-in",
+            _ => $"{group} sign in",
+        };
     }
 
     private void OnRunChanged(WireRun run)
@@ -340,13 +559,20 @@ else if (_suggestion is { } suggestion)
         return actor;
     }
 
-    private Task PublishAsync() => StartAsync(actor =>
+    private Task RigAsync() => StartAsync(actor =>
     {
-        var suggestion = _suggestion!;
+        var suggestion = _options!.Suggestion;
         // Only what was changed is passed on, so Rigging still picks the rest at run time.
         var upstream = string.Equals(_upstream?.Trim(), suggestion.Upstream, StringComparison.Ordinal) ? null : _upstream;
         var target = string.Equals(_dnsTarget?.Trim(), suggestion.DnsTarget, StringComparison.Ordinal) ? null : _dnsTarget;
-        return Pipeline.Start(new WireRequest(HostId!, AppId!, _host!, _tabName!, _group, _category, upstream, target, suggestion.Image), actor);
+        var name = string.IsNullOrWhiteSpace(_tabName) ? suggestion.TabName : _tabName.Trim();
+        var proxy = Proxy is { } p
+            ? new WireProxy(p.HostId, p.ConnectionId, string.IsNullOrWhiteSpace(_proxyTarget) ? null : _proxyTarget.Trim())
+            : null;
+        return Pipeline.Start(new WireRequest(HostId!, AppId!, _host!, name.Length > 50 ? name[..50] : name, _group,
+            _tab ? CategoryText : null, upstream, target, suggestion.Image, SkipDns: !_dns, Gate: _gate && _homePort,
+            Tab: _tab && _homePort, Access: _access, HealthPath: _health, Portal: _portal.Length == 0 ? null : _portal,
+            Proxy: proxy), actor);
     });
 
     private Task ReviewAsync()
@@ -359,8 +585,8 @@ else if (_suggestion is { } suggestion)
     private async Task CancelAsync()
     {
         var confirmed = await Dialogs.ShowMessageBoxAsync(
-            "Cancel publishing?",
-            "Stops waiting for approval and removes anything already made (DNS record, gate and tab). The app keeps running.",
+            "Cancel rigging?",
+            "Stops waiting for approval and removes anything already made. The app keeps running.",
             yesText: "Cancel and remove", cancelText: "Keep waiting");
         if (confirmed == true)
         {
@@ -368,12 +594,15 @@ else if (_suggestion is { } suggestion)
         }
     }
 
+    // A record already applied only gets its address checked. Its choices stand: no DNS record it didn't make,
+    // no gate where HomePort has none, and nothing in HomePort where none was wanted.
     private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
         new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName,
-            Upstream: _routedUpstream ?? _suggestion?.Upstream, Image: _suggestion?.Image, HealthPath: _record.HealthPath,
-            Portal: _record.Portal), actor));
+            Upstream: _routedUpstream, Image: _options?.Suggestion.Image, SkipDns: _record.Dns is null,
+            Gate: !_record.Done && _routedUpstream is not null && _record.Proxy is not { ToGate: false }, Tab: !_record.Done,
+            HealthPath: _record.HealthPath, Portal: _record.Portal), actor));
 
-    private async Task UnpublishAsync()
+    private async Task UnrigAsync()
     {
         if (_record is not { } record)
         {
@@ -381,9 +610,9 @@ else if (_suggestion is { } suggestion)
         }
 
         var confirmed = await Dialogs.ShowMessageBoxAsync(
-            $"Unpublish {record.AppName}?",
-            $"Removes the HomePort gate and tab for {record.Address}{(record.Dns is null ? "" : " and its DNS record")}. The app keeps running.",
-            yesText: "Unpublish", cancelText: "Cancel");
+            $"Unrig {record.AppName}?",
+            $"Removes what Rigging made for {record.Address}: the HomePort gate and tab, and any DNS record or proxy rule. The app keeps running.",
+            yesText: "Unrig", cancelText: "Cancel");
         if (confirmed == true)
         {
             await StartAsync(actor => Pipeline.Unwire(HostId!, AppId!, actor));
@@ -410,26 +639,29 @@ else if (_suggestion is { } suggestion)
         }
     }
 
-    // The failed run's message stays on the form.
+    // The failed run's message stays on the form, and what was chosen is kept.
     private async Task BackToFormAsync()
     {
         _message = _run?.Steps.FirstOrDefault(s => s.State == StepState.Failed)?.Message;
         _run = null;
-        var (host, group, tab, category, upstream, target) = (_host, _group, _tabName, _category, _upstream, _dnsTarget);
-        await LoadAsync();
-        if (!string.IsNullOrWhiteSpace(host))
+        var chosen = (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health);
+        var had = _options is not null;
+        await LoadAsync(had && _portal.Length > 0 ? _portal : null);
+        if (had)
         {
-            (_host, _group, _tabName, _category, _upstream, _dnsTarget) = (host, group, tab, category, upstream, target);
+            (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health) = chosen;
         }
     }
 
-    // Neither applied directly nor sent as a plan, or only the DNS record was made (the pipeline marks those).
+    // Neither applied directly nor sent as a plan, only the DNS record was made (the pipeline marks those), or the
+    // reverse proxy never confirmed its rule.
     private static bool Unfinished(WiringRecord record) =>
-        record.Done is false && (record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal) || record.Wire is { Direct: false, PlanId: null });
+        record.Proxy is { RuleId: null }
+        || (record.Done is false && (!HasHomePort(record) || record.Wire is { Direct: false, PlanId: null }));
 
     private static string RecordTitle(WiringRecord record) =>
-        Unfinished(record) ? "Publishing didn't finish"
-        : record.Wire.Direct ? "Published by Rigging"
+        Unfinished(record) ? "Rigging didn't finish"
+        : record.Done || record.Wire.Direct ? "Rigged"
         : "Sent to HomePort as a plan";
 
     // An unwire that skipped everything after an error still leaves the record: that isn't done.
@@ -437,12 +669,12 @@ else if (_suggestion is { } suggestion)
 
     private string RunTitle(WireRun run) => (run.Unwire, run.Finished, Worked(run)) switch
     {
-        (false, false, _) => $"Publishing {run.AppName}…",
-        (false, true, true) => "Published",
-        (false, true, false) => "Publishing didn't finish",
-        (true, false, _) => "Unpublishing…",
-        (true, true, true) => "Unpublished",
-        _ => "Unpublishing didn't finish",
+        (false, false, _) => $"Rigging {run.AppName}…",
+        (false, true, true) => "Rigged",
+        (false, true, false) => "Rigging didn't finish",
+        (true, false, _) => "Unrigging…",
+        (true, true, true) => "Unrigged",
+        _ => "Unrigging didn't finish",
     };
 
     private static string StepIcon(StepState state) => state switch
