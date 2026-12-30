@@ -369,6 +369,15 @@ public sealed partial class WirePipeline(
             return;
         }
 
+        if (record?.Proxy is { } old && (request.Proxy is { } next
+                ? next.HostId != old.HostId || (next.ConnectionId is not null && old.ConnectionId is not null && next.ConnectionId != old.ConnectionId)
+                : record.Done && (request.Gate || request.Tab)))
+        {
+            // The old rule would be lost track of, or would send the name past a new gate.
+            Stop("This app has a reverse proxy rule from before. Unwire it first to change that.");
+            return;
+        }
+
         var connection = await PortalAsync(db, portal, ct);
         if (portal is not null && connection.Url is null)
         {
@@ -404,6 +413,12 @@ public sealed partial class WirePipeline(
             }
 
             upstream = choice.Upstream;
+            if (!request.Gate && request.Proxy is { Target: null } && !IsLanName(upstream))
+            {
+                Stop($"{upstream} only works inside Docker, so the reverse proxy can't reach it. Publish a port, or give the destination.");
+                return;
+            }
+
             Set(run, WireSteps.Upstream, StepState.Ok, $"{upstream}. {choice.Note}");
         }
 
@@ -415,8 +430,18 @@ public sealed partial class WirePipeline(
         }
 
         var wired = await HomePortStepAsync(run, services, db, key, record, connection, request, upstream, actor, ct);
+        if (!request.Gate && !request.Tab && proxied && record is not null && run.State.Step(WireSteps.Dns).State != StepState.Failed)
+        {
+            // Nothing in HomePort by choice, which isn't the same as unfinished.
+            await SaveAsync(db, key, record with { Done = true }, isNew: false, actor, "wiring.wire");
+        }
+
         await VerifyStepAsync(run, name, healthPath, upstream, wired && proxied, ct);
     }
+
+    private static bool IsLanName(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var uri)
+        && (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || uri.Host.Contains('.', StringComparison.Ordinal));
 
     private async Task<HomePortConnection> PortalAsync(RiggingDb db, string? portal, CancellationToken ct) =>
         portal is null or Portals.DefaultId ? await HomePortSettings.GetAsync(db, protection, ct)
@@ -440,22 +465,26 @@ public sealed partial class WirePipeline(
         }
 
         ct.ThrowIfCancellationRequested();
-        var change = await routes.SaveRuleAsync(proxy.HostId, new ProxySaveArgs(proxy.ConnectionId, name, destination.Scheme,
-            destination.IdnHost, destination.Port, request.TabName.Trim()), actor, CancellationToken.None);
-        if (!change.Ok)
-        {
-            Set(run, WireSteps.Proxy, StepState.Failed, change.Message);
-            return (record, false);
-        }
-
+        // Noted before it's sent, like a DNS record: if the answer is lost, Unwire still looks for the rule by name.
         var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
         var tracked = (record ?? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true)))
             with
         {
-            Proxy = new(proxy.HostId, change.ConnectionId!, change.Id!),
+            Proxy = new(proxy.HostId, proxy.ConnectionId ?? record?.Proxy?.ConnectionId, record?.Proxy?.RuleId),
             HealthPath = request.HealthPath,
+            Portal = record?.Portal ?? request.Portal,
         };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
+        var change = await routes.SaveRuleAsync(proxy.HostId, new ProxySaveArgs(tracked.Proxy!.ConnectionId, name,
+            destination.Scheme, destination.IdnHost, destination.Port, request.TabName.Trim()), actor, CancellationToken.None);
+        if (!change.Ok)
+        {
+            Set(run, WireSteps.Proxy, StepState.Failed, change.Message);
+            return (tracked, false);
+        }
+
+        tracked = tracked with { Proxy = new(proxy.HostId, change.ConnectionId, change.Id) };
+        await SaveAsync(db, key, tracked, isNew: false, actor, "wiring.wire");
         Set(run, WireSteps.Proxy, StepState.Ok, change.Message);
         return (tracked, true);
     }
@@ -833,8 +862,9 @@ public sealed partial class WirePipeline(
         if (record.Proxy is { } rule)
         {
             Set(run, WireSteps.Proxy, StepState.Running);
-            var removed = await routes.DeleteRuleAsync(rule.HostId, rule.ConnectionId, rule.RuleId, actor, ct);
-            if (!removed.Ok)
+            var removed = await routes.DeleteRuleAsync(
+                rule.HostId, rule.ConnectionId, rule.RuleId, actor, ct, sourceHost: record.Address);
+            if (!removed.Ok && !removed.Kept)
             {
                 Set(run, WireSteps.Proxy, StepState.Failed, removed.Message);
                 Set(run, WireSteps.Dns, StepState.Skipped, "Kept, because the reverse proxy may still answer for it.");
@@ -843,7 +873,8 @@ public sealed partial class WirePipeline(
 
             record = record with { Proxy = null };
             await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire");
-            Set(run, WireSteps.Proxy, StepState.Ok, removed.Message);
+            Set(run, WireSteps.Proxy, removed.Ok ? StepState.Ok : StepState.Skipped,
+                removed.Ok ? removed.Message : $"{removed.Message} Remove it in DSM if it shouldn't stay.");
         }
 
         if (record.Dns is not { } made)

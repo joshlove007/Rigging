@@ -344,9 +344,11 @@ internal sealed class AgentChannel(
                         r => $"proxy.save {ReadCommands.TerminalSafe(rule.SourceHost)}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.ProxyDelete when Proxy is not null:
-                return ChannelMessages.ReadBody<ProxyDeleteArgs>(args) is { ConnectionId.Length: > 0 and <= 64, Id.Length: > 0 and <= 64 } drop
+                return ChannelMessages.ReadBody<ProxyDeleteArgs>(args) is { } drop
+                    && (drop.ConnectionId?.Length ?? 0) <= 64
+                    && (drop.Id is { Length: > 0 and <= 64 } || (drop.Id is null && drop.SourceHost is { Length: > 0 and <= 253 }))
                     ? Ok(await ChangedAsync(Proxy.DeleteAsync(drop, ct),
-                        r => $"proxy.delete {ReadCommands.TerminalSafe(drop.Id)}: {r.Message}"))
+                        r => $"proxy.delete {ReadCommands.TerminalSafe(drop.Id ?? drop.SourceHost!)}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job

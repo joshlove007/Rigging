@@ -97,8 +97,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, "The host name must be a full name like app.example.com.");
         }
 
-        if (!Uri.TryCreate(upstream, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https")
-            || target.UserInfo.Length + target.Query.Length + target.Fragment.Length > 0)
+        if (form.Gate && (!Uri.TryCreate(upstream, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https")
+            || target.UserInfo.Length + target.Query.Length + target.Fragment.Length > 0))
         {
             return new(null, "The upstream must be an address like http://192.168.0.20:8080.");
         }

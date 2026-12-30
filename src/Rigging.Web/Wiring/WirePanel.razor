@@ -424,7 +424,7 @@ else if (_suggestion is { } suggestion)
 
     // Neither applied directly nor sent as a plan, or only the DNS record was made (the pipeline marks those).
     private static bool Unfinished(WiringRecord record) =>
-        record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal) || record.Wire is { Direct: false, PlanId: null };
+        record.Done is false && (record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal) || record.Wire is { Direct: false, PlanId: null });
 
     private static string RecordTitle(WiringRecord record) =>
         Unfinished(record) ? "Publishing didn't finish"

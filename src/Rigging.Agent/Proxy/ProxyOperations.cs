@@ -171,34 +171,42 @@ internal sealed partial class ProxyOperations(
     {
         if (Find(args.ConnectionId) is not { } connection)
         {
-            return new(false, "That reverse proxy isn't set up on this host's agent any more.");
+            return new(false, "That reverse proxy isn't set up on this host's agent any more.", Kept: true);
         }
 
+        var source = args.SourceHost?.Trim().TrimEnd('.').ToLowerInvariant();
         await _lock.WaitAsync(ct);
         try
         {
             return await WithSessionAsync(connection, async (dsm, token) =>
             {
                 var marks = Marks();
-                var rule = (await dsm.ListAsync(token)).Select(e => Read(connection, e, marks))
-                    .FirstOrDefault(r => r?.Id == args.Id);
-                if (rule is null)
+                var found = (await dsm.ListAsync(token)).Select(e => Read(connection, e, marks)).OfType<ProxyRule>()
+                    .Where(r => args.Id is null ? r.SourceHost.Equals(source, StringComparison.OrdinalIgnoreCase) : r.Id == args.Id)
+                    .ToList();
+                if (found.Count == 0)
                 {
                     return new ProxyChange(true, "Already gone.", connection.Id, args.Id);
                 }
 
-                if (!rule.Owned)
+                var owned = found.Where(r => r.Owned).ToList();
+                if (owned.Count == 0)
                 {
                     return new ProxyChange(false,
-                        $"The rule for {rule.SourceHost} wasn't made by Rigging or was changed since, so it's left alone.");
+                        $"The rule for {found[0].SourceHost} wasn't made by Rigging or was changed since, so it's left alone.",
+                        connection.Id, args.Id, Kept: true);
                 }
 
                 using var writing = new CancellationTokenSource(WriteLimit);
-                await dsm.DeleteAsync(args.Id, writing.Token);
-                marks.Remove(Key(connection, args.Id));
-                marks.Remove(PendingKey(connection, rule.SourceHost, rule.SourcePort));
-                Save(marks);
-                return new ProxyChange(true, $"Removed the rule for {rule.SourceHost}.", connection.Id, args.Id);
+                foreach (var rule in owned)
+                {
+                    await dsm.DeleteAsync(rule.Id, writing.Token);
+                    marks.Remove(Key(connection, rule.Id));
+                    marks.Remove(PendingKey(connection, rule.SourceHost, rule.SourcePort));
+                    Save(marks);
+                }
+
+                return new ProxyChange(true, $"Removed the rule for {owned[0].SourceHost}.", connection.Id, args.Id);
             }, ct);
         }
         catch (Exception e) when (IsFailure(e, ct))

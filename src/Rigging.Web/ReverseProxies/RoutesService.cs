@@ -51,9 +51,11 @@ public sealed class RoutesService(
             $"{rule.SourceHost} to {rule.DestinationScheme}://{rule.DestinationHost}:{rule.DestinationPort}", actor, ct);
     }
 
-    /// <summary>Removes a rule Rigging made.</summary>
-    public Task<ProxyChange> DeleteRuleAsync(string hostId, string connectionId, string id, Actor actor, CancellationToken ct) =>
-        ChangeAsync(hostId, AgentOps.ProxyDelete, new ProxyDeleteArgs(connectionId, id), "proxy.rule.removed", id, actor, ct);
+    /// <summary>Removes a rule Rigging made, by id or else by the name it's for.</summary>
+    public Task<ProxyChange> DeleteRuleAsync(
+        string hostId, string? connectionId, string? id, Actor actor, CancellationToken ct, string? sourceHost = null) =>
+        ChangeAsync(hostId, AgentOps.ProxyDelete, new ProxyDeleteArgs(connectionId, id, sourceHost), "proxy.rule.removed",
+            id ?? sourceHost ?? "", actor, ct);
 
     /// <summary>Every name Rigging can see and what's behind it.</summary>
     public async Task<RouteList> ListRoutesAsync(CancellationToken ct)
@@ -296,7 +298,7 @@ public sealed class RoutesService(
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         if (await hosts.GetAsync(db, hostId, ct) is not { } host)
         {
-            return new(false, "There's no such host.");
+            return new(false, "There's no such host.", Kept: true);
         }
 
         // Recorded before it's sent: the agent finishes a change even if this request is cancelled.
