@@ -51,6 +51,10 @@ internal static class WebSetup
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
         services.AddSingleton<LocalSignInStore>();
+        services.AddSingleton(sp => new SignInPageStore(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>()),
+            sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<PasswordRecovery>();
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
@@ -74,6 +78,7 @@ internal static class WebSetup
     {
         await app.Services.GetRequiredService<SignInProviderStore>().LoadAsync(app.Lifetime.ApplicationStopping);
         await app.Services.GetRequiredService<LocalSignInStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<SignInPageStore>().LoadAsync(app.Lifetime.ApplicationStopping);
     }
 
     /// <summary>The public certificate of a provider that signs in with one, to upload to it. Signed-in admins only.</summary>
@@ -116,6 +121,16 @@ internal static class WebSetup
         app.MapRiggingOidc();
         app.MapSignInCertificate();
         app.MapAvatars();
+        app.MapGet(SignInPageStore.BackgroundPath + "{file}", (string file, SignInPageStore page, HttpContext http) =>
+        {
+            if (page.Find(file) is not { } found)
+            {
+                return Results.NotFound();
+            }
+
+            http.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            return Results.File(found.Path, found.ContentType);
+        }).AllowAnonymous();
     }
 
     /// <summary>Profile pictures, for signed-in admins only (the fallback policy). A picture's name never gets other bytes.</summary>

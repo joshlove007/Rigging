@@ -63,6 +63,8 @@ else
                 {
                     <MudTextField @bind-Value="_secret" Label="Client secret" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" autocomplete="off" Immediate="true"
                                   HelperText="@SecretHelp" />
+                    <MudTextField @bind-Value="_secretExpires" Label="Secret expires (optional)" InputType="InputType.Date" Variant="Variant.Outlined" Class="mt-4" Immediate="true"
+                                  HelperText="The date the provider shows; Sign-in warns 30 days before." ShrinkLabel="true" />
                 }
                 else if (_clientAuth != "none")
                 {
@@ -108,7 +110,9 @@ else
                 }
                 <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _groups.Add(new())" Class="mt-1">Add group</MudButton>
 
-                <MudSwitch @bind-Value="_linkByName" Color="Color.Warning" Class="mt-4"
+                <MudSwitch @bind-Value="_autoCreate" Color="Color.Primary" Class="mt-4"
+                           Label="Create accounts for new people in these groups" />
+                <MudSwitch @bind-Value="_linkByName" Color="Color.Warning" Class="mt-2"
                            Label="Link an existing local admin with the same user name at first sign-in" />
                 @if (_linkByName)
                 {
@@ -142,6 +146,14 @@ else
                 <MudTextField @bind-Value="_pins" Label="Pinned signing keys (optional)" HelperText="RFC 7638 thumbprints, space-separated. Settings lists keys that aren't pinned." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
                 <MudTextField @bind-Value="_discovery" Label="Discovery URL (optional)" HelperText="Only when the discovery document isn't at the issuer's /.well-known/openid-configuration." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
                 <MudSwitch @bind-Value="_signOut" Color="Color.Primary" Label="Signing out of Rigging signs out at the provider too" Class="mt-4" />
+                @if (!IsEntra)
+                {
+                    <MudSwitch @bind-Value="_backChannel" Color="Color.Primary" Label="Back-channel logout: the provider can end Rigging sessions" />
+                    @if (_backChannel && PublicUrl.IsConfigured)
+                    {
+                        <MudTextField T="string" Value="@PublicUrl.For(OidcBackChannelLogout.PathFor(_stored.Id)).AbsoluteUri" Label="Back-channel logout URI" ReadOnly="true" Variant="Variant.Outlined" Class="mt-2" />
+                    }
+                }
             </MudPaper>
 
             @if (_message is { } message)
@@ -187,6 +199,9 @@ else
     private string? _discovery;
     private bool _linkByName;
     private bool _signOut;
+    private bool _autoCreate = true;
+    private bool _backChannel;
+    private string? _secretExpires;
     private string? _thumbprint;
     private string? _expires;
     private (bool Ok, string Text)? _message;
@@ -223,6 +238,9 @@ else
         _pins = string.Join(' ', p.PinnedKeys);
         _discovery = p.DiscoveryUrl;
         _linkByName = p.LinkByUserName;
+        _autoCreate = p.AutoCreate;
+        _backChannel = p.BackChannelLogout;
+        _secretExpires = p.SecretExpires?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         using var certificate = p.UsesCertificate ? Store.Certificate(p) : null;
         _thumbprint = certificate?.Thumbprint;
         _expires = certificate?.NotAfter.ToUniversalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
@@ -256,6 +274,9 @@ else
             PinnedKeys = Words(_pins),
             DiscoveryUrl = Text(_discovery),
             LinkByUserName = _linkByName,
+            AutoCreate = _autoCreate,
+            BackChannelLogout = !IsEntra && _backChannel,
+            SecretExpires = DateOnly.TryParseExact(_secretExpires, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry) ? expiry : null,
             Issuer = _stored.Preset == "ship" && Text(_issuer) is { } ship ? ShipSignIn.Origin(ship) ?? ship : Text(_issuer),
             SignOutAtProvider = _signOut,
         };

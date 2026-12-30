@@ -110,6 +110,10 @@ code, .rg-secret {
   letter-spacing: -.01em;
 }
 
+.rg-signin-photo .rg-signin-brand {
+  color: #fff;
+}
+
 .rg-card {
   background: var(--rg-surface);
   border: 1px solid var(--rg-divider);

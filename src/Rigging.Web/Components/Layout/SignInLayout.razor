@@ -1,8 +1,9 @@
 @inherits LayoutComponentBase
+@inject SignInPageStore Page
 
 @* The sign-in pages: no menu, just the brand and a card. Static HTML (no script), light or dark from the
    rigging_theme cookie or the system. *@
-<div class="rg-signin-page" data-theme="@_theme">
+<div class="rg-signin-page @(Background is null ? null : "rg-signin-photo")" data-theme="@_theme" style="@Background">
     <main class="rg-signin-main">
         <div class="rg-signin-brand">
             <img src="@Assets["rigging-logo.svg"]" alt="" width="40" height="40" />
@@ -17,6 +18,21 @@
     private HttpContext? HttpContext { get; set; }
 
     private string? _theme;
+
+    private string? Background
+    {
+        get
+        {
+            var page = Page.Current;
+            if (Page.Find(page.Background) is null)
+            {
+                return null;
+            }
+
+            var dim = (page.Dim / 100.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            return $"background: linear-gradient(rgba(0,0,0,{dim}), rgba(0,0,0,{dim})), url('{SignInPageStore.BackgroundPath}{page.Background}') center / cover fixed;";
+        }
+    }
 
     protected override void OnInitialized() => _theme = ThemeChoice.From(HttpContext?.Request.Cookies[ThemeChoice.Cookie]) switch
     {

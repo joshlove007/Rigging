@@ -32,9 +32,6 @@ internal static class LdapGroupReader
     /// <summary>At most this many groups from <c>memberOf</c> that the searches didn't find are read one by one for their names.</summary>
     public const int MaxNameReads = 200;
 
-    // Only sAMAccountName names a group: unlike cn, it's unique in the domain, so a lookalike in another OU can't match.
-    private static readonly string[] NameAttributes = ["sAMAccountName"];
-
     /// <summary>
     /// The groups of <paramref name="person"/>: <c>memberOf</c>, the groups listing them as a member (with Active
     /// Directory's in-chain rule when <see cref="LdapGroupQuery.Nested"/>), and on Active Directory their primary group
@@ -44,6 +41,9 @@ internal static class LdapGroupReader
     public static LdapGroups? Read(LdapEntry person, string? baseDn, LdapGroupQuery query, string directoryType, Func<LdapSearch, LdapSearchResult?> search)
     {
         var activeDirectory = directoryType is not ("openLdap" or "freeIpa");
+        // Only sAMAccountName names an AD group: unlike cn, it's unique in the domain, so a lookalike in another OU can't
+        // match. Other directories only have cn (map the DN where names aren't unique).
+        string[] NameAttributes = activeDirectory ? ["sAMAccountName"] : ["cn"];
         var searchBase = activeDirectory ? LdapNames.DomainRoot(person.Dn) ?? baseDn : baseDn;
         if (string.IsNullOrWhiteSpace(searchBase))
         {

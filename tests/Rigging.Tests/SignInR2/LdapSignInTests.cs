@@ -79,11 +79,64 @@ public sealed class LdapSignInTests
         Assert.Equal(SignInPaths.Setup, approved.Headers.Location?.OriginalString);
     }
 
+    [Fact]
+    public async Task Direct_bind_auto_create_off_and_directory_only()
+    {
+        await using var root = new RiggingFactory();
+        var directory = new FakeDirectory();
+        await using var app = root.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<LdapGateway>(directory)));
+        using var client = app.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        var store = app.Services.GetRequiredService<SignInProviderStore>();
+        var ldap = app.Services.GetRequiredService<SignInSettings>().Ldap with
+        {
+            Enabled = true,
+            Hosts = ["ldaps://dc.example.com"],
+            BaseDn = "DC=example,DC=com",
+            UserSuffix = "@example.com",
+            DirectoryOnly = true,
+            AutoCreate = false,
+            GroupMappings = new Dictionary<string, string> { ["Rigging-Admins"] = "admin" },
+        };
+        Assert.Null(await store.SaveLdapAsync(ldap, null, "admin test", null, Ct));
+        var (local, _) = await CreateAdminAsync(root, "breakglass");
+
+        using (await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = "pia", ["Password"] = "pia-pass" }))
+        {
+        }
+
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            Assert.False(await db.Admins.AnyAsync(a => a.UserName == "pia", Ct));
+            var verified = scope.ServiceProvider.GetRequiredService<DirectorySignIn>();
+            var settings = app.Services.GetRequiredService<SignInSettings>().Ldap;
+            Assert.Null((await verified.VerifyAsync(settings, "pia@example.com", "pia-pass", Ct)).Person);
+            Assert.NotNull((await verified.VerifyAsync(settings, "pia", "pia-pass", Ct)).Person);
+        }
+
+        // Directory only: the local password works only while the directory can't be reached.
+        using (var refused = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = local.UserName, ["Password"] = Password }))
+        {
+            Assert.Equal(HttpStatusCode.OK, refused.StatusCode);
+        }
+
+        directory.Down = true;
+        using var breakGlass = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = local.UserName, ["Password"] = Password });
+        Assert.Equal(HttpStatusCode.Redirect, breakGlass.StatusCode);
+    }
+
     private sealed class FakeDirectory : LdapGateway
     {
+        public bool Down { get; set; }
+
         public override Task<LdapBindResult> BindAsync(LdapSettings settings, string name, string password, LdapLookup? lookup, CancellationToken cancellationToken)
         {
-            if ((name, password) is not (("svc@example.com", "svc-pass") or (PiaDn, "pia-pass")))
+            if (Down)
+            {
+                return Task.FromResult(new LdapBindResult(LdapBindStatus.Unreachable));
+            }
+
+            if ((name, password) is not (("svc@example.com", "svc-pass") or (PiaDn, "pia-pass") or ("pia@example.com", "pia-pass")))
             {
                 return Task.FromResult(new LdapBindResult(LdapBindStatus.InvalidCredentials));
             }

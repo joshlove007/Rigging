@@ -23,6 +23,11 @@
             </MudAlert>
         }
 
+        @foreach (var warning in _expiring)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">@warning</MudAlert>
+        }
+
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudText Typo="Typo.h6" HtmlTag="h2">Identity providers</MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
@@ -73,6 +78,12 @@
                               Error="@(_idError is not null)" ErrorText="@_idError" autocomplete="off" />
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync">Add provider</MudButton>
             </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in page</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">Layout, heading, links and background photo.</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/page">Change the sign-in page</MudButton>
         </MudPaper>
 
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
@@ -129,6 +140,31 @@
     private string? _id = "entra";
     private string? _idError;
     private string _auto = Off;
+    private List<string> _expiring = [];
+
+    // Secrets (as entered) and certificates that run out within 30 days, so sign-in doesn't just stop one day.
+    private List<string> Expiring()
+    {
+        var soon = DateTime.UtcNow.AddDays(30);
+        List<string> warnings = [];
+        foreach (var provider in Providers.Where(p => p.Enabled))
+        {
+            if (provider.ClientAuth == "secret" && provider.SecretExpires is { } date && date.ToDateTime(TimeOnly.MinValue) <= soon)
+            {
+                warnings.Add($"{provider.Name}: the client secret expires on {date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)}.");
+            }
+            else if (provider.UsesCertificate)
+            {
+                using var certificate = Store.Certificate(provider);
+                if (certificate is not null && certificate.NotAfter.ToUniversalTime() <= soon)
+                {
+                    warnings.Add($"{provider.Name}: the certificate expires on {certificate.NotAfter.ToUniversalTime().ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)}.");
+                }
+            }
+        }
+
+        return warnings;
+    }
 
     private List<SignInProvider> Providers => [.. Settings.Providers.Values.OrderBy(p => p.Id, StringComparer.Ordinal)];
 
@@ -139,6 +175,7 @@
     protected override async Task OnInitializedAsync()
     {
         _id = NextId(_preset);
+        _expiring = Expiring();
         await using var scope = Scopes.CreateAsyncScope();
         _auto = await Store.AutoProviderAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None) ?? Off;
     }

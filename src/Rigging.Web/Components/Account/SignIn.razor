@@ -4,55 +4,83 @@
 @inject SignInSettings Settings
 @inject SignInProviderStore Store
 @inject LocalSignInStore Local
+@inject SignInPageStore Page
 @inject IServiceScopeFactory Scopes
 
 <PageTitle>Sign in · Rigging</PageTitle>
 
 <section class="rg-card rg-signin">
-    <h1>Sign in</h1>
+    <h1>@(Page.Current.Title ?? "Sign in")</h1>
+    @if (Page.Current.Text is { } intro)
+    {
+        <p class="rg-signin-intro">@intro</p>
+    }
     @if (_error is not null)
     {
         <p class="rg-signin-error" role="alert">@_error</p>
     }
-    @if (_providers.Count > 0)
+    @if (_providers.Count > 0 && _layout != SignInPageSettings.LayoutClassic)
     {
-        @* Plain links: the provider's page is another site, which a form post may not lead to (form-action 'self'). *@
-        <div class="rg-signin-providers">
-            @foreach (var provider in _providers)
-            {
-                <a class="rg-button rg-button-link" href="@ChallengeUrl(provider)">Sign in with @provider.Name</a>
-            }
-        </div>
-        <p class="rg-signin-or">@(Settings.Ldap.Enabled ? "or with your directory or local admin account" : "or with a local admin account")</p>
+        @ProviderButtons
+        @if (_layout != SignInPageSettings.LayoutSsoOnly)
+        {
+            <p class="rg-signin-or">@(Settings.Ldap.Enabled ? "or with your directory or local admin account" : "or with a local admin account")</p>
+        }
     }
-    <form method="post" @formname="signin" @onsubmit="SignInAsync" class="rg-signin-form">
-        <AntiforgeryToken />
-        <input type="hidden" name="ReturnUrl" value="@_returnUrl" />
-        <label for="signin-username">User name</label>
-        <input id="signin-username" name="UserName" value="@UserName" autocomplete="username" autocapitalize="none"
-               spellcheck="false" maxlength="@AdminNames.MaxLength" required autofocus="@string.IsNullOrEmpty(UserName)" />
-        <label for="signin-password">Password</label>
-        @* The password is never written back into the page. *@
-        <input id="signin-password" name="Password" type="password" autocomplete="current-password"
-               maxlength="@AdminPasswords.MaxLength" required autofocus="@(!string.IsNullOrEmpty(UserName))" />
-        <label class="rg-signin-remember">
-            @* An unticked box posts nothing: after a post, that means unticked, not the default. *@
-            <input type="checkbox" name="Remember" value="true"
-                   checked="@(HttpMethods.IsPost(HttpContext.Request.Method) ? Remember == true : Local.Current.RememberMeDefault)" />
-            Remember me for @Local.Current.RememberMeDays days
-        </label>
-        <button type="submit" class="rg-button">Continue</button>
-    </form>
-    @if (LocalAccess.Allows(HttpContext, Settings) && (Local.Current.Recovery || Local.Current.Registration))
+    @if (_layout != SignInPageSettings.LayoutSsoOnly)
+    {
+        <form method="post" @formname="signin" @onsubmit="SignInAsync" class="rg-signin-form">
+            <AntiforgeryToken />
+            <input type="hidden" name="ReturnUrl" value="@_returnUrl" />
+            <label for="signin-username">User name</label>
+            <input id="signin-username" name="UserName" value="@UserName" autocomplete="username" autocapitalize="none"
+                   spellcheck="false" maxlength="@AdminNames.MaxLength" required autofocus="@string.IsNullOrEmpty(UserName)" />
+            <label for="signin-password">Password</label>
+            @* The password is never written back into the page. *@
+            <input id="signin-password" name="Password" type="password" autocomplete="current-password"
+                   maxlength="@AdminPasswords.MaxLength" required autofocus="@(!string.IsNullOrEmpty(UserName))" />
+            <label class="rg-signin-remember">
+                @* An unticked box posts nothing: after a post, that means unticked, not the default. *@
+                <input type="checkbox" name="Remember" value="true"
+                       checked="@(HttpMethods.IsPost(HttpContext.Request.Method) ? Remember == true : Local.Current.RememberMeDefault)" />
+                Remember me for @Local.Current.RememberMeDays days
+            </label>
+            <button type="submit" class="rg-button">Continue</button>
+        </form>
+    }
+    @if (_providers.Count > 0 && _layout == SignInPageSettings.LayoutClassic)
+    {
+        <p class="rg-signin-or">or</p>
+        @ProviderButtons
+    }
+    @{
+        var local = LocalAccess.Allows(HttpContext, Settings);
+        var page = Page.Current;
+        var recover = local && Local.Current.Recovery;
+        var register = local && Local.Current.Registration;
+    }
+    @if (recover || register || page.ResetUrl is not null || page.ForgotUsernameUrl is not null || page.RegisterUrl is not null)
     {
         <p class="rg-signin-links">
-            @if (Local.Current.Recovery)
+            @if (recover)
             {
                 <a href="/signin/recover">Forgot password?</a>
             }
-            @if (Local.Current.Registration)
+            else if (page.ResetUrl is { } reset)
+            {
+                @ExternalLink(reset, page.ResetText ?? "Forgot password?")
+            }
+            @if (page.ForgotUsernameUrl is { } username)
+            {
+                @ExternalLink(username, page.ForgotUsernameText ?? "Forgot username?")
+            }
+            @if (register)
             {
                 <a href="/signin/register">Create account</a>
+            }
+            else if (page.RegisterUrl is { } signUp)
+            {
+                @ExternalLink(signUp, page.RegisterText ?? "Create account")
             }
         </p>
     }
@@ -68,7 +96,49 @@
     [SupplyParameterFromQuery(Name = SignInStatus.Parameter)]
     private string? Status { get; set; }
 
+    [SupplyParameterFromQuery(Name = "local")]
+    private string? LocalForm { get; set; }
+
     private List<SignInProvider> _providers = [];
+
+    private string _layout = SignInPageSettings.LayoutSsoFirst;
+
+    private RenderFragment ProviderButtons => builder =>
+    {
+        // Plain links: the provider's page is another site, which a form post may not lead to (form-action 'self').
+        builder.OpenElement(0, "div");
+        builder.AddAttribute(1, "class", "rg-signin-providers");
+        foreach (var provider in _providers)
+        {
+            builder.OpenElement(2, "a");
+            builder.SetKey(provider.Id);
+            builder.AddAttribute(3, "class", "rg-button rg-button-link");
+            builder.AddAttribute(4, "href", ChallengeUrl(provider));
+            builder.AddContent(5, $"Sign in with {provider.Name}");
+            builder.CloseElement();
+        }
+
+        builder.CloseElement();
+    };
+
+    private RenderFragment ExternalLink(string url, string text) => builder =>
+    {
+        if (!SignInPageSettings.IsLink(url))
+        {
+            return;
+        }
+
+        builder.OpenElement(0, "a");
+        builder.AddAttribute(1, "href", url);
+        builder.AddAttribute(2, "rel", "noopener noreferrer");
+        if (Page.Current.NewTab)
+        {
+            builder.AddAttribute(3, "target", "_blank");
+        }
+
+        builder.AddContent(4, text);
+        builder.CloseElement();
+    };
 
     [SupplyParameterFromForm(FormName = "signin")]
     private string? UserName { get; set; }
@@ -99,6 +169,12 @@
         var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
         var sso = await SsoSwitch.ReadAsync(db, HttpContext.RequestAborted);
         _providers = sso.Off ? [] : [.. Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Preset != "ship").ThenBy(p => p.Name, StringComparer.Ordinal)];
+        // As HomePort: the layout only matters with a provider button, and ?local=1 (or a posted form) shows the form.
+        _layout = _providers.Count > 0 ? Page.Current.Layout : SignInPageSettings.LayoutClassic;
+        if (_layout == SignInPageSettings.LayoutSsoOnly && (LocalForm == "1" || HttpMethods.IsPost(HttpContext.Request.Method)))
+        {
+            _layout = SignInPageSettings.LayoutSsoFirst;
+        }
 
         if (HttpMethods.IsGet(HttpContext.Request.Method) && !sso.Off && AutoSignIn.Allowed(HttpContext.Request) &&
             await Store.AutoProviderAsync(db, HttpContext.RequestAborted) is { } auto &&
