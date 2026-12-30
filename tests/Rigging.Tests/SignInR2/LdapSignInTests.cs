@@ -15,6 +15,9 @@ public sealed class LdapSignInTests
 {
     private const string PiaDn = "CN=Pia,OU=People,DC=example,DC=com";
 
+    private static readonly byte[] Pixel = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+
     [Fact]
     public async Task A_directory_person_in_the_admin_group_waits_for_approval_then_goes_on_to_two_factor()
     {
@@ -53,8 +56,21 @@ public sealed class LdapSignInTests
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var pia = await db.Admins.SingleAsync(Ct);
             Assert.Equal(("pia", AdminOrigins.Ldap, AdminStatuses.Pending), (pia.UserName, pia.Origin, pia.Status));
+            // The directory's name and thumbnailPhoto come with the account.
+            Assert.Equal("Pia Persson", pia.DisplayName);
             pia.Status = AdminStatuses.Active;
             await db.SaveChangesAsync(Ct);
+            var (viewer, _) = await CreateAdminAsync(root, "viewer");
+            var token = await AddSessionAsync(root, viewer.Id);
+            using var picture = await GetWithSessionAsync(app.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false }), "/avatars/" + pia.Picture, token);
+            Assert.Equal("image/png", picture.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(Pixel, await picture.Content.ReadAsByteArrayAsync(Ct));
+        }
+
+        using (var anonymous = app.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false }))
+        {
+            using var refused = await anonymous.GetAsync(new Uri("/avatars/upload-00000000000000000000000000000000.png", UriKind.Relative), Ct);
+            Assert.NotEqual(HttpStatusCode.OK, refused.StatusCode);
         }
 
         using var approved = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = "pia", ["Password"] = "pia-pass" });
@@ -71,7 +87,7 @@ public sealed class LdapSignInTests
             }
 
             var person = lookup is { LoginName: "pia" }
-                ? new LdapPerson(null, null, null, Dn: PiaDn, DirectoryObjectId: new Guid("0f4e2a77-0000-4000-8000-0000000000cc"),
+                ? new LdapPerson(null, "Pia Persson", Pixel, PhotoRead: true, Dn: PiaDn, DirectoryObjectId: new Guid("0f4e2a77-0000-4000-8000-0000000000cc"),
                     Values: new Dictionary<string, string[]> { ["sAMAccountName"] = ["pia"] },
                     Groups: new LdapGroups([new LdapGroup("CN=Rigging-Admins,DC=example,DC=com", ["Rigging-Admins"])]))
                 : null;

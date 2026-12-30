@@ -105,6 +105,17 @@ docker exec rigging dotnet Rigging.Web.dll admin sso on
 there's always a way in when the provider is down. `reset-password` refuses a linked account. `admin sso off` signs
 every external admin out, stops their API tokens, and shows a banner on every page until `admin sso on`.
 
+## Users, names and pictures
+
+**Users** lists every admin with their picture, how they sign in and when they last did, and can add a local admin,
+approve, disable, reset two-factor, unlink or sign someone out (the same rules as the `admin` command). **Your
+account** (the menu at the top right) changes your display name and picture.
+
+A display name and picture otherwise come from where you sign in: the `name` claim, the Microsoft Graph photo (Entra;
+needs the delegated `User.Read` permission, which new app registrations have) or the `picture` claim, and
+`displayName` and `thumbnailPhoto` from the directory. Pictures are kept in `<data>/avatars`; one you upload is never
+replaced.
+
 ## Signing in with a directory account (LDAP)
 
 Off by default; set it up in **Settings > Sign-in > Set up LDAP**: the `ldaps://` servers, the base DN, a read-only

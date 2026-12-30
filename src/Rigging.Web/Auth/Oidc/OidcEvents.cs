@@ -27,6 +27,7 @@ internal sealed partial class OidcEvents(
     TimeProvider time,
     Hosting.PublicUrl publicUrl,
     Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection,
+    Profiles.AvatarHttp avatars,
     ILogger<OidcEvents> logger) : OpenIdConnectEvents
 {
     public const string ReturnUrlItem = "rigging.returnUrl";
@@ -218,7 +219,8 @@ internal sealed partial class OidcEvents(
             Ticks(items, GenerationItem) ?? -1,
             SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var back) ? back : null),
             IdTokenRules.String(claims, "sid"),
-            context.TokenEndpointResponse?.IdToken);
+            context.TokenEndpointResponse?.IdToken,
+            ProfileOf(provider, claims, context.TokenEndpointResponse?.AccessToken));
 
         ExternalOutcome outcome;
         try
@@ -256,6 +258,18 @@ internal sealed partial class OidcEvents(
             : Short(context.Failure?.Message);
         await RecordFailureAsync(context.HttpContext, provider?.Id ?? context.Scheme.Name, reason, Attempt(context.Properties));
         context.Response.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
+    }
+
+    // Entra's picture comes from Microsoft Graph (the access token is for Graph); others name it in "picture".
+    private Profiles.ProviderProfile ProfileOf(SignInProvider provider, JsonElement claims, string? accessToken)
+    {
+        var picture = IdTokenRules.String(claims, "picture");
+        var host = Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var issuer) ? issuer.IdnHost : null;
+        Func<CancellationToken, Task<byte[]?>>? photo =
+            provider.Preset == "entra" && accessToken is not null ? ct => avatars.GetGraphPhotoAsync(accessToken, ct)
+            : picture is not null ? ct => avatars.DownloadPictureAsync(picture, host, ct)
+            : null;
+        return new Profiles.ProviderProfile(IdTokenRules.String(claims, "name"), IdTokenRules.String(claims, "email"), photo);
     }
 
     private static bool HasSignature(string? jwt) =>

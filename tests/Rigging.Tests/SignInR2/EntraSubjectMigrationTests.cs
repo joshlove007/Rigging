@@ -155,10 +155,13 @@ public sealed class EntraSubjectMigrationTests
         await using var db = new RiggingDb(new DbContextOptionsBuilder<RiggingDb>().UseSqlite(connection).Options);
         var migrations = db.Database.GetMigrations().ToList();
         await db.GetService<IMigrator>().MigrateAsync(migrations[migrations.FindIndex(m => m.EndsWith("_NormalizeEntraSubjects", StringComparison.Ordinal)) - 1], cancellationToken: Ct);
-        db.Admins.AddRange(
-            new Admin { UserName = "kept", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch },
-            new Admin { UserName = "lost", CredentialStamp = "s", Origin = "oidc:entra", Status = AdminStatuses.Active, CreatedAt = DateTimeOffset.UnixEpoch });
-        await db.SaveChangesAsync(Ct);
+        // Plain SQL: the schema here is older than today's Admin model.
+        foreach (var name in new[] { "kept", "lost" })
+        {
+            await db.Database.ExecuteSqlAsync(
+                $"INSERT INTO Admins (UserName, CredentialStamp, Origin, Status, CreatedAt, Disabled) VALUES ({name}, 's', 'oidc:entra', {AdminStatuses.Active}, {DateTimeOffset.UnixEpoch.UtcTicks}, 0)", Ct);
+        }
+
         db.AdminLinks.AddRange(
             new AdminLink { AdminId = 1, Provider = "entra", Issuer = dashless, Subject = oid, Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch },
             new AdminLink { AdminId = 2, Provider = "entra", Issuer = braced, Subject = oid, Grant = LinkGrants.Cli, CreatedAt = DateTimeOffset.UnixEpoch });

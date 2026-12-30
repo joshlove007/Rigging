@@ -2,6 +2,8 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject IConfiguration Configuration
+@inject IServiceScopeFactory Scopes
+@using Microsoft.EntityFrameworkCore
 
 @* Every admin page: the 64px header with the logo and the theme and account menus, the menu on the left. Live
    (interactive), so MudBlazor works; light or dark follows the system until the person picks one. *@
@@ -29,17 +31,25 @@
             <MudMenuItem Icon="@Icons.Material.Outlined.LightMode" OnClick="() => ChooseThemeAsync(ThemeChoice.Light)">Light</MudMenuItem>
             <MudMenuItem Icon="@Icons.Material.Outlined.DarkMode" OnClick="() => ChooseThemeAsync(ThemeChoice.Dark)">Dark</MudMenuItem>
         </MudMenu>
-        <MudMenu StartIcon="@Icons.Material.Outlined.AccountCircle" Label="@_userName" Color="Color.Inherit" AriaLabel="Account"
-                 AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
-            @* Plain form posts, so signing out works the same with or without the live connection. *@
-            <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
-                <AntiforgeryToken />
-                <button type="submit" class="rg-menu-button">Sign out</button>
-            </form>
-            <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form">
-                <AntiforgeryToken />
-                <button type="submit" class="rg-menu-button">Sign out everywhere</button>
-            </form>
+        <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+            <ActivatorContent>
+                <MudButton Color="Color.Inherit" aria-label="Account" OnClick="@context.ToggleAsync">
+                    <UserAvatar Picture="@_picture" Name="@_userName" Size="Size.Small" Class="mr-2" />
+                    @_userName
+                </MudButton>
+            </ActivatorContent>
+            <ChildContent>
+                <MudMenuItem Href="/account">Your account</MudMenuItem>
+                @* Plain form posts, so signing out works the same with or without the live connection. *@
+                <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
+                    <AntiforgeryToken />
+                    <button type="submit" class="rg-menu-button">Sign out</button>
+                </form>
+                <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form">
+                    <AntiforgeryToken />
+                    <button type="submit" class="rg-menu-button">Sign out everywhere</button>
+                </form>
+            </ChildContent>
         </MudMenu>
     </MudAppBar>
     <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0" Class="rg-drawer">
@@ -50,6 +60,8 @@
             <MudNavLink Href="/dns" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Public">DNS</MudNavLink>
             <MudNavLink Href="/library" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.LibraryAdd">Install apps</MudNavLink>
             <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Cable">Connections</MudNavLink>
+            <MudNavLink Href="/settings/sign-in" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Login">Sign-in</MudNavLink>
+            <MudNavLink Href="/settings/users" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.People">Users</MudNavLink>
             <MudNavLink Href="/system" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Tune">System</MudNavLink>
             @* Token management only ever opens at the top level: inside a frame (a Dock host) this link opens a new tab. *@
             <Rigging.Web.Components.Tokens.TopLevelOnly>
@@ -100,6 +112,7 @@
     private bool _isDark;
     private bool _systemKnown;
     private string _userName = string.Empty;
+    private string? _picture;
 
     private bool FollowsSystem => ThemeChoice.From(Theme) == ThemeChoice.System;
 
@@ -121,7 +134,14 @@
         }
 
         _isDark = ThemeChoice.From(Theme) == ThemeChoice.Dark;
-        _userName = (await AuthenticationState).User.AdminName() ?? string.Empty;
+        var user = (await AuthenticationState).User;
+        _userName = user.AdminName() ?? string.Empty;
+        var id = user.AdminId();
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
+        var profile = await db.Admins.Where(a => a.Id == id).Select(a => new { a.DisplayName, a.Picture }).FirstOrDefaultAsync();
+        _userName = profile?.DisplayName ?? _userName;
+        _picture = profile?.Picture;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)

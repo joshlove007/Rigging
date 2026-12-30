@@ -68,7 +68,7 @@ internal sealed partial class DirectorySignIn(
             }
 
             // Not cancelled with the request: the slot is held until the directory has answered.
-            var lookup = new LdapLookup(null, login, ldap.BaseDn, IncludePhoto: false, ["sAMAccountName"], new LdapGroupQuery(Nested: true));
+            var lookup = new LdapLookup(null, login, ldap.BaseDn, IncludePhoto: true, ["sAMAccountName"], new LdapGroupQuery(Nested: true));
             var found = await gateway.BindAsync(server, ldap.BindUsername, bindPassword, lookup, CancellationToken.None);
             if (found.Status != LdapBindStatus.Ok)
             {
@@ -114,7 +114,8 @@ internal sealed partial class DirectorySignIn(
         var outcome = await external.CompleteAsync(http, new ExternalIdentity(
             AdminOrigins.Ldap, AdminOrigins.Ldap, id.ToString("D"),
             person.Values?.GetValueOrDefault("sAMAccountName") is [var sam, ..] ? sam : login,
-            groups, MfaProven: false, started, sso.Generation, returnUrl));
+            groups, MfaProven: false, started, sso.Generation, returnUrl,
+            Profile: new Profiles.ProviderProfile(person.DisplayName, person.Email, person.Photo is { } photo ? _ => Task.FromResult<byte[]?>(photo) : null)));
         if (outcome is not (ExternalOutcome.NeedsCode or ExternalOutcome.NeedsSetup))
         {
             return SignInResult.Failed;

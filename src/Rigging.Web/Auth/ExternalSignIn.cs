@@ -22,7 +22,8 @@ internal sealed record ExternalIdentity(
     long Generation,
     string? ReturnUrl = null,
     string? ProviderSid = null,
-    string? IdToken = null)
+    string? IdToken = null,
+    Profiles.ProviderProfile? Profile = null)
 {
     // The ID token is only a hint for logout and renewal; it never goes in a log line.
     public override string ToString() => $"ExternalIdentity {{ Provider = {Provider}, Issuer = {Issuer}, Subject = {Subject} }}";
@@ -52,7 +53,8 @@ internal enum ExternalOutcome
 /// it; nothing is enrolled by the person alone.
 /// </summary>
 internal sealed class ExternalSignIn(
-    RiggingDb db, IDataProtectionProvider protection, SignInSettings settings, SignInFlow flow, TimeProvider time)
+    RiggingDb db, IDataProtectionProvider protection, SignInSettings settings, SignInFlow flow, TimeProvider time,
+    Profiles.ProfileSync profiles)
 {
     public const string IdTokenPurpose = "Rigging.Auth.ProviderIdToken";
 
@@ -60,6 +62,17 @@ internal sealed class ExternalSignIn(
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(person);
+        var outcome = await SignInAsync(http, person);
+        if (outcome != ExternalOutcome.Refused && person.Profile is { } profile)
+        {
+            await profiles.ApplyAsync(person.Provider, person.Issuer, person.Subject, profile, http.RequestAborted);
+        }
+
+        return outcome;
+    }
+
+    private async Task<ExternalOutcome> SignInAsync(HttpContext http, ExternalIdentity person)
+    {
         var ct = http.RequestAborted;
         var isLdap = person.Provider == AdminOrigins.Ldap;
         var provider = isLdap ? null : settings.Provider(person.Provider);

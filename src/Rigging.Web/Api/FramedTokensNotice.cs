@@ -14,12 +14,20 @@ namespace Rigging.Web.Api;
 /// </summary>
 internal static class FramedTokensNotice
 {
+    // Each page that never shows in a frame, with what its notice says.
+    private static readonly (string Path, string Title, string What, string LinkText)[] Pages =
+    [
+        (ApiTokensPage.Path, "API tokens", "API tokens are only made and revoked on their own page", ApiTokensPage.NewTabText),
+        (SignInSettingsPage.Path, "Sign-in", "sign-in settings are only changed on their own page", SignInSettingsPage.NewTabText),
+        (UsersPage.Path, "Users", "users are only managed on their own page", UsersPage.NewTabText),
+    ];
+
     /// <summary>Goes after the security headers and authorization, so only a signed-in admin's framed request gets here.</summary>
     public static IApplicationBuilder UseFramedTokensNotice(this IApplicationBuilder app, string frameAncestors) => app.Use(async (context, next) =>
     {
         var request = context.Request;
-        var tokens = request.Path.StartsWithSegments(ApiTokensPage.Path, StringComparison.OrdinalIgnoreCase);
-        if (!tokens && !request.Path.StartsWithSegments(SignInSettingsPage.Path, StringComparison.OrdinalIgnoreCase))
+        var page = Array.Find(Pages, p => request.Path.StartsWithSegments(p.Path, StringComparison.OrdinalIgnoreCase));
+        if (page.Path is null)
         {
             await next(context);
             return;
@@ -41,18 +49,14 @@ internal static class FramedTokensNotice
 
         response.Headers.CacheControl = "no-store";
         response.ContentType = "text/html; charset=utf-8";
-        var link = HtmlEncoder.Default.Encode(tokens ? ApiTokensPage.Path : SignInSettingsPage.Path);
-        var (title, intro, linkText) = tokens
-            ? ("API tokens", "For your safety, API tokens are only made and revoked on their own page, never inside another site.", ApiTokensPage.NewTabText)
-            : ("Sign-in", "For your safety, sign-in settings are only changed on their own page, never inside another site.", SignInSettingsPage.NewTabText);
         await response.WriteAsync(
             "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />" +
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" /><meta name=\"color-scheme\" content=\"light dark\" />" +
-            $"<title>{title} · Rigging</title><link rel=\"stylesheet\" href=\"/app.css\" /></head><body>" +
+            $"<title>{page.Title} · Rigging</title><link rel=\"stylesheet\" href=\"/app.css\" /></head><body>" +
             "<div class=\"rg-signin-page\"><main class=\"rg-signin-main\"><section class=\"rg-card rg-signin\">" +
-            $"<h1>{title}</h1>" +
-            $"<p class=\"rg-signin-intro\">{intro}</p>" +
-            $"<a class=\"rg-button rg-button-link\" href=\"{link}\" target=\"_blank\" rel=\"noopener\">{linkText}</a>" +
+            $"<h1>{page.Title}</h1>" +
+            $"<p class=\"rg-signin-intro\">For your safety, {page.What}, never inside another site.</p>" +
+            $"<a class=\"rg-button rg-button-link\" href=\"{HtmlEncoder.Default.Encode(page.Path)}\" target=\"_blank\" rel=\"noopener\">{page.LinkText}</a>" +
             "</section></main></div></body></html>",
             context.RequestAborted);
     });
