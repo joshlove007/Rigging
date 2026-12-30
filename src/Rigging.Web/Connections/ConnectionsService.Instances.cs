@@ -304,12 +304,12 @@ public sealed partial class ConnectionsService
         var boxes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (field, secret) in draft.Secrets ?? new Dictionary<string, string>())
         {
-            if (string.IsNullOrEmpty(secret))
+            var exact = ProviderCatalog.Find(draft.Provider)?.Fields.Any(f => f.Key == field && f.Password) == true;
+            if (string.IsNullOrEmpty(secret) || (!exact && string.IsNullOrWhiteSpace(secret)))
             {
                 continue;
             }
 
-            var exact = ProviderCatalog.Find(draft.Provider)?.Fields.Any(f => f.Key == field && f.Password) == true;
 
             const string cantSeal = "This host's agent can't receive secrets from the UI. Update it and pair it again.";
             if (host.AgentSealingKey is not { } key || !SealedSecrets.IsSupported)

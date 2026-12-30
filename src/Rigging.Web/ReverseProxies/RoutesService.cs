@@ -102,7 +102,7 @@ public sealed class RoutesService(
             return (proxyApps.TryGetValue(i, out var app) && IsPortal(app))
                 || portalUrls.Any(url => url.IdnHost.Equals(rule.SourceHost, StringComparison.OrdinalIgnoreCase)
                     || (url.DnsSafeHost.Equals(rule.DestinationHost, StringComparison.OrdinalIgnoreCase) && url.Port == rule.DestinationPort)
-                    || rules.Any(other => other.HostId == rules[i].HostId
+                    || rules.Any(other => other.HostId == rules[i].HostId && other.Rule.ConnectionId == rule.ConnectionId
                         && other.Rule.SourceHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase)
                         && other.Rule.DestinationHost.Equals(rule.DestinationHost, StringComparison.OrdinalIgnoreCase)
                         && other.Rule.DestinationPort == rule.DestinationPort));
@@ -153,8 +153,11 @@ public sealed class RoutesService(
                     continue;
                 }
 
+                var to = rule.DestinationHost.Contains(':', StringComparison.Ordinal)
+                    ? $"[{rule.DestinationHost.Trim('[', ']')}]"
+                    : rule.DestinationHost;
                 hops.Add(new("proxy", rule.ConnectionName, $"{rule.SourceScheme}://{rule.SourceHost}:{rule.SourcePort}",
-                    $"{rule.DestinationScheme}://{rule.DestinationHost}:{rule.DestinationPort}"));
+                    $"{rule.DestinationScheme}://{to}:{rule.DestinationPort}"));
                 var reaches = ReachesPortal(i);
                 behindGate = reaches || behindGate == true;
                 if (!reaches && proxyApps.TryGetValue(i, out var app))
@@ -166,17 +169,17 @@ public sealed class RoutesService(
             // Without a rule the name goes to the gate; with one, only when the rule leads there.
             if (behindGate != false)
             {
-                foreach (var gate in gates.Where(g => g.Host.Equals(name, StringComparison.OrdinalIgnoreCase)))
-                {
-                    hops.Add(new("proxy", "HomePort gate", gate.Host + gate.PathPrefix, gate.Upstream));
-                    end ??= gateApps.GetValueOrDefault((gate.Host, gate.Upstream));
-                }
+                var routed = gates.Where(g => g.Host.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
+                hops.AddRange(routed.Select(g => new RouteHop("proxy", "HomePort gate", g.Host + g.PathPrefix, g.Upstream)));
+                // Paths, or two portals, that reach different apps leave no single end.
+                var reached = routed.Select(g => gateApps.GetValueOrDefault((g.Host, g.Upstream))).Distinct().ToList();
+                end ??= reached is [var one] ? one : null;
             }
 
             if (end is not null)
             {
                 hops.Add(new("container", hostNames.GetValueOrDefault(end.Host.HostId, end.Host.HostId), end.App.Name,
-                    end.App.Containers[0].Image.Reference));
+                    end.App.Containers is [var single] ? single.Image.Reference : null));
             }
 
             routes.Add(new(name, hops, end?.Host.HostId, end?.App.Id, end?.App.Name));
@@ -227,11 +230,13 @@ public sealed class RoutesService(
             }
 
             var proxy = EndpointMatcher.NormalizeAddress(uri.DnsSafeHost);
+            // A binding only receives its own address family's loopback; "localhost" may be either.
+            bool Receives(string bound) =>
+                (host != "::1" && bound is "" or "0.0.0.0" or "127.0.0.1") || (host != "127.0.0.1" && bound is "::" or "::1");
             var local = apps.Where(a => (uri.IsLoopback ? a.Host.HostId == rules[i].HostId
                         : a.Host.Addresses.Any(x => EndpointMatcher.NormalizeAddress(x) == proxy))
                     && a.App.Containers.Any(c => c.Ports.Any(p => p.HostPort == rule.DestinationPort
-                        && string.Equals(p.Protocol, "tcp", StringComparison.OrdinalIgnoreCase)
-                        && p.HostIp is "" or "0.0.0.0" or "127.0.0.1" or "::" or "::1")))
+                        && string.Equals(p.Protocol, "tcp", StringComparison.OrdinalIgnoreCase) && Receives(p.HostIp))))
                 .ToList();
             if (local is [var only])
             {

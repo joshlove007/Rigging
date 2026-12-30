@@ -105,9 +105,15 @@ internal sealed partial class ProxyOperations(
                 Set(Child(entry, "frontend"), source, args.SourcePort, "https");
                 Set(Child(entry, "backend"), destination, args.DestinationPort, args.DestinationScheme);
 
+                // A rule known only by its pending note gets its own mark first, so a refused change doesn't lose it.
+                var pending = PendingKey(connection.Id, source, args.SourcePort);
+                if (existing.Rule is { } held && existing.Entry is not null)
+                {
+                    marks[Key(connection.Id, held.Id)] = Mark(existing.Entry);
+                }
+
                 // Noted before DSM is asked, so a rule it takes is still Rigging's if the answer gets lost. Once asked,
                 // the change is seen through even if the request goes away.
-                var pending = PendingKey(connection.Id, source, args.SourcePort);
                 marks[pending] = entry.ToJsonString();
                 Save(marks);
                 using var writing = new CancellationTokenSource(WriteLimit);
@@ -236,11 +242,13 @@ internal sealed partial class ProxyOperations(
         }
         finally
         {
+            // With its own time, so a request that went away can't turn a finished change into a failure.
+            using var leaving = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                await dsm.LogoutAsync(ct);
+                await dsm.LogoutAsync(leaving.Token);
             }
-            catch (Exception e) when (IsFailure(e, ct))
+            catch (Exception e) when (IsFailure(e, CancellationToken.None) || e is OperationCanceledException)
             {
                 // The session times out by itself.
             }
