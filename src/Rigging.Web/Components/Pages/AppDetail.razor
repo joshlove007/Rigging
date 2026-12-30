@@ -3,7 +3,9 @@
 @inherits ReportPage
 @using Rigging.Web.Apps
 @using Rigging.Web.HomePort
+@using Rigging.Web.ReverseProxies
 @using Rigging.Web.Wiring
+@inject RoutesService Routes
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
 @inject AppsService Apps
@@ -40,6 +42,7 @@ else
     var issues = AppFacts.Issues(row);
     var problems = issues.Where(i => i.Tone != Tone.Neutral).ToList();
     var notes = issues.Where(i => i.Tone == Tone.Neutral).ToList();
+    var arcaneUrl = _extras?.ProjectUrl ?? (_extras is { ContainerUrls: [var onlyLink] } ? onlyLink.Url : null);
 
     <a class="rg-back" href="/apps"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Apps</a>
     <div class="rg-app-hero">
@@ -64,7 +67,12 @@ else
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)"
                            title="Choose its DNS, sign-in gate and portal tab, then make them in one go">Rig @app.Name</MudButton>
             }
-            <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
+            @if (arcaneUrl is not null)
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@arcaneUrl" Target="_blank" rel="noopener noreferrer"
+                           EndIcon="@Icons.Material.Outlined.OpenInNew">Arcane</MudButton>
+            }
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="Refreshing" OnClick="CheckAgainAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
         </PageHeader>
     </div>
 
@@ -131,17 +139,293 @@ else
         }
     </section>
 
-    @if (problems.Count > 0)
-    {
-        <section class="rg-panel mb-4" aria-labelledby="attention">
-            <h2 id="attention" class="rg-panel-title">Needs attention <span class="rg-count">@problems.Count</span></h2>
-            <IssueList Issues="problems" />
-        </section>
-    }
+    <nav class="rg-tabs" aria-label="@($"{app.Name} sections")">
+        @foreach (var (key, label) in Tabs)
+        {
+            <a href="@(key == "overview" ? Links.App(app.HostId, app.AppId) : $"{Links.App(app.HostId, app.AppId)}?tab={key}")"
+               class="rg-tab @(Current == key ? "rg-tab-on" : "")" aria-current="@(Current == key ? "page" : null)">@label</a>
+        }
+    </nav>
 
-    <div class="rg-grid-half">
-        <section class="rg-panel" aria-labelledby="access">
-            <h2 id="access" class="rg-panel-title">How people reach it</h2>
+    @switch (Current)
+    {
+        case "containers":
+            <section class="rg-panel" aria-labelledby="containers">
+                <h2 id="containers" class="rg-panel-title">Containers <span class="rg-count">@row.Containers.Count</span></h2>
+                <div class="rg-containers-grid">
+                    @foreach (var container in row.Containers)
+                    {
+                        var containerState = StatusChips.ContainerState(container, app.Health);
+                        <article class="rg-container-card" @key="container.Id">
+                            <header>
+                                <h3 class="rg-strong">@container.Name.TrimStart('/')</h3>
+                                <Pill Text="@containerState" Tone="@ContainerTone(container, containerState)" />
+                            </header>
+                            <dl class="rg-facts rg-facts-tight">
+                                <dt>Image</dt>
+                                <dd><code>@container.Image.Reference</code></dd>
+                                @if (container.Compose is { } c)
+                                {
+                                    <dt>Service</dt>
+                                    <dd>@c.Service</dd>
+                                }
+                                <dt>Restarts</dt>
+                                <dd>@RestartText(container.RestartPolicy)</dd>
+                                <dt>Created</dt>
+                                <dd>@Format.Ago(container.Created, Time.GetUtcNow())</dd>
+                                @if (Risks(container) is { Count: > 0 } risks)
+                                {
+                                    <dt>Host access</dt>
+                                    <dd class="rg-text-warn">@string.Join(", ", risks)</dd>
+                                }
+                            </dl>
+                            @if (_extras?.ContainerUrls.FirstOrDefault(l => l.Name == container.Name.TrimStart('/')) is { } link)
+                            {
+                                <a class="rg-small" href="@link.Url" target="_blank" rel="noopener noreferrer">Open in Arcane<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
+                            }
+                        </article>
+                    }
+                </div>
+            </section>
+            break;
+
+        case "compose":
+            <section class="rg-panel" aria-labelledby="compose">
+                <h2 id="compose" class="rg-panel-title">@(_extras?.ComposeFileName ?? "Compose file")</h2>
+                @if (Compose is { ConfigFiles.Count: > 0 } files)
+                {
+                    <p class="rg-small rg-muted">On @row.HostName: @string.Join(", ", files.ConfigFiles)</p>
+                }
+                @if (_extras is null)
+                {
+                    <p class="rg-muted rg-small">@(_extrasFailed ? "Rigging couldn't read it. Check again." : "Asking Arcane…")</p>
+                }
+                else if (_extras.Compose is null)
+                {
+                    <p class="rg-muted">
+                        @(_extras.Problem ?? (Compose is null ? "This app runs from plain Docker, so there's no compose file." : "Arcane didn't return a compose file."))
+                        <a href="/settings/containers">Container connections</a>
+                    </p>
+                }
+                else
+                {
+                    <p class="rg-small rg-muted">Secret-looking values are hidden on the host before they're sent. Edit it in Arcane.</p>
+                    <pre class="rg-code" tabindex="0">@_extras.Compose</pre>
+                    @if (_extras.Env is { Length: > 0 } env)
+                    {
+                        <h3 class="rg-strong mt-3">.env</h3>
+                        <pre class="rg-code" tabindex="0">@env</pre>
+                    }
+                }
+                @if (_extras?.ProjectUrl is { } projectUrl)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@projectUrl" Target="_blank" rel="noopener noreferrer"
+                               EndIcon="@Icons.Material.Outlined.OpenInNew" Class="mt-2">Edit in Arcane</MudButton>
+                }
+            </section>
+            break;
+
+        case "ports":
+            <section class="rg-panel mb-4" aria-labelledby="ports">
+                <h2 id="ports" class="rg-panel-title">Ports</h2>
+                @if (row.Containers.All(c => c.Ports.Count == 0))
+                {
+                    <p class="rg-muted">No published ports: only other containers can reach it.</p>
+                }
+                <div class="rg-table-scroll">
+                    <table class="rg-table rg-table-cards">
+                        <thead><tr><th>Container</th><th>Port</th><th>Who can connect</th></tr></thead>
+                        <tbody>
+                            @foreach (var container in row.Containers)
+                            {
+                                foreach (var port in container.Ports)
+                                {
+                                    <tr>
+                                        <td data-label="Container">@container.Name.TrimStart('/')</td>
+                                        <td data-label="Port"><code>@PortText(port)</code></td>
+                                        <td data-label="Who can connect">@(port.IsLoopback ? "This host only" : "Anyone on your network")</td>
+                                    </tr>
+                                }
+                                if (container.Ports.Count == 0 && StatusChips.NoPortsText(container) is { } noPorts)
+                                {
+                                    <tr>
+                                        <td data-label="Container">@container.Name.TrimStart('/')</td>
+                                        <td data-label="Port" class="rg-muted">@noPorts</td>
+                                        <td></td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+            <div class="rg-grid-half">
+                <section class="rg-panel" aria-labelledby="networks">
+                    <h2 id="networks" class="rg-panel-title">Networks</h2>
+                    <dl class="rg-facts">
+                        @foreach (var network in row.Containers.SelectMany(c => c.Networks.Select(n => (Network: n, Container: c))).GroupBy(x => x.Network.Name).OrderBy(g => g.Key))
+                        {
+                            <dt>@network.Key</dt>
+                            <dd>
+                                @foreach (var (n, container) in network)
+                                {
+                                    <div>@container.Name.TrimStart('/') <span class="rg-muted">@n.IpAddress</span></div>
+                                }
+                            </dd>
+                        }
+                    </dl>
+                </section>
+                <section class="rg-panel" aria-labelledby="data">
+                    <h2 id="data" class="rg-panel-title">Data</h2>
+                    @if (Data.Count == 0)
+                    {
+                        <p class="rg-muted">No folders or volumes mounted.</p>
+                    }
+                    else
+                    {
+                        <ul class="rg-mounts">
+                            @foreach (var mount in Data)
+                            {
+                                <li><code>@mount</code></li>
+                            }
+                        </ul>
+                    }
+                </section>
+            </div>
+            break;
+
+        case "dns":
+            <section class="rg-panel" aria-labelledby="route">
+                <header class="rg-card-head">
+                    <h2 id="route" class="rg-panel-title">How a visitor reaches it</h2>
+                    <a class="rg-small" href="/proxy">All routes</a>
+                </header>
+                @if (_routes is null)
+                {
+                    <p class="rg-muted rg-small">@(_routesFailed ? "Rigging couldn't read the routes. Check again." : "Reading DNS and proxies…")</p>
+                }
+                else
+                {
+                    foreach (var note in _routes.Notes)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@note</MudAlert>
+                    }
+                    var mine = _routes.Routes.Where(r => (r.HostId == app.HostId && r.AppId == app.AppId)
+                        || app.Route.Routes.Any(a => a.Host.Equals(r.Name, StringComparison.OrdinalIgnoreCase))).ToList();
+                    if (mine.Count == 0)
+                    {
+                        <p class="rg-muted">No web name leads here yet.</p>
+                    }
+                    foreach (var route in mine)
+                    {
+                        <div class="mb-3">
+                            <a class="rg-strong" href="@($"https://{route.Name}/")" target="_blank" rel="noopener noreferrer">@route.Name</a>
+                            <RouteChain Route="route" />
+                        </div>
+                    }
+                }
+                @foreach (var dns in app.Dns)
+                {
+                    <div class="rg-small"><span class="rg-strong">DNS:</span> @dns.Text</div>
+                }
+                @foreach (var certificate in app.Certificates)
+                {
+                    <div class="rg-small"><span class="rg-strong">Certificate:</span> @certificate.Text</div>
+                }
+                <div class="rg-actions mt-3">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)">
+                        @(_wiring is null ? $"Rig {app.Name}" : "Manage rigging")
+                    </MudButton>
+                    <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/dns">DNS records</MudButton>
+                </div>
+            </section>
+            break;
+
+        case "settings":
+            <section class="rg-panel" aria-labelledby="settings">
+                <h2 id="settings" class="rg-panel-title">Settings</h2>
+                <dl class="rg-facts">
+                    <dt>Rigging</dt>
+                    <dd>
+                        @if (_wiring is { } wired)
+                        {
+                            <span>Rigged at <strong>@wired.Address</strong>. </span>
+                            <a href="@Links.Publish(app.HostId, app.AppId)">Check or unrig</a>
+                        }
+                        else
+                        {
+                            <span>Not rigged. </span>
+                            <a href="@Links.Publish(app.HostId, app.AppId)">Rig it</a>
+                        }
+                    </dd>
+                    <dt>Host addresses</dt>
+                    <dd>
+                        @(_addresses.Count > 0 ? string.Join(", ", _addresses) : "None set, so there are no network links.")
+                        <a href="@Links.Host(app.HostId)">Change on @row.HostName</a>
+                    </dd>
+                    <dt>Arcane</dt>
+                    <dd>
+                        @(_details?.ArcaneProject is { } project ? $"Project {project.Name}. " : "")
+                        @(_extras?.Problem)
+                        <a href="/settings/containers">Container connections</a>
+                    </dd>
+                    <dt>Restarts</dt>
+                    <dd>
+                        @foreach (var container in row.Containers)
+                        {
+                            <div>@container.Name.TrimStart('/'): @RestartText(container.RestartPolicy)</div>
+                        }
+                        <div class="rg-small rg-muted">Change ports, images or restart policies in the compose file, then redeploy.</div>
+                    </dd>
+                </dl>
+            </section>
+            break;
+
+        case "history":
+            <section class="rg-panel" aria-labelledby="history">
+                <h2 id="history" class="rg-panel-title">History</h2>
+                @if (_extras is null)
+                {
+                    <p class="rg-muted rg-small">@(_extrasFailed ? "Rigging couldn't read it. Check again." : "Reading…")</p>
+                }
+                else if (_extras.History.Count == 0)
+                {
+                    <p class="rg-muted">Nothing has been done to this app from Rigging yet.</p>
+                }
+                else
+                {
+                    <div class="rg-table-scroll">
+                        <table class="rg-table rg-table-cards">
+                            <thead><tr><th>When</th><th>Who</th><th>What happened</th><th>Details</th></tr></thead>
+                            <tbody>
+                                @foreach (var item in _extras.History)
+                                {
+                                    <tr>
+                                        <td data-label="When" title="@item.At.UtcDateTime.ToString("u")">@Format.Ago(item.At, Time.GetUtcNow())</td>
+                                        <td data-label="Who">@item.Actor</td>
+                                        <td data-label="What happened">@Audit.Describe(item.Action)</td>
+                                        <td data-label="Details" class="rg-small rg-wrap">@Plain(item.Details)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </section>
+            break;
+
+        default:
+            @if (problems.Count > 0)
+            {
+                <section class="rg-panel mb-4" aria-labelledby="attention">
+                    <h2 id="attention" class="rg-panel-title">Needs attention <span class="rg-count">@problems.Count</span></h2>
+                    <IssueList Issues="problems" />
+                </section>
+            }
+
+            <div class="rg-grid-half">
+                <section class="rg-panel" aria-labelledby="access">
+                    <h2 id="access" class="rg-panel-title">How people reach it</h2>
             <dl class="rg-facts">
                 <dt>Web address</dt>
                 <dd>
@@ -269,24 +553,15 @@ else
                 }
                 <dt>Containers</dt>
                 <dd>@app.Health.Running of @app.Health.Total running@(app.Health.Finished is { Count: > 0 } done ? $"; finished: {string.Join(", ", done)}" : "")</dd>
-                <dt>Networks</dt>
-                <dd>@(Networks.Count > 0 ? string.Join(", ", Networks) : "none")</dd>
-                <dt>Data</dt>
+                <dt>Images</dt>
                 <dd>
-                    @if (Data.Count == 0)
+                    @foreach (var image in row.Containers.Select(c => c.Image.Reference).Distinct())
                     {
-                        <span class="rg-muted">No folders or volumes mounted</span>
-                    }
-                    else
-                    {
-                        <ul class="rg-mounts">
-                            @foreach (var mount in Data)
-                            {
-                                <li><code>@mount</code></li>
-                            }
-                        </ul>
+                        <div><code>@image</code></div>
                     }
                 </dd>
+                <dt>Networks</dt>
+                <dd>@(Networks.Count > 0 ? string.Join(", ", Networks) : "none")</dd>
                 @if (app.Known is { } known)
                 {
                     <dt>Recognised as</dt>
@@ -296,71 +571,22 @@ else
         </section>
     </div>
 
-    <section class="rg-panel mt-4" aria-labelledby="containers">
-        <h2 id="containers" class="rg-panel-title">Containers <span class="rg-count">@row.Containers.Count</span></h2>
-        <div class="rg-containers-grid">
-            @foreach (var container in row.Containers)
+            @if (notes.Count > 0)
             {
-                var containerState = StatusChips.ContainerState(container, app.Health);
-                <article class="rg-container-card" @key="container.Id">
-                    <header>
-                        <h3 class="rg-strong">@container.Name.TrimStart('/')</h3>
-                        <Pill Text="@containerState" Tone="@ContainerTone(container, containerState)" />
-                    </header>
-                    <dl class="rg-facts rg-facts-tight">
-                        <dt>Image</dt>
-                        <dd><code>@container.Image.Reference</code></dd>
-                        @if (container.Compose is { } c)
-                        {
-                            <dt>Service</dt>
-                            <dd>@c.Service</dd>
-                        }
-                        <dt>Ports</dt>
-                        <dd>
-                            @if (StatusChips.NoPortsText(container) is { } noPorts)
-                            {
-                                <span class="rg-muted">@noPorts</span>
-                            }
-                            @foreach (var port in container.Ports)
-                            {
-                                <div><code>@PortText(port)</code>@(port.IsLoopback ? " (this host only)" : "")</div>
-                            }
-                        </dd>
-                        @if (container.Networks.Count > 0)
-                        {
-                            <dt>Network</dt>
-                            <dd>
-                                @foreach (var network in container.Networks)
-                                {
-                                    <div>@network.Name@(network.IpAddress is { Length: > 0 } ip ? $" ({ip})" : "")</div>
-                                }
-                            </dd>
-                        }
-                        <dt>Restarts</dt>
-                        <dd>@RestartText(container.RestartPolicy)</dd>
-                        <dt>Created</dt>
-                        <dd>@Format.Ago(container.Created, Time.GetUtcNow())</dd>
-                        @if (Risks(container) is { Count: > 0 } risks)
-                        {
-                            <dt>Host access</dt>
-                            <dd class="rg-text-warn">@string.Join(", ", risks)</dd>
-                        }
-                    </dl>
-                </article>
+                <details class="rg-notes mt-4">
+                    <summary>@Format.Count(notes.Count, "security note")</summary>
+                    <IssueList Issues="notes" />
+                </details>
             }
-        </div>
-    </section>
-
-    @if (notes.Count > 0)
-    {
-        <details class="rg-notes mt-4">
-            <summary>@Format.Count(notes.Count, "security note")</summary>
-            <IssueList Issues="notes" />
-        </details>
+            break;
     }
 }
 
 @code {
+    private AppExtras? _extras;
+    private bool _extrasFailed, _routesFailed;
+    private RouteList? _routes;
+    private string? _routesFor;
     private AppRow? _row;
     private IReadOnlyList<string> _addresses = [];
     private WiringRecord? _wiring;
@@ -378,6 +604,17 @@ else
     [Parameter]
     public string AppId { get; set; } = "";
 
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? Tab { get; set; }
+
+    private static readonly (string Key, string Label)[] Tabs =
+    [
+        ("overview", "Overview"), ("containers", "Containers"), ("compose", "Compose file"), ("ports", "Ports & network"),
+        ("dns", "DNS & proxy"), ("settings", "Settings"), ("history", "History"),
+    ];
+
+    private string Current => Tabs.Any(t => t.Key == Tab) ? Tab! : "overview";
+
     private ComposeInfo? Compose => _row?.Containers.Select(c => c.Compose).FirstOrDefault(c => c is not null);
 
     private IReadOnlyList<string> Networks =>
@@ -394,7 +631,7 @@ else
     {
         if (_detailsFor != $"{HostId}/{AppId}")
         {
-            (_details, _job, _doing) = (null, null, null);
+            (_details, _job, _doing, _extras, _extrasFailed) = (null, null, null, null, false);
         }
 
         return OnReportAsync();
@@ -405,7 +642,17 @@ else
     {
         await base.OnAfterRenderAsync(firstRender);
         var key = $"{HostId}/{AppId}";
-        if (_row is null || _detailsFor == key)
+        if (_row is null)
+        {
+            return;
+        }
+
+        if (Current == "dns" && _routesFor != key)
+        {
+            await LoadRoutesAsync(key);
+        }
+
+        if (_detailsFor == key)
         {
             return;
         }
@@ -429,6 +676,71 @@ else
             // Asked again after the next report.
             _detailsFor = null;
         }
+
+        await LoadExtrasAsync(key);
+    }
+
+    private async Task LoadExtrasAsync(string key)
+    {
+        try
+        {
+            var extras = await Apps.GetExtrasAsync(HostId, AppId, Closed);
+            if (key == $"{HostId}/{AppId}")
+            {
+                (_extras, _extrasFailed) = (extras, extras is null);
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            if (key == $"{HostId}/{AppId}")
+            {
+                _extrasFailed = true;
+                StateHasChanged();
+            }
+        }
+    }
+
+    // DNS zones and proxies are only read when their tab is opened.
+    private async Task LoadRoutesAsync(string key)
+    {
+        (_routesFor, _routes, _routesFailed) = (key, null, false);
+        try
+        {
+            var routes = await Routes.ListRoutesAsync(Closed);
+            if (_routesFor == key)
+            {
+                _routes = routes;
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _routesFailed = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CheckAgainAsync()
+    {
+        (_detailsFor, _routesFor) = (null, null);
+        await RefreshAsync();
+    }
+
+    // The audit tags app and wiring changes with the app's key, which the reader doesn't need.
+    private string Plain(string? details)
+    {
+        var key = WiringStore.Key(HostId, AppId);
+        var text = details?.Replace($" [{key}]", "", StringComparison.Ordinal) ?? "";
+        return text == key ? "" : text;
     }
 
     private async Task ActAsync(AppAction action)
@@ -477,6 +789,7 @@ else
         if (hostId == HostId && appId == AppId)
         {
             (_doing, _job) = (null, result);
+            _detailsFor = null;
             await RefreshAsync();
         }
     }

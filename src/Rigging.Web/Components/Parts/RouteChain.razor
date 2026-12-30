@@ -1,0 +1,25 @@
+@using Rigging.Web.ReverseProxies
+
+@* DNS, then each proxy, then the container. Names and addresses are untrusted text: shown as text only. *@
+<ol class="rg-chain" aria-label="@($"How {Route.Name} is reached")">
+    @if (!Route.Hops.Any(h => h.Kind == "dns"))
+    {
+        <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">DNS</span><span>No record Rigging can see</span></li>
+    }
+    @foreach (var hop in Route.Hops)
+    {
+        <li class="rg-hop rg-hop-@hop.Kind">
+            <span class="rg-hop-via">@hop.Via</span>
+            <span>@(hop.Kind == "dns" ? hop.Target : hop.Kind == "proxy" ? $"{hop.Label} → {hop.Target}" : hop.Label)</span>
+        </li>
+    }
+    @if (!Route.Hops.Any(h => h.Kind == "container"))
+    {
+        <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">Container</span><span>Not known</span></li>
+    }
+</ol>
+
+@code {
+    [Parameter, EditorRequired]
+    public NameRoute Route { get; set; } = default!;
+}

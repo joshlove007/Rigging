@@ -60,23 +60,7 @@ else
                                 <a class="rg-row-link rg-small" href="@Links.App(route.HostId, route.AppId)">@route.AppName</a>
                             }
                         </div>
-                        <ol class="rg-chain" aria-label="@($"How {route.Name} is reached")">
-                            @if (!route.Hops.Any(h => h.Kind == "dns"))
-                            {
-                                <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">DNS</span><span>No record Rigging can see</span></li>
-                            }
-                            @foreach (var hop in route.Hops)
-                            {
-                                <li class="rg-hop rg-hop-@hop.Kind">
-                                    <span class="rg-hop-via">@hop.Via</span>
-                                    <span>@(hop.Kind == "dns" ? hop.Target : hop.Kind == "proxy" ? $"{hop.Label} → {hop.Target}" : hop.Label)</span>
-                                </li>
-                            }
-                            @if (!route.Hops.Any(h => h.Kind == "container"))
-                            {
-                                <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">Container</span><span>Not known</span></li>
-                            }
-                        </ol>
+                        <RouteChain Route="route" />
                     </li>
                 }
             </ul>
