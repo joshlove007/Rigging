@@ -1,0 +1,223 @@
+@page "/network/connection"
+@using System.Text.RegularExpressions
+@using Rigging.Contracts
+@using Rigging.Web.Components.Layout
+@using Rigging.Web.Components.Parts
+@using Rigging.Web.Connections
+@using Rigging.Web.Engine
+@implements IDisposable
+@inject ConnectionsService Connections
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject IDialogService Dialogs
+@inject Rigging.Web.Auth.CircuitClient Client
+
+@* Temporary home for router settings until the Connections page has its Routers tab. *@
+<PageTitle>Router connection · Rigging</PageTitle>
+
+<PageHeader Title="Router connection" Subtitle="Your UniFi console. A host's agent on your network keeps the API key and talks to it."
+            Back="/network" BackText="Network" />
+
+@if (_list is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+}
+else if (_key is null && !_list.Hosts.Any(h => h.CanReceiveSecrets))
+{
+    <MudAlert Severity="Severity.Info">
+        The router is set up through a host's agent that can receive secrets. <a href="/hosts">Connect a host</a> first, or
+        update its agent.
+    </MudAlert>
+}
+else
+{
+    <section class="rg-panel" aria-labelledby="router">
+        <h2 id="router" class="rg-panel-title">@(_key is null ? "Add a UniFi router" : "UniFi router")</h2>
+        @if (Routers.Count > 0)
+        {
+            <MudSelect T="string" Value="@(_key ?? "")" ValueChanged="Select" Label="Connection" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
+                @foreach (var router in Routers)
+                {
+                    <MudSelectItem T="string" Value="@router.Key">@router.Name (@router.HostName)</MudSelectItem>
+                }
+                <MudSelectItem T="string" Value="@("")">Add another</MudSelectItem>
+            </MudSelect>
+        }
+        @if (_key is null)
+        {
+            <MudSelect T="string" @bind-Value="_hostId" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
+                @foreach (var host in _list.Hosts.Where(h => h.CanReceiveSecrets))
+                {
+                    <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        <MudTextField T="string" @bind-Value="_name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+        @foreach (var field in Type.Fields)
+        {
+            <MudTextField T="string" Value="@_values.GetValueOrDefault(field.Key)" ValueChanged="v => _values[field.Key] = v" Immediate="true"
+                          Label="@field.Label" InputType="@(field.Secret ? InputType.Password : InputType.Text)"
+                          Placeholder="@Hint(field)" HelperText="@field.Help" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+        }
+        @if (_result is { } result)
+        {
+            <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
+            if (!result.Ok && Fingerprint().Match(result.Message) is { Success: true } seen)
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" OnClick="() => Pin(seen.Value)">
+                    It matches my console: pin this certificate
+                </MudButton>
+            }
+        }
+        <div class="rg-actions mt-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestAsync">@(_busy ? "Working…" : "Test")</MudButton>
+            @if (_key is not null)
+            {
+                <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="RemoveAsync">Remove</MudButton>
+            }
+        </div>
+        <details class="rg-notes">
+            <summary>How to make the API key</summary>
+            <p class="rg-small">
+                In the UniFi Network app, signed in as an admin that can change settings, open Settings, Control Plane,
+                Integrations and create an API key. UniFi shows it once. The address is the console's, such as
+                <code>https://192.168.1.1</code>. Its certificate is usually self-signed: press Test to see its SHA-256
+                fingerprint, compare it with the one your browser shows, then pin it. The key isn't sent until it matches.
+            </p>
+        </details>
+    </section>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private static readonly ProviderType Type = ProviderCatalog.Find(ProviderCatalog.Unifi)!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Dictionary<string, string?> _values = new(StringComparer.Ordinal);
+    private ConnectionsList? _list;
+    private string? _key, _hostId, _name = "UniFi";
+    private bool _busy;
+    private ConnectionReply? _result;
+
+    private List<ConnectionInfo> Routers => [.. (_list?.Connections ?? []).Where(c => c.Provider == Type.Id)];
+
+    private ConnectionInfo? Current => Routers.FirstOrDefault(c => c.Key == _key);
+
+    // The agents are only asked once the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _list = await Connections.ListConnectionsAsync(_cts.Token);
+            Select(Routers.FirstOrDefault()?.Key);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // A typed key belongs to the connection it was typed for, so switching clears the form.
+    private void Select(string? key)
+    {
+        _key = string.IsNullOrEmpty(key) ? null : key;
+        _result = null;
+        _values.Clear();
+        _name = Current?.Name ?? "UniFi";
+        _hostId = _list?.Hosts.FirstOrDefault(h => h.CanReceiveSecrets)?.HostId;
+        foreach (var field in Type.Fields.Where(f => !f.Secret))
+        {
+            _values[field.Key] = Current?.Values.GetValueOrDefault(field.Key)?.Value;
+        }
+    }
+
+    private string? Hint(ProviderField field) =>
+        field.Secret && Current?.Values.ContainsKey(field.Key) == true ? "Saved. Leave empty to keep it"
+        : field.Key == "url" ? "https://192.168.1.1"
+        : field.Default;
+
+    private void Pin(string fingerprint)
+    {
+        _values["fingerprint"] = fingerprint;
+        _result = null;
+    }
+
+    private ConnectionDraft Draft() => new(
+        Type.Id, _name?.Trim() ?? "",
+        Type.Fields.Where(f => !f.Secret && !string.IsNullOrWhiteSpace(_values.GetValueOrDefault(f.Key)))
+            .ToDictionary(f => f.Key, f => _values[f.Key]!.Trim()),
+        Type.Fields.Where(f => f.Secret && !string.IsNullOrEmpty(_values.GetValueOrDefault(f.Key)))
+            .ToDictionary(f => f.Key, f => _values[f.Key]!.Trim()),
+        HostId: _hostId, Key: _key);
+
+    private Task TestAsync() => RunAsync(async _ => _result = await Connections.TestConnectionAsync(Draft(), CancellationToken.None));
+
+    private Task SaveAsync() => RunAsync(async actor =>
+    {
+        var saved = await Connections.SaveConnectionAsync(Draft(), actor, CancellationToken.None);
+        if (saved.Ok)
+        {
+            _list = await Connections.ListConnectionsAsync(_cts.Token);
+            Select(saved.Id);
+        }
+
+        _result = saved;
+    });
+
+    private async Task RemoveAsync()
+    {
+        if (_key is not { } key
+            || await Dialogs.ShowMessageBoxAsync($"Remove \"{Current?.Name}\"?", "Port forwards on the router stay as they are.",
+                yesText: "Remove", cancelText: "Cancel") != true)
+        {
+            return;
+        }
+
+        await RunAsync(async actor =>
+        {
+            var removed = await Connections.DeleteConnectionAsync(key, actor, CancellationToken.None);
+            if (removed.Ok)
+            {
+                _list = await Connections.ListConnectionsAsync(_cts.Token);
+                Select(Routers.FirstOrDefault()?.Key);
+            }
+
+            _result = removed;
+        });
+    }
+
+    private async Task RunAsync(Func<Actor, Task> work)
+    {
+        _busy = true;
+        _result = null;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/network/connection"), forceLoad: true);
+                return;
+            }
+
+            await work(actor);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+
+    [GeneratedRegex("(?:[0-9A-F]{2}:){31}[0-9A-F]{2}")]
+    private static partial Regex Fingerprint();
+}

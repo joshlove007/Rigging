@@ -3,11 +3,13 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Rigging.Agent.Azure;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Network;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -53,8 +55,14 @@ internal sealed class AgentChannel(
     /// <summary>The connection ops.</summary>
     internal ConnectionOperations? Connections { get; init; }
 
+    /// <summary>Azure DNS setup by sign-in.</summary>
+    internal AzureSetup? Azure { get; init; }
+
     /// <summary><c>job.status</c>.</summary>
     internal AgentJobs? Jobs { get; init; }
+
+    /// <summary>The router ops.</summary>
+    internal RouterOperations? Router { get; init; }
 
     public Uri SocketUri
     {
@@ -302,6 +310,24 @@ internal sealed class AgentChannel(
                     ? Ok(await ChangedAsync(Task.FromResult(Connections.Delete(gone.Id)),
                         r => $"connections.delete {ReadCommands.TerminalSafe(gone.Id)}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AzureSignIn when Azure is not null:
+                return Ok(await Azure.StartAsync(ChannelMessages.ReadBody<AzureSignInArgs>(args) ?? new(), ct));
+            case AgentOps.AzureStatus when Azure is not null:
+                return ChannelMessages.ReadBody<AzureSessionArgs>(args) is { SessionId.Length: > 0 and <= 64 } polled
+                    ? Ok(await Azure.StatusAsync(polled, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AzureCancel when Azure is not null:
+                return ChannelMessages.ReadBody<AzureSessionArgs>(args) is { SessionId.Length: > 0 and <= 64 } cancel
+                    ? Ok(new ConnectionReply(await Azure.CancelAsync(cancel, ct), "Cancelled."))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AzureCreate when Azure is not null:
+                return ChannelMessages.ReadBody<AzureCreateArgs>(args) is
+                {
+                    SessionId.Length: > 0 and <= 64, Name: not null and { Length: <= 100 },
+                    Zones: not null and { Count: <= 100 },
+                } create
+                    ? Ok(await Azure.CreateAsync(create, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job
                     ? Ok(Jobs.Get(job.Id))
@@ -315,6 +341,16 @@ internal sealed class AgentChannel(
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
                     ? Ok(result)
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.RouterOverview when Router is not null:
+                return Ok(await Router.OverviewAsync(ChannelMessages.ReadBody<RouterArgs>(args) ?? new RouterArgs(), ct));
+            case AgentOps.RouterForwardSave when Router is not null:
+                return ChannelMessages.ReadBody<ForwardSaveArgs>(args) is { Forward: not null } save
+                    ? Ok(await ChangedAsync(Router.SaveAsync(save, ct), c => $"router.forward.save {save.Forward.Name}: {c.State}. {c.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.RouterForwardDelete when Router is not null:
+                return ChannelMessages.ReadBody<ForwardDeleteArgs>(args) is { Id.Length: > 0 and <= 64, Revision: not null } remove
+                    ? Ok(await ChangedAsync(Router.DeleteAsync(remove, ct), c => $"router.forward.delete {remove.Id}: {c.State}. {c.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

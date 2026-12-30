@@ -33,7 +33,7 @@ internal sealed record LocalSignIn
 }
 
 
-internal sealed class LocalSignInStore(IServiceScopeFactory scopes, IDataProtectionProvider protection, SignInThrottle throttle, TimeProvider time)
+internal sealed class LocalSignInStore(IServiceScopeFactory scopes, IDataProtectionProvider protection, SignInThrottle throttle, TimeProvider time) : IDisposable
 {
     public const string Key = "signin.local";
     private const string MailPurpose = "Rigging.Settings.MailPassword";
@@ -50,12 +50,30 @@ internal sealed class LocalSignInStore(IServiceScopeFactory scopes, IDataProtect
         }
     }
 
+    private readonly SemaphoreSlim _saving = new(1, 1);
+
     /// <summary>
     /// Saves the options; <paramref name="registrationPassword"/> and <paramref name="mailPassword"/> replace the stored
     /// ones when given. Returns why nothing was saved, or null.
     /// </summary>
     public async Task<string?> SaveAsync(
-        LocalSignIn draft, string? registrationPassword, string? mailPassword, bool publicUrlSet, string actor, string? address, CancellationToken ct = default)
+        LocalSignIn draft, string? registrationPassword, string? mailPassword, bool publicUrlHttps, string actor, string? address, CancellationToken ct = default)
+    {
+        await _saving.WaitAsync(ct);
+        try
+        {
+            return await SaveOneAsync(draft, registrationPassword, mailPassword, publicUrlHttps, actor, address, ct);
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    public void Dispose() => _saving.Dispose();
+
+    private async Task<string?> SaveOneAsync(
+        LocalSignIn draft, string? registrationPassword, string? mailPassword, bool publicUrlHttps, string actor, string? address, CancellationToken ct)
     {
         var old = Current;
         var next = draft with { RegistrationPasswordHash = old.RegistrationPasswordHash, MailPasswordProtected = old.MailPasswordProtected };
@@ -95,9 +113,14 @@ internal sealed class LocalSignInStore(IServiceScopeFactory scopes, IDataProtect
             return "Set a registration password before turning registration on.";
         }
 
-        if (next.Recovery && (!publicUrlSet || !next.MailConfigured || (next.MailUserName.Length > 0 && next.MailPasswordProtected is null)))
+        if (next.Recovery && next.MailSecurity == MailSettings.SecurityNone && next.MailUserName.Length > 0)
         {
-            return "Password recovery needs Rigging:PublicUrl, a mail server and sender address, and the mail password.";
+            return "A mail user name and password need STARTTLS or TLS; choose one, or remove the user name.";
+        }
+
+        if (next.Recovery && (!publicUrlHttps || !next.MailConfigured || (next.MailUserName.Length > 0 && next.MailPasswordProtected is null)))
+        {
+            return "Password recovery needs an https Rigging:PublicUrl, a mail server and sender address, and the mail password.";
         }
 
         await using var scope = scopes.CreateAsyncScope();
@@ -126,8 +149,9 @@ internal sealed class LocalSignInStore(IServiceScopeFactory scopes, IDataProtect
         }
 
         var password = typedPassword;
-        var sameServer = options.MailHost == Current.MailHost && options.MailPort == Current.MailPort && options.MailUserName == Current.MailUserName;
-        if (string.IsNullOrEmpty(password) && sameServer && Current.MailPasswordProtected is { } stored)
+        var current = Current;
+        var sameServer = options.MailHost == current.MailHost && options.MailPort == current.MailPort && options.MailUserName == current.MailUserName;
+        if (string.IsNullOrEmpty(password) && sameServer && current.MailPasswordProtected is { } stored)
         {
             try
             {

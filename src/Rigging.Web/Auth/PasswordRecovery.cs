@@ -25,7 +25,8 @@ internal sealed partial class PasswordRecovery(
 
     private ITimeLimitedDataProtector Protector => protection.CreateProtector("Rigging.Auth.PasswordReset").ToTimeLimitedDataProtector();
 
-    public bool Available => local.Current.Recovery && publicUrl.IsConfigured && local.Current.MailConfigured;
+    // Links carry a password reset, so only over HTTPS.
+    public bool Available => local.Current.Recovery && publicUrl.Base?.Scheme == Uri.UriSchemeHttps && local.Current.MailConfigured;
 
     /// <summary>Sends a link to the local admin with this user name or email, if there is one, without waiting.</summary>
     public void Request(string identifier, string? address) => _ = Task.Run(() => SendAsync(identifier.Trim(), address));
@@ -44,7 +45,7 @@ internal sealed partial class PasswordRecovery(
                 .Take(3).ToListAsync();
             foreach (var admin in found)
             {
-                if (!MailAddresses.IsUsable(admin.Email) || !Allow(admin.Id) || local.Target(local.Current) is not { } server)
+                if (!Available || !MailAddresses.IsUsable(admin.Email) || !Allow(admin.Id) || local.Current is not { } options || local.Target(options) is not { } server)
                 {
                     continue;
                 }

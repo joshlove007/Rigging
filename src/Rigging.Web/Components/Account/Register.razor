@@ -75,7 +75,7 @@
             return;
         }
 
-        if (Throttle.StartPassword(HttpContext, "register") is not { } attempt)
+        if (Throttle.StartSelfService(HttpContext, "register") is not { } attempt)
         {
             _error = SignInMessages.TooMany;
             return;
@@ -110,7 +110,17 @@
             CredentialStamp = CredentialStamps.New(),
         });
         AuditLog.Add(Db, HttpContext, "anonymous", "admin.registered", $"admin {name}, waiting for approval");
-        await Db.SaveChangesAsync(HttpContext.RequestAborted);
+        try
+        {
+            await Db.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        catch (DbUpdateException e) when (e.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
+        {
+            // Someone registered the same name at the same moment.
+            _error = "That user name is taken.";
+            return;
+        }
+
         _done = true;
     }
 }

@@ -34,16 +34,32 @@ public static class AgentOps
     public const string ConnectionsSave = "connections.save";
     public const string ConnectionsDelete = "connections.delete";
 
+    /// <summary>Azure sign-in with a device code, kept in the agent's memory.</summary>
+    public const string AzureSignIn = "azure.signin";
+
+    public const string AzureStatus = "azure.status";
+    public const string AzureCancel = "azure.cancel";
+
+    /// <summary>Makes an app registration with a role on the chosen DNS zones and saves it.</summary>
+    public const string AzureCreate = "azure.create";
+
+    /// <summary>The router's status, devices and port forwards.</summary>
+    public const string RouterOverview = "router.overview";
+
+    public const string RouterForwardSave = "router.forward.save";
+    public const string RouterForwardDelete = "router.forward.delete";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
-        ConnectionsList, ConnectionsTest,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, RouterOverview,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete,
+        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        RouterForwardSave, RouterForwardDelete,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

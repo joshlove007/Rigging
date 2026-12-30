@@ -1,8 +1,10 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Network;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -87,19 +89,26 @@ internal static class ChannelCommands
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler)], pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler), new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+            using var azureHandler = DnsRecords.CreateHandler();
+            using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
+                Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
             using var library = new LibraryInstaller(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var router = new RouterOperations(
+                () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
                 Settings = settingsOps,
                 Connections = connectionOps,
+                Azure = azure,
                 Library = library,
                 Apps = apps,
                 Jobs = jobs,
+                Router = router,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
         }
