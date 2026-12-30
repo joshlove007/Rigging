@@ -122,8 +122,13 @@ else
 
     private List<string> Zones() =>
         [.. Of(ConnectionKind.Dns).SelectMany(c => (c.Values.GetValueOrDefault("zones")?.Value ?? "")
-            .Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Select(line => line.Split('/')[^1]).Distinct()];
+                .Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(line => line.Split('/')[^1])
+                .Concat((c.Values.GetValueOrDefault("names")?.Value ?? "")
+                    .Split(['\n', ',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(n => n.TrimEnd('.').ToLowerInvariant())
+                    .Select(n => n.EndsWith(".duckdns.org", StringComparison.Ordinal) ? n : $"{n}.duckdns.org")))
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
 
     private List<string> Managers() =>
         [.. Of(ConnectionKind.Containers).Select(c => c.HostName ?? c.Name).Distinct()];
@@ -138,7 +143,7 @@ else
         new(_hostCount > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
         new(Of(ConnectionKind.Portal).Count > 0, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
         .. Zones().Count > 0 || !Unread
-            ? [new Step(Zones().Count > 0, "Connect DNS", "Azure DNS, so rigging an app can make its records.", "/settings/dns")]
+            ? [new Step(Zones().Count > 0, "Connect DNS", "So rigging an app can make its records.", "/settings/dns")]
             : Array.Empty<Step>(),
         .. Managers().Count > 0 || !Unread
             ? [new Step(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers")]
@@ -159,7 +164,7 @@ else
         var zones = Zones();
         var managers = Managers();
         var routes = _report?.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count() ?? 0;
-        var dns = HostTile(zones.Count, $"Azure DNS: {string.Join(", ", zones)}", "No DNS zone yet.");
+        var dns = HostTile(zones.Count, $"Zones: {string.Join(", ", zones)}", "No DNS zone yet.");
         yield return new("DNS providers", Icons.Material.Outlined.Public, dns.State, dns.Tone, dns.Detail, "/settings/dns");
         var arcane = HostTile(managers.Count, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
         yield return new("Container managers", Icons.Material.Outlined.ViewInAr, arcane.State, arcane.Tone, arcane.Detail, "/settings/containers");
