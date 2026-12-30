@@ -50,7 +50,7 @@
         <p class="rg-strong">Signed in. Which zones should Rigging manage?</p>
         @if (_status.Zones.Count == 0)
         {
-            <MudAlert Severity="Severity.Warning" Dense="true">This account can't see any DNS zone.</MudAlert>
+            <MudAlert Severity="Severity.Warning" Dense="true">@(_status.Message ?? "This account can't see any DNS zone.")</MudAlert>
         }
         @foreach (var zone in _status.Zones)
         {

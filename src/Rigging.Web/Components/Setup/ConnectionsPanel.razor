@@ -1,3 +1,4 @@
+@using System.Globalization
 @using System.Text.RegularExpressions
 @using Rigging.Web.Apps
 @using Rigging.Web.Connections
@@ -121,7 +122,7 @@ else
                           Disabled="NameFixed(edit)" HelperText="@(NameFixed(edit) ? "The first one keeps its name." : null)" />
             @foreach (var field in edit.Type.Fields)
             {
-                <MudTextField T="string" @key="@($"{edit.Key}/{field.Key}")" Value="@edit.Values.GetValueOrDefault(field.Key)" ValueChanged="v => edit.Values[field.Key] = v" Immediate="true"
+                <MudTextField T="string" @key="@($"{edit.Key}/{field.Key}")" Value="@edit.Values.GetValueOrDefault(field.Key)" ValueChanged="v => edit.Set(field.Key, v)" Immediate="true"
                               Label="@(Label(edit.Type, field) + (field.Required ? "" : " (optional)"))" Lines="@(field.Key == "zones" ? 3 : 1)"
                               InputType="@(field.Secret ? InputType.Password : InputType.Text)" Placeholder="@Hint(edit, field)"
                               HelperText="@field.Help" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
@@ -173,6 +174,15 @@ else
 
         /// <summary>The first Azure DNS connection's parts saved here, sent back unless a new zone line is typed.</summary>
         public Dictionary<string, string> DnsParts { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Fields the person typed in, so an emptied one is told apart from one never filled in.</summary>
+        public HashSet<string> Touched { get; } = new(StringComparer.Ordinal);
+
+        public void Set(string key, string? value)
+        {
+            Values[key] = value;
+            Touched.Add(key);
+        }
     }
 
     // The first of each kind is the older single setting: it keeps its name, and the compose file can still back it.
@@ -297,6 +307,11 @@ else
 
         var previous = edit.HostId;
         edit.HostId = hostId;
+        // A typed password or key is for the server it was typed for, not whatever this host suggests.
+        foreach (var field in edit.Type.Fields.Where(f => f.Secret))
+        {
+            edit.Values.Remove(field.Key);
+        }
         foreach (var field in edit.Type.Fields.Where(f => !f.Secret))
         {
             // A guess from the previous host goes with it; what was typed stays.
@@ -378,7 +393,7 @@ else
     {
         var values = edit.Type.Fields.Where(f => !f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
             .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim());
-        if (!values.ContainsKey("zones"))
+        if (!values.ContainsKey("zones") && !edit.Touched.Contains("zones"))
         {
             foreach (var (name, part) in edit.DnsParts)
             {
@@ -386,11 +401,13 @@ else
             }
         }
 
-        // For the first Arcane, a missing web address means "keep it", so an emptied one is sent as empty.
-        if (edit.Type.Id == ProviderCatalog.Arcane && edit.Key is { } key && IsFirst(key)
-            && edit.Saved.GetValueOrDefault("webUrl") is { Source: SettingSource.Ui })
+        // For the first Azure DNS and Arcane, a field left out can mean "keep it", so an emptied one is sent as empty.
+        if (edit.Type.OnAgent && edit.Key is { } key && IsFirst(key))
         {
-            values.TryAdd("webUrl", "");
+            foreach (var field in edit.Type.Fields.Where(f => !f.Secret && edit.Touched.Contains(f.Key)))
+            {
+                values.TryAdd(field.Key, "");
+            }
         }
 
         // A password is kept exactly; an address, key or token is trimmed.
@@ -400,9 +417,27 @@ else
             HostId: edit.Type.OnAgent ? edit.HostId : null, Key: edit.Key);
     }
 
+    // The agent would drop a TTL it can't read, so it's refused here.
+    private bool Valid(Editing edit)
+    {
+        var ttl = edit.Values.GetValueOrDefault("ttl")?.Trim();
+        if (string.IsNullOrEmpty(ttl) || (int.TryParse(ttl, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0))
+        {
+            return true;
+        }
+
+        _editResult = new(false, "TTL is a number of seconds, such as 3600.");
+        return false;
+    }
+
     private async Task TestEditAsync()
     {
         var edit = _edit!;
+        if (!Valid(edit))
+        {
+            return;
+        }
+
         _busy = true;
         try
         {
@@ -460,6 +495,11 @@ else
             return;
         }
 
+        if (!Valid(edit))
+        {
+            return;
+        }
+
         await ChangeAsync(async actor =>
         {
             var saved = await Connections.SaveConnectionAsync(Draft(edit), actor, CancellationToken.None);
@@ -495,6 +535,13 @@ else
 
         await ChangeAsync(async actor =>
         {
+            // The agent's remove keeps the first Arcane's saved web address, so that's emptied first.
+            if (IsFirst(connection.Key) && connection.Values.GetValueOrDefault("webUrl") is { Source: SettingSource.Ui })
+            {
+                await Connections.SaveConnectionAsync(new(connection.Provider, connection.Name,
+                    new Dictionary<string, string> { ["webUrl"] = "" }, HostId: connection.HostId, Key: connection.Key), actor, CancellationToken.None);
+            }
+
             var removed = await Connections.DeleteConnectionAsync(connection.Key, actor, CancellationToken.None);
             if (removed.Ok)
             {
