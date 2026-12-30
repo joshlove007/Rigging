@@ -1,0 +1,9 @@
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Web
+@using static Microsoft.AspNetCore.Components.Web.RenderMode
+@using MudBlazor
+@using Rigging.Web.Auth
+@using Rigging.Web.Data
+@* Every page in this folder needs a signed-in admin, also when reached by live navigation. *@
+@attribute [Authorize]

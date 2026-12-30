@@ -274,7 +274,7 @@ Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan
 **Without approval.** A newer HomePort lets an Admin turn on **Apply without approval** for that token (*Admin > API
 tokens*, confirmed with their two-factor code). Rigging then writes its own gate apps and tabs directly, with no new
 scope. It always tries the direct write first and falls back to a plan when HomePort refuses, for example for a host
-name outside your domain, one a tab already uses, or a HomePort without the switch.
+name outside your domain, one a tab already uses, something that isn't Rigging's, or a HomePort without the switch.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
 Enter both on Rigging's **Connections** page, under HomePort (the **HomePort service token** field; Rigging's own API
@@ -444,6 +444,14 @@ Optional. With Azure DNS set up on a host (under **Connections**, or with these 
 lists the zone's records and creates, updates and deletes A and CNAME records of its own. With several zones, a name
 goes to the longest zone it ends in.
 
+**Sign in with Azure.** Instead of typing IDs, sign in from **Connections**: Rigging shows a code to enter at
+Microsoft's device sign-in page, lists the DNS zones your account can see, and for the zones you tick creates an app
+registration with a secret (valid two years) and **DNS Zone Contributor** on those zones only. Your account needs to be
+allowed to register apps and to assign roles on the zones (Owner or User Access Administrator). The host's agent does
+all of it: your tokens stay in its memory until the connection is made (at most 20 minutes), and the new secret is
+stored only on the agent. It signs in with the Azure CLI's public client; set another in the sign-in form or with
+`RIGGING_AZURE_CLIENT_ID` on the agent. Conditional access policies that block device code sign-in will refuse it.
+
 | Setting (variable) | What it is |
 | --- | --- |
 | Tenant ID (`RIGGING_DNS_TENANT_ID`) | The Entra tenant of the app registration |
@@ -501,3 +509,34 @@ the same name again.
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
 Arcane.
+
+## Router (UniFi)
+
+Optional. Connect a UniFi console (**Network > Router settings**, through a host's agent on your network) and the
+**Network** page shows the router and its internet link, the public address, UniFi devices, connected clients and port
+forwards.
+It flags risky forwards (a container reachable without your reverse proxy, plain HTTP, admin and database ports, wide
+port ranges), offers to forward port 443 to your reverse proxy when nothing does, and adds, changes and deletes port
+forwards. Changes reach the router right away, with no approval on the host, and every one is audited. Rigging never
+touches firewall, VLAN or DHCP settings.
+
+1. In the UniFi Network app, sign in as an admin that can change settings, then open **Settings > Control Plane >
+   Integrations** and create an API key (name it `Rigging`). UniFi shows it once. The key is as powerful as that admin.
+2. In Rigging, open **Network**, press **Connect UniFi** and choose the host whose agent is on your network. Enter:
+
+   | Field | What to enter |
+   | --- | --- |
+   | Console address | `https://` and the console's LAN address, such as `https://192.168.1.1` |
+   | API key | The key from step 1 |
+   | Site | `default`, unless the console has several sites (the short name in the Network app's address bar) |
+   | Certificate SHA-256 | For the console's self-signed certificate: see below. Empty for a publicly trusted one |
+
+3. Press **Test**. With a self-signed certificate it answers with the certificate's SHA-256 fingerprint without sending
+   the key. Check it against the one your browser shows for the console, paste it in, **Test** again and **Save**.
+
+The key is kept by the agent, write-only, and only sent to the address it was saved for. Port forwards go through the
+Network app's own API (`/proxy/network/api/s/{site}/rest/portforward`), which accepts the same key: UniFi's official
+integration API has no port forwards.
+
+Rigging changes and deletes the forwards it made. Any other one (made in UniFi, or changed there since) needs you to
+confirm first.
