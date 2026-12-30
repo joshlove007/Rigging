@@ -1,0 +1,67 @@
+@page "/signin/recover"
+@inject PasswordRecovery Recovery
+@inject SignInSettings Settings
+@inject SignInThrottle Throttle
+@inject NavigationManager Navigation
+
+<PageTitle>Forgot password · Rigging</PageTitle>
+
+<section class="rg-card rg-signin">
+    <h1>Forgot password</h1>
+    @if (_done)
+    {
+        <p>If that's a local admin with an email address, a link is on its way. It works for 30 minutes.</p>
+    }
+    else
+    {
+        @if (_error is not null)
+        {
+            <p class="rg-signin-error" role="alert">@_error</p>
+        }
+        <form method="post" @formname="recover" @onsubmit="Send" class="rg-signin-form">
+            <AntiforgeryToken />
+            <label for="recover-name">User name or email</label>
+            <input id="recover-name" name="Identifier" value="@Identifier" maxlength="254" required autofocus autocapitalize="none" />
+            <button type="submit" class="rg-button">Email me a link</button>
+        </form>
+    }
+    <p class="rg-signin-links"><a href="@SignInPaths.SignIn?local=1">Back to sign-in</a></p>
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "recover")]
+    private string? Identifier { get; set; }
+
+    private bool _done;
+    private string? _error;
+
+    protected override void OnInitialized()
+    {
+        // Only where local admins sign in.
+        if (!Recovery.Available || !LocalAccess.Allows(HttpContext, Settings))
+        {
+            Navigation.NavigateTo(SignInPaths.SignIn);
+        }
+    }
+
+    private void Send()
+    {
+        if (!Recovery.Available || !LocalAccess.Allows(HttpContext, Settings) || string.IsNullOrWhiteSpace(Identifier))
+        {
+            return;
+        }
+
+        // Every request counts against the address, so the form can't be used to flood anyone.
+        if (Throttle.StartSelfService(HttpContext, "recover") is null)
+        {
+            _error = SignInMessages.TooMany;
+            return;
+        }
+
+        Recovery.Request(Identifier, HttpContext.Connection.RemoteIpAddress?.ToString());
+        _done = true;
+    }
+}

@@ -20,7 +20,7 @@ const SECTIONS = [
 // Other addresses that are part of a section.
 const ALIASES = { '/wire': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
 // Pages the host may never send us to (protocol §8.1): passwords, sign-out, token management, and actions in a query.
-const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users'];
+const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users', '/account'];
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));

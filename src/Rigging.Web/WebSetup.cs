@@ -50,6 +50,8 @@ internal static class WebSetup
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
+        services.AddSingleton<LocalSignInStore>();
+        services.AddSingleton<PasswordRecovery>();
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
         services.AddScoped<ExternalSignIn>();
@@ -68,8 +70,11 @@ internal static class WebSetup
     }
 
     /// <summary>The providers from the database, imported from the settings the first time (needs the database migrated).</summary>
-    public static Task LoadSignInProvidersAsync(this WebApplication app) =>
-        app.Services.GetRequiredService<SignInProviderStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+    public static async Task LoadSignInProvidersAsync(this WebApplication app)
+    {
+        await app.Services.GetRequiredService<SignInProviderStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<LocalSignInStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+    }
 
     /// <summary>The public certificate of a provider that signs in with one, to upload to it. Signed-in admins only.</summary>
     public static void MapSignInCertificate(this IEndpointRouteBuilder app) =>
