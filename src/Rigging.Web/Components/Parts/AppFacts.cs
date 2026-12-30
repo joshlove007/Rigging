@@ -211,11 +211,11 @@ public static class Attention
         if (!report.HomePort.Configured)
         {
             issues.Add(new Issue(Tone.Warn, "HomePort isn't connected",
-                "Rigging can't see web addresses, who gets in or tabs until it is.", "/settings", "Connect"));
+                "Rigging can't see web addresses, who gets in or tabs until it is.", "/settings/portals", "Connect"));
         }
         else if (report.HomePort.Problem is { } problem)
         {
-            issues.Add(new Issue(Tone.Bad, "HomePort can't be read", problem, "/settings", "Fix connection"));
+            issues.Add(new Issue(Tone.Bad, "HomePort can't be read", problem, "/settings/portals", "Fix connection"));
         }
 
         var bypassed = new List<AppStatus>();

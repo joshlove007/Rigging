@@ -1,5 +1,6 @@
 @page "/"
 @attribute [StreamRendering]
+@attribute [MainNav("Overview", Order = 10, Icon = Icons.Material.Outlined.Dashboard)]
 @inherits ReportPage
 @using Microsoft.AspNetCore.DataProtection
 @using Microsoft.EntityFrameworkCore
@@ -39,7 +40,7 @@ else if (_hosts.Count == 0)
         </ol>
         <div class="rg-actions">
             <MudButton Href="/hosts" Variant="Variant.Filled" Color="Color.Primary">Add a host</MudButton>
-            <MudButton Href="/settings" Variant="Variant.Outlined" Color="Color.Primary">Connect HomePort</MudButton>
+            <MudButton Href="/settings/portals" Variant="Variant.Outlined" Color="Color.Primary">Connect HomePort</MudButton>
         </div>
     </MudPaper>
 }
@@ -150,7 +151,7 @@ else
                 ? "No app has a web address yet. Open an app and publish it."
                 : "Connect HomePort to see which apps have web addresses.")">
                 <Action>
-                    <MudButton Href="@(Report.HomePort.Configured ? "/apps" : "/settings")" Variant="Variant.Filled" Color="Color.Primary">
+                    <MudButton Href="@(Report.HomePort.Configured ? "/apps" : "/settings/portals")" Variant="Variant.Filled" Color="Color.Primary">
                         @(Report.HomePort.Configured ? "Choose an app" : "Connect HomePort")
                     </MudButton>
                 </Action>
@@ -169,7 +170,7 @@ else
                             var certificate = row.Status.Certificates.FirstOrDefault(c => c.Host == name);
                             <tr>
                                 <td data-label="Address"><a href="@AppFacts.RouteUrl(name, route.PathPrefix)" target="_blank" rel="noopener noreferrer">@AppFacts.RouteName(name, route.PathPrefix)</a></td>
-                                <td data-label="App"><span><a href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a> <span class="rg-muted rg-small">on @row.HostName</span></span></td>
+                                <td data-label="App"><span><a class="rg-row-link" href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a> <span class="rg-muted rg-small">on @row.HostName</span></span></td>
                                 <td data-label="Who gets in">@(!route.Enabled ? "Turned off" : !route.Served ? "Not being served" : route.Summary ?? route.Mode ?? "unknown")</td>
                                 <td data-label="DNS">
                                     <Pill Tone="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => Tone.Good, Rigging.Web.Status.DnsState.WrongIp => Tone.Warn, Rigging.Web.Status.DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"

@@ -28,7 +28,7 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
         }
 
         using var client = Client(factory, cookies: false);
-        using var response = await GetWithSessionAsync(client, "/settings", token);
+        using var response = await GetWithSessionAsync(client, "/settings/portals", token);
         var body = await response.Content.ReadAsStringAsync(Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -123,7 +123,7 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
         }
 
         using var client = Client(factory, cookies: false);
-        using var response = await GetWithSessionAsync(client, "/settings", token);
+        using var response = await GetWithSessionAsync(client, "/settings/dns", token);
         var body = await response.Content.ReadAsStringAsync(Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);

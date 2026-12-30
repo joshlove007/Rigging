@@ -197,7 +197,7 @@
         {
             if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
             {
-                Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/containers"), forceLoad: true);
                 return;
             }
 

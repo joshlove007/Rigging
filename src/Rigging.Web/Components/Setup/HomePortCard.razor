@@ -100,7 +100,7 @@
         var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
         if (actor is null)
         {
-            Navigation.NavigateTo(SignInPaths.SignInFor("/settings"), forceLoad: true);
+            Navigation.NavigateTo(SignInPaths.SignInFor("/settings/portals"), forceLoad: true);
         }
 
         return actor;

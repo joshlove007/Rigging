@@ -20,8 +20,12 @@ internal static class DockScript
         $$"""
         html[data-dock-theme="light"] { color-scheme: light; {{RiggingTheme.PaletteVariables(RiggingTheme.Theme.PaletteLight)}}}
         html[data-dock-theme="dark"] { color-scheme: dark; {{RiggingTheme.PaletteVariables(RiggingTheme.Theme.PaletteDark)}}}
-        html[data-dock-sections] .rg-header, html[data-dock-sections] .rg-drawer { display: none !important; }
-        html[data-dock-sections] .mud-main-content { margin-left: 0 !important; padding-top: 0 !important; }
+        html[data-dock-sections] .rg-header, html[data-dock-sections] .rg-drawer:not(.rg-drawer-settings) { display: none !important; }
+        html[data-dock-sections] .mud-main-content { padding-top: 0 !important; }
+        html[data-dock-sections] .mud-layout:not(:has(.rg-drawer-settings)) .mud-main-content { margin-left: 0 !important; }
+        html[data-dock-sections] .rg-drawer-settings { top: 0 !important; height: 100% !important; }
+        html[data-dock-sections] .rg-drawer-back { display: flex; }
+        @media (max-width: 959.98px) { html[data-dock-sections] .rg-dock-menu { display: inline-flex; } }
         """;
 
     /// <summary>The stylesheet's address with a hash of its content, so a new release never shows last release's copy.</summary>

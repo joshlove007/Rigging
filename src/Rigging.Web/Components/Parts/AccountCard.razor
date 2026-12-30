@@ -1,7 +1,7 @@
 @* The signed-in admin and the sign-out buttons. Docked, Rigging's header (and its account menu) is hidden. *@
 <section class="rg-panel mt-4" aria-labelledby="account">
     <h2 id="account" class="rg-panel-title">Your account</h2>
-    <p>Signed in as <strong>@_name</strong>.</p>
+    <p>Signed in as <strong>@_name</strong>. <a href="/account">Your name and picture</a></p>
     <div class="rg-actions">
         @* Plain form posts, so signing out works with or without the live connection. *@
         <form method="post" action="@SignInPaths.SignOut">

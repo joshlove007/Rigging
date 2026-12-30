@@ -1,4 +1,5 @@
 @page "/dns"
+@attribute [MainNav("DNS", Order = 50, Icon = Icons.Material.Outlined.Public)]
 @using Rigging.Web.Connections
 @using Rigging.Web.DnsRecords
 @using Rigging.Web.Engine
@@ -29,14 +30,14 @@
 else if (_view.HostId is null)
 {
     <EmptyState Icon="@Icons.Material.Outlined.Public" Text="Azure DNS isn't set up yet. Connect your zone to see its records here and let Rigging create the ones your apps need.">
-        <Action><MudButton Href="/settings#azure-dns" Variant="Variant.Filled" Color="Color.Primary">Set up Azure DNS</MudButton></Action>
+        <Action><MudButton Href="/settings/dns" Variant="Variant.Filled" Color="Color.Primary">Set up Azure DNS</MudButton></Action>
     </EmptyState>
 }
 else
 {
     @if (_view.Problem is { } problem)
     {
-        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/settings#azure-dns">Check the Azure DNS connection</a></MudAlert>
+        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/settings/dns">Check the Azure DNS connection</a></MudAlert>
     }
     @if (_problem is not null)
     {
@@ -52,7 +53,7 @@ else
                 @foreach (var (name, row) in missing)
                 {
                     <li class="rg-list-row">
-                        <span class="rg-grow"><span class="rg-strong">@name</span> <span class="rg-muted">for <a href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a></span></span>
+                        <span class="rg-grow"><span class="rg-strong">@name</span> <span class="rg-muted">for <a class="rg-row-link" href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a></span></span>
                         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => StartNew(name)">Add record</MudButton>
                     </li>
                 }
@@ -100,7 +101,7 @@ else
                                 <td data-label="Used by">
                                     @if (app is not null)
                                     {
-                                        <span class="rg-chips"><a href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
+                                        <span class="rg-chips"><a class="rg-row-link" href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
                                         @if (dns?.State == DnsState.WrongIp)
                                         {
                                             <Pill Text="Wrong address" Tone="Tone.Warn" Title="@dns.Text" />
@@ -128,7 +129,8 @@ else
                                 <td class="rg-row-actions">
                                     @if (record.Owner == DnsRecordOwner.Rigging)
                                     {
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" Disabled="_busy" OnClick="() => StartEdit(record)" aria-label="@($"Change {record.FullName}")" />
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" Disabled="_busy" OnClick="() => StartEdit(record)" aria-label="@($"Change {record.FullName}")"
+                                                       Class="@(app is null ? "rg-row-link" : null)" />
                                         <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" Color="Color.Error" Disabled="_busy" OnClick="() => DeleteAsync(record)" aria-label="@($"Delete {record.FullName}")" />
                                     }
                                 </td>

@@ -1,0 +1,145 @@
+@page "/settings"
+@page "/connections"
+@attribute [SettingsNav("Overview", Group = SettingsGroups.General, Icon = Icons.Material.Outlined.SpaceDashboard)]
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Connections
+@implements IDisposable
+@inject ConnectionsService Connections
+@inject StatusService Status
+@inject IServiceScopeFactory Scopes
+@inject SignInSettings SignIn
+
+<PageTitle>Settings · Rigging</PageTitle>
+
+<PageHeader Title="Settings" Subtitle="What Rigging is plugged into, who can use it and how it runs." />
+
+@if (_overview is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+    <MudText Typo="Typo.body2" Class="rg-muted">Asking your hosts…</MudText>
+}
+else
+{
+    var steps = Steps();
+    var done = steps.Count(s => s.Done);
+    @if (done < steps.Count)
+    {
+        <section class="rg-panel mb-4" aria-labelledby="setup">
+            <h2 id="setup" class="rg-panel-title">Finish setting up <span class="rg-muted rg-small">@done of @steps.Count done</span></h2>
+            <MudProgressLinear Value="@(100.0 * done / steps.Count)" Color="Color.Primary" Rounded="true" Class="mb-2"
+                               aria-label="@($"{done} of {steps.Count} setup steps done")" />
+            <ul class="rg-list">
+                @foreach (var step in steps)
+                {
+                    <li>
+                        <a class="rg-list-row" href="@step.Href">
+                            <MudIcon Icon="@(step.Done ? Icons.Material.Filled.CheckCircle : Icons.Material.Outlined.Circle)"
+                                     Color="@(step.Done ? Color.Success : Color.Default)" Size="Size.Small" />
+                            <span class="rg-grow">
+                                <span class="rg-strong">@step.Title<span class="rg-visually-hidden">@(step.Done ? " (done)" : " (to do)")</span></span>
+                                <span class="rg-muted rg-small rg-block">@step.Hint</span>
+                            </span>
+                            <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" />
+                        </a>
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    <h2 class="rg-section-title">Connections</h2>
+    <div class="rg-tiles">
+        @foreach (var tile in Tiles())
+        {
+            <a class="rg-tile" href="@tile.Href">
+                <header>
+                    <MudIcon Icon="@tile.Icon" Class="rg-host-icon" />
+                    <h3 class="rg-grow">@tile.Title</h3>
+                    <Pill Text="@tile.State" Tone="tile.Tone" />
+                </header>
+                <p class="rg-muted rg-small">@tile.Detail</p>
+            </a>
+        }
+    </div>
+}
+
+<SignInOverview />
+
+<Rigging.Web.Components.Tokens.ApiTokensLink />
+
+<AccountCard />
+
+@code {
+    private sealed record Step(bool Done, string Title, string Hint, string Href);
+
+    private sealed record Tile(string Title, string Icon, string State, Tone Tone, string Detail, string Href);
+
+    private readonly CancellationTokenSource _cts = new();
+    private ConnectionsOverview? _overview;
+    private StatusReport? _report;
+    private bool _publicAddress;
+
+    // The agents are only asked once the page is live: prerendering shouldn't wait on them.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+                _publicAddress = (await PublicAddressSettings.GetAsync(db, _cts.Token)).Count > 0;
+            }
+
+            _report = await Status.GetAsync(_cts.Token);
+            _overview = await Connections.GetAsync(_cts.Token);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private List<string> Zones() =>
+        [.. _overview!.Hosts.Where(h => h.Settings?.Dns.Configured == true).Select(h => h.Settings!.Dns.Zone.Value!).Distinct()];
+
+    private List<string> Managers() =>
+        [.. _overview!.Hosts.Where(h => h.Settings?.Arcane.Configured == true).Select(h => h.HostName)];
+
+    private List<Step> Steps() =>
+    [
+        new(_overview!.Hosts.Count > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
+        new(_overview.HomePort.Configured, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
+        new(Zones().Count > 0, "Connect DNS", "Azure DNS, so publishing can make the records.", "/settings/dns"),
+        new(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers"),
+        new(_publicAddress, "Set your public address", "So Rigging can tell when a DNS name points somewhere else.", "/settings/dns"),
+        new(SignIn.Providers.Values.Any(p => p.Enabled) || SignIn.Ldap.Enabled, "Set up single sign-on", "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in"),
+    ];
+
+    private IEnumerable<Tile> Tiles()
+    {
+        var zones = Zones();
+        var managers = Managers();
+        var routes = _report?.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count() ?? 0;
+        yield return new("DNS providers", Icons.Material.Outlined.Public, zones.Count > 0 ? "Connected" : "Not set up",
+            zones.Count > 0 ? Tone.Good : Tone.Warn, zones.Count > 0 ? $"Azure DNS: {string.Join(", ", zones)}" : "No DNS zone yet.", "/settings/dns");
+        yield return new("Container managers", Icons.Material.Outlined.ViewInAr, managers.Count > 0 ? "Connected" : "Not set up",
+            managers.Count > 0 ? Tone.Good : Tone.Warn, managers.Count > 0 ? $"Arcane on {string.Join(", ", managers)}" : "No Arcane yet.", "/settings/containers");
+        var (state, tone) = !_overview!.HomePort.Configured ? ("Not set up", Tone.Warn)
+            : _report?.HomePort.Problem is not null ? ("Problem", Tone.Bad)
+            : ("Connected", Tone.Good);
+        yield return new("Portals", Icons.Material.Outlined.Home, state, tone,
+            _overview.HomePort.Url ?? "No homepage connected.", "/settings/portals");
+        yield return new("Reverse proxies", Icons.Material.Outlined.AltRoute, _overview.HomePort.Configured ? "Connected" : "Not set up",
+            _overview.HomePort.Configured ? tone : Tone.Warn,
+            _overview.HomePort.Configured ? $"HomePort's gate: {Format.Count(routes, "route")}" : "HomePort's gate, once HomePort is connected.", "/settings/proxies");
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

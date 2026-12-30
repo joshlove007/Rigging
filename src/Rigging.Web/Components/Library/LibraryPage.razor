@@ -1,5 +1,6 @@
 @page "/library"
 @attribute [Authorize]
+@attribute [MainNav("Install apps", Order = 80, Icon = Icons.Material.Outlined.LibraryAdd)]
 @using Rigging.Contracts
 @using Rigging.Web.Agents
 @using Rigging.Web.Engine
@@ -22,8 +23,8 @@
 }
 else if (_hosts.Hosts.Count == 0)
 {
-    <EmptyState Icon="@Icons.Material.Outlined.LibraryAdd" Text="Connect Arcane to install apps: enter its address and an API key on the Connections page.">
-        <Action><MudButton Href="/settings#arcane" Variant="Variant.Filled" Color="Color.Primary">Connect Arcane</MudButton></Action>
+    <EmptyState Icon="@Icons.Material.Outlined.LibraryAdd" Text="Connect Arcane to install apps: enter its address and an API key under Settings, Container managers.">
+        <Action><MudButton Href="/settings/containers" Variant="Variant.Filled" Color="Color.Primary">Connect Arcane</MudButton></Action>
     </EmptyState>
     @foreach (var note in _hosts.Notes)
     {

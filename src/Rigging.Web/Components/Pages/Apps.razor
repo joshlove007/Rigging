@@ -1,5 +1,6 @@
 @page "/apps"
 @attribute [StreamRendering]
+@attribute [MainNav("Apps", Order = 20, Icon = Icons.Material.Outlined.Apps)]
 @inherits ReportPage
 @inject TimeProvider Time
 
@@ -46,12 +47,12 @@ else
     @if (!Report.HomePort.Configured)
     {
         <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
-            HomePort isn't connected, so web addresses and sign-in are unknown. <MudLink Href="/settings">Connect HomePort</MudLink>.
+            HomePort isn't connected, so web addresses and sign-in are unknown. <MudLink Href="/settings/portals">Connect HomePort</MudLink>.
         </MudAlert>
     }
     else if (Report.HomePort.Problem is { } problem)
     {
-        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">HomePort: @problem <MudLink Href="/settings">Fix the connection</MudLink></MudAlert>
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">HomePort: @problem <MudLink Href="/settings/portals">Fix the connection</MudLink></MudAlert>
     }
 
     <div class="rg-toolbar">
@@ -107,7 +108,7 @@ else
                                 <div class="rg-app-name">
                                     <AppIcon App="app" />
                                     <div>
-                                        <a class="rg-strong rg-app-link" href="@Links.App(app.HostId, app.AppId)">@app.Name</a>
+                                        <a class="rg-strong rg-app-link rg-row-link" href="@Links.App(app.HostId, app.AppId)">@app.Name</a>
                                         <div class="rg-muted rg-small">@Subtitle(row)</div>
                                     </div>
                                 </div>

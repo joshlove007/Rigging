@@ -58,13 +58,20 @@ public sealed class PagesTests
 
         using var settings = await GetWithSessionAsync(client, "/settings", token);
         var body = await settings.Content.ReadAsStringAsync(Ct);
+        using var portals = await GetWithSessionAsync(client, "/settings/portals", token);
+        var portalsBody = await portals.Content.ReadAsStringAsync(Ct);
 
         Assert.Equal(HttpStatusCode.OK, settings.StatusCode);
-        Assert.Contains("HomePort service token", body, StringComparison.Ordinal);
+        Assert.Contains("HomePort service token", portalsBody, StringComparison.Ordinal);
         Assert.Contains("Rigging API tokens", body, StringComparison.Ordinal);
-        Assert.DoesNotContain(">API token<", body, StringComparison.Ordinal);
+        Assert.DoesNotContain(">API token<", body + portalsBody, StringComparison.Ordinal);
         Assert.Contains("href=\"/settings/tokens\"", body, StringComparison.Ordinal);
         Assert.Contains(">API tokens<", body, StringComparison.Ordinal);
+        // The settings sidebar is built from the pages' own attributes.
+        foreach (var tab in new[] { "/settings/dns", "/settings/containers", "/settings/portals", "/settings/proxies", "/settings/sign-in", "/settings/audit", "/settings/system" })
+        {
+            Assert.Contains($"href=\"{tab}\"", body, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

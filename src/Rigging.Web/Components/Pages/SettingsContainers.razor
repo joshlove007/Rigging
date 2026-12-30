@@ -1,37 +1,26 @@
-@page "/settings"
-@page "/connections"
+@page "/settings/containers"
+@attribute [SettingsNav("Container managers", Order = 20, Icon = Icons.Material.Outlined.ViewInAr)]
+@using Microsoft.EntityFrameworkCore
 @using Rigging.Web.Components.Setup
 @using Rigging.Web.Connections
 @implements IDisposable
 @inject ConnectionsService Connections
 @inject StatusService Status
+@inject IServiceScopeFactory Scopes
 
-<PageTitle>Connections · Rigging</PageTitle>
+<PageTitle>Container managers · Rigging</PageTitle>
 
-<PageHeader Title="Connections" Subtitle="What Rigging is plugged into. Set everything up here; no compose file editing needed.">
-    <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/system">See every setting in effect</MudButton>
-</PageHeader>
+<PageHeader Title="Container managers" Subtitle="What installs, starts, stops and redeploys your containers." />
 
 <div class="rg-grid-half">
-    <HomePortCard />
-    <DnsCard Hosts="_hosts" SuggestedZone="_zone" OnSaved="LoadAsync" />
     <ArcaneCard Hosts="_hosts" Detected="_arcane" OnSaved="LoadAsync" />
-    <PublicAddressCard />
 </div>
-
-<SignInOverview />
-
-<Rigging.Web.Components.Tokens.ApiTokensLink />
-
-<AccountCard />
 
 @code {
     private readonly CancellationTokenSource _cts = new();
     private IReadOnlyList<HostConnections>? _hosts;
     private IReadOnlyDictionary<string, string> _arcane = new Dictionary<string, string>();
-    private string? _zone;
 
-    // The agents are only asked once the page is live: prerendering shouldn't wait on them.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender)
@@ -41,7 +30,7 @@
 
         try
         {
-            await GuessAsync();
+            _arcane = await DetectAsync();
             await LoadAsync();
             StateHasChanged();
         }
@@ -53,18 +42,11 @@
 
     private async Task LoadAsync() => _hosts = (await Connections.GetAsync(_cts.Token)).Hosts;
 
-    // What Rigging can already see: your domain from the web addresses, and Arcane where it runs.
-    private async Task GuessAsync()
+    // Where Arcane already runs, so its address can be filled in.
+    private async Task<Dictionary<string, string>> DetectAsync()
     {
         var report = await Status.GetAsync(_cts.Token);
-        _zone = report.Apps.SelectMany(a => a.Status.Address.Hosts)
-            .Where(h => h.Count(c => c == '.') >= 2)
-            .GroupBy(h => h[(h.IndexOf('.', StringComparison.Ordinal) + 1)..], StringComparer.Ordinal)
-            .OrderByDescending(g => g.Count())
-            .Select(g => g.Key)
-            .FirstOrDefault();
-
-        await using var scope = Services.CreateAsyncScope();
+        await using var scope = Scopes.CreateAsyncScope();
         var wirings = await HostWirings.GetAllAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token);
         var found = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var row in report.Apps.Where(a => a.Containers.Any(c => c.Image.Reference.Contains("arcane", StringComparison.OrdinalIgnoreCase))))
@@ -76,11 +58,8 @@
             }
         }
 
-        _arcane = found;
+        return found;
     }
-
-    [Inject]
-    private IServiceScopeFactory Services { get; set; } = default!;
 
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose() => _cts.Cancel();
