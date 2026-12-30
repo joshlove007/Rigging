@@ -46,6 +46,8 @@ internal sealed class AppActions(
     // Longer than any compose file should be, and well inside one channel message.
     private const int MaxText = 100_000;
 
+    private const int MaxInput = 1_000_000;
+
     /// <summary>The app's Arcane project, links and masked compose file.</summary>
     public async Task<ArcaneAppInfo> DetailAsync(ArcaneAppArgs args, CancellationToken ct)
     {
@@ -98,8 +100,22 @@ internal sealed class AppActions(
             return new(true, "The agent couldn't reach Arcane.", web);
         }
 
-        static string? Masked(string? text) => text is null ? null
-            : SecretMask.Apply(text.Length <= MaxText ? text : text[..MaxText]);
+        // Masked whole, then cut: a cut first could leave half a secret that no rule recognises.
+        static string? Masked(string? text)
+        {
+            if (text is null)
+            {
+                return null;
+            }
+
+            if (text.Length > MaxInput)
+            {
+                text = text[..(text.LastIndexOf('\n', MaxInput) + 1)];
+            }
+
+            var masked = SecretMask.Apply(text);
+            return masked.Length <= MaxText ? masked : masked[..MaxText];
+        }
     }
 
     /// <summary>Starts the action as a job. Null when the arguments don't name exactly one app.</summary>

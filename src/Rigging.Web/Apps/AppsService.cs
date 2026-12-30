@@ -101,7 +101,7 @@ public sealed class AppsService(
             : new AppActionArgs(action, Container: appId["container:".Length..]);
         var verb = action.ToString().ToLowerInvariant();
         var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}";
-        await AuditAsync(actor, $"app.{verb}", what);
+        await AuditAsync(actor, $"app.{verb}", $"{what} {Tag(hostId, appId)}");
 
         JobResult result;
         try
@@ -129,7 +129,7 @@ public sealed class AppsService(
             }
         }
 
-        await AuditAsync(actor, $"app.{verb}.result", $"{what}: {result.State}. {result.Message}");
+        await AuditAsync(actor, $"app.{verb}.result", $"{what}: {result.State}. {result.Message} {Tag(hostId, appId)}");
         await inventory.RefreshNowAsync(hostId, CancellationToken.None);
         status.MarkStale();
         return result;
@@ -162,26 +162,27 @@ public sealed class AppsService(
                 $"{web}/containers/{c.Id}?env={Uri.EscapeDataString(info.Environment ?? "0")}")).ToList()
             : [];
         return new(info.Problem, info.ProjectUrl, links, info.ComposeFileName, info.Compose, info.Env,
-            await HistoryAsync(hostId, appId, row, ct));
+            await HistoryAsync(hostId, appId, ct));
     }
 
-    // App actions name the app and its agent; wiring changes carry its key, which outlives the wiring record.
-    private async Task<IReadOnlyList<AppEvent>> HistoryAsync(string hostId, string appId, AppRow row, CancellationToken ct)
+    // App and wiring changes both carry the app's key, so two apps with one display name stay apart, and a wiring's
+    // history outlives its record.
+    private async Task<IReadOnlyList<AppEvent>> HistoryAsync(string hostId, string appId, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var action = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}";
-        var withMessage = action + ":";
         var key = WiringStore.Key(hostId, appId);
-        var tagged = $"[{key}]";
+        var tagged = Tag(hostId, appId);
         var events = await db.Audit.AsNoTracking()
-            .Where(a => (a.Action.StartsWith("app.") && (a.Details == action || a.Details!.StartsWith(withMessage)))
+            .Where(a => (a.Action.StartsWith("app.") && a.Details!.Contains(tagged))
                 || (a.Action.StartsWith("wiring.") && (a.Details == key || a.Details!.EndsWith(tagged))))
             .OrderByDescending(a => a.Id)
             .Take(100)
             .ToListAsync(ct);
         return [.. events.Select(a => new AppEvent(a.At, a.Actor, a.Action, a.Details))];
     }
+
+    private static string Tag(string hostId, string appId) => $"[{WiringStore.Key(hostId, appId)}]";
 
     private async Task<Dictionary<string, ArcaneProjects>> ProjectsAsync(IEnumerable<string> hostIds, CancellationToken ct)
     {

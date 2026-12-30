@@ -30,6 +30,9 @@ public sealed class SecretMaskTests
     [InlineData("REPO=https://ghp_short123@github.com/x/y", "ghp_short123")]
     [InlineData("DB_PW=hunter2", "hunter2")]
     [InlineData("DB_PASSWORD='$ecret'", "ecret")]
+    [InlineData("DB_PASSWORD=\"first\nmiddle \\\"quoted\\\" text\nhunter2\"", "hunter2")]
+    [InlineData("secrets:\n  db_password:\n    content: hunter2", "hunter2")]
+    [InlineData("    command: curl --user alice:hunter2 https://example.com/health", "hunter2")]
     public void Secret_looking_values_are_hidden(string text, string secret)
     {
         var masked = SecretMask.Apply(text);

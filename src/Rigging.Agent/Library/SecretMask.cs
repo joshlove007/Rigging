@@ -42,7 +42,8 @@ internal static partial class SecretMask
 
             if (quote is { } open)
             {
-                quote = line.Contains(open, StringComparison.Ordinal) ? null : open;
+                // Only an unescaped quote closes it.
+                quote = line.Replace("\\" + open, "", StringComparison.Ordinal).Count(c => c == open) % 2 == 1 ? null : open;
                 lines[i] = Hide(line);
                 continue;
             }
@@ -103,7 +104,8 @@ internal static partial class SecretMask
             {
                 var key = match.Groups["key"].Value;
                 var value = match.Groups["value"].Value.Trim();
-                if (Names.Contains(key))
+                // Top-level "secrets:" defines them, maybe with their content; under a service it only lists names.
+                if (Names.Contains(key) && !(key == "secrets" && indent == 0))
                 {
                     lines[i] = Scrub(line);
                     if (value.Length == 0)
@@ -233,8 +235,8 @@ internal static partial class SecretMask
     [GeneratedRegex(@"^-\s{1,20}[""']?[./~0-9$][^\s:]*:[^\s]*$")]
     private static partial Regex Mapping();
 
-    // -p, -a and -u take passwords in redis-cli, mysql, curl and the like.
-    [GeneratedRegex(@"(?:^|[\s""'\[,])-[pau](?:[\s""'=,]|[^\s""',\]\-])")]
+    // -p, -a, -u and --user take passwords in redis-cli, mysql, curl and the like.
+    [GeneratedRegex(@"(?:^|[\s""'\[,])(?:-[pau](?:[\s""'=,]|[^\s""',\]\-])|--(?:proxy-)?user(?:[\s""'=,]|$))")]
     private static partial Regex CredentialFlag();
 
     [GeneratedRegex(@"^(?:[&!]\S{0,100}\s{1,20})*(?:[|>][0-9+\-]{0,4}|[&!]\S{0,100})?\s{0,20}(?:#.*)?$")]
