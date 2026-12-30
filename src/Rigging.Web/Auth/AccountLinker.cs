@@ -68,6 +68,15 @@ internal sealed class AccountLinker(RiggingDb db, SignInSettings settings)
 
         db.ChangeTracker.Clear();
         var cli = new AdminCli.Session(db, settings, TextWriter.Null, TextWriter.Null, $"admin {found.Admin.UserName}");
-        return await cli.LinkAsync(found.Admin.UserName, provider.Id, subject, provider.Issuer, replace: true) == 0 ? Linked : "refused";
+        var linked = await cli.LinkAsync(found.Admin.UserName, provider.Id, subject, provider.Issuer, replace: true, allowed: async () =>
+        {
+            // Checked again inside the link's transaction, so a sign-out, the SSO switch or a deprovisioning wins.
+            var now = await SsoSwitch.ReadAsync(db, ct);
+            return !now.Off && now.Generation == generation &&
+                   await AdminSessions.ValidateAsync(db, sessionId, slide: false, ct) is not null &&
+                   !await db.RevokedIdentities.AnyAsync(
+                       r => r.Provider == provider.Id && r.Issuer == provider.Issuer && r.Subject == subject && r.Kind == RevocationKinds.Deprovisioned, ct);
+        });
+        return linked == 0 ? Linked : "refused";
     }
 }
