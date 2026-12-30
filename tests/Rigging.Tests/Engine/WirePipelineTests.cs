@@ -182,6 +182,20 @@ public sealed class WirePipelineTests
     }
 
     [Fact]
+    public async Task A_tab_alone_is_added_without_a_gate_route()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who", Gate: false), EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(run.Succeeded, string.Join("; ", run.Steps));
+        Assert.Equal(["POST tabs"], homePort.Writes);
+    }
+
+    [Fact]
     public void The_upstream_falls_back_to_a_shared_network_and_says_when_only_loopback_is_published()
     {
         var shared = new NetworkAttachment[] { new("proxy", "172.20.0.3", []) };
