@@ -23,6 +23,9 @@ internal sealed record ConnectionValues(
 /// </summary>
 internal sealed partial class ConnectionStore(string stateDirectory, AgentSettings defaults)
 {
+    /// <summary>The longest setting a connection keeps.</summary>
+    public const int MaxValueLength = 4000;
+
     private const string Prefix = "conn-";
 
     private readonly string _folder = Path.Combine(stateDirectory, AgentSettings.Folder);
@@ -268,6 +271,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             throw new AgentRefusal("This agent doesn't keep that kind of connection.");
         }
 
+        if (values.Values.Any(v => v.Length > MaxValueLength))
+        {
+            throw new AgentRefusal($"A setting is longer than {MaxValueLength} characters.");
+        }
+
         var clean = Clean(provider, values);
         var label = name.Trim();
         if (label.Length is 0 or > 60)
@@ -356,7 +364,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
         var clean = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in values)
         {
-            if (fields.Contains(key) && value.Trim() is { Length: > 0 and <= 4000 } text)
+            if (fields.Contains(key) && value.Trim() is { Length: > 0 and <= MaxValueLength } text)
             {
                 clean[key] = key == "url" || key == "webUrl" ? text.TrimEnd('/') : text;
             }

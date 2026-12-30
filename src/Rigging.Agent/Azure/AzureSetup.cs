@@ -236,6 +236,16 @@ internal sealed partial class AzureSetup(
             return new(false, "Name the connection (up to 60 characters).");
         }
 
+        if (args.Ttl is < 1 or > 86400)
+        {
+            return new(false, "The TTL is 1 to 86400 seconds.");
+        }
+
+        if (string.Join('\n', chosen.Select(z => z!.Line)).Length > ConnectionStore.MaxValueLength)
+        {
+            return new(false, "That's more zones than one connection holds. Choose fewer and add another connection.");
+        }
+
         if (args.ConnectionId == ProviderCatalog.AzureDns && chosen.Count > 1)
         {
             return new(false, "The first Azure DNS connection holds one zone. Choose one, or add a new connection.");
@@ -376,7 +386,7 @@ internal sealed partial class AzureSetup(
             }
         }
 
-        return new(true, $"Saved. Azure may need a few more minutes: {message}", id);
+        return new(true, $"Saved, but the test hasn't passed yet. Azure may need a few more minutes; test it again. {message}", id);
     }
 
     // The app goes first, so nothing is left that could use its secret; then each role assignment on its own.
@@ -439,6 +449,7 @@ internal sealed partial class AzureSetup(
                 break;
             case "slow_down":
                 session.Interval += TimeSpan.FromSeconds(5);
+                session.NextPoll = time.GetUtcNow() + session.Interval;
                 break;
             case "expired_token":
                 session.Failure = "The code expired. Start again.";
@@ -613,12 +624,19 @@ internal sealed partial class AzureSetup(
         _expiry = null;
     }
 
-    // The tokens go when their time is up, even if nobody asks again.
+    // The tokens go when their time is up, even if nobody asks again. The timer holds only the id, not the tokens.
     private void ForgetAfter(Session session, TimeSpan delay)
     {
         _expiry?.Dispose();
-        _expiry = time.CreateTimer(
-            state => Interlocked.CompareExchange(ref _session, null, (Session)state!), session, delay, Timeout.InfiniteTimeSpan);
+        _expiry = time.CreateTimer(Expire, session.Id, delay, Timeout.InfiniteTimeSpan);
+    }
+
+    private void Expire(object? id)
+    {
+        if (_session is { } current && current.Id == (string?)id)
+        {
+            Interlocked.CompareExchange(ref _session, null, current);
+        }
     }
 
     private static AzureSignInStatus Failed(string message) => new(AzureSignInStates.Failed, message, []);
