@@ -121,6 +121,7 @@ public sealed class LdapSignInTests
         }
 
         directory.Down = true;
+        app.Services.GetRequiredService<LdapFailures>().Probed = null;
         using var breakGlass = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = local.UserName, ["Password"] = Password });
         Assert.Equal(HttpStatusCode.Redirect, breakGlass.StatusCode);
     }
@@ -134,6 +135,11 @@ public sealed class LdapSignInTests
             if (Down)
             {
                 return Task.FromResult(new LdapBindResult(LdapBindStatus.Unreachable));
+            }
+
+            if (name.Length == 0)
+            {
+                return Task.FromResult(new LdapBindResult(LdapBindStatus.Ok, Server: "dc.example.com"));
             }
 
             if ((name, password) is not (("svc@example.com", "svc-pass") or (PiaDn, "pia-pass") or ("pia@example.com", "pia-pass")))

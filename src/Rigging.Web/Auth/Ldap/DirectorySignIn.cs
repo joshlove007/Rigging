@@ -36,8 +36,11 @@ internal sealed partial class DirectorySignIn(
         var localAccount = name is not null && await db.Admins.AnyAsync(a => a.UserName == name && a.PasswordHash != null, ct);
         if (localAccount && ldap.DirectoryOnly && !sso.Off && await ReachableAsync(ldap, ct))
         {
-            // "Directory only": local passwords stand in only while the directory can't be reached (break-glass).
-            return await FailedAsync(http, $"admin {name}: local passwords are off while the directory answers");
+            // "Directory only": local passwords stand in only while the directory can't be reached (break-glass). Throttled
+            // like any password, so this answer doesn't give local names away.
+            return throttle.StartPassword(http, name!) is null
+                ? SignInResult.Limited
+                : await FailedAsync(http, $"admin {name}: local passwords are off while the directory answers");
         }
 
         if (sso.Off || localAccount)
@@ -182,21 +185,32 @@ internal sealed partial class DirectorySignIn(
     private static LdapLookup Lookup(LdapSignIn ldap, string? dn, string login, string? filter) =>
         new(dn, login, ldap.BaseDn!, IncludePhoto: true, ["sAMAccountName", "uid"], new LdapGroupQuery(Nested: true), filter);
 
+    // One probe at a time, remembered briefly, and apart from the sign-in slots, so a busy form can't look like an outage.
     private async Task<bool> ReachableAsync(LdapSignIn ldap, CancellationToken ct)
     {
-        if (LdapSettings.From(ldap.Hosts, ldap.StartTls, ldap.DirectoryType) is not { } server ||
-            !await failures.Gate.WaitAsync(TimeSpan.FromSeconds(5), ct))
+        if (LdapSettings.From(ldap.Hosts, ldap.StartTls, ldap.DirectoryType) is not { } server)
         {
             return false;
         }
 
+        await failures.Probe.WaitAsync(ct);
         try
         {
-            return (await gateway.BindAsync(server, string.Empty, string.Empty, null, CancellationToken.None)).Status != LdapBindStatus.Unreachable;
+            var key = $"{string.Join(' ', ldap.Hosts)}\n{ldap.StartTls}";
+            if (failures.Probed is { } last && last.Key == key && time.GetUtcNow() - last.At < TimeSpan.FromSeconds(10))
+            {
+                return last.Reachable;
+            }
+
+            // No server in the answer: the directory was never tried (its CA can't be read), so it can't sign anyone in.
+            var answer = await gateway.BindAsync(server, string.Empty, string.Empty, null, CancellationToken.None);
+            var reachable = answer.Status != LdapBindStatus.Unreachable && answer.Server is not null;
+            failures.Probed = (key, time.GetUtcNow(), reachable);
+            return reachable;
         }
         finally
         {
-            failures.Gate.Release();
+            failures.Probe.Release();
         }
     }
 
@@ -254,6 +268,11 @@ internal sealed class LdapFailures(TimeProvider time) : IDisposable
 
     public SemaphoreSlim Gate { get; } = new(4, 4);
 
+    public SemaphoreSlim Probe { get; } = new(1, 1);
+
+    /// <summary>The last "directory only" reachability probe.</summary>
+    public (string Key, DateTimeOffset At, bool Reachable)? Probed { get; set; }
+
     public bool SearchRefused(string account)
     {
         lock (_gate)
@@ -308,5 +327,9 @@ internal sealed class LdapFailures(TimeProvider time) : IDisposable
         }
     }
 
-    public void Dispose() => Gate.Dispose();
+    public void Dispose()
+    {
+        Gate.Dispose();
+        Probe.Dispose();
+    }
 }

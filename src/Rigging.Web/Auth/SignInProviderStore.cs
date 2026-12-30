@@ -307,9 +307,10 @@ internal sealed partial class SignInProviderStore(
         if (draft.DirectBind)
         {
             var reached = await gateway.BindAsync(server, string.Empty, string.Empty, null, ct);
-            return reached.Status is LdapBindStatus.Unreachable
-                ? (false, $"{reached.Status}: {reached.Error}")
-                : (true, $"{reached.Server} answered and its certificate checks out. Save, then test a sign-in.");
+            // Only an answer to the bind itself proves the server, TLS and certificate are right.
+            return reached.Status is LdapBindStatus.Ok or LdapBindStatus.InvalidCredentials
+                ? (true, $"{reached.Server} answered and its certificate checks out. Save, then test a sign-in.")
+                : (false, $"{reached.Status}: {reached.Error} (A directory that refuses anonymous binds can still work: save, then test a sign-in.)");
         }
 
         if (draft.BindUsername is null)
