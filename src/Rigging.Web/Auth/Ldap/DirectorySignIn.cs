@@ -115,7 +115,8 @@ internal sealed partial class DirectorySignIn(
             AdminOrigins.Ldap, AdminOrigins.Ldap, id.ToString("D"),
             person.Values?.GetValueOrDefault("sAMAccountName") is [var sam, ..] ? sam : login,
             groups, MfaProven: false, started, sso.Generation, returnUrl,
-            Profile: new Profiles.ProviderProfile(person.DisplayName, person.Email, person.Photo is { } photo ? _ => Task.FromResult<byte[]?>(photo) : null)));
+            Profile: new Profiles.ProviderProfile(person.DisplayName, person.Email, person.Photo is { } photo ? _ => Task.FromResult<byte[]?>(photo) : null),
+            Remember: remember));
         if (outcome is not (ExternalOutcome.NeedsCode or ExternalOutcome.NeedsSetup))
         {
             return SignInResult.Failed;

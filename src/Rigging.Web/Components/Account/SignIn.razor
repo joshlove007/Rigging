@@ -36,7 +36,9 @@
         <input id="signin-password" name="Password" type="password" autocomplete="current-password"
                maxlength="@AdminPasswords.MaxLength" required autofocus="@(!string.IsNullOrEmpty(UserName))" />
         <label class="rg-signin-remember">
-            <input type="checkbox" name="Remember" value="true" checked="@(Remember ?? Local.Current.RememberMeDefault)" />
+            @* An unticked box posts nothing: after a post, that means unticked, not the default. *@
+            <input type="checkbox" name="Remember" value="true"
+                   checked="@(HttpMethods.IsPost(HttpContext.Request.Method) ? Remember == true : Local.Current.RememberMeDefault)" />
             Remember me for @Local.Current.RememberMeDays days
         </label>
         <button type="submit" class="rg-button">Continue</button>
