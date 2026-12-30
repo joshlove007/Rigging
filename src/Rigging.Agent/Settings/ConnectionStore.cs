@@ -27,6 +27,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     public const int MaxValueLength = 4000;
 
     private const string Prefix = "conn-";
+    private const string BadNames = "Enter your DuckDNS names, one per line, without .duckdns.org.";
 
     private readonly string _folder = Path.Combine(stateDirectory, AgentSettings.Folder);
     private readonly Lock _lock = new();
@@ -80,6 +81,14 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
 
         return [.. zones.DistinctBy(z => z.Zone)];
     }
+
+    /// <summary>The DuckDNS names Rigging manages, each as a zone of its own, with its token.</summary>
+    public IReadOnlyList<(string Zone, string Name, string Token)> DuckZones() =>
+        [.. List(ConnectionKind.Dns)
+            .Where(c => c.Provider == ProviderCatalog.DuckDns && c.Secret("token") is not null)
+            .SelectMany(c => (DuckDns.Names(c.Value("names")) ?? [])
+                .Select(n => (n + DuckDns.Suffix, n, c.Secret("token")!)))
+            .DistinctBy(z => z.n)];
 
     /// <summary>The Arcane the host's actions use: the first that's set up.</summary>
     public ArcaneSettings Arcane()
@@ -218,6 +227,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             }
         }
 
+        if (type.Id == ProviderCatalog.DuckDns)
+        {
+            return DuckDns.Names(c.Value("names")) is { Count: > 0 } ? null : BadNames;
+        }
+
         if (type.Id != ProviderCatalog.AzureDns)
         {
             return null;
@@ -321,6 +335,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             if (secrets.Count > 0 && type.Fields.Any(f => f.Key == "url") && origin is null)
             {
                 throw new AgentRefusal("Enter the address with its secret.");
+            }
+
+            if (provider == ProviderCatalog.DuckDns && DuckDns.Names(clean.GetValueOrDefault("names")) is null)
+            {
+                throw new AgentRefusal(BadNames);
             }
 
             if (BadZoneLine(clean.GetValueOrDefault("zones")) is { } bad)

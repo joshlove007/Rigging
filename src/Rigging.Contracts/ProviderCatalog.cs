@@ -13,11 +13,16 @@ public sealed record ProviderField(
 /// <summary>A kind of connection Rigging knows. <see cref="OnAgent"/> ones are kept by a host's agent.</summary>
 /// <param name="Derived">Comes with another connection (HomePort's gate); it can't be added on its own.</param>
 public sealed record ProviderType(
-    string Id, ConnectionKind Kind, string Name, bool OnAgent, IReadOnlyList<ProviderField> Fields, bool Derived = false);
+    string Id, ConnectionKind Kind, string Name, bool OnAgent, IReadOnlyList<ProviderField> Fields, bool Derived = false)
+{
+    /// <summary>How to get what the fields ask for, shown with the form.</summary>
+    public IReadOnlyList<string> Steps { get; init; } = [];
+}
 
 public static class ProviderCatalog
 {
     public const string AzureDns = "azure-dns";
+    public const string DuckDns = "duckdns";
     public const string Arcane = "arcane";
     public const string HomePort = "homeport";
     public const string HomePortGate = "homeport-gate";
@@ -34,6 +39,20 @@ public static class ProviderCatalog
             new("zones", "DNS zones", Help: "One per line: subscription ID/resource group/zone"),
             new("ttl", "TTL in seconds", Required: false, Default: "3600"),
         ]),
+        new(DuckDns, ConnectionKind.Dns, "DuckDNS (free)", true,
+        [
+            new("names", "Names", Help: "Your DuckDNS names, one per line, without .duckdns.org"),
+            new("token", "Token", Secret: true),
+        ])
+        {
+            Steps =
+            [
+                "Sign in at https://www.duckdns.org (free, no domain needed).",
+                "Add a name, such as myhome. Your apps will be app.myhome.duckdns.org.",
+                "Copy the token shown at the top of the page, and enter it here with your names.",
+                "On your router, forward port 443 to the host that serves your apps.",
+            ],
+        },
         new(Arcane, ConnectionKind.Containers, "Arcane", true,
         [
             new("url", "Arcane address"),

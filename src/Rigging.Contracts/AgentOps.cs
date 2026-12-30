@@ -14,6 +14,7 @@ public static class AgentOps
     public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
     public const string DnsDelete = "dns.delete";
+    public const string DnsTxt = "dns.txt";
     public const string SettingsGet = "settings.get";
     public const string SettingsSet = "settings.set";
     public const string SettingsTest = "settings.test";
@@ -67,7 +68,7 @@ public static class AgentOps
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete,
     };
 

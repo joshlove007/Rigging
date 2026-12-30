@@ -140,9 +140,17 @@ public sealed class RoutesService(
         foreach (var name in names)
         {
             var hops = new List<RouteHop>();
-            foreach (var record in dnsRecords.GetValueOrDefault(name) ?? [])
+            // A wildcard record covers the names below it, as every DuckDNS name's does.
+            // A DuckDNS name's wildcard covers every depth below it.
+            var labels = name.Split('.');
+            var covering = name.EndsWith(".duckdns.org", StringComparison.Ordinal) && labels.Length > 3
+                ? "*." + string.Join('.', labels[^3..])
+                : labels.Length > 1 ? "*." + string.Join('.', labels[1..]) : name;
+            var sets = dnsRecords.GetValueOrDefault(name) ?? dnsRecords.GetValueOrDefault(covering) ?? [];
+            foreach (var record in sets)
             {
-                hops.Add(new("dns", "Azure DNS", name, $"{record.Type} {string.Join(", ", record.Values)}"));
+                hops.Add(new("dns", name.EndsWith(".duckdns.org", StringComparison.Ordinal) ? "DuckDNS" : "Azure DNS", name,
+                    $"{record.Type} {string.Join(", ", record.Values)}"));
             }
 
             HostedApp? end = null;

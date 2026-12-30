@@ -445,7 +445,8 @@ How to run it is in [deploy/README.md](../deploy/README.md).
 Connections are added in Rigging under **Settings** (DNS providers, Container managers, Portals, Reverse proxies), and
 there can be several of each kind:
 
-- **DNS:** Azure DNS. One connection can cover several zones, one per line as `subscription ID/resource group/zone`.
+- **DNS:** Azure DNS (one connection can cover several zones, one per line as `subscription ID/resource group/zone`) and
+  [DuckDNS](#duckdns-free-names).
 - **Container managers:** Arcane. A host's actions use the first one that's set up.
 - **Portals:** HomePort. The first one is the portal Rigging wires apps into; the status page reads all of them.
 - **Reverse proxies:** each portal's HomePort gate, and Synology DSM.
@@ -458,6 +459,14 @@ for. An agent shown as unable to receive secrets needs pairing again. For the fi
 value saved in the UI wins over the matching environment variable; clear the field to fall back to it. **Test** checks a
 connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
 too. There's no approval step on the host.
+
+## DuckDNS (free names)
+
+No domain? Add a **DuckDNS (free)** DNS connection under **Connections**: sign in at [duckdns.org](https://www.duckdns.org),
+add a name such as `myhome`, and enter the name and your token. Apps are then published as `app.myhome.duckdns.org`.
+Every name under `myhome.duckdns.org` shares its address, so Rigging sets that address only when the name has none, and
+removing an app leaves it. Forward port 443 on your router to the host that serves your apps. The host's agent keeps the
+token and sends it only to `www.duckdns.org`. Rigging doesn't get certificates yet.
 
 ## DNS records (Azure DNS)
 
