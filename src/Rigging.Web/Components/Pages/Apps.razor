@@ -13,6 +13,7 @@
     {
         <span class="rg-muted rg-small rg-nowrap">Checked @Format.Ago(Report.ComputedAt, Time.GetUtcNow())</span>
     }
+    <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/library" StartIcon="@Icons.Material.Outlined.LibraryAdd">Install an app</MudButton>
     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
                Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
 </PageHeader>

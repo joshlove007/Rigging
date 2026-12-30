@@ -11,14 +11,15 @@ const TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const SECTIONS = [
   { id: 'overview', label: 'Overview', path: '/', icon: '/dock/sections/overview.svg' },
   { id: 'apps', label: 'Apps', path: '/apps', icon: '/dock/sections/apps.svg' },
+  { id: 'containers', label: 'Containers', path: '/containers', icon: '/dock/sections/containers.svg' },
   { id: 'hosts', label: 'Hosts', path: '/hosts', icon: '/dock/sections/hosts.svg' },
   { id: 'dns', label: 'DNS', path: '/dns', icon: '/dock/sections/dns.svg' },
+  { id: 'proxy', label: 'Reverse proxy', path: '/proxy', icon: '/dock/sections/proxy.svg' },
   { id: 'network', label: 'Network', path: '/network', icon: '/dock/sections/network.svg' },
-  { id: 'library', label: 'Install apps', path: '/library', icon: '/dock/sections/library.svg' },
   { id: 'settings', label: 'Settings', path: '/settings', icon: '/dock/sections/settings.svg' },
 ];
 // Other addresses that are part of a section.
-const ALIASES = { '/wire': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
+const ALIASES = { '/wire': 'apps', '/library': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
 // Pages the host may never send us to (protocol §8.1): passwords, sign-out, token management, and actions in a query.
 const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users', '/account'];
 

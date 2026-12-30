@@ -1,0 +1,348 @@
+@page "/containers"
+@attribute [MainNav("Containers", Order = 30, Icon = Icons.Material.Outlined.ViewInAr)]
+@using Rigging.Web.Apps
+@using Rigging.Web.Connections
+@implements IDisposable
+@inject AppsService Apps
+@inject ConnectionsService Connections
+@inject Rigging.Web.Status.StatusService Status
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Containers · Rigging</PageTitle>
+
+@* Project, container and image names are untrusted text: shown as text only. *@
+<PageHeader Title="Containers" Subtitle="Every Compose project and container on your hosts. Start, stop, restart or redeploy them through Arcane.">
+    <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/library" StartIcon="@Icons.Material.Outlined.LibraryAdd">Install an app</MudButton>
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_loading" OnClick="CheckAgainAsync">
+        @(_loading ? "Checking…" : "Check again")
+    </MudButton>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@_error</MudAlert>
+}
+
+@foreach (var note in _list?.Notes ?? [])
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@note</MudAlert>
+}
+
+@if (_list is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Asking your hosts…</MudText>
+}
+else if (_list.Apps.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.ViewInAr" Text="No containers yet. Add a host and its containers show up here.">
+        <Action><MudButton Href="/hosts" Variant="Variant.Filled" Color="Color.Primary">Add a host</MudButton></Action>
+    </EmptyState>
+}
+else
+{
+    <div class="rg-toolbar">
+        <MudTextField T="string" @bind-Value="_filter" Immediate="true" DebounceInterval="150" Placeholder="Search projects, containers or images"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" Variant="Variant.Outlined"
+                      Margin="Margin.Dense" Clearable="true" aria-label="Search" Class="rg-filter" />
+        <MudSwitch T="bool" @bind-Value="_stoppedOnly" Color="Color.Primary" Label="Only stopped or unhealthy" />
+    </div>
+
+    @foreach (var group in Shown().GroupBy(a => (a.HostId, a.HostName)).OrderBy(g => g.Key.HostName))
+    {
+        var (hostId, hostName) = group.Key;
+        <section class="rg-panel rg-panel-flush mb-4" aria-label="@hostName">
+            <header class="rg-group-head">
+                <h2 class="rg-panel-title"><a href="@Links.Host(hostId)">@hostName</a> <span class="rg-count">@group.Count()</span></h2>
+                @if (_web.TryGetValue(hostId, out var arcaneHome))
+                {
+                    <a href="@arcaneHome.Url" target="_blank" rel="noopener noreferrer">Open Arcane<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
+                }
+                else if (group.Any(a => a.Actions.Count > 0))
+                {
+                    <a class="rg-small" href="/settings/containers">Set Arcane's web address to link to it</a>
+                }
+                else if (group.Select(a => a.ActionsProblem).FirstOrDefault(p => p is not null) is { } problem)
+                {
+                    <span class="rg-muted rg-small">@problem <a href="/settings/containers">Connect Arcane</a></span>
+                }
+            </header>
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>Project or container</th><th>Status</th><th>Images</th><th>Ports</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+                    <tbody>
+                        @foreach (var app in group.OrderBy(a => a.Name, StringComparer.OrdinalIgnoreCase))
+                        {
+                            var key = $"{app.HostId}/{app.AppId}";
+                            var open = _open.Contains(key);
+                            var (state, tone) = AppFacts.State(app.Status);
+                            <tr @key="key">
+                                <td data-label="App">
+                                    <div class="rg-app-name">
+                                        @if (Expandable(app))
+                                        {
+                                            <MudIconButton Size="Size.Small" Icon="@(open ? Icons.Material.Filled.ExpandMore : Icons.Material.Filled.ChevronRight)"
+                                                           OnClick="() => Toggle(key)" aria-expanded="@(open ? "true" : "false")"
+                                                           aria-label="@($"Containers of {app.Name}")" />
+                                        }
+                                        else
+                                        {
+                                            <span class="rg-toggle-space"></span>
+                                        }
+                                        <div>
+                                            <a class="rg-strong rg-app-link rg-row-link" href="@Links.App(app.HostId, app.AppId)">@app.Name</a>
+                                            <div class="rg-muted rg-small">@Kind(app)</div>
+                                        </div>
+                                    </div>
+                                </td>
+                                <td data-label="Status">
+                                    <Pill Text="@state" Tone="tone" Title="@app.Status.Health.Text" />
+                                    @if (_doing.TryGetValue(key, out var doing))
+                                    {
+                                        <div class="rg-small rg-muted rg-waiting"><MudProgressCircular Size="Size.Small" Indeterminate="true" /> @doing</div>
+                                    }
+                                </td>
+                                <td data-label="Images" class="rg-small rg-wrap">@string.Join(", ", app.Containers.Select(c => ShortImage(c.Image)).Distinct())</td>
+                                <td data-label="Ports" class="rg-small">@Ports(app.Containers)</td>
+                                <td class="rg-row-actions">
+                                    @if (app.Actions.Count > 0)
+                                    {
+                                        var busy = _doing.ContainsKey(key);
+                                        if (app.Status.Health.Running < app.Status.Health.Total)
+                                        {
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.PlayArrow" Color="Color.Primary" Disabled="busy"
+                                                           OnClick="() => ActAsync(app, AppAction.Start)" title="Start" aria-label="@($"Start {app.Name}")" />
+                                        }
+                                        if (app.Containers.Any(c => c.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting))
+                                        {
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.RestartAlt" Disabled="busy"
+                                                           OnClick="() => ActAsync(app, AppAction.Restart)" title="Restart" aria-label="@($"Restart {app.Name}")" />
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Stop" Color="Color.Error" Disabled="busy"
+                                                           OnClick="() => ActAsync(app, AppAction.Stop)" title="Stop" aria-label="@($"Stop {app.Name}")" />
+                                        }
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.CloudSync" Disabled="busy"
+                                                       OnClick="() => ActAsync(app, AppAction.Redeploy)" title="Redeploy: pull newer images and recreate"
+                                                       aria-label="@($"Redeploy {app.Name}")" />
+                                    }
+                                    @if (ProjectUrl(app) is { } link)
+                                    {
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.OpenInNew" Href="@link" Target="_blank" rel="noopener noreferrer"
+                                                       title="Open in Arcane" aria-label="@($"Open {app.Name} in Arcane")" />
+                                    }
+                                </td>
+                            </tr>
+                            @if (open && Expandable(app))
+                            {
+                                @foreach (var container in app.Containers)
+                                {
+                                    <tr class="rg-subrow" @key="container.Id">
+                                        <td data-label="Container"><span class="rg-sub-name">@container.Name</span></td>
+                                        <td data-label="Status" class="rg-small">@ContainerText(container)</td>
+                                        <td data-label="Image" class="rg-small rg-wrap"><code>@container.Image</code></td>
+                                        <td data-label="Ports" class="rg-small">@Ports([container])</td>
+                                        <td class="rg-row-actions">
+                                            @if (ArcaneLink(app.HostId, "containers", container.Id) is { } containerLink)
+                                            {
+                                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.OpenInNew" Href="@containerLink"
+                                                               Target="_blank" rel="noopener noreferrer" title="Open in Arcane" aria-label="@($"Open {container.Name} in Arcane")" />
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            }
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+
+    @if (!Shown().Any())
+    {
+        <EmptyState Icon="@Icons.Material.Outlined.SearchOff" Text="Nothing matches." />
+    }
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly HashSet<string> _open = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _doing = new(StringComparer.Ordinal);
+    // Arcane's web address and environment, by host.
+    private IReadOnlyDictionary<string, (string Url, string Environment)> _web = new Dictionary<string, (string, string)>();
+    private AppList? _list;
+    private string? _filter, _error;
+    private bool _stoppedOnly, _loading;
+
+    // Asking the agents waits until the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }
+    }
+
+    // The list can be a minute old, so an explicit check asks the hosts again first.
+    private async Task CheckAgainAsync()
+    {
+        _loading = true;
+        try
+        {
+            await Status.RefreshAsync(_cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            // Loading below reports what it can't read.
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var list = await Apps.ListAsync(_cts.Token);
+            var connections = await Connections.ListConnectionsAsync(_cts.Token);
+            // A host's actions use its first set-up Arcane, so its links do too.
+            _web = connections.Connections
+                .Where(c => c is { Kind: ConnectionKind.Containers, Configured: true, HostId: not null })
+                .GroupBy(c => c.HostId!, StringComparer.Ordinal)
+                .Select(g => (Host: g.Key, Url: g.First().Values.GetValueOrDefault("webUrl")?.Value,
+                    Environment: g.First().Values.GetValueOrDefault("environment")?.Value))
+                .Where(p => Uri.TryCreate(p.Url, UriKind.Absolute, out var u) && u.Scheme.StartsWith("http", StringComparison.Ordinal))
+                .ToDictionary(p => p.Host, p => (p.Url!.TrimEnd('/'), string.IsNullOrWhiteSpace(p.Environment) ? "0" : p.Environment),
+                    StringComparer.Ordinal);
+            _list = list;
+            _error = null;
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't read the containers. Try again.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private IEnumerable<AppDetails> Shown()
+    {
+        var query = _filter?.Trim() ?? "";
+        return _list!.Apps.Where(a =>
+            (!_stoppedOnly || AppFacts.State(a.Status).Tone == Tone.Bad)
+            && (query.Length == 0 || a.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || a.Containers.Any(c => c.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || c.Image.Contains(query, StringComparison.OrdinalIgnoreCase))));
+    }
+
+    private void Toggle(string key)
+    {
+        if (!_open.Remove(key))
+        {
+            _open.Add(key);
+        }
+    }
+
+    // Arcane's detail pages answer 404 without the environment.
+    private string? ArcaneLink(string hostId, string section, string id) => _web.TryGetValue(hostId, out var arcane)
+        ? $"{arcane.Url}/{section}/{Uri.EscapeDataString(id)}?env={Uri.EscapeDataString(arcane.Environment)}"
+        : null;
+
+    private string? ProjectUrl(AppDetails app) =>
+        app.ArcaneProject is { } project ? ArcaneLink(app.HostId, "projects", project.Id)
+        : app.Containers is [var only] ? ArcaneLink(app.HostId, "containers", only.Id)
+        : null;
+
+    private static bool Expandable(AppDetails app) => app.Kind == AppKind.Compose || app.Containers.Count > 1;
+
+    private static string Kind(AppDetails app) => app.Kind == AppKind.Compose
+        ? $"Compose project · {Format.Count(app.Containers.Count, "container")}"
+        : "Container";
+
+    private static string ShortImage(string image)
+    {
+        var name = image.Split('@')[0];
+        var slash = name.LastIndexOf('/');
+        return slash < 0 ? name : name[(slash + 1)..];
+    }
+
+    private static string Ports(IReadOnlyList<AppContainer> containers)
+    {
+        var ports = containers.SelectMany(c => c.Ports).Select(p => p.HostPort).Distinct().Order().ToList();
+        return ports.Count == 0 ? "none" : string.Join(", ", ports);
+    }
+
+    private static string ContainerText(AppContainer c) => c.State == ContainerState.Running && c.Health == HealthState.Unhealthy
+        ? "Unhealthy"
+        : c.State.ToString();
+
+    private async Task ActAsync(AppDetails app, AppAction action)
+    {
+        if (action != AppAction.Start)
+        {
+            var (title, message, yes) = action switch
+            {
+                AppAction.Stop => ($"Stop {app.Name}?", "Its containers stop until you start them again.", "Stop"),
+                AppAction.Restart => ($"Restart {app.Name}?", "It's unavailable for a moment.", "Restart"),
+                _ => ($"Redeploy {app.Name}?", "Pulls newer images and recreates the containers. It's unavailable while that runs.", "Redeploy"),
+            };
+            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            {
+                return;
+            }
+        }
+
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/containers"), forceLoad: true);
+            return;
+        }
+
+        var key = $"{app.HostId}/{app.AppId}";
+        _doing[key] = action switch
+        {
+            AppAction.Start => "Starting…",
+            AppAction.Stop => "Stopping…",
+            AppAction.Restart => "Restarting…",
+            _ => "Redeploying…",
+        };
+        StateHasChanged();
+        try
+        {
+            // Not the page's token: leaving the page mustn't stop the action being followed and audited.
+            var result = await Apps.RunAsync(app.HostId, app.AppId, action, actor, null, CancellationToken.None);
+            Snackbar.Add($"{app.Name}: {result.Message ?? (result.State == JobStates.Succeeded ? "done." : "Arcane didn't say how it went.")}",
+                result.State == JobStates.Succeeded ? Severity.Success : result.State == JobStates.Failed ? Severity.Error : Severity.Warning);
+        }
+        catch (Exception)
+        {
+            Snackbar.Add($"{app.Name}: Rigging couldn't finish that. Check the audit log.", Severity.Error);
+        }
+        finally
+        {
+            _doing.Remove(key);
+        }
+
+        await LoadAsync();
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

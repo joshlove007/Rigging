@@ -19,7 +19,7 @@
 
 <MudLayout>
     <MudAppBar Elevation="0" Fixed="true" Class="rg-header">
-        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer"
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer" Class="rg-menu-toggle"
                        aria-label="Menu" aria-expanded="@(_drawerOpen ? "true" : "false")" />
         @if (InSettings)
         {

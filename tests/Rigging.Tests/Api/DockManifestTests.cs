@@ -38,7 +38,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.Equal(DockScript.Capabilities, root.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
         Assert.Equal("/dock/start", root.GetProperty("embed").GetProperty("url").GetString());
         Assert.True(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
-        Assert.Equal(["overview", "apps", "hosts", "dns", "network", "library", "settings"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
+        Assert.Equal(["overview", "apps", "containers", "hosts", "dns", "proxy", "network", "settings"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
         Assert.All(root.GetProperty("sections").EnumerateArray(), s => Assert.Equal("admin", s.GetProperty("requires").GetString()));
         // HomePort's gate serves Rigging, so it only docks it when the manifest says so (protocol §13.7).
         Assert.Equal("allowed", root.GetProperty("embed").GetProperty("hostGate").GetString());
@@ -149,7 +149,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
             Assert.Equal("image/svg+xml", response.Content.Headers.ContentType?.MediaType);
             Assert.Equal("same-site", response.Headers.GetValues("Cross-Origin-Resource-Policy").Single());
             var svg = System.Xml.Linq.XDocument.Parse(await response.Content.ReadAsStringAsync(Ct));
-            Assert.Contains(svg.Root!.Elements(), e => e.Name.LocalName == "path");
+            Assert.Contains(svg.Root!.Descendants(), e => e.Name.LocalName == "path");
         }
     }
 
