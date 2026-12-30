@@ -100,7 +100,7 @@ else if (_run is not null)
         }
     </section>
 }
-else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null))
+else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null || RuleUnconfirmed(record)))
 {
     <section class="rg-panel rg-settings">
         <h2 class="rg-panel-title">@RecordTitle(record)</h2>
@@ -112,11 +112,15 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
             {
                 <li>Rigging made its DNS @made.Type record.</li>
             }
-            @if (record.Proxy is { } rule)
+            @if (record.Proxy is { RuleId: not null } rule)
             {
                 <li>A reverse proxy rule sends it @(rule.ToGate ? "to HomePort's gate" : "to the app").</li>
             }
         </ul>
+        @if (RuleUnconfirmed(record))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">The reverse proxy never confirmed its rule. Unrig, then rig it again.</MudAlert>
+        }
         @if (record.Unwire?.ApprovalUrl is { } removal)
         {
             <p class="rg-small"><a href="@removal" target="_blank" rel="noopener noreferrer">Approve the removal in HomePort</a></p>
@@ -239,18 +243,19 @@ else if (_options is { } options)
 
             <section class="rg-panel mb-3" aria-labelledby="tab">
                 <h2 id="tab" class="rg-panel-title">Portal tab</h2>
+                @if (options.Portals.Count > 1)
+                {
+                    <MudSelect T="string" Value="@_portal" ValueChanged="PortalChangedAsync" Label="Portal" HelperText="Its gate and its tab" Variant="Variant.Outlined" Margin="Margin.Dense"
+                               Disabled="@(_busy || (_record is not null && HasHomePort(_record)))">
+                        @foreach (var portal in options.Portals)
+                        {
+                            <MudSelectItem T="string" Value="@portal.Id">@portal.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
                 <MudSwitch T="bool" @bind-Value="_tab" Color="Color.Primary" Label="Add a tab to the portal" Disabled="!_homePort" />
                 @if (_tab && _homePort)
                 {
-                    @if (options.Portals.Count > 1)
-                    {
-                        <MudSelect T="string" Value="@_portal" ValueChanged="PortalChangedAsync" Label="Portal" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="@(_busy || _record is not null)">
-                            @foreach (var portal in options.Portals)
-                            {
-                                <MudSelectItem T="string" Value="@portal.Id">@portal.Name</MudSelectItem>
-                            }
-                        </MudSelect>
-                    }
                     <MudTextField T="string" @bind-Value="_tabName" Immediate="true" Label="Tab name in HomePort" MaxLength="50" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
                     <MudSelect T="string" @bind-Value="_category" Label="Tab category" Variant="Variant.Outlined" Margin="Margin.Dense">
                         <MudSelectItem T="string" Value="@("")">No category</MudSelectItem>
@@ -380,14 +385,16 @@ else if (_options is { } options)
         _loaded = true;
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(string? chosenPortal = null)
     {
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _record = await WiringStore.GetAsync(db, WiringStore.Key(HostId!, AppId!), CancellationToken.None);
         try
         {
-            _options = await Pipeline.OptionsAsync(HostId!, AppId!, _record?.Portal, CancellationToken.None);
+            // A wiring HomePort knows about stays in its portal; a DNS-only one can still move.
+            var portal = _record is { } r && HasHomePort(r) ? r.Portal : chosenPortal ?? _record?.Portal;
+            _options = await Pipeline.OptionsAsync(HostId!, AppId!, portal, CancellationToken.None);
             if (_options is { } o)
             {
                 var s = o.Suggestion;
@@ -395,8 +402,17 @@ else if (_options is { } options)
                 _homePort = await HomePortReadyAsync(db, o.Portal);
                 (_host, _tabName, _upstream, _dnsTarget) = (s.HostName, s.TabName, s.Upstream, s.DnsTarget);
                 _category = o.Categories.FirstOrDefault(c => string.Equals(c, s.Category, StringComparison.OrdinalIgnoreCase)) ?? "";
-                _proxy = o.Proxy is { } p ? $"{p.HostId}/{p.ConnectionId}" : "";
+                _proxy = ProxyKey(o.Proxy);
                 (_gate, _tab) = (_homePort, _homePort);
+                if (_record?.Proxy is { } old)
+                {
+                    // Another attempt has to keep the rule it made, or the pipeline refuses it.
+                    _proxy = ProxyKey(o.Proxies.FirstOrDefault(p => p.HostId == old.HostId
+                        && (old.ConnectionId is null || p.ConnectionId == old.ConnectionId)));
+                    // A rule DSM never confirmed doesn't say what was wanted.
+                    _gate = _gate && (old.RuleId is null || old.ToGate);
+                }
+
                 // Where HomePort already sends it, so "Check it" doesn't have to guess again.
                 var report = await Status.GetAsync(CancellationToken.None);
                 _routedUpstream = report.Apps.FirstOrDefault(a => a.Status.HostId == HostId && a.Status.AppId == AppId)?.Status
@@ -408,11 +424,18 @@ else if (_options is { } options)
             _message = "Rigging couldn't look this app up just now. Reload the page to try again.";
         }
 
-        if (_record is { } record && Unfinished(record))
+        if (_record is { } record)
         {
             (_host, _tabName, _health) = (record.Address, record.AppName, record.HealthPath);
         }
     }
+
+    private static string ProxyKey(RigProxy? proxy) => proxy is null ? "" : $"{proxy.HostId}/{proxy.ConnectionId}";
+
+    private static bool HasHomePort(WiringRecord record) => !record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal);
+
+    // Retrying past HomePort's route could send the name around its gate, so it starts over.
+    private static bool RuleUnconfirmed(WiringRecord record) => HasHomePort(record) && record.Proxy is { RuleId: null };
 
     private async Task<bool> HomePortReadyAsync(RiggingDb db, string? portal) =>
         portal is not null && await Portals.GetAsync(db, Protection, portal, CancellationToken.None) is { Url: not null, Token: not null };
@@ -424,9 +447,21 @@ else if (_options is { } options)
         {
             if (await Pipeline.OptionsAsync(HostId!, AppId!, portal, CancellationToken.None) is { } options)
             {
+                var before = _options!.Suggestion;
+                var beforeProxy = ProxyKey(_options.Proxy);
+                var after = options.Suggestion;
                 (_options, _portal) = (options, portal);
                 await using var scope = Scopes.CreateAsyncScope();
                 _homePort = await HomePortReadyAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), portal);
+                // What wasn't edited follows the new portal's suggestion.
+                _dnsTarget = _dnsTarget == before.DnsTarget ? after.DnsTarget : _dnsTarget;
+                _upstream = _upstream == before.Upstream ? after.Upstream : _upstream;
+                if (_record is null)
+                {
+                    _host = _host == before.HostName ? after.HostName : _host;
+                    _proxy = _proxy == beforeProxy ? ProxyKey(options.Proxy) : _proxy;
+                }
+
                 if (_category != NewCategory && !options.Categories.Contains(_category))
                 {
                     _category = "";
@@ -553,11 +588,13 @@ else if (_options is { } options)
         }
     }
 
-    // A record already applied only gets its address checked; a gate isn't added past a rule that skips it.
+    // A record already applied only gets its address checked. Its choices stand: no DNS record it didn't make,
+    // and no gate where HomePort has none.
     private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
         new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName,
-            Upstream: _routedUpstream ?? _options?.Suggestion.Upstream, Image: _options?.Suggestion.Image,
-            Gate: _record.Proxy is not { ToGate: false }, HealthPath: _record.HealthPath, Portal: _record.Portal), actor));
+            Upstream: _routedUpstream, Image: _options?.Suggestion.Image, SkipDns: _record.Dns is null,
+            Gate: _routedUpstream is not null && _record.Proxy is not { ToGate: false },
+            HealthPath: _record.HealthPath, Portal: _record.Portal), actor));
 
     private async Task UnrigAsync()
     {
@@ -603,16 +640,18 @@ else if (_options is { } options)
         _run = null;
         var chosen = (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health);
         var had = _options is not null;
-        await LoadAsync();
+        await LoadAsync(had && _portal.Length > 0 ? _portal : null);
         if (had)
         {
             (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health) = chosen;
         }
     }
 
-    // Neither applied directly nor sent as a plan, or only the DNS record was made (the pipeline marks those).
+    // Neither applied directly nor sent as a plan, only the DNS record was made (the pipeline marks those), or the
+    // reverse proxy never confirmed its rule.
     private static bool Unfinished(WiringRecord record) =>
-        record.Done is false && (record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal) || record.Wire is { Direct: false, PlanId: null });
+        record.Proxy is { RuleId: null }
+        || (record.Done is false && (!HasHomePort(record) || record.Wire is { Direct: false, PlanId: null }));
 
     private static string RecordTitle(WiringRecord record) =>
         Unfinished(record) ? "Rigging didn't finish"
