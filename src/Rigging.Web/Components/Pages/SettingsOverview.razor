@@ -126,7 +126,8 @@ else
                 .Select(line => line.Split('/')[^1])
                 .Concat((c.Values.GetValueOrDefault("names")?.Value ?? "")
                     .Split(['\n', ',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                    .Select(n => n.EndsWith(".duckdns.org", StringComparison.OrdinalIgnoreCase) ? n : $"{n}.duckdns.org")))
+                    .Select(n => n.TrimEnd('.').ToLowerInvariant())
+                    .Select(n => n.EndsWith(".duckdns.org", StringComparison.Ordinal) ? n : $"{n}.duckdns.org")))
             .Distinct(StringComparer.OrdinalIgnoreCase)];
 
     private List<string> Managers() =>
