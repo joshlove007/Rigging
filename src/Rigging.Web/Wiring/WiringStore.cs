@@ -8,14 +8,18 @@ namespace Rigging.Web.Wiring;
 
 /// <summary>
 /// What Rigging made for one app. <see cref="OwnerRef"/> is on every HomePort item of the wiring, which is how
-/// Unwire finds them again; <see cref="Dns"/> is a record this wiring created.
+/// Unwire finds them again; <see cref="Dns"/> is a record and <see cref="Proxy"/> a reverse proxy rule this wiring
+/// created.
 /// </summary>
 public sealed record WiringRecord(
-    string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null);
+    string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null,
+    WiringProxy? Proxy = null, string? Portal = null, string? HealthPath = null);
 
 /// <param name="Name">The full name.</param>
 /// <param name="Zone">The zone it was made in; null for wirings from before there could be several.</param>
 public sealed record WiringDns(string HostId, string Name, string Type, string? Zone = null);
+
+public sealed record WiringProxy(string HostId, string ConnectionId, string RuleId);
 
 /// <summary>Stored as settings, <c>wiring:&lt;host id&gt;:&lt;app id&gt;</c>, so it needs no schema of its own.</summary>
 public static class WiringStore

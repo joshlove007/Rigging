@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Contracts;
+using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Apps;
+using Rigging.Web.Connections;
 using Rigging.Web.HomePort;
 using Rigging.Web.Settings;
 using Rigging.Web.Status;
@@ -142,6 +144,41 @@ public sealed class WirePipelineTests
 
         var self = await apps.RunAsync(h.HostId, "compose:arcane", AppAction.Stop, EngineHarness.Admin, null, h.Ct);
         Assert.Equal(JobStates.Failed, self.State);
+    }
+
+    [Fact]
+    public async Task Rigging_with_a_DSM_rule_and_no_tab_sends_it_where_DSM_sends_the_portal_and_unwire_removes_it()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        h.Synology.Add("home.lab.example.com", 4443);
+        var saved = await h.Get<ConnectionsService>().SaveConnectionAsync(new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
+            new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
+            new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId), EngineHarness.Admin, h.Ct);
+        Assert.True(saved.Ok, saved.Message);
+        var pipeline = h.Get<WirePipeline>();
+        var options = (await pipeline.OptionsAsync(h.HostId, "compose:who", null, h.Ct))!;
+        Assert.Equal("NAS", options.Proxy!.Name);
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who", Tab: false, Access: WireAccess.LanOpen,
+            HealthPath: "/ping", Proxy: new(options.Proxy.HostId, options.Proxy.ConnectionId)), EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(run.Succeeded, string.Join("; ", run.Steps));
+        Assert.Contains("http://localhost:4443", run.Step(WireSteps.Proxy).Message, StringComparison.Ordinal);
+        Assert.Contains("who.lab.example.com/ping answers", run.Step(WireSteps.Verify).Message, StringComparison.Ordinal);
+        Assert.Equal(["POST gate/import"], homePort.Writes);
+        Assert.Equal("lan", (string?)Assert.Single(homePort.GateApps.Values)["mode"]);
+
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        Assert.Equal(StepState.Ok, unwired.Step(WireSteps.Proxy).State);
+        Assert.Equal("made by hand", (string?)Assert.Single(h.Synology.Rules.Values)["description"]);
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(h.Azure.Records);
     }
 
     [Fact]

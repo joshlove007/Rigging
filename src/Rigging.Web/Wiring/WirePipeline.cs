@@ -6,11 +6,13 @@ using Microsoft.AspNetCore.DataProtection;
 using Rigging.Contracts;
 using Rigging.Web.Agents;
 using Rigging.Web.Audit;
+using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.DnsRecords;
 using Rigging.Web.Engine;
 using Rigging.Web.HomePort;
 using Rigging.Web.Hosting;
+using Rigging.Web.ReverseProxies;
 using Rigging.Web.Settings;
 using Rigging.Web.Status;
 
@@ -34,6 +36,7 @@ public static class WireSteps
 {
     public const string Upstream = "upstream";
     public const string Dns = "dns";
+    public const string Proxy = "proxy";
     public const string HomePort = "homeport";
     public const string Verify = "verify";
 }
@@ -42,9 +45,34 @@ public static class WireSteps
 /// <param name="Group">HomePort group level that gets in; 0 is Admins only.</param>
 /// <param name="Upstream">Null lets Rigging pick it.</param>
 /// <param name="DnsTarget">Where a new DNS record points; null lets Rigging pick.</param>
+/// <param name="SkipDns">Leave DNS alone even if the name doesn't resolve.</param>
+/// <param name="Gate">Put HomePort's gate in front.</param>
+/// <param name="Tab">Add a HomePort tab.</param>
+/// <param name="Access">One of <see cref="WireAccess.All"/>.</param>
+/// <param name="HealthPath">The path the last step checks; null is <c>/</c>.</param>
+/// <param name="Portal">Which portal; null for the first.</param>
+/// <param name="Proxy">A reverse proxy rule in front; null for none.</param>
 public sealed record WireRequest(
     string HostId, string AppId, string HostName, string TabName, int Group = 0, string? Category = null,
-    string? Upstream = null, string? DnsTarget = null, string? Image = null);
+    string? Upstream = null, string? DnsTarget = null, string? Image = null, bool SkipDns = false, bool Gate = true,
+    bool Tab = true, string Access = WireAccess.SignIn, string? HealthPath = null, string? Portal = null,
+    WireProxy? Proxy = null);
+
+/// <summary>A rule on a host's reverse proxy sending the name to <see cref="Target"/>.</summary>
+/// <param name="ConnectionId">Null for that host's first reverse proxy.</param>
+/// <param name="Target">Such as <c>http://192.168.0.10:8080</c>; null picks HomePort's gate, or the app without it.</param>
+public sealed record WireProxy(string HostId, string? ConnectionId = null, string? Target = null);
+
+public sealed record RigPortal(string Id, string Name);
+
+public sealed record RigProxy(string HostId, string HostName, string ConnectionId, string Name);
+
+/// <summary>The choices for rigging an app, with what discovery suggests.</summary>
+/// <param name="Portal">The portal the groups and categories are from.</param>
+/// <param name="Proxy">The reverse proxy that already fronts the portal, if one does.</param>
+public sealed record RigOptions(
+    WireSuggestion Suggestion, IReadOnlyList<string> Zones, IReadOnlyList<RigPortal> Portals, string? Portal,
+    IReadOnlyList<string> Categories, IReadOnlyList<RigProxy> Proxies, RigProxy? Proxy);
 
 /// <summary>What the Wire form starts with.</summary>
 public sealed record WireSuggestion(
@@ -67,7 +95,9 @@ public sealed partial class WirePipeline(
     PublicUrl publicUrl,
     IHostApplicationLifetime lifetime,
     TimeProvider time,
-    ILogger<WirePipeline> log)
+    ILogger<WirePipeline> log,
+    RoutesService routes,
+    ConnectionsService connections)
 {
     internal const string VerifyClient = "wire-verify";
 
@@ -108,13 +138,19 @@ public sealed partial class WirePipeline(
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(actor);
         var name = request.HostName.Trim().TrimEnd('.').ToLowerInvariant();
-        var run = new WireRun(request.HostId, request.AppId, request.TabName.Trim(), name, false,
+        List<WireStep> steps =
         [
             new(WireSteps.Upstream, "Find where the app listens", StepState.Pending),
             new(WireSteps.Dns, "DNS record", StepState.Pending),
-            new(WireSteps.HomePort, "HomePort gate and tab", StepState.Pending),
-            new(WireSteps.Verify, "Check the address", StepState.Pending),
-        ], false);
+        ];
+        if (request.Proxy is not null)
+        {
+            steps.Add(new(WireSteps.Proxy, "Reverse proxy rule", StepState.Pending));
+        }
+
+        steps.Add(new(WireSteps.HomePort, "HomePort gate and tab", StepState.Pending));
+        steps.Add(new(WireSteps.Verify, "Check the address", StepState.Pending));
+        var run = new WireRun(request.HostId, request.AppId, request.TabName.Trim(), name, false, steps, false);
         return Begin(run, false, (r, ct) => WireAsync(r, request with { HostName = name }, actor, ct));
     }
 
@@ -130,7 +166,44 @@ public sealed partial class WirePipeline(
         return Begin(run, true, (r, ct) => UnwireAsync(r, actor, ct));
     }
 
-    public async Task<WireSuggestion?> SuggestAsync(string hostId, string appId, CancellationToken ct)
+    public Task<WireSuggestion?> SuggestAsync(string hostId, string appId, CancellationToken ct) =>
+        SuggestAsync(hostId, appId, null, ct);
+
+    /// <summary>Everything the Rig form offers, with defaults from discovery.</summary>
+    /// <param name="portal">Which portal's groups and categories; null for the first.</param>
+    public async Task<RigOptions?> OptionsAsync(string hostId, string appId, string? portal, CancellationToken ct)
+    {
+        if (await SuggestAsync(hostId, appId, portal, ct) is not { } suggestion)
+        {
+            return null;
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        var db = services.GetRequiredService<RiggingDb>();
+        var portals = await Portals.ListAsync(db, protection, ct);
+        var chosen = portals.FirstOrDefault(p => portal is null || p.Id == portal);
+        var connection = new HomePortConnection(chosen?.Url, chosen?.Token);
+        IReadOnlyList<string> categories = connection is { Url: { } url, Token: { } token }
+            ? await services.GetRequiredService<WiringService>().CategoriesAsync(url, token, ct)
+            : [];
+        var proxies = (await connections.ListConnectionsAsync(ct)).Connections
+            .Where(c => c is { Provider: ProviderCatalog.SynologyProxy, Configured: true, HostId: not null })
+            .Select(c => new RigProxy(c.HostId!, c.HostName!, c.Key[(c.HostId!.Length + 1)..], c.Name))
+            .ToList();
+        RigProxy? fronting = null;
+        if (proxies.Count > 0 && connection.Url is { } front)
+        {
+            var rules = (await routes.ListRulesAsync(ct)).Rules;
+            fronting = proxies.FirstOrDefault(p => rules.Any(r => r.HostId == p.HostId && r.Rule.ConnectionId == p.ConnectionId
+                && r.Rule.SourceHost.Equals(front.IdnHost, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        return new(suggestion, [.. (await dns.ZonesAsync(ct)).Select(z => z.Zone)],
+            [.. portals.Select(p => new RigPortal(p.Id, p.Name))], chosen?.Id, categories, proxies, fronting);
+    }
+
+    private async Task<WireSuggestion?> SuggestAsync(string hostId, string appId, string? portal, CancellationToken ct)
     {
         var report = await status.GetAsync(ct);
         if (report.Apps.FirstOrDefault(r => r.Status.HostId == hostId && r.Status.AppId == appId) is not { } row)
@@ -141,7 +214,7 @@ public sealed partial class WirePipeline(
         await using var scope = scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<RiggingDb>();
-        var connection = await HomePortSettings.GetAsync(db, protection, ct);
+        var connection = await PortalAsync(db, portal, ct);
         var choice = await UpstreamAsync(db, row, connection, ct);
         var name = row.Status.Known?.Name ?? row.Status.Name;
         var label = row.Status.Known?.Suggest ?? row.Status.Name;
@@ -252,6 +325,19 @@ public sealed partial class WirePipeline(
             return;
         }
 
+        var healthPath = string.IsNullOrWhiteSpace(request.HealthPath) ? "/" : request.HealthPath.Trim();
+        if (!IsHealthPath(healthPath) || !WireAccess.All.Contains(request.Access))
+        {
+            Stop("The health path starts with / and has no spaces, and who gets in is one of the offered choices.");
+            return;
+        }
+
+        if (request.Proxy?.Target is { } asked && !IsAddress(asked.Trim()))
+        {
+            Stop("The reverse proxy's destination must be an address like http://192.168.0.20:8080.");
+            return;
+        }
+
         var report = await status.GetAsync(ct);
         if (report.Apps.FirstOrDefault(r => r.Status.HostId == request.HostId && r.Status.AppId == request.AppId) is not { } row)
         {
@@ -276,9 +362,27 @@ public sealed partial class WirePipeline(
             return;
         }
 
-        var connection = await HomePortSettings.GetAsync(db, protection, ct);
-        string upstream;
-        if (!string.IsNullOrWhiteSpace(request.Upstream))
+        var portal = request.Portal is Portals.DefaultId ? null : request.Portal;
+        if (record is not null && !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal) && record.Portal != portal)
+        {
+            Stop("This app is wired in another portal. Unwire it first.");
+            return;
+        }
+
+        var connection = await PortalAsync(db, portal, ct);
+        if (portal is not null && connection.Url is null)
+        {
+            Stop("There's no such portal.");
+            return;
+        }
+
+        request = request with { Portal = portal, HealthPath = healthPath };
+        var upstream = "";
+        if (!request.Gate && request.Proxy is null)
+        {
+            Set(run, WireSteps.Upstream, StepState.Skipped, "Not needed without a gate or a reverse proxy.");
+        }
+        else if (!string.IsNullOrWhiteSpace(request.Upstream))
         {
             upstream = request.Upstream.Trim();
             if (!Uri.TryCreate(upstream, UriKind.Absolute, out var given) || given.Scheme is not ("http" or "https")
@@ -304,9 +408,86 @@ public sealed partial class WirePipeline(
         }
 
         record = await DnsStepAsync(run, db, key, record, connection, request, actor, ct);
+        var proxied = true;
+        if (request.Proxy is not null)
+        {
+            (record, proxied) = await ProxyStepAsync(run, db, key, record, connection, request, upstream, actor, ct);
+        }
+
         var wired = await HomePortStepAsync(run, services, db, key, record, connection, request, upstream, actor, ct);
-        await VerifyStepAsync(run, name, upstream, wired, ct);
+        await VerifyStepAsync(run, name, healthPath, upstream, wired && proxied, ct);
     }
+
+    private async Task<HomePortConnection> PortalAsync(RiggingDb db, string? portal, CancellationToken ct) =>
+        portal is null or Portals.DefaultId ? await HomePortSettings.GetAsync(db, protection, ct)
+        : await Portals.GetAsync(db, protection, portal, ct) is { } other ? new(other.Url, other.Token)
+        : new(null, null);
+
+    private async Task<(WiringRecord? Record, bool Ok)> ProxyStepAsync(
+        Running run, RiggingDb db, string key, WiringRecord? record, HomePortConnection connection, WireRequest request,
+        string upstream, Actor actor, CancellationToken ct)
+    {
+        var proxy = request.Proxy!;
+        var name = request.HostName;
+        Set(run, WireSteps.Proxy, StepState.Running);
+        var target = proxy.Target?.Trim()
+            ?? (request.Gate ? await GateAddressAsync(connection, proxy, ct) : upstream);
+        if (target is null || !Uri.TryCreate(target, UriKind.Absolute, out var destination))
+        {
+            Set(run, WireSteps.Proxy, StepState.Failed,
+                "Rigging can't tell where HomePort's gate listens. Give the reverse proxy's destination.");
+            return (record, false);
+        }
+
+        ct.ThrowIfCancellationRequested();
+        var change = await routes.SaveRuleAsync(proxy.HostId, new ProxySaveArgs(proxy.ConnectionId, name, destination.Scheme,
+            destination.IdnHost, destination.Port, request.TabName.Trim()), actor, CancellationToken.None);
+        if (!change.Ok)
+        {
+            Set(run, WireSteps.Proxy, StepState.Failed, change.Message);
+            return (record, false);
+        }
+
+        var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
+        var tracked = (record ?? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true)))
+            with
+        {
+            Proxy = new(proxy.HostId, change.ConnectionId!, change.Id!),
+            HealthPath = request.HealthPath,
+        };
+        await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
+        Set(run, WireSteps.Proxy, StepState.Ok, change.Message);
+        return (tracked, true);
+    }
+
+    // Where the reverse proxy already sends HomePort's names, else the portal's own address when it's a LAN one.
+    private async Task<string?> GateAddressAsync(HomePortConnection connection, WireProxy proxy, CancellationToken ct)
+    {
+        if (connection.Url is not { } url)
+        {
+            return null;
+        }
+
+        var rules = (await routes.ListRulesAsync(ct)).Rules
+            .Where(r => r.HostId == proxy.HostId && (proxy.ConnectionId is null || r.Rule.ConnectionId == proxy.ConnectionId))
+            .Select(r => r.Rule);
+        if (rules.FirstOrDefault(r => r.SourceHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase)) is { } rule)
+        {
+            return $"{rule.DestinationScheme}://{rule.DestinationHost}:{rule.DestinationPort}";
+        }
+
+        return url.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || !url.IsDefaultPort
+            ? url.GetLeftPart(UriPartial.Authority)
+            : null;
+    }
+
+    private static bool IsHealthPath(string path) =>
+        path.Length <= 200 && path[0] == '/' && !path.StartsWith("//", StringComparison.Ordinal)
+        && !path.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '\\' or '#');
+
+    private static bool IsAddress(string text) =>
+        Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+        && uri.UserInfo.Length + uri.Query.Length + uri.Fragment.Length == 0 && uri.AbsolutePath == "/";
 
     /// <summary>
     /// The app's wiring record afterwards. A record it creates is written there first, so it's tracked even if the run
@@ -318,6 +499,12 @@ public sealed partial class WirePipeline(
     {
         var name = request.HostName;
         Set(run, WireSteps.Dns, StepState.Running);
+        if (request.SkipDns)
+        {
+            Set(run, WireSteps.Dns, StepState.Skipped, "Left DNS as it is.");
+            return record;
+        }
+
         if (await ResolveAsync(name, ct) is { Length: > 0 } addresses)
         {
             Set(run, WireSteps.Dns, StepState.Skipped, $"{name} already resolves ({string.Join(", ", addresses.Select(a => a.ToString()))}).");
@@ -364,7 +551,8 @@ public sealed partial class WirePipeline(
 
         var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
         var tracked = record is null
-            ? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true), Dns: intent)
+            ? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true), Dns: intent,
+                HealthPath: request.HealthPath)
             : record with { Dns = intent };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
 
@@ -405,6 +593,12 @@ public sealed partial class WirePipeline(
         var name = request.HostName;
         var tabName = request.TabName.Trim();
         Set(run, WireSteps.HomePort, StepState.Running);
+        if (!request.Gate && !request.Tab)
+        {
+            Set(run, WireSteps.HomePort, StepState.Skipped, "No gate route or tab wanted.");
+            return true;
+        }
+
         if (connection is not { Url: { } url, Token: { } token })
         {
             Set(run, WireSteps.HomePort, StepState.Skipped, "HomePort isn't set up, so there's no gate route or tab.");
@@ -441,7 +635,8 @@ public sealed partial class WirePipeline(
         }
 
         var drafted = await wiring.DraftWireAsync(url, token,
-            new WireForm(name, upstream, request.Group, tabName, request.Category, request.Image ?? await ImageAsync(request, ct)), ct);
+            new WireForm(name, upstream, request.Group, tabName, request.Category, request.Image ?? await ImageAsync(request, ct),
+                request.Access, request.Gate, request.Tab), ct);
         if (drafted.Draft is not { } draft)
         {
             Set(run, WireSteps.HomePort, StepState.Failed, drafted.Problem);
@@ -449,7 +644,8 @@ public sealed partial class WirePipeline(
         }
 
         // Saved before anything is sent, so whatever happens Unwire can find the items by their reference.
-        var made = new WiringRecord(tabName, name, draft.ClientRef, new PlanRef(draft.ClientRef), Dns: created);
+        var made = new WiringRecord(tabName, name, draft.ClientRef, new PlanRef(draft.ClientRef), Dns: created,
+            Proxy: record?.Proxy, Portal: request.Portal, HealthPath: request.HealthPath);
         await SaveAsync(db, key, made, isNew: record is null, actor, "wiring.wire");
         var applied = await wiring.ApplyAsync(url, token, draft, CancellationToken.None);
         if (applied.Problem is null && applied.Remaining is null)
@@ -473,7 +669,7 @@ public sealed partial class WirePipeline(
         {
             // Only a clear refusal of the first write means nothing was made. Otherwise the record stays, unsettled, so
             // a later Wire or Unwire finds what there is.
-            if (applied.Done == 0 && definite && created is null)
+            if (applied.Done == 0 && definite && created is null && record?.Proxy is null)
             {
                 await WiringStore.DeleteAsync(db, key, actor.Name, actor.Address, CancellationToken.None);
             }
@@ -544,7 +740,8 @@ public sealed partial class WirePipeline(
         return (plan, null);
     }
 
-    private async Task VerifyStepAsync(Running run, string name, string upstream, bool wired, CancellationToken ct)
+    private async Task VerifyStepAsync(
+        Running run, string name, string healthPath, string upstream, bool wired, CancellationToken ct)
     {
         if (!wired)
         {
@@ -553,7 +750,7 @@ public sealed partial class WirePipeline(
         }
 
         Set(run, WireSteps.Verify, StepState.Running);
-        var address = new Uri($"https://{name}/");
+        var address = new Uri($"https://{name}{healthPath}");
         string? problem = null;
         for (var attempt = 0; attempt < VerifyAttempts; attempt++)
         {
@@ -579,7 +776,7 @@ public sealed partial class WirePipeline(
                     return;
                 }
 
-                problem = $"{address} answers HTTP {code}. Check that {upstream} is reachable from HomePort.";
+                problem = $"{address} answers HTTP {code}. Check that {(upstream.Length > 0 ? upstream : "the app")} is reachable.";
             }
             catch (HttpRequestException e)
             {
@@ -610,10 +807,43 @@ public sealed partial class WirePipeline(
         }
 
         Publish(run, run.State with { AppName = record.AppName, Address = record.Address });
+        if (record.Proxy is not null)
+        {
+            var steps = run.State.Steps.ToList();
+            steps.Insert(steps.FindIndex(s => s.Id == WireSteps.Dns),
+                new(WireSteps.Proxy, "Remove the reverse proxy rule", StepState.Pending));
+            Publish(run, run.State with { Steps = steps });
+        }
+
         if (!await RemoveFromHomePortAsync(run, services, db, key, record, actor, ct))
         {
+            Set(run, WireSteps.Proxy, StepState.Skipped, "Kept, because HomePort may still route it.");
             Set(run, WireSteps.Dns, StepState.Skipped, "Kept, because HomePort may still route it.");
             return;
+        }
+
+        if (record.Dns is not null || record.Proxy is not null)
+        {
+            // HomePort's side is gone: a later Wire must not think it's still wired.
+            var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
+            record = record with { OwnerRef = reference, Wire = new PlanRef(reference, Direct: true), Unwire = null, Portal = null };
+            await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire");
+        }
+
+        if (record.Proxy is { } rule)
+        {
+            Set(run, WireSteps.Proxy, StepState.Running);
+            var removed = await routes.DeleteRuleAsync(rule.HostId, rule.ConnectionId, rule.RuleId, actor, ct);
+            if (!removed.Ok)
+            {
+                Set(run, WireSteps.Proxy, StepState.Failed, removed.Message);
+                Set(run, WireSteps.Dns, StepState.Skipped, "Kept, because the reverse proxy may still answer for it.");
+                return;
+            }
+
+            record = record with { Proxy = null };
+            await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire");
+            Set(run, WireSteps.Proxy, StepState.Ok, removed.Message);
         }
 
         if (record.Dns is not { } made)
@@ -622,10 +852,6 @@ public sealed partial class WirePipeline(
         }
         else
         {
-            // HomePort's side is gone, so only the DNS record is left: a later Wire must not think it's still wired.
-            var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
-            await SaveAsync(db, key, record with { OwnerRef = reference, Wire = new PlanRef(reference, Direct: true), Unwire = null },
-                isNew: false, actor, "wiring.unwire");
             Set(run, WireSteps.Dns, StepState.Running);
             var change = await dns.DeleteAsync(made.HostId, made.Zone, made.Name, made.Type, actor, ct);
             if (change.State is DnsStates.Refused or DnsStates.Unknown)
@@ -656,7 +882,7 @@ public sealed partial class WirePipeline(
             return false;
         }
 
-        var connection = await HomePortSettings.GetAsync(db, protection, ct);
+        var connection = await PortalAsync(db, record.Portal, ct);
         if (connection is not { Url: { } url, Token: { } token })
         {
             return Fail("HomePort isn't set up, so its gate route and tab can't be removed.");
