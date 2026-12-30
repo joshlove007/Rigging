@@ -76,7 +76,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         };
         var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
         var azureSetup = new AzureSetup(h.Azure, store, settings, new AzureDnsTest(dns),
-            name => h.AgentEnvironment.GetValueOrDefault(name), TimeProvider.System)
+            name => h.AgentEnvironment.GetValueOrDefault(name), TimeProvider.System, log)
         {
             RetryDelay = TimeSpan.Zero,
         };

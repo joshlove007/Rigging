@@ -322,8 +322,7 @@ internal sealed class AgentChannel(
                     SessionId.Length: > 0 and <= 64, Name: not null and { Length: <= 100 },
                     Zones: not null and { Count: <= 100 },
                 } create
-                    ? Ok(await ChangedAsync(Azure.CreateAsync(create, ct),
-                        r => $"azure.create {ReadCommands.TerminalSafe(create.Name)}: {(r.Ok ? r.Message : "failed: " + r.Message)}"))
+                    ? Ok(await Azure.CreateAsync(create, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job

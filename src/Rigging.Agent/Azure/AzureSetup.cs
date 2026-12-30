@@ -20,7 +20,7 @@ namespace Rigging.Agent.Azure;
 /// </summary>
 internal sealed partial class AzureSetup(
     HttpMessageHandler handler, ConnectionStore store, AgentSettings defaults, AzureDnsTest test,
-    Func<string, string?> environment, TimeProvider time) : IDisposable
+    Func<string, string?> environment, TimeProvider time, TextWriter log) : IDisposable
 {
     /// <summary>The Azure CLI's public client, which allows device code sign-in for Azure and Graph.</summary>
     public const string DefaultClientId = "04b07795-8ddb-461a-bbee-02f9e1bf7b46";
@@ -39,6 +39,7 @@ internal sealed partial class AzureSetup(
     private readonly HttpClient _http = new(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(30) };
     private readonly SemaphoreSlim _lock = new(1, 1);
     private Session? _session;
+    private ITimer? _expiry;
 
     /// <summary>The wait between tries while Azure catches up with what was just made.</summary>
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(5);
@@ -67,6 +68,7 @@ internal sealed partial class AzureSetup(
 
     public void Dispose()
     {
+        Forget();
         _http.Dispose();
         _lock.Dispose();
     }
@@ -108,6 +110,7 @@ internal sealed partial class AzureSetup(
                 Expires = expires,
                 Interval = interval,
             };
+            ForgetAfter(_session, expires - time.GetUtcNow());
             return new(_session.Id, userCode, (string?)body["verification_uri"] ?? "https://microsoft.com/devicelogin",
                 expires, (int)interval.TotalSeconds);
         }
@@ -179,7 +182,7 @@ internal sealed partial class AzureSetup(
                 return false;
             }
 
-            _session = null;
+            Forget();
             return true;
         }
         finally
@@ -195,15 +198,23 @@ internal sealed partial class AzureSetup(
     public async Task<ConnectionReply> CreateAsync(AzureCreateArgs args, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
-        try
+        // On its own, so a dropped connection neither stops it halfway nor waits for it before reconnecting.
+        var work = Task.Run(async () =>
         {
-            using var limit = new CancellationTokenSource(CreateLimit);
-            return await CreateLockedAsync(args, limit.Token);
-        }
-        finally
-        {
-            _lock.Release();
-        }
+            try
+            {
+                using var limit = new CancellationTokenSource(CreateLimit);
+                var reply = await CreateLockedAsync(args, limit.Token);
+                await log.WriteLineAsync(ReadCommands.TerminalSafe(
+                    $"azure.create {args.Name}: {(reply.Ok ? "" : "failed: ")}{reply.Message}"));
+                return reply;
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }, CancellationToken.None);
+        return await work.WaitAsync(ct);
     }
 
     private async Task<ConnectionReply> CreateLockedAsync(AzureCreateArgs args, CancellationToken ct)
@@ -238,7 +249,7 @@ internal sealed partial class AzureSetup(
 
         string? appObjectId = null;
         var assignments = new List<string>();
-        var saved = false;
+        string? saved = null;
         try
         {
             var management = session.AccessToken!;
@@ -283,10 +294,9 @@ internal sealed partial class AzureSetup(
                 assignments.Add(assignment);
             }
 
-            var id = Save(args, session.Tenant, clientId, secret, [.. chosen.Select(z => z!)]);
-            saved = true;
-            _session = null;
-            return await TestAsync(id, [.. chosen.Select(z => z!)], ct);
+            saved = Save(args, session.Tenant, clientId, secret, [.. chosen.Select(z => z!)]);
+            Forget();
+            return await TestAsync(saved, [.. chosen.Select(z => z!)], ct);
         }
         catch (Exception e) when (e is AzureFailure or AgentRefusal or IOException or UnauthorizedAccessException
             or HttpRequestException or OperationCanceledException)
@@ -299,9 +309,9 @@ internal sealed partial class AzureSetup(
                 HttpRequestException or OperationCanceledException => "Azure didn't answer in time.",
                 _ => "The agent couldn't write its state folder.",
             };
-            if (saved)
+            if (saved is not null)
             {
-                return new(true, $"Saved, but the test didn't finish: {message}", ProviderCatalog.AzureDns);
+                return new(true, $"Saved, but the test didn't finish: {message}", saved);
             }
 
             if (appObjectId is not null && !await RemoveAsync(session, appObjectId, assignments))
@@ -369,24 +379,34 @@ internal sealed partial class AzureSetup(
         return new(true, $"Saved. Azure may need a few more minutes: {message}", id);
     }
 
+    // The app goes first, so nothing is left that could use its secret; then each role assignment on its own.
     private async Task<bool> RemoveAsync(Session session, string appObjectId, IReadOnlyList<string> assignments)
     {
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var removed = true;
         try
         {
-            foreach (var assignment in assignments)
-            {
-                await SendAsync(HttpMethod.Delete, assignment, session.AccessToken!, null, limit.Token);
-            }
-
             var graph = await RefreshAsync(session, GraphScope, limit.Token);
             await SendAsync(HttpMethod.Delete, $"{Graph}applications/{Uri.EscapeDataString(appObjectId)}", graph, null, limit.Token);
-            return true;
         }
         catch (Exception e) when (e is AzureFailure or HttpRequestException or OperationCanceledException)
         {
-            return false;
+            removed = false;
         }
+
+        foreach (var assignment in assignments)
+        {
+            try
+            {
+                await SendAsync(HttpMethod.Delete, assignment, session.AccessToken!, null, limit.Token);
+            }
+            catch (Exception e) when (e is AzureFailure or HttpRequestException or OperationCanceledException)
+            {
+                // A role held by a deleted app grants nothing.
+            }
+        }
+
+        return removed;
     }
 
     private async Task PollAsync(Session session, CancellationToken ct)
@@ -409,6 +429,7 @@ internal sealed partial class AzureSetup(
             session.RefreshToken = (string?)body["refresh_token"];
             session.Tenant = TenantOf(token) ?? session.Tenant;
             session.Expires = time.GetUtcNow() + SessionLife;
+            ForgetAfter(session, SessionLife);
             return;
         }
 
@@ -577,12 +598,27 @@ internal sealed partial class AzureSetup(
 
     private Session? Current(string sessionId)
     {
-        if (_session is { } session && time.GetUtcNow() > session.Expires)
+        if (_session is { } session && time.GetUtcNow() >= session.Expires)
         {
-            _session = null;
+            Forget();
         }
 
         return _session?.Id == sessionId ? _session : null;
+    }
+
+    private void Forget()
+    {
+        Interlocked.Exchange(ref _session, null);
+        _expiry?.Dispose();
+        _expiry = null;
+    }
+
+    // The tokens go when their time is up, even if nobody asks again.
+    private void ForgetAfter(Session session, TimeSpan delay)
+    {
+        _expiry?.Dispose();
+        _expiry = time.CreateTimer(
+            state => Interlocked.CompareExchange(ref _session, null, (Session)state!), session, delay, Timeout.InfiniteTimeSpan);
     }
 
     private static AzureSignInStatus Failed(string message) => new(AzureSignInStates.Failed, message, []);

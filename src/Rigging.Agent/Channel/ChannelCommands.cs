@@ -91,7 +91,7 @@ internal static class ChannelCommands
                 [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler)], pairing.HostId, state.SealingKeyPath);
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
-                Environment.GetEnvironmentVariable, TimeProvider.System);
+                Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
             using var library = new LibraryInstaller(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
