@@ -69,7 +69,7 @@ public sealed class LocalAccountTests
         var store = factory.Services.GetRequiredService<LocalSignInStore>();
         Assert.Null(await store.SaveAsync(
             store.Current with { Recovery = true, MailHost = "mail.example.com", MailFrom = "rigging@example.com", MailSecurity = MailSettings.SecurityTls },
-            null, null, publicUrlSet: true, "admin test", null, Ct));
+            null, null, publicUrlHttps: true, "admin test", null, Ct));
         // The link as emailed: the admin id and the credential stamp it was made for.
         var token = Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions
             .CreateProtector(factory.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), "Rigging.Auth.PasswordReset");

@@ -46,6 +46,7 @@ internal sealed class SignInThrottle
     public const int AddressAndUserLimit = 5;
     public const int UserLimit = 200;
     public const int CodeLimit = 6;
+    public const int SelfServiceLimit = 5;
 
     /// <summary>Extra keys in the address table that only grace attempts may use, so a clean address can still try once
     /// every 30 seconds when every address entry is at its limit.</summary>
@@ -68,6 +69,7 @@ internal sealed class SignInThrottle
         _pairs = new(pairCapacity, () => _window);
         _failed = new(capacity, () => _window);
         _code = new(capacity, () => _window);
+        _selfService = new(pairCapacity, () => _window);
     }
 
     /// <summary>Failed attempts per address and name before a lockout, and how long it lasts.</summary>
@@ -99,6 +101,7 @@ internal sealed class SignInThrottle
 
     // Codes are only checked for real admins, after their password, so this table only ever holds real names.
     private readonly Counter _code;
+    private readonly Counter _selfService;
     private readonly Dictionary<string, DateTimeOffset> _graceUsed = new(StringComparer.Ordinal);
     private DateTimeOffset _lastPrune = DateTimeOffset.MinValue;
 
@@ -206,6 +209,27 @@ internal sealed class SignInThrottle
         }
     }
 
+    /// <summary>
+    /// Registration and recovery have their own per-address quota, so they can't use up (or be used to block) password
+    /// sign-in from the same address.
+    /// </summary>
+    public Attempt? StartSelfService(HttpContext http, string flow)
+    {
+        var key = flow + "\n" + ClientAddress.Key(http.Connection.RemoteIpAddress);
+        var now = _time.GetUtcNow();
+        lock (_gate)
+        {
+            PruneIfDue(now);
+            if (_selfService.Failures(key, now) >= SelfServiceLimit || !_selfService.TryMakeRoom(key, now, SelfServiceLimit))
+            {
+                return null;
+            }
+
+            var bucket = _selfService.Add(key, now);
+            return new Attempt(this, () => _selfService.Remove(key, bucket));
+        }
+    }
+
     /// <summary>Starts checking a code for this admin, or returns null when the limit is reached.</summary>
     public Attempt? StartCode(string userName)
     {
@@ -290,6 +314,7 @@ internal sealed class SignInThrottle
         _pairs.Prune(now);
         _failed.Prune(now);
         _code.Prune(now);
+        _selfService.Prune(now);
         foreach (var (key, last) in _graceUsed)
         {
             if (now - last >= GraceInterval)

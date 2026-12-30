@@ -55,7 +55,7 @@
         }
 
         // Every request counts against the address, so the form can't be used to flood anyone.
-        if (Throttle.StartPassword(HttpContext, "recover:" + Identifier.Trim().ToLowerInvariant()) is null)
+        if (Throttle.StartSelfService(HttpContext, "recover") is null)
         {
             _error = SignInMessages.TooMany;
             return;
