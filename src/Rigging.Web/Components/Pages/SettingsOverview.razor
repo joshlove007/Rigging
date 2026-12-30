@@ -32,15 +32,17 @@ else
                 @foreach (var step in steps)
                 {
                     <li>
-                        <a class="rg-list-row" href="@step.Href">
-                            <MudIcon Icon="@(step.Done ? Icons.Material.Filled.CheckCircle : Icons.Material.Outlined.Circle)"
-                                     Color="@(step.Done ? Color.Success : Color.Default)" Size="Size.Small" />
-                            <span class="rg-grow">
-                                <span class="rg-strong">@step.Title<span class="rg-visually-hidden">@(step.Done ? " (done)" : " (to do)")</span></span>
-                                <span class="rg-muted rg-small rg-block">@step.Hint</span>
-                            </span>
-                            <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" />
-                        </a>
+                        @if (step.TopLevelOnly)
+                        {
+                            <Rigging.Web.Components.Tokens.TopLevelOnly @key="step.Href">
+                                <ChildContent><a class="rg-list-row" href="@step.Href">@StepBody(step)</a></ChildContent>
+                                <Otherwise><a class="rg-list-row" href="@step.Href" target="_blank" rel="noopener">@StepBody(step)</a></Otherwise>
+                            </Rigging.Web.Components.Tokens.TopLevelOnly>
+                        }
+                        else
+                        {
+                            <a class="rg-list-row" href="@step.Href">@StepBody(step)</a>
+                        }
                     </li>
                 }
             </ul>
@@ -70,14 +72,25 @@ else
 <AccountCard />
 
 @code {
-    private sealed record Step(bool Done, string Title, string Hint, string Href);
+    private sealed record Step(bool Done, string Title, string Hint, string Href, bool TopLevelOnly = false);
 
     private sealed record Tile(string Title, string Icon, string State, Tone Tone, string Detail, string Href);
 
+    private static RenderFragment StepBody(Step step) => @<text>
+        <MudIcon Icon="@(step.Done ? Icons.Material.Filled.CheckCircle : Icons.Material.Outlined.Circle)"
+                 Color="@(step.Done ? Color.Success : Color.Default)" Size="Size.Small" />
+        <span class="rg-grow">
+            <span class="rg-strong">@step.Title<span class="rg-visually-hidden">@(step.Done ? " (done)" : " (to do)")</span></span>
+            <span class="rg-muted rg-small rg-block">@step.Hint</span>
+        </span>
+        <MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" />
+    </text>;
+
     private readonly CancellationTokenSource _cts = new();
-    private ConnectionsOverview? _overview;
+    private ConnectionsList? _overview;
     private StatusReport? _report;
     private bool _publicAddress;
+    private int _hostCount;
 
     // The agents are only asked once the page is live: prerendering shouldn't wait on them.
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -96,7 +109,9 @@ else
             }
 
             _report = await Status.GetAsync(_cts.Token);
-            _overview = await Connections.GetAsync(_cts.Token);
+            var list = await Connections.ListConnectionsAsync(_cts.Token);
+            _hostCount = list.Hosts.Count;
+            _overview = list;
             StateHasChanged();
         }
         catch (OperationCanceledException)
@@ -106,18 +121,22 @@ else
     }
 
     private List<string> Zones() =>
-        [.. _overview!.Hosts.Where(h => h.Settings?.Dns.Configured == true).Select(h => h.Settings!.Dns.Zone.Value!).Distinct()];
+        [.. Of(ConnectionKind.Dns).SelectMany(c => (c.Values.GetValueOrDefault("zones")?.Value ?? "")
+            .Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .Select(line => line.Split('/')[^1]).Distinct()];
 
     private List<string> Managers() =>
-        [.. _overview!.Hosts.Where(h => h.Settings?.Arcane.Configured == true).Select(h => h.HostName)];
+        [.. Of(ConnectionKind.Containers).Select(c => c.HostName ?? c.Name).Distinct()];
 
     // A host that's offline or didn't answer may hold the settings, so "not set up" can't be claimed.
-    private bool Unread => _overview!.Hosts.Any(h => h.Settings is null);
+    private bool Unread => _overview!.Hosts.Any(h => h.Problem is not null);
+
+    private IReadOnlyList<ConnectionInfo> Of(ConnectionKind kind) => [.. _overview!.Connections.Where(c => c.Kind == kind && c.Configured)];
 
     private List<Step> Steps() =>
     [
-        new(_overview!.Hosts.Count > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
-        new(_overview.HomePort.Configured, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
+        new(_hostCount > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
+        new(Of(ConnectionKind.Portal).Count > 0, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
         .. Zones().Count > 0 || !Unread
             ? [new Step(Zones().Count > 0, "Connect DNS", "Azure DNS, so publishing can make the records.", "/settings/dns")]
             : Array.Empty<Step>(),
@@ -125,7 +144,8 @@ else
             ? [new Step(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers")]
             : Array.Empty<Step>(),
         new(_publicAddress, "Set your public address", "So Rigging can tell when a DNS name points somewhere else.", "/settings/dns"),
-        new(SignIn.Providers.Values.Any(p => p.Enabled) || SignIn.Ldap.Enabled, "Set up single sign-on", "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in"),
+        new(SignIn.Providers.Values.Any(p => p.Enabled) || SignIn.Ldap.Enabled, "Set up single sign-on",
+            "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in", TopLevelOnly: true),
     ];
 
     // What a tile says for a kind of connection the hosts keep.
@@ -143,14 +163,16 @@ else
         yield return new("DNS providers", Icons.Material.Outlined.Public, dns.State, dns.Tone, dns.Detail, "/settings/dns");
         var arcane = HostTile(managers.Count, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
         yield return new("Container managers", Icons.Material.Outlined.ViewInAr, arcane.State, arcane.Tone, arcane.Detail, "/settings/containers");
-        var (state, tone) = !_overview!.HomePort.Configured ? ("Not set up", Tone.Warn)
+        var portals = Of(ConnectionKind.Portal);
+        var (state, tone) = portals.Count == 0 ? ("Not set up", Tone.Warn)
             : _report?.HomePort.Problem is not null ? ("Problem", Tone.Bad)
             : ("Connected", Tone.Good);
         yield return new("Portals", Icons.Material.Outlined.Home, state, tone,
-            _overview.HomePort.Url ?? "No homepage connected.", "/settings/portals");
-        yield return new("Reverse proxies", Icons.Material.Outlined.AltRoute, _overview.HomePort.Configured ? "Connected" : "Not set up",
-            _overview.HomePort.Configured ? tone : Tone.Warn,
-            _overview.HomePort.Configured ? $"HomePort's gate: {Format.Count(routes, "route")}" : "HomePort's gate, once HomePort is connected.", "/settings/proxies");
+            portals.Count == 0 ? "No homepage connected." : string.Join(", ", portals.Select(p => p.Values.GetValueOrDefault("url")?.Value)),
+            "/settings/portals");
+        yield return new("Reverse proxies", Icons.Material.Outlined.AltRoute, state, tone,
+            portals.Count == 0 ? "HomePort's gate, once HomePort is connected." : $"HomePort's gate: {Format.Count(routes, "route")}",
+            "/settings/proxies");
     }
 
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
