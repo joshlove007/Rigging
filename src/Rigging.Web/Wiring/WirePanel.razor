@@ -119,9 +119,9 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
         </ul>
         @if (CannotRetry(record))
         {
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@(record.Gated
-                ? "The reverse proxy never confirmed its rule. Reconnect HomePort to try again, or Unrig."
-                : "The reverse proxy never confirmed its rule. Unrig, then rig it again.")</MudAlert>
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@(_homePort
+                ? "The reverse proxy never confirmed its rule. Unrig, then rig it again."
+                : "The reverse proxy never confirmed its rule. Reconnect HomePort to try again, or Unrig.")</MudAlert>
         }
         @if (record.Unwire?.ApprovalUrl is { } removal)
         {
@@ -446,7 +446,7 @@ else if (_options is { } options)
     // A retry that would send the name around HomePort's gate isn't offered: the gate needs HomePort connected,
     // and a route the rig doesn't know it made can't be retried as ungated.
     private bool CannotRetry(WiringRecord record) =>
-        HasHomePort(record) && record.Proxy is { RuleId: null } && (record.Gated ? !_homePort : _routedUpstream is not null);
+        HasHomePort(record) && record.Proxy is { RuleId: null } && (!_homePort || (!record.Gated && _routedUpstream is not null));
 
     private async Task<bool> HomePortReadyAsync(RiggingDb db, string? portal) =>
         portal is not null && await Portals.GetAsync(db, Protection, portal, CancellationToken.None) is { Url: not null, Token: not null };
