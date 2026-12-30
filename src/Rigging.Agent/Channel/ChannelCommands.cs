@@ -4,6 +4,7 @@ using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
@@ -90,7 +91,7 @@ internal static class ChannelCommands
             using var arcaneHandler = ArcaneClient.CreateHandler();
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler), proxy], pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
@@ -98,6 +99,8 @@ internal static class ChannelCommands
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var router = new RouterOperations(
+                () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
@@ -108,6 +111,7 @@ internal static class ChannelCommands
                 Library = library,
                 Apps = apps,
                 Jobs = jobs,
+                Router = router,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
         }

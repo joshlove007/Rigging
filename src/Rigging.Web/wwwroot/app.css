@@ -189,6 +189,16 @@ code, .rg-secret {
   border: 1px solid var(--rg-danger);
 }
 
+.rg-signin-remember {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.rg-signin-form .rg-signin-remember input {
+    width: auto;
+}
+
 .rg-signin-links {
   margin: 16px 0 0;
   font-size: .875rem;

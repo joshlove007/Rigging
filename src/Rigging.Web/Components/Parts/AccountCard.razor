@@ -3,6 +3,7 @@
     <h2 id="account" class="rg-panel-title">Your account</h2>
     <p>Signed in as <strong>@_name</strong>.</p>
     <div class="rg-actions">
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/account" Target="_blank">Manage your account</MudButton>
         @* Plain form posts, so signing out works with or without the live connection. *@
         <form method="post" action="@SignInPaths.SignOut">
             <AntiforgeryToken />

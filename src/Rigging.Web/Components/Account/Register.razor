@@ -1,0 +1,126 @@
+@page "/signin/register"
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Audit
+@using Rigging.Web.Data
+@using Rigging.Web.Mail
+@inject LocalSignInStore Local
+@inject SignInSettings Settings
+@inject SignInThrottle Throttle
+@inject NavigationManager Navigation
+@inject RiggingDb Db
+
+<PageTitle>Create account · Rigging</PageTitle>
+
+<section class="rg-card rg-signin">
+    <h1>Create account</h1>
+    @if (_done)
+    {
+        <p>Your account waits for an admin's approval. They'll give you a code to set up your authenticator app.</p>
+    }
+    else
+    {
+        @if (_error is not null)
+        {
+            <p class="rg-signin-error" role="alert">@_error</p>
+        }
+        <form method="post" @formname="register" @onsubmit="RegisterAsync" class="rg-signin-form">
+            <AntiforgeryToken />
+            <label for="register-name">User name</label>
+            <input id="register-name" name="UserName" value="@UserName" autocomplete="username" autocapitalize="none" maxlength="@AdminNames.MaxLength" required autofocus />
+            <label for="register-email">Email (for password recovery)</label>
+            <input id="register-email" name="Email" type="email" value="@Email" autocomplete="email" maxlength="254" />
+            <label for="register-password">Password (at least @AdminPasswords.MinLength characters)</label>
+            <input id="register-password" name="Password" type="password" autocomplete="new-password" maxlength="@AdminPasswords.MaxLength" required />
+            <label for="register-code">Registration password (from your admin)</label>
+            <input id="register-code" name="RegistrationPassword" type="password" autocomplete="off" maxlength="@AdminPasswords.MaxLength" required />
+            <button type="submit" class="rg-button">Create account</button>
+        </form>
+    }
+    <p class="rg-signin-links"><a href="@SignInPaths.SignIn?local=1">Back to sign-in</a></p>
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromForm(FormName = "register")]
+    private string? UserName { get; set; }
+
+    [SupplyParameterFromForm(FormName = "register")]
+    private string? Email { get; set; }
+
+    [SupplyParameterFromForm(FormName = "register")]
+    private string? Password { get; set; }
+
+    [SupplyParameterFromForm(FormName = "register")]
+    private string? RegistrationPassword { get; set; }
+
+    private bool _done;
+    private string? _error;
+
+    private bool Open => Local.Current.Registration && LocalAccess.Allows(HttpContext, Settings);
+
+    protected override void OnInitialized()
+    {
+        if (!Open)
+        {
+            Navigation.NavigateTo(SignInPaths.SignIn);
+        }
+    }
+
+    private async Task RegisterAsync()
+    {
+        if (!Open)
+        {
+            return;
+        }
+
+        if (Throttle.StartSelfService(HttpContext, "register") is not { } attempt)
+        {
+            _error = SignInMessages.TooMany;
+            return;
+        }
+
+        if (!AdminPasswords.Verify(RegistrationPassword, Local.Current.RegistrationPasswordHash))
+        {
+            _error = "The registration password is wrong.";
+            return;
+        }
+
+        var name = AdminNames.Normalize(UserName);
+        var email = Email?.Trim() is { Length: > 0 } given ? given : null;
+        _error = name is null ? "A user name is 1 to 64 of a-z, 0-9, '.', '_' and '-'."
+            : email is not null && !MailAddresses.IsUsable(email) ? "That isn't an email address."
+            : AdminPasswords.Problem(Password)
+              ?? (await Db.Admins.AnyAsync(a => a.UserName == name, HttpContext.RequestAborted) ? "That user name is taken." : null);
+        if (_error is not null)
+        {
+            return;
+        }
+
+        attempt.Succeeded();
+        // Pending: it can't sign in until an admin approves it, which hands out the authenticator enrollment code.
+        Db.Admins.Add(new Admin
+        {
+            UserName = name!,
+            Email = email,
+            PasswordHash = AdminPasswords.Hash(Password!),
+            Status = AdminStatuses.Pending,
+            CreatedAt = DateTimeOffset.UtcNow,
+            CredentialStamp = CredentialStamps.New(),
+        });
+        AuditLog.Add(Db, HttpContext, "anonymous", "admin.registered", $"admin {name}, waiting for approval");
+        try
+        {
+            await Db.SaveChangesAsync(HttpContext.RequestAborted);
+        }
+        catch (DbUpdateException e) when (e.InnerException is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 19 })
+        {
+            // Someone registered the same name at the same moment.
+            _error = "That user name is taken.";
+            return;
+        }
+
+        _done = true;
+    }
+}

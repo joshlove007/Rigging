@@ -17,7 +17,7 @@ internal static class AuthCookies
 
     public static string? Read(HttpRequest request, string name) => request.Cookies[NameFor(request, name)];
 
-    public static void Write(HttpContext http, string name, string value, DateTimeOffset expires) =>
+    public static void Write(HttpContext http, string name, string value, DateTimeOffset? expires) =>
         http.Response.Cookies.Append(NameFor(http.Request, name), value, Options(http.Request, expires));
 
     public static void Delete(HttpContext http, string name)

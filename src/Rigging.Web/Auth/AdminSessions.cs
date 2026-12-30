@@ -31,7 +31,7 @@ internal static class AdminSessions
     /// returns the token for <see cref="WriteCookie"/>, which goes out only once the session is committed.
     /// </summary>
     public static string Add(
-        RiggingDb db, Admin admin, HttpContext http, string method = SessionMethods.Password, string secondFactor = SecondFactors.Totp)
+        RiggingDb db, Admin admin, HttpContext http, string method = SessionMethods.Password, string secondFactor = SecondFactors.Totp, int? rememberDays = null)
     {
         var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
         var now = DateTimeOffset.UtcNow;
@@ -41,7 +41,8 @@ internal static class AdminSessions
             AdminId = admin.Id,
             CreatedAt = now,
             LastSeenAt = now,
-            ExpiresAt = now + IdleTimeout,
+            ExpiresAt = now + Idle(rememberDays),
+            RememberDays = rememberDays,
             UserAgent = http.Request.Headers.UserAgent.ToString() is { Length: > 0 } agent ? agent[..Math.Min(agent.Length, 256)] : null,
             Address = http.Connection.RemoteIpAddress?.ToString(),
             Method = method,
@@ -50,14 +51,19 @@ internal static class AdminSessions
         return token;
     }
 
-    public static void WriteCookie(HttpContext http, string token)
+    /// <summary>The cookie, kept <paramref name="rememberDays"/> (else 7 days), or only until the browser closes.</summary>
+    public static void WriteCookie(HttpContext http, string token, int? rememberDays = null, bool persistent = true)
     {
-        AuthCookies.Write(http, AuthCookies.Session, token, DateTimeOffset.UtcNow + MaxLifetime);
+        AuthCookies.Write(http, AuthCookies.Session, token, persistent ? DateTimeOffset.UtcNow + Lifetime(rememberDays) : null);
         AutoSignIn.SignedIn(http);
     }
 
+    private static TimeSpan Idle(int? rememberDays) => rememberDays is { } days ? TimeSpan.FromDays(days) : IdleTimeout;
+
+    private static TimeSpan Lifetime(int? rememberDays) => rememberDays is { } days ? TimeSpan.FromDays(days) : MaxLifetime;
+
     public static bool IsValid(AdminSession session, Admin admin, bool external, DateTimeOffset now) =>
-        session.RevokedAt is null && session.ExpiresAt > now && session.CreatedAt + MaxLifetime > now &&
+        session.RevokedAt is null && session.ExpiresAt > now && session.CreatedAt + Lifetime(session.RememberDays) > now &&
         AdminAccess.IsAuthorized(admin, external, now);
 
     /// <summary>
@@ -99,8 +105,9 @@ internal static class AdminSessions
         if (now - valid.Session.LastSeenAt >= TouchInterval)
         {
             valid.Session.LastSeenAt = now;
-            var absolute = valid.Session.CreatedAt + MaxLifetime;
-            valid.Session.ExpiresAt = now + IdleTimeout < absolute ? now + IdleTimeout : absolute;
+            var absolute = valid.Session.CreatedAt + Lifetime(valid.Session.RememberDays);
+            var idle = Idle(valid.Session.RememberDays);
+            valid.Session.ExpiresAt = now + idle < absolute ? now + idle : absolute;
             await db.SaveChangesAsync(cancellationToken);
         }
     }

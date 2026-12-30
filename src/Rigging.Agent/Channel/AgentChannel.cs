@@ -9,6 +9,7 @@ using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
@@ -63,6 +64,9 @@ internal sealed class AgentChannel(
 
     /// <summary><c>job.status</c>.</summary>
     internal AgentJobs? Jobs { get; init; }
+
+    /// <summary>The router ops.</summary>
+    internal RouterOperations? Router { get; init; }
 
     public Uri SocketUri
     {
@@ -357,6 +361,16 @@ internal sealed class AgentChannel(
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
                     ? Ok(result)
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.RouterOverview when Router is not null:
+                return Ok(await Router.OverviewAsync(ChannelMessages.ReadBody<RouterArgs>(args) ?? new RouterArgs(), ct));
+            case AgentOps.RouterForwardSave when Router is not null:
+                return ChannelMessages.ReadBody<ForwardSaveArgs>(args) is { Forward: not null } save
+                    ? Ok(await ChangedAsync(Router.SaveAsync(save, ct), c => $"router.forward.save {save.Forward.Name}: {c.State}. {c.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.RouterForwardDelete when Router is not null:
+                return ChannelMessages.ReadBody<ForwardDeleteArgs>(args) is { Id.Length: > 0 and <= 64, Revision: not null } remove
+                    ? Ok(await ChangedAsync(Router.DeleteAsync(remove, ct), c => $"router.forward.delete {remove.Id}: {c.State}. {c.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

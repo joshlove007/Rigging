@@ -49,17 +49,23 @@ public static class AgentOps
     public const string ProxySave = "proxy.save";
     public const string ProxyDelete = "proxy.delete";
 
+    /// <summary>The router's status, devices and port forwards.</summary>
+    public const string RouterOverview = "router.overview";
+
+    public const string RouterForwardSave = "router.forward.save";
+    public const string RouterForwardDelete = "router.forward.delete";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
-        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
         DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
-        ProxySave, ProxyDelete,
+        ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
