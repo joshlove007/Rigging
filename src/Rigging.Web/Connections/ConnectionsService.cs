@@ -30,7 +30,7 @@ public sealed record ConnectionsOverview(HomePortConnectionStatus HomePort, IRea
 /// The connections Rigging uses: HomePort (stored here) and Azure DNS and Arcane (stored by each host's agent).
 /// Secrets for an agent are sealed to its key and never stored or logged here.
 /// </summary>
-public sealed class ConnectionsService(
+public sealed partial class ConnectionsService(
     IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, IDataProtectionProvider protection,
     StatusService status, TimeProvider time)
 {
@@ -119,31 +119,9 @@ public sealed class ConnectionsService(
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var saved = await HomePortSettings.GetAsync(db, protection, ct);
-        var target = saved.Url;
-        if (!string.IsNullOrWhiteSpace(url))
-        {
-            if (!HomePortSettings.TryParseUrl(url, out target))
-            {
-                return new(false, "HomePort's address must be an http or https address.");
-            }
-
-            // The saved token only goes to the saved address.
-            if (string.IsNullOrWhiteSpace(token) && target!.GetLeftPart(UriPartial.Authority) != saved.Url?.GetLeftPart(UriPartial.Authority))
-            {
-                return new(false, "Enter the token to test a different address.");
-            }
-        }
-
-        if (target is null)
-        {
-            return new(false, "Enter HomePort's address.");
-        }
-
-        var client = scope.ServiceProvider.GetRequiredService<HomePortClient>();
-        var snapshot = await client.FetchAsync(target, string.IsNullOrWhiteSpace(token) ? saved.Token ?? "" : token.Trim(), ct);
-        var (ok, sentence) = HomePortCheck.Describe(snapshot);
-        return new(ok, sentence);
+        var portal = await Portals.GetAsync(db, protection, Portals.DefaultId, ct);
+        var (ok, message) = await TestPortalAsync(scope.ServiceProvider, portal, url, token, ct);
+        return new(ok, message);
     }
 
     private async Task<HostConnections> ReadAsync(HostSummary host, CancellationToken ct)

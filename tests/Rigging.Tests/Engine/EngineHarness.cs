@@ -64,18 +64,22 @@ internal sealed class EngineHarness : IAsyncDisposable
         var log = TextWriter.Synchronized(h.AgentLog);
         var settings = new AgentSettings(state.Directory, name => h.AgentEnvironment.GetValueOrDefault(name));
         var jobs = new AgentJobs(log, TimeProvider.System);
-        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System);
+        var store = new ConnectionStore(state.Directory, settings);
+        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store };
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
-        var library = new LibraryInstaller(() => settings.Arcane().Settings, () => h.Docker, h.Arcane, jobs, log)
+        var connectionOps = new ConnectionOperations(store, settings, [new AzureDnsTest(dns), new ArcaneTest(h.Arcane)],
+            pairing.HostId, state.SealingKeyPath);
+        var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
         };
-        var apps = new AppActions(() => settings.Arcane().Settings, () => h.Docker, h.Arcane, jobs, log);
+        var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
         var key = state.LoadSigningKey();
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
         {
             Dns = dns,
             Settings = settingsOps,
+            Connections = connectionOps,
             Library = library,
             Apps = apps,
             Jobs = jobs,

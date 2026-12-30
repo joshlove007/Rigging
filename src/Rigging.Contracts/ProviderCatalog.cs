@@ -1,0 +1,79 @@
+namespace Rigging.Contracts;
+
+public enum ConnectionKind { Dns, Containers, Portal, ReverseProxy, Router }
+
+/// <summary>One setting of a connection. Secrets are write-only.</summary>
+public sealed record ProviderField(
+    string Key, string Label, bool Secret = false, bool Required = true, string? Default = null, string? Help = null);
+
+/// <summary>A kind of connection Rigging knows. <see cref="OnAgent"/> ones are kept by a host's agent.</summary>
+/// <param name="Derived">Comes with another connection (HomePort's gate); it can't be added on its own.</param>
+public sealed record ProviderType(
+    string Id, ConnectionKind Kind, string Name, bool OnAgent, IReadOnlyList<ProviderField> Fields, bool Derived = false);
+
+public static class ProviderCatalog
+{
+    public const string AzureDns = "azure-dns";
+    public const string Arcane = "arcane";
+    public const string HomePort = "homeport";
+    public const string HomePortGate = "homeport-gate";
+    public const string SynologyProxy = "synology-proxy";
+    public const string Unifi = "unifi";
+
+    public static readonly IReadOnlyList<ProviderType> All =
+    [
+        new(AzureDns, ConnectionKind.Dns, "Azure DNS", true,
+        [
+            new("tenantId", "Tenant ID"),
+            new("clientId", "Client (application) ID"),
+            new("clientSecret", "Client secret", Secret: true),
+            new("zones", "DNS zones", Help: "One per line: subscription ID/resource group/zone"),
+            new("ttl", "TTL in seconds", Required: false, Default: "3600"),
+        ]),
+        new(Arcane, ConnectionKind.Containers, "Arcane", true,
+        [
+            new("url", "Arcane address"),
+            new("apiKey", "API key", Secret: true),
+            new("environment", "Environment", Required: false, Default: "0"),
+            new("webUrl", "Web address", Required: false, Help: "Where you open Arcane, for links"),
+        ]),
+        new(HomePort, ConnectionKind.Portal, "HomePort", false,
+        [
+            new("url", "HomePort address"),
+            new("token", "Service token", Secret: true),
+        ]),
+        new(HomePortGate, ConnectionKind.ReverseProxy, "HomePort gate", false, [], Derived: true),
+        new(Unifi, ConnectionKind.Router, "UniFi", true,
+        [
+            new("url", "Console address"),
+            new("apiKey", "API key", Secret: true),
+            new("site", "Site", Required: false, Default: "default"),
+            new("fingerprint", "Certificate SHA-256", Required: false, Help: "For a console with a self-signed certificate"),
+        ]),
+    ];
+
+    public static ProviderType? Find(string? id) => All.FirstOrDefault(p => p.Id == id);
+}
+
+/// <summary>A connection as the agent reports it. Secret values are only <see cref="SettingValue.Masked"/>.</summary>
+public sealed record AgentConnection(
+    string Id, string Provider, string Name, bool Configured, string? Problem, IReadOnlyDictionary<string, SettingValue> Values);
+
+public sealed record AgentConnectionList(IReadOnlyList<AgentConnection> Connections, bool CanReceiveSecrets);
+
+/// <summary><c>connections.save</c> and <c>connections.test</c>. A null <see cref="Id"/> adds a connection.</summary>
+/// <param name="SealedSecrets">New secrets by field, sealed to the agent; fields left out keep what's saved.</param>
+public sealed record ConnectionArgs(
+    string? Id,
+    string Provider,
+    string Name,
+    IReadOnlyDictionary<string, string> Values,
+    IReadOnlyDictionary<string, string>? SealedSecrets = null,
+    IReadOnlyList<string>? ClearSecrets = null)
+{
+    public static string SecretContext(string hostId, string provider, string field) => $"{hostId}|connection|{provider}|{field}";
+}
+
+public sealed record ConnectionIdArgs(string Id);
+
+public sealed record ConnectionReply(bool Ok, string Message, string? Id = null);

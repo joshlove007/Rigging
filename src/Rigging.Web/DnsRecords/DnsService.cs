@@ -9,7 +9,11 @@ namespace Rigging.Web.DnsRecords;
 
 /// <summary>The zone's records as one host's agent reads them; <see cref="Problem"/> says why there are none.</summary>
 public sealed record DnsView(
-    string? HostId, string? HostName, string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null);
+    string? HostId, string? HostName, string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null,
+    IReadOnlyList<string>? Zones = null);
+
+/// <summary>A zone Rigging manages records in, and the host whose agent does it.</summary>
+public sealed record ManagedZone(HostSummary Host, string Zone);
 
 /// <summary>
 /// The DNS zone, through the agent that has Azure DNS set up. Creates, updates and deletes only Rigging's own records;
@@ -20,20 +24,20 @@ public sealed class DnsService(
 {
     public const string NotSetUp = "Azure DNS isn't set up on a connected host. Set it up under Connections.";
 
-    /// <summary>The first connected host, by name, whose agent has Azure DNS set up, and its zone.</summary>
-    public async Task<(HostSummary Host, string Zone)?> FindHostAsync(CancellationToken ct)
+    /// <summary>Every zone a connected host's agent manages, hosts by name; a zone on two hosts is listed once.</summary>
+    public async Task<IReadOnlyList<ManagedZone>> ZonesAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var zones = new List<ManagedZone>();
         foreach (var host in (await hosts.ListAsync(db, ct)).Where(h => h.Connected))
         {
             try
             {
-                var settings = await agents.AskAsync<AgentSettingsView>(host.Id, AgentOps.SettingsGet, null, ct);
-                if (settings.Dns is { Configured: true, Zone.Value: { } zone })
-                {
-                    return (host, zone);
-                }
+                var reply = await agents.AskAsync<DnsZone>(host.Id, AgentOps.DnsList, new DnsListArgs(ZonesOnly: true), ct);
+                // An older agent answers with its one zone.
+                var names = reply.Zones ?? (reply is { Problem: null, Zone: { } only } ? [only] : []);
+                zones.AddRange(names.Select(z => new ManagedZone(host, z)));
             }
             catch (AgentCallException)
             {
@@ -41,21 +45,42 @@ public sealed class DnsService(
             }
         }
 
-        return null;
+        return [.. zones.DistinctBy(z => z.Zone)];
+    }
+
+    /// <summary>The first connected host, by name, whose agent has Azure DNS set up, and its first zone.</summary>
+    public async Task<(HostSummary Host, string Zone)?> FindHostAsync(CancellationToken ct) =>
+        await ZonesAsync(ct) is [var first, ..] ? (first.Host, first.Zone) : null;
+
+    /// <summary>The managed zone <paramref name="name"/> is in (the longest that fits), or null.</summary>
+    public async Task<(HostSummary Host, string Zone)?> FindZoneAsync(string name, CancellationToken ct) =>
+        Match(await ZonesAsync(ct), name) is { } zone ? (zone.Host, zone.Zone) : null;
+
+    private static ManagedZone? Match(IReadOnlyList<ManagedZone> zones, string name)
+    {
+        var value = name.Trim().TrimEnd('.').ToLowerInvariant();
+        return zones.Where(z => value == z.Zone || value.EndsWith("." + z.Zone, StringComparison.Ordinal))
+            .MaxBy(z => z.Zone.Length);
     }
 
     /// <summary>The records, from <paramref name="hostId"/> or, when null, the host with Azure DNS set up.</summary>
-    public async Task<DnsView> ListAsync(string? hostId, CancellationToken ct)
+    public Task<DnsView> ListAsync(string? hostId, CancellationToken ct) => ListAsync(hostId, null, ct);
+
+    /// <param name="zone">One of <see cref="ZonesAsync"/>; null for the first.</param>
+    public async Task<DnsView> ListAsync(string? hostId, string? zone, CancellationToken ct)
     {
-        if (await HostAsync(hostId, ct) is not { } host)
+        var target = hostId is null && zone is not null
+            ? (await ZonesAsync(ct)).FirstOrDefault(z => z.Zone == zone)?.Host
+            : await HostAsync(hostId, null, ct);
+        if (target is not { } host)
         {
             return new(null, null, null, [], NotSetUp);
         }
 
         try
         {
-            var zone = await agents.AskAsync<DnsZone>(host.Id, AgentOps.DnsList, null, ct, TimeSpan.FromSeconds(60));
-            return new(host.Id, host.Name, zone.Zone, zone.Records, zone.Problem);
+            var reply = await agents.AskAsync<DnsZone>(host.Id, AgentOps.DnsList, new DnsListArgs(zone), ct, TimeSpan.FromSeconds(60));
+            return new(host.Id, host.Name, reply.Zone, reply.Records, reply.Problem, reply.Zones);
         }
         catch (AgentCallException e)
         {
@@ -76,11 +101,12 @@ public sealed class DnsService(
     public Task<DnsChange> DeleteAsync(string? hostId, string name, string type, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type), name, type, "dns.record.deleted", actor, ct);
 
-    private async Task<HostSummary?> HostAsync(string? hostId, CancellationToken ct)
+    private async Task<HostSummary?> HostAsync(string? hostId, string? name, CancellationToken ct)
     {
         if (hostId is null)
         {
-            return (await FindHostAsync(ct))?.Host;
+            var zones = await ZonesAsync(ct);
+            return ((name is null ? null : Match(zones, name)) ?? (zones.Count > 0 ? zones[0] : null))?.Host;
         }
 
         await using var scope = scopes.CreateAsyncScope();
@@ -96,7 +122,7 @@ public sealed class DnsService(
             return new(DnsStates.Refused, name, "", detail, "Enter a name and a target.");
         }
 
-        if (await HostAsync(hostId, ct) is not { } host)
+        if (await HostAsync(hostId, name, ct) is not { } host)
         {
             return new(DnsStates.Refused, name, "", detail, NotSetUp);
         }

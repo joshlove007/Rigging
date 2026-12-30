@@ -19,9 +19,9 @@ wiring plans (design §5) come in v1.
 1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `cert.status`,
-   `dns.list`, `settings.get`, `settings.test`, `job.status`, `arcane.projects`) and changes only through `dns.upsert`,
-   `dns.delete`, `library.deploy`, `arcane.action` and `settings.set`. It never passes Docker's or Arcane's API
-   through.
+   `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
+   `arcane.projects`) and changes only through `dns.upsert`, `dns.delete`, `library.deploy`, `arcane.action`,
+   `settings.set`, `connections.save` and `connections.delete`. It never passes Docker's or Arcane's API through.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
@@ -65,9 +65,9 @@ which is acceptable because secrets on the channel are sealed to the agent's key
 
 ## DNS writes (optional)
 
-An agent with Azure DNS set up can write A and CNAME records in that one zone
+An agent with Azure DNS set up can write A and CNAME records in the zones it was given
 ([configuration.md](configuration.md#dns-records-azure-dns)), when an admin asks in Rigging. It refuses names outside
-the zone, the zone's own name, wildcard and underscore names, and any record whose `rigging` mark doesn't match what
+those zones, a zone's own name, wildcard and underscore names, and any record whose `rigging` mark doesn't match what
 Rigging wrote, so it never overwrites or deletes someone else's.
 
 ## Library installs and app actions (optional)

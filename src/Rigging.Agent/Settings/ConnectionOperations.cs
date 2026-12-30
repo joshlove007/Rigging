@@ -1,0 +1,213 @@
+using System.Security.Cryptography;
+using Rigging.Agent.Dns;
+using Rigging.Agent.Library;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
+
+namespace Rigging.Agent.Settings;
+
+/// <summary>How one kind of connection is tried. Routers and proxies register their own.</summary>
+internal interface IProviderTest
+{
+    string Provider { get; }
+
+    Task<(bool Ok, string Message)> TestAsync(ConnectionValues connection, CancellationToken ct);
+}
+
+internal sealed class AzureDnsTest(DnsRecords dns) : IProviderTest
+{
+    public string Provider => ProviderCatalog.AzureDns;
+
+    public Task<(bool Ok, string Message)> TestOneAsync(DnsSettings zone, CancellationToken ct) => dns.TestAsync(zone, ct);
+
+    public async Task<(bool Ok, string Message)> TestAsync(ConnectionValues connection, CancellationToken ct)
+    {
+        var zones = ConnectionStore.AzureZones(connection).ToList();
+        if (zones.Count == 0)
+        {
+            return (false, "Check the tenant and client IDs, the secret and the DNS zones.");
+        }
+
+        var messages = new List<string>();
+        var ok = true;
+        foreach (var zone in zones)
+        {
+            var (worked, message) = await dns.TestAsync(zone, ct);
+            ok &= worked;
+            messages.Add($"{zone.Zone}: {message}");
+        }
+
+        return (ok, string.Join(" ", messages));
+    }
+}
+
+internal sealed class ArcaneTest(HttpMessageHandler handler) : IProviderTest
+{
+    public string Provider => ProviderCatalog.Arcane;
+
+    public async Task<(bool Ok, string Message)> TestAsync(ConnectionValues connection, CancellationToken ct)
+    {
+        var arcane = ConnectionStore.ArcaneFrom(connection);
+        if (arcane.Problem() is { } problem)
+        {
+            return (false, problem);
+        }
+
+        try
+        {
+            using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(20) };
+            var client = new ArcaneClient(http, new Uri(arcane.Url!), arcane.Environment, arcane.ReadApiKey()!);
+            var count = await client.CountProjectsAsync(ct);
+            return (true, $"Connected to Arcane: {count} projects in environment {arcane.Environment}.");
+        }
+        catch (ArcaneException e)
+        {
+            return (false, e.Message);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException
+            || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return (false, "The agent couldn't reach Arcane at that address.");
+        }
+    }
+}
+
+/// <summary><c>connections.list</c>, <c>.save</c>, <c>.test</c> and <c>.delete</c>.</summary>
+internal sealed class ConnectionOperations(
+    ConnectionStore store, AgentSettings defaults, IReadOnlyList<IProviderTest> tests, string hostId, string sealingKeyPath)
+{
+    public AgentConnectionList List() => new(store.Views(), SealedSecrets.IsSupported && File.Exists(sealingKeyPath));
+
+    public ConnectionReply Save(ConnectionArgs args)
+    {
+        try
+        {
+            var secrets = Open(args);
+            var clear = args.ClearSecrets ?? [];
+            switch (args.Id)
+            {
+                case ProviderCatalog.AzureDns when args.Provider == ProviderCatalog.AzureDns:
+                    defaults.SaveDns(new(V("tenantId"), V("subscriptionId"), V("resourceGroup"), V("zone"), V("clientId"),
+                        int.TryParse(V("ttl"), out var ttl) ? ttl : null), secrets.GetValueOrDefault("clientSecret"),
+                        clear.Contains("clientSecret"));
+                    return new(true, "Saved.", args.Id);
+                case ProviderCatalog.Arcane when args.Provider == ProviderCatalog.Arcane:
+                    defaults.SaveArcane(new(V("url"), V("environment")), secrets.GetValueOrDefault("apiKey"),
+                        clear.Contains("apiKey"));
+                    return new(true, "Saved.", args.Id);
+                default:
+                    var id = store.Save(args.Id, args.Provider, args.Name, args.Values, secrets, clear);
+                    var view = store.Views().First(v => v.Id == id);
+                    return new(true, view.Problem is null ? "Saved." : $"Saved. {view.Problem}", id);
+            }
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        {
+            return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
+        }
+
+        string? V(string key) => args.Values.GetValueOrDefault(key);
+    }
+
+    public async Task<ConnectionReply> TestAsync(ConnectionArgs args, CancellationToken ct)
+    {
+        IReadOnlyDictionary<string, string> secrets;
+        try
+        {
+            secrets = Open(args);
+        }
+        catch (AgentRefusal e)
+        {
+            return new(false, e.Message);
+        }
+
+        if (tests.FirstOrDefault(t => t.Provider == args.Provider) is not { } test)
+        {
+            return new(false, "This agent can't test that kind of connection.");
+        }
+
+        // The first Azure DNS and Arcane connections are tested as they'd be saved, environment included.
+        ConnectionValues connection;
+        if (args.Id == ProviderCatalog.AzureDns && args.Provider == ProviderCatalog.AzureDns)
+        {
+            var v = args.Values;
+            var (dns, view) = defaults.Dns(v.Count == 0 ? null : new(v.GetValueOrDefault("tenantId"),
+                v.GetValueOrDefault("subscriptionId"), v.GetValueOrDefault("resourceGroup"), v.GetValueOrDefault("zone"),
+                v.GetValueOrDefault("clientId")), secrets.GetValueOrDefault("clientSecret"));
+            if (dns is null)
+            {
+                return new(false, view.Problem!);
+            }
+
+            var (ok, message) = await ((AzureDnsTest)test).TestOneAsync(dns, ct);
+            return new(ok, message);
+        }
+
+        if (args.Id == ProviderCatalog.Arcane && args.Provider == ProviderCatalog.Arcane)
+        {
+            var v = args.Values;
+            var (arcane, view) = defaults.Arcane(v.Count == 0 ? null : new(v.GetValueOrDefault("url"),
+                v.GetValueOrDefault("environment")), secrets.GetValueOrDefault("apiKey"));
+            if (view.Problem is { } problem)
+            {
+                return new(false, problem);
+            }
+
+            connection = new(args.Id, args.Provider, "Arcane",
+                new Dictionary<string, string> { ["url"] = arcane.Url!, ["environment"] = arcane.Environment },
+                _ => arcane.ReadApiKey());
+        }
+        else
+        {
+            var saved = args.Values.Count == 0 && args.Id is { } id ? store.Get(id) : null;
+            connection = saved ?? store.Draft(args.Id, args.Provider, args.Name, args.Values, secrets);
+        }
+
+        var result = await test.TestAsync(connection, ct);
+        return new(result.Ok, result.Message);
+    }
+
+    public ConnectionReply Delete(string id)
+    {
+        try
+        {
+            if (id == ProviderCatalog.AzureDns)
+            {
+                defaults.SaveDns(new(), null, clearSecret: true);
+                return new(true, "Removed what was saved. Environment settings still apply.");
+            }
+
+            if (id == ProviderCatalog.Arcane)
+            {
+                defaults.SaveArcane(new(), null, clearKey: true);
+                return new(true, "Removed what was saved. Environment settings still apply.");
+            }
+
+            return store.Delete(id) ? new(true, "Removed.") : new(false, "There's no such connection.");
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        {
+            return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
+        }
+    }
+
+    private Dictionary<string, string> Open(ConnectionArgs args)
+    {
+        var secrets = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (field, box) in args.SealedSecrets ?? new Dictionary<string, string>())
+        {
+            try
+            {
+                secrets[field] = SealedSecrets.Open(File.ReadAllText(sealingKeyPath), box,
+                    ConnectionArgs.SecretContext(hostId, args.Provider, field));
+            }
+            catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException
+                or ArgumentException or PlatformNotSupportedException)
+            {
+                throw new AgentRefusal("The agent couldn't decrypt the secret. Pair the host again.", e);
+            }
+        }
+
+        return secrets;
+    }
+}
