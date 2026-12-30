@@ -14,7 +14,7 @@
 else if (Report is { HomePort.Configured: true })
 {
     var routes = Report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count();
-    <p>HomePort's gate has <strong>@Format.Count(routes, "route")</strong> to apps on your hosts.</p>
+    <p class="mb-3">HomePort's gate has <strong>@Format.Count(routes, "route")</strong> to apps on your hosts.</p>
 }
 
 <ConnectionsPanel Kind="ConnectionKind.ReverseProxy" Icon="@Icons.Material.Outlined.AltRoute"

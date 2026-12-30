@@ -57,17 +57,21 @@ else
                         {
                             <dt>@Label(type, field)</dt>
                             <dd class="rg-wrap">
-                                @if (field.Key is "url" or "webUrl" && Uri.TryCreate(text, UriKind.Absolute, out var link) && link.Scheme.StartsWith("http", StringComparison.Ordinal))
+                                @if (field.Key == "zones")
+                                {
+                                    <span title="@text">@string.Join(", ", text.Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(line => line.Split('/')[^1]))</span>
+                                }
+                                else if (field.Key is "url" or "webUrl" && Uri.TryCreate(text, UriKind.Absolute, out var link) && link.Scheme.StartsWith("http", StringComparison.Ordinal))
                                 {
                                     <a href="@link" target="_blank" rel="noopener noreferrer">@text</a>
                                 }
                                 else
                                 {
-                                    <span class="rg-pre">@text</span>
+                                    <span>@text</span>
                                 }
                                 @if (value.Source == SettingSource.Environment)
                                 {
-                                    <span class="rg-muted rg-small">(from the agent's compose file)</span>
+                                    <span class="rg-muted rg-small ml-1">(from the agent's compose file)</span>
                                 }
                             </dd>
                         }
