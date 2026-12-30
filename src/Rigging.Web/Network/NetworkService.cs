@@ -156,13 +156,13 @@ public sealed class NetworkService(IServiceScopeFactory scopes, AgentConnections
         })];
     }
 
-    // A host often has no address typed in; the router knows it under the same name.
+    // A host often has no address typed in; the router may know it under the same name. Only an unambiguous name counts.
     private static IReadOnlyList<LanHost> AddClientAddresses(IReadOnlyList<LanHost> lan, IReadOnlyList<RouterClient> clients) =>
-        [.. lan.Select(h => h with
+        [.. lan.Select(h =>
         {
-            Addresses = [.. h.Addresses.Concat(clients
-                .Where(c => c.Ip is not null && string.Equals(c.Name, h.Name, StringComparison.OrdinalIgnoreCase))
-                .Select(c => c.Ip!)).Distinct()],
+            var named = clients.Where(c => c.Ip is not null && string.Equals(c.Name, h.Name, StringComparison.OrdinalIgnoreCase))
+                .Take(2).ToList();
+            return named.Count == 1 ? h with { Guessed = named[0].Ip } : h;
         })];
 
     private static IReadOnlyList<ContainerInfo> Containers(string json)

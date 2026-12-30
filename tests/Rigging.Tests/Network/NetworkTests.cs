@@ -41,6 +41,9 @@ public sealed class NetworkTests
         Assert.Contains("container sonarr", findings.Single(f => f.ForwardId == "sonarr").Title, StringComparison.Ordinal);
         Assert.Equal(new PortForwardSpec("HTTPS to npm", "443", "192.168.1.10", "4443"), suggestion!.Forward);
         Assert.Null(ForwardAudit.Suggest443([.. forwards, Forward("https", "443", "192.168.1.10", "4443")], [Nas]));
+        // A device's name is only a guess at the host's address, and is said to be one.
+        Assert.True(ForwardAudit.Suggest443(forwards, [Nas with { Addresses = [], Guessed = "192.168.1.66" }])!.Guessed);
+        Assert.False(suggestion.Guessed);
     }
 
     [Fact]

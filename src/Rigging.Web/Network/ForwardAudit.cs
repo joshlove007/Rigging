@@ -7,16 +7,22 @@ using Rigging.Web.Status.Catalog;
 namespace Rigging.Web.Network;
 
 /// <summary>A paired host as the port forward audit sees it.</summary>
-/// <param name="Addresses">Its LAN addresses, from its page and from the router's client list.</param>
+/// <param name="Addresses">Its LAN addresses, as typed on its page.</param>
+/// <param name="Guessed">The address of the one device the router knows by the host's name. Devices name themselves.</param>
 public sealed record LanHost(
-    string Id, string Name, IReadOnlyList<string> Addresses, IReadOnlyList<ContainerInfo> Containers, string? EdgeContainer = null);
+    string Id, string Name, IReadOnlyList<string> Addresses, IReadOnlyList<ContainerInfo> Containers, string? EdgeContainer = null,
+    string? Guessed = null)
+{
+    public bool Has(string address) => address == Guessed || Addresses.Contains(address);
+}
 
 /// <summary>Something risky about one port forward.</summary>
 public sealed record ForwardFinding(Tone Tone, string ForwardId, string Title, string Detail);
 
 /// <summary>Port 443 isn't forwarded and there's a reverse proxy it could go to.</summary>
 /// <param name="Forward">The forward to add, or null when the host's LAN address isn't known.</param>
-public sealed record ProxySuggestion(string Proxy, string HostId, string HostName, PortForwardSpec? Forward);
+/// <param name="Guessed">The address comes from a device's name, so the admin should check it.</param>
+public sealed record ProxySuggestion(string Proxy, string HostId, string HostName, PortForwardSpec? Forward, bool Guessed = false);
 
 /// <summary>Reads port forwards against what runs on the hosts, and says what looks risky.</summary>
 public static class ForwardAudit
@@ -127,7 +133,8 @@ public static class ForwardAudit
         var forward = best.Ip is null ? null : new PortForwardSpec(
             $"HTTPS to {Name(best.Container)}", "443", best.Ip,
             best.HostPort.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        return new(Name(best.Container), best.Host.Id, best.Host.Name, forward);
+        return new(Name(best.Container), best.Host.Id, best.Host.Name, forward,
+            best.Ip is not null && best.Ip == best.Host.Guessed && !best.Host.Addresses.Contains(best.Ip));
     }
 
     public static bool IsReverseProxy(ContainerInfo container, LanHost host)
@@ -148,7 +155,7 @@ public static class ForwardAudit
     {
         foreach (var host in hosts)
         {
-            var onHost = host.Addresses.Contains(f.ForwardIp);
+            var onHost = host.Has(f.ForwardIp);
             foreach (var container in host.Containers.Where(c => c.State == ContainerState.Running))
             {
                 var published = container.Ports.Any(p => !p.IsLoopback
@@ -171,7 +178,7 @@ public static class ForwardAudit
 
     private static string? Lan(LanHost host) =>
         host.Addresses.FirstOrDefault(a => IPAddress.TryParse(a, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork
-            && !IPAddress.IsLoopback(ip));
+            && !IPAddress.IsLoopback(ip)) ?? host.Guessed;
 
     private static string Name(ContainerInfo container) => container.Name.TrimStart('/');
 }

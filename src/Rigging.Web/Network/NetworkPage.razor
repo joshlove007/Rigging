@@ -96,9 +96,9 @@ else
                                     }
                                 </div>
                             </div>
-                            @if (suggestion.Forward is { } add)
+                            @if (suggestion.Forward is not null)
                             {
-                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => SuggestAsync(add)">Forward 443</MudButton>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => SuggestAsync(suggestion)">Forward 443</MudButton>
                             }
                         </li>
                     }
@@ -275,7 +275,26 @@ else
         }
     }
 
-    private async Task LoadAsync(string? key) => _view = await Network.GetAsync(key, _cts.Token);
+    private async Task LoadAsync(string? key)
+    {
+        _view = await Network.GetAsync(key, _cts.Token);
+        if (_editing is not { } editing || _view.Overview is not { Problem: null } overview)
+        {
+            return;
+        }
+
+        // The form holds what was on the router when it opened: saving it over a newer version would undo that change.
+        var now = overview.Forwards.FirstOrDefault(f => f.Id == editing.Id);
+        if (now?.Revision == editing.Revision)
+        {
+            _editing = now;
+        }
+        else
+        {
+            ClearForm();
+            _problem = string.Join(' ', _problem, $"\"{editing.Forward.Name}\" changed on the router, so the form was cleared. Edit it again if it's still there.").Trim();
+        }
+    }
 
     private Task ReloadAsync() => BusyAsync(() => LoadAsync(_view?.Selected?.Key));
 
@@ -321,7 +340,7 @@ else
             return null;
         }
 
-        if (_view.Hosts.FirstOrDefault(h => h.Addresses.Contains(ip)) is { } host)
+        if (_view.Hosts.FirstOrDefault(h => h.Has(ip)) is { } host)
         {
             return $"Host {host.Name}, {host.Containers.Count} container{(host.Containers.Count == 1 ? "" : "s")}";
         }
@@ -374,10 +393,14 @@ else
         });
     }
 
-    private async Task SuggestAsync(PortForwardSpec forward)
+    private async Task SuggestAsync(ProxySuggestion suggestion)
     {
+        var forward = suggestion.Forward!;
+        var guess = suggestion.Guessed
+            ? $" Rigging took that address from the device your router calls \"{suggestion.HostName}\": check it's your server."
+            : "";
         if (!await ConfirmAsync("Forward port 443?",
-            $"Anyone on the internet will be able to reach {forward.ForwardIp}:{forward.ForwardPort} on port 443.", "Forward 443"))
+            $"Anyone on the internet will be able to reach {forward.ForwardIp}:{forward.ForwardPort} on port 443.{guess}", "Forward 443"))
         {
             return;
         }
