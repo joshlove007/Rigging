@@ -312,6 +312,9 @@ internal sealed class FakeSynology : HttpMessageHandler
 {
     public string Password { get; set; } = "dsm-password";
 
+    /// <summary>Refuse changes with this DSM error code.</summary>
+    public int? Refuse { get; set; }
+
     public Dictionary<string, JsonObject> Rules { get; } = [];
 
     public void Add(string source, int destinationPort)
@@ -339,6 +342,11 @@ internal sealed class FakeSynology : HttpMessageHandler
         }
 
         Assert.Equal(("sid-1", "token-1"), (form["_sid"], request.Headers.GetValues("X-SYNO-TOKEN").Single()));
+        if (Refuse is { } code && form["method"] is "create" or "update")
+        {
+            return FakeAzure.Json(HttpStatusCode.OK, $$"""{ "success": false, "error": { "code": {{code}} } }""");
+        }
+
         switch (form["method"])
         {
             case "create":

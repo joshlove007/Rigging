@@ -21,7 +21,7 @@ public sealed record WiringDns(string HostId, string Name, string Type, string? 
 
 /// <param name="ConnectionId">Null when the save's answer never came: the agent's first proxy.</param>
 /// <param name="RuleId">Null until DSM has confirmed the rule; it's then found by the wiring's name.</param>
-/// <param name="ToGate">DSM confirmed the rule points at HomePort's gate rather than the app.</param>
+/// <param name="ToGate">The rule points at HomePort's gate rather than the app, or was only ever meant to.</param>
 public sealed record WiringProxy(string HostId, string? ConnectionId = null, string? RuleId = null, bool ToGate = false);
 
 /// <summary>Stored as settings, <c>wiring:&lt;host id&gt;:&lt;app id&gt;</c>, so it needs no schema of its own.</summary>

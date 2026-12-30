@@ -495,7 +495,10 @@ public sealed partial class WirePipeline(
         var tracked = (record ?? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true)))
             with
         {
-            Proxy = new(proxy.HostId, connectionId, record?.Proxy?.RuleId, ToGate: record?.Proxy?.ToGate == true && request.Gate),
+            // Unconfirmed, it keeps what it was meant for: a new rule for the gate can't go round it, while one over (or
+            // meant as) a direct rule counts as direct until DSM says otherwise.
+            Proxy = new(proxy.HostId, connectionId, record?.Proxy?.RuleId,
+                ToGate: request.Gate && (record?.Proxy?.ToGate ?? true)),
             HealthPath = request.HealthPath,
             Portal = record?.Portal ?? request.Portal,
         };
