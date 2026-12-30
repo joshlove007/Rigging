@@ -8,7 +8,7 @@
 
 @* Everything shown here from containers, labels and HomePort is untrusted text: Blazor renders it as text. Never use
    MarkupString on this page. *@
-<PageHeader Title="Apps" Subtitle="Everything running on your hosts. Open one to see how it's set up, or publish it on the web.">
+<PageHeader Title="Apps" Subtitle="Everything running on your hosts. Open one to see how it's set up, or rig it to the web.">
     @if (Report is not null)
     {
         <span class="rg-muted rg-small rg-nowrap">Checked @Format.Ago(Report.ComputedAt, Time.GetUtcNow())</span>
@@ -143,7 +143,7 @@ else
                                 @if (app.Route.Routes.Count == 0 && AppFacts.OpenPorts(row.Containers).Count > 0)
                                 {
                                     <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)"
-                                               title="Give it a web address behind HomePort's sign-in" aria-label="@($"Publish {app.Name}")">Publish</MudButton>
+                                               title="Choose its DNS, sign-in gate and portal tab, then make them in one go" aria-label="@($"Rig {app.Name}")">Rig</MudButton>
                                 }
                                 <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ChevronRight" Href="@Links.App(app.HostId, app.AppId)"
                                                aria-label="@($"Details of {app.Name}")" />

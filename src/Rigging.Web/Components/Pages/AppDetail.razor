@@ -57,12 +57,12 @@ else
             }
             @if (_wiring is not null)
             {
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)">Manage publishing</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)">Manage rigging</MudButton>
             }
             else if (url is null)
             {
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="@Links.Publish(app.HostId, app.AppId)"
-                           title="Give it a web address behind HomePort's sign-in">Publish</MudButton>
+                           title="Choose its DNS, sign-in gate and portal tab, then make them in one go">Rig @app.Name</MudButton>
             }
             <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
         </PageHeader>
@@ -159,7 +159,7 @@ else
                     else
                     {
                         <span class="rg-muted">None. </span>
-                        <a href="@Links.Publish(app.HostId, app.AppId)">Publish it</a>
+                        <a href="@Links.Publish(app.HostId, app.AppId)">Rig it</a>
                     }
                 </dd>
 
