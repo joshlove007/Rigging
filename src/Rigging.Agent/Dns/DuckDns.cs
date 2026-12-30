@@ -39,16 +39,34 @@ internal sealed partial class DuckDns(
             return (false, "Enter your DuckDNS names and token.");
         }
 
+        var set = new List<string>();
+        var unset = new List<string>();
         foreach (var name in names)
         {
-            // Clearing the TXT record proves the token owns the name, and leaves its addresses alone.
-            if (await TextAsync(name, token, null, ct) is { } problem)
+            if (await ResolveAsync(name, ct) is not { } current)
+            {
+                return (false, $"{name}{Suffix} couldn't be looked up just now. Try again.");
+            }
+
+            if (current.Count == 0)
+            {
+                // Nothing can be written without changing something, so there's nothing to try the token with.
+                unset.Add(name + Suffix);
+                continue;
+            }
+
+            // Sending the address it already has proves the token owns the name and changes nothing.
+            if (await AddressAsync(name, token, current[0], ct) is { } problem)
             {
                 return (false, $"{name}{Suffix}: {problem}");
             }
+
+            set.Add(name + Suffix);
         }
 
-        return (true, $"DuckDNS accepted the token for {string.Join(", ", names.Select(n => n + Suffix))}.");
+        var message = set.Count > 0 ? $"DuckDNS accepted the token for {string.Join(", ", set)}. " : "";
+        return (true, unset.Count == 0 ? message.TrimEnd()
+            : $"{message}{string.Join(", ", unset)} has no address yet, so the token is checked when Rigging first publishes.");
     }
 
     /// <summary>Sets the name's IPv4 or IPv6 address; null lets DuckDNS use the agent's public address.</summary>
@@ -62,8 +80,8 @@ internal sealed partial class DuckDns(
     public Task<string?> TextAsync(string name, string token, string? value, CancellationToken ct) =>
         UpdateAsync(name, token, value is null ? "&txt=none&clear=true" : $"&txt={Uri.EscapeDataString(value)}", ct);
 
-    /// <summary>What the name resolves to now; empty when it has no address or can't be looked up.</summary>
-    public async Task<IReadOnlyList<IPAddress>> ResolveAsync(string name, CancellationToken ct)
+    /// <summary>What the name resolves to now: empty when it has no address, null when it couldn't be looked up.</summary>
+    public async Task<IReadOnlyList<IPAddress>?> ResolveAsync(string name, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(5));
@@ -71,10 +89,14 @@ internal sealed partial class DuckDns(
         {
             return await resolve(name + Suffix, limit.Token).WaitAsync(limit.Token);
         }
+        catch (SocketException e) when (e.SocketErrorCode is SocketError.HostNotFound or SocketError.NoData)
+        {
+            return [];
+        }
         catch (Exception e) when (e is SocketException or ArgumentException
             || (e is OperationCanceledException && !ct.IsCancellationRequested))
         {
-            return [];
+            return null;
         }
     }
 

@@ -31,14 +31,19 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     private IReadOnlyList<(string Zone, string Name, string Token)> DuckZones() =>
         Duck is null ? [] : Connections?.DuckZones() ?? [];
 
-    // The DuckDNS name asked for, or the one the record's name is under.
+    // The DuckDNS name asked for, or the one the record's name is under. A bare label means the first when there's no
+    // other DNS.
     private (string Zone, string Name, string Token)? PickDuck(string? zone, string? name)
     {
         var value = (zone ?? name ?? "").Trim().TrimEnd('.').ToLowerInvariant();
-        var found = DuckZones()
+        var ducks = DuckZones();
+        var found = ducks
             .Where(z => value == z.Zone || (zone is null && value.EndsWith("." + z.Zone, StringComparison.Ordinal)))
             .ToList();
-        return found.Count > 0 ? found[0] : null;
+        return found.Count > 0 ? found[0]
+            : zone is null && ducks.Count > 0 && value.Length > 0 && !value.Contains('.', StringComparison.Ordinal) && Zones().Count == 0
+                ? ducks[0]
+                : null;
     }
 
     private async Task<DnsZone> ListDuckAsync(
@@ -47,7 +52,12 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         var records = new List<DnsRecordInfo>();
         if (!zonesOnly)
         {
-            foreach (var family in (await Duck!.ResolveAsync(duck.Name, ct)).GroupBy(a => a.AddressFamily))
+            if (await Duck!.ResolveAsync(duck.Name, ct) is not { } found)
+            {
+                return new(duck.Zone, records, $"{duck.Zone} couldn't be looked up just now.", all);
+            }
+
+            foreach (var family in found.GroupBy(a => a.AddressFamily))
             {
                 var type = family.Key == AddressFamily.InterNetworkV6 ? "AAAA" : "A";
                 IReadOnlyList<string> values = [.. family.Select(a => a.ToString())];
@@ -71,9 +81,21 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             return Result(DnsStates.Refused, $"DuckDNS takes an IP address, or \"{DuckDns.Automatic}\" for this host's public one.");
         }
 
-        if (args.CreateOnly && (await Duck!.ResolveAsync(duck.Name, ct)).Count > 0)
+        // Only saving the name itself may replace its address; a name under it can only fill in an empty one.
+        var asked = args.Name.Trim().TrimEnd('.').ToLowerInvariant();
+        var itself = asked == "@" || asked == duck.Zone || asked == duck.Name;
+        if (args.CreateOnly || !itself)
         {
-            return Result(DnsStates.Unchanged, $"{duck.Zone} already has an address, which every name under it shares.");
+            if (await Duck!.ResolveAsync(duck.Name, ct) is not { } current)
+            {
+                return Result(DnsStates.Refused, $"{duck.Zone} couldn't be looked up, so its address was left alone.");
+            }
+
+            if (current.Count > 0)
+            {
+                return Result(DnsStates.Unchanged, $"{duck.Zone} already has an address, which every name under it shares. "
+                    + "To change it, save the name @.");
+            }
         }
 
         using var writing = new CancellationTokenSource(WriteLimit);

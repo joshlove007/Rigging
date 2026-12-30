@@ -18,12 +18,15 @@ public sealed class DuckDnsTests
         var draft = new ConnectionDraft(ProviderCatalog.DuckDns, "Free",
             new Dictionary<string, string> { ["names"] = "MyHome.duckdns.org" },
             new Dictionary<string, string> { ["token"] = h.DuckDns.Token }, HostId: h.HostId);
+        h.DuckDns.Addresses["myhome"] = System.Net.IPAddress.Parse("192.0.2.1");
         var wrong = await connections.TestConnectionAsync(
             draft with { Secrets = new Dictionary<string, string> { ["token"] = "nope" } }, h.Ct);
         var tested = await connections.TestConnectionAsync(draft, h.Ct);
         Assert.False(wrong.Ok);
         Assert.True(tested.Ok, tested.Message);
-        Assert.Empty(h.DuckDns.Addresses);
+        Assert.Equal("192.0.2.1", h.DuckDns.Addresses["myhome"].ToString());
+        Assert.DoesNotContain(h.DuckDns.Queries, q => q.Contains("txt", StringComparison.Ordinal));
+        h.DuckDns.Addresses.Clear();
         Assert.True((await connections.SaveConnectionAsync(draft, EngineHarness.Admin, h.Ct)).Ok);
         var dns = h.Get<DnsService>();
 
