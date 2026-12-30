@@ -100,7 +100,7 @@ else if (_run is not null)
         }
     </section>
 }
-else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null || RuleUnconfirmed(record)))
+else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null))
 {
     <section class="rg-panel rg-settings">
         <h2 class="rg-panel-title">@RecordTitle(record)</h2>
@@ -117,10 +117,6 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
                 <li>A reverse proxy rule sends it @(rule.ToGate ? "to HomePort's gate" : "to the app").</li>
             }
         </ul>
-        @if (RuleUnconfirmed(record))
-        {
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">The reverse proxy never confirmed its rule. Unrig, then rig it again.</MudAlert>
-        }
         @if (record.Unwire?.ApprovalUrl is { } removal)
         {
             <p class="rg-small"><a href="@removal" target="_blank" rel="noopener noreferrer">Approve the removal in HomePort</a></p>
@@ -183,7 +179,8 @@ else if (_options is { } options)
 
             <section class="rg-panel mb-3" aria-labelledby="proxy">
                 <h2 id="proxy" class="rg-panel-title">Reverse proxy</h2>
-                <MudSwitch T="bool" @bind-Value="_gate" Color="Color.Primary" Label="Put HomePort's gate in front" Disabled="!_homePort" />
+                <MudSwitch T="bool" @bind-Value="_gate" Color="Color.Primary" Label="Put HomePort's gate in front"
+                           Disabled="@(!_homePort || (_record is not null && HasHomePort(_record)))" />
                 <div class="rg-small rg-muted mb-2">
                     @if (_homePort)
                     {
@@ -417,6 +414,12 @@ else if (_options is { } options)
                 var report = await Status.GetAsync(CancellationToken.None);
                 _routedUpstream = report.Apps.FirstOrDefault(a => a.Status.HostId == HostId && a.Status.AppId == AppId)?.Status
                     .Route.Routes.FirstOrDefault(r => r.Host == _record?.Address)?.Upstream;
+
+                // HomePort's gate is already decided for a rig it knows about; a retry mustn't send the name around it.
+                if (_record is { } known && HasHomePort(known))
+                {
+                    _gate = known.Gated || _routedUpstream is not null;
+                }
             }
         }
         catch (Exception)
@@ -433,9 +436,6 @@ else if (_options is { } options)
     private static string ProxyKey(RigProxy? proxy) => proxy is null ? "" : $"{proxy.HostId}/{proxy.ConnectionId}";
 
     private static bool HasHomePort(WiringRecord record) => !record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal);
-
-    // Retrying past HomePort's route could send the name around its gate, so it starts over.
-    private static bool RuleUnconfirmed(WiringRecord record) => HasHomePort(record) && record.Proxy is { RuleId: null };
 
     private async Task<bool> HomePortReadyAsync(RiggingDb db, string? portal) =>
         portal is not null && await Portals.GetAsync(db, Protection, portal, CancellationToken.None) is { Url: not null, Token: not null };
