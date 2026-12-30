@@ -78,6 +78,11 @@ public sealed class FakeOidcProvider
 
     public string? LastTokenRequestAuthorization { get; private set; }
 
+    /// <summary>What userinfo answers (the token's subject is added); null leaves it out of discovery.</summary>
+    public Dictionary<string, object>? UserInfo { get; set; }
+
+    private string _lastSubject = string.Empty;
+
     public static RsaSecurityKey NewKey(string kid) => new(RSA.Create(2048)) { KeyId = kid };
 
     /// <summary>Plays the authorize endpoint for Rigging's redirect: a code for this person, and the callback URL to open.</summary>
@@ -92,15 +97,20 @@ public sealed class FakeOidcProvider
 
     public async Task<HttpResponseMessage> HandleAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var path = request.RequestUri!.AbsoluteUri;
+        var path = request.RequestUri!.GetLeftPart(UriPartial.Path);
         if (path == Issuer + "/.well-known/openid-configuration" && HtmlDiscovery)
         {
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>Bad gateway</html>", Encoding.UTF8, "text/html") };
         }
 
+        if (path == Issuer + "/userinfo" && UserInfo is { } info)
+        {
+            return Json(new Dictionary<string, object>(info) { ["sub"] = _lastSubject });
+        }
+
         if (path == Issuer + "/.well-known/openid-configuration")
         {
-            return Json(new Dictionary<string, object>
+            var discovery = new Dictionary<string, object>
             {
                 ["issuer"] = Issuer,
                 ["authorization_endpoint"] = AuthorizationEndpoint ?? Issuer + "/authorize",
@@ -113,7 +123,13 @@ public sealed class FakeOidcProvider
                 ["subject_types_supported"] = Public,
                 ["id_token_signing_alg_values_supported"] = Rs256,
                 ["code_challenge_methods_supported"] = S256,
-            });
+            };
+            if (UserInfo is not null)
+            {
+                discovery["userinfo_endpoint"] = Issuer + "/userinfo";
+            }
+
+            return Json(discovery);
         }
 
         if (path == Issuer + "/jwks")
@@ -184,6 +200,7 @@ public sealed class FakeOidcProvider
 
     private string IdToken(Grant grant)
     {
+        _lastSubject = grant.Subject;
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var claims = new Dictionary<string, object?>
         {

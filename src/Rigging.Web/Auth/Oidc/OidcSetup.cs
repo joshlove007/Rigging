@@ -32,6 +32,7 @@ internal static partial class OidcSetup
         services.TryAddSingleton<ConsumedStates>();
         services.TryAddSingleton<OidcKeyNotes>();
         services.AddScoped<OidcEvents>();
+        services.AddScoped<AccountLinker>();
         services.AddRateLimiter(limiter => limiter.AddPolicy(ChallengePolicy, http => RateLimitPartition.GetFixedWindowLimiter(
             "oidc:" + ClientAddress.Key(http.Connection.RemoteIpAddress),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = AttemptsPerMinute, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
@@ -43,7 +44,7 @@ internal static partial class OidcSetup
 
     /// <summary><c>GET /signin/oidc/&lt;id&gt;?returnUrl=</c> starts a sign-in with that provider; anyone may open it.</summary>
     public static void MapRiggingOidc(this IEndpointRouteBuilder app) =>
-        app.MapGet(ChallengePath, async (string provider, string? returnUrl, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers) =>
+        app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
         {
             if (settings.Provider(provider) is not { Enabled: true } found)
             {
@@ -63,6 +64,16 @@ internal static partial class OidcSetup
             properties.Items[OidcEvents.StartedItem] = time.GetUtcNow().UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture);
             properties.Items[OidcEvents.GenerationItem] = sso.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
             properties.Items[OidcEvents.AttemptItem] = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+            if (link is not null)
+            {
+                var session = http.User.FindFirst(AdminClaims.SessionId)?.Value;
+                if (!AccountLinker.IntentMatches(protection, link, session))
+                {
+                    return Results.Redirect("/account?result=expired");
+                }
+
+                properties.Items[OidcEvents.LinkItem] = session;
+            }
             try
             {
                 await http.ChallengeAsync(found.Scheme, properties);

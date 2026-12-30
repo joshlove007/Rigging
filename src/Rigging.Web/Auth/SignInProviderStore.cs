@@ -153,7 +153,7 @@ internal sealed partial class SignInProviderStore(
                 CertificatePasswordFile = old?.CertificatePasswordFile,
             };
             // A secret belongs to the provider it was given for: it never goes to another address.
-            var moved = old?.Issuer is not null && old.Issuer != next.Issuer;
+            var moved = old?.Issuer is not null && (old.Issuer != next.Issuer || old.DiscoveryUrl != next.DiscoveryUrl);
             if (moved)
             {
                 next = next with { SecretProtected = null, ClientSecretFile = null };
@@ -182,7 +182,7 @@ internal sealed partial class SignInProviderStore(
                 }
             }
 
-            if (old is { Enabled: true } && (!next.Enabled || next.Issuer != old.Issuer || next.ClientId != old.ClientId))
+            if (old is { Enabled: true } && (!next.Enabled || next.Issuer != old.Issuer || next.DiscoveryUrl != old.DiscoveryUrl || next.ClientId != old.ClientId))
             {
                 await EndAccessAsync(db, next.Id, SessionMethods.Oidc(next.Id), ct);
             }
@@ -347,6 +347,14 @@ internal sealed partial class SignInProviderStore(
         try
         {
             using var client = new HttpClient(backchannel.Handler, disposeHandler: false) { Timeout = OidcBackchannel.Timeout };
+            if (draft.Preset == "ship")
+            {
+                using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (ShipSignIn.Problem(response.StatusCode, draft.Issuer!) is { } problem)
+                {
+                    return (false, problem);
+                }
+            }
             var configuration = await OpenIdConnectConfigurationRetriever.GetAsync(
                 address.AbsoluteUri, new HttpDocumentRetriever(client) { RequireHttps = true }, ct);
             return configuration.Issuer == draft.Issuer
