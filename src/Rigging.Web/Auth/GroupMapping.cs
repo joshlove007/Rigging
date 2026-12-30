@@ -65,6 +65,12 @@ internal static class GroupMapping
             return new GroupList([], true);
         }
 
+        if (claims.TryGetValue(groupClaim, out var roles) && roles.ValueKind == JsonValueKind.Object && groupClaim == ProviderPreset.ZitadelRoles)
+        {
+            // Zitadel sends its roles as an object keyed by role name.
+            return new GroupList([.. roles.EnumerateObject().Select(p => p.Name)], false);
+        }
+
         if (!claims.TryGetValue(groupClaim, out var value) || value.ValueKind != JsonValueKind.Array)
         {
             return GroupList.Empty;

@@ -63,8 +63,10 @@
 
             <div class="rg-field-row">
                 <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
-                    <MudSelectItem Value="@("entra")">Microsoft Entra ID</MudSelectItem>
-                    <MudSelectItem Value="@("ship")">SHIP</MudSelectItem>
+                    @foreach (var preset in ProviderPreset.All)
+                    {
+                        <MudSelectItem Value="@preset.Id">@preset.Kind</MudSelectItem>
+                    }
                     <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
                 </MudSelect>
                 <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
@@ -126,12 +128,7 @@
 
     public static string EditPath(string id) => $"{Path}/{id}";
 
-    public static string Kind(string? preset) => preset switch
-    {
-        "entra" => "Microsoft Entra ID",
-        "ship" => "SHIP",
-        _ => "OpenID Connect",
-    };
+    public static string Kind(string? preset) => ProviderPreset.Find(preset)?.Kind ?? "OpenID Connect";
 
     protected override async Task OnInitializedAsync()
     {

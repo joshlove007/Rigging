@@ -129,7 +129,12 @@ domain (keep the domain's lockout threshold above 3).
 
 ## Signing in with a provider (OIDC)
 
-Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).
+Admins can sign in with Microsoft Entra ID, SHIP, Synology SSO, Authentik, Keycloak, Pocket ID, Zitadel, Google or
+another OpenID Connect provider.
+
+**Your account** can link you to a provider (from then on you sign in there) and sign out your other sessions. A provider
+can also link an existing local admin with the same user name at their first sign-in: off by default, only with a group
+mapping and the provider's proof of MFA, and never the last local admin.
 
 Providers are set up in **Settings > Sign-in**: add, change, turn on or off and delete them without a restart. Client
 secrets are stored encrypted, and for Entra Rigging can make a certificate and give you its public `.cer` to upload.
@@ -362,16 +367,17 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
-- Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
-  cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
+- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`, and restart Rigging.
+- Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
+  session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
   confirm this when you dock Rigging.
-- Dock Rigging by a **direct host name**, not through HomePort's gate. HomePort refuses to dock an app on HomePort's
-  own host name or on a host name its gate serves. So if Rigging is reached through HomePort's gate, give it a direct
-  host name instead (for example `rigging.example.com`, pointing at Rigging or your own proxy, not at HomePort's gate),
-  set `Rigging:PublicUrl` to it, and dock that address.
-- Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
+- In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
+  HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
+  and asks you to acknowledge that.
+- Docked, Rigging's sections (Overview, Apps, Hosts, DNS, Install apps, Settings, Activity) sit in HomePort's bar,
+  Rigging hides its own header and menu, and light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
 

@@ -8,13 +8,18 @@ const CAPABILITIES = ['theme', 'navigate', 'sections'];
 const MAX_MESSAGE = 16 * 1024;
 const TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const SECTIONS = [
+  { id: 'overview', label: 'Overview', path: '/' },
   { id: 'apps', label: 'Apps', path: '/apps' },
   { id: 'hosts', label: 'Hosts', path: '/hosts' },
+  { id: 'dns', label: 'DNS', path: '/dns' },
+  { id: 'library', label: 'Install apps', path: '/library' },
   { id: 'settings', label: 'Settings', path: '/settings' },
-  { id: 'audit', label: 'Audit', path: '/audit' },
+  { id: 'audit', label: 'Activity', path: '/audit' },
 ];
+// Other addresses that are part of a section.
+const ALIASES = { '/wire': 'apps', '/connections': 'settings', '/system': 'settings' };
 // Pages the host may never send us to (protocol §8.1): passwords, sign-out, token management, and actions in a query.
-const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens'];
+const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in'];
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
@@ -130,7 +135,13 @@ function safePath(path) {
 function navigate(path) {
   const url = safePath(path);
   if (url === null) return;
-  const lower = url.pathname.toLowerCase();
+  let lower;
+  try {
+    // Blazor routes the decoded path, so /settings/sign%2Din is /settings/sign-in.
+    lower = decodeURIComponent(url.pathname).toLowerCase();
+  } catch {
+    return;
+  }
   if (NO_NAVIGATE.some(p => lower === p || lower.startsWith(p + '/'))) return;
   if (url.searchParams.has('do')) return;
   const target = url.pathname + url.search;
@@ -187,7 +198,9 @@ function report() {
     }
   }
   if (granted.includes('sections')) {
-    const current = SECTIONS.find(s => location.pathname === s.path || location.pathname.startsWith(s.path + '/'))?.id ?? null;
+    const path = location.pathname.toLowerCase();
+    const current = SECTIONS.find(s => path === s.path || (s.path !== '/' && path.startsWith(s.path + '/')))?.id
+      ?? ALIASES[path] ?? null;
     if (current !== lastSectionsCurrent) {
       lastSectionsCurrent = current;
       send({ type: 'dock:sections', items: SECTIONS, current });

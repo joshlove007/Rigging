@@ -48,6 +48,10 @@
           "maxItems": 8,
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/token" }
+        },
+        "hostGate": {
+          "description": "Since 1.2: whether a host may dock the app while the host's own gate serves it (protocol.md section 13.7).",
+          "$ref": "#/$defs/token"
         }
       }
     },

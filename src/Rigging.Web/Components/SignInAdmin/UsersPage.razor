@@ -86,6 +86,24 @@
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync">Add admin</MudButton>
             </div>
         </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Link an account</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Link an admin (new or existing) to someone at a provider before they sign in, as <code>admin link</code> does.
+            </MudText>
+            <div class="rg-field-row">
+                <MudTextField @bind-Value="_linkName" Label="User name" Variant="Variant.Outlined" autocomplete="off" />
+                <MudSelect T="string" @bind-Value="_linkProvider" Label="Provider" Variant="Variant.Outlined">
+                    @foreach (var provider in Settings.Providers.Values.OrderBy(p => p.Name, StringComparer.Ordinal))
+                    {
+                        <MudSelectItem Value="@provider.Id">@provider.Name</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudTextField @bind-Value="_linkSubject" Label="Subject" HelperText="Entra: the user's object ID. Others: their sub claim." Variant="Variant.Outlined" autocomplete="off" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LinkAsync">Link</MudButton>
+            </div>
+        </MudPaper>
     </ChildContent>
     <Otherwise>
         <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
@@ -109,6 +127,9 @@
     private int? _me;
     private string? _newName;
     private string? _newPassword;
+    private string? _linkName;
+    private string? _linkProvider;
+    private string? _linkSubject;
 
     protected override async Task OnInitializedAsync()
     {
@@ -205,6 +226,26 @@
             Snackbar.Add($"{user.Admin.UserName} is signed out everywhere.", Severity.Success);
             return 0;
         });
+    }
+
+    private async Task LinkAsync()
+    {
+        if (AdminNames.Normalize(_linkName) is not { } name || _linkProvider is null || _linkSubject?.Trim() is not { Length: > 0 } subject)
+        {
+            Snackbar.Add("Give a user name, a provider and the subject.", Severity.Error);
+            return;
+        }
+
+        if (!await ConfirmAsync("Link this account?", $"{name} will sign in with {ProviderName(_linkProvider)} only; a password is removed.", "Link"))
+        {
+            return;
+        }
+
+        var provider = _linkProvider;
+        if (await RunAsync((session, _) => session.LinkAsync(name, provider, subject, null, replace: true)))
+        {
+            (_linkName, _linkSubject) = (null, null);
+        }
     }
 
     private async Task CreateAsync()
