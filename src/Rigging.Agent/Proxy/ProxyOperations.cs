@@ -182,7 +182,9 @@ internal sealed partial class ProxyOperations(
             {
                 var marks = Marks();
                 var found = (await dsm.ListAsync(token)).Select(e => Read(connection, e, marks)).OfType<ProxyRule>()
-                    .Where(r => args.Id is null ? r.SourceHost.Equals(source, StringComparison.OrdinalIgnoreCase) : r.Id == args.Id)
+                    .Where(r => args.Id is null
+                        ? r.SourceHost.Equals(source, StringComparison.OrdinalIgnoreCase) && r.SourcePort == args.SourcePort
+                        : r.Id == args.Id)
                     .ToList();
                 if (found.Count == 0)
                 {

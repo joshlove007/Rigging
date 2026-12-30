@@ -173,16 +173,16 @@ public sealed partial class WirePipeline(
     /// <param name="portal">Which portal's groups and categories; null for the first.</param>
     public async Task<RigOptions?> OptionsAsync(string hostId, string appId, string? portal, CancellationToken ct)
     {
-        if (await SuggestAsync(hostId, appId, portal, ct) is not { } suggestion)
-        {
-            return null;
-        }
-
         await using var scope = scopes.CreateAsyncScope();
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<RiggingDb>();
         var portals = await Portals.ListAsync(db, protection, ct);
         var chosen = portals.FirstOrDefault(p => portal is null || p.Id == portal);
+        if (await SuggestAsync(hostId, appId, chosen?.Id, ct) is not { } suggestion)
+        {
+            return null;
+        }
+
         var connection = new HomePortConnection(chosen?.Url, chosen?.Token);
         IReadOnlyList<string> categories = connection is { Url: { } url, Token: { } token }
             ? await services.GetRequiredService<WiringService>().CategoriesAsync(url, token, ct)
@@ -371,7 +371,7 @@ public sealed partial class WirePipeline(
 
         if (record?.Proxy is { } old && (request.Proxy is { } next
                 ? next.HostId != old.HostId || (next.ConnectionId is not null && old.ConnectionId is not null && next.ConnectionId != old.ConnectionId)
-                : record.Done && (request.Gate || request.Tab)))
+                : !old.ToGate && request.Gate))
         {
             // The old rule would be lost track of, or would send the name past a new gate.
             Stop("This app has a reverse proxy rule from before. Unwire it first to change that.");
@@ -387,9 +387,11 @@ public sealed partial class WirePipeline(
 
         request = request with { Portal = portal, HealthPath = healthPath };
         var upstream = "";
-        if (!request.Gate && request.Proxy is null)
+        if (!request.Gate && (request.Proxy is null || request.Proxy.Target is not null))
         {
-            Set(run, WireSteps.Upstream, StepState.Skipped, "Not needed without a gate or a reverse proxy.");
+            Set(run, WireSteps.Upstream, StepState.Skipped, request.Proxy is null
+                ? "Not needed without a gate or a reverse proxy."
+                : "Not needed: the reverse proxy's destination was given.");
         }
         else if (!string.IsNullOrWhiteSpace(request.Upstream))
         {
@@ -429,7 +431,17 @@ public sealed partial class WirePipeline(
             (record, proxied) = await ProxyStepAsync(run, db, key, record, connection, request, upstream, actor, ct);
         }
 
-        var wired = await HomePortStepAsync(run, services, db, key, record, connection, request, upstream, actor, ct);
+        var wired = true;
+        if (!proxied && request.Gate && record?.Proxy is { ToGate: false, RuleId: not null })
+        {
+            // The rule from before still goes straight to the app, so a gate now would only look like one.
+            Set(run, WireSteps.HomePort, StepState.Skipped, "The reverse proxy still bypasses the gate.");
+            wired = false;
+        }
+        else
+        {
+            wired = await HomePortStepAsync(run, services, db, key, record, connection, request, upstream, actor, ct);
+        }
         if (!request.Gate && !request.Tab && proxied && record is not null && run.State.Step(WireSteps.Dns).State != StepState.Failed)
         {
             // Nothing in HomePort by choice, which isn't the same as unfinished.
@@ -455,27 +467,38 @@ public sealed partial class WirePipeline(
         var proxy = request.Proxy!;
         var name = request.HostName;
         Set(run, WireSteps.Proxy, StepState.Running);
+        // A null connection means the host's first; settled now, so discovery, the rule and the record agree.
+        var connectionId = proxy.ConnectionId ?? record?.Proxy?.ConnectionId
+            ?? (await connections.ListConnectionsAsync(ct)).Connections
+                .FirstOrDefault(c => c.HostId == proxy.HostId && c.Provider == ProviderCatalog.SynologyProxy)?.Key[(proxy.HostId.Length + 1)..];
         var target = proxy.Target?.Trim()
-            ?? (request.Gate ? await GateAddressAsync(connection, proxy, ct) : upstream);
-        if (target is null || !Uri.TryCreate(target, UriKind.Absolute, out var destination))
+            ?? (request.Gate ? await GateAddressAsync(connection, proxy.HostId, connectionId, ct) : upstream);
+        if (target is null)
         {
             Set(run, WireSteps.Proxy, StepState.Failed,
                 "Rigging can't tell where HomePort's gate listens. Give the reverse proxy's destination.");
             return (record, false);
         }
 
+        if (!IsAddress(target))
+        {
+            Set(run, WireSteps.Proxy, StepState.Failed, $"A reverse proxy can't send to {target}: it takes a host and port, without a path.");
+            return (record, false);
+        }
+
+        var destination = new Uri(target);
         ct.ThrowIfCancellationRequested();
         // Noted before it's sent, like a DNS record: if the answer is lost, Unwire still looks for the rule by name.
         var reference = DnsOnlyRef + Guid.NewGuid().ToString("N");
         var tracked = (record ?? new WiringRecord(request.TabName.Trim(), name, reference, new PlanRef(reference, Direct: true)))
             with
         {
-            Proxy = new(proxy.HostId, proxy.ConnectionId ?? record?.Proxy?.ConnectionId, record?.Proxy?.RuleId),
+            Proxy = new(proxy.HostId, connectionId, record?.Proxy?.RuleId, ToGate: record?.Proxy?.ToGate == true && request.Gate),
             HealthPath = request.HealthPath,
             Portal = record?.Portal ?? request.Portal,
         };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
-        var change = await routes.SaveRuleAsync(proxy.HostId, new ProxySaveArgs(tracked.Proxy!.ConnectionId, name,
+        var change = await routes.SaveRuleAsync(proxy.HostId, new ProxySaveArgs(connectionId, name,
             destination.Scheme, destination.IdnHost, destination.Port, request.TabName.Trim()), actor, CancellationToken.None);
         if (!change.Ok)
         {
@@ -483,14 +506,15 @@ public sealed partial class WirePipeline(
             return (tracked, false);
         }
 
-        tracked = tracked with { Proxy = new(proxy.HostId, change.ConnectionId, change.Id) };
+        tracked = tracked with { Proxy = new(proxy.HostId, change.ConnectionId, change.Id, request.Gate) };
         await SaveAsync(db, key, tracked, isNew: false, actor, "wiring.wire");
         Set(run, WireSteps.Proxy, StepState.Ok, change.Message);
         return (tracked, true);
     }
 
     // Where the reverse proxy already sends HomePort's names, else the portal's own address when it's a LAN one.
-    private async Task<string?> GateAddressAsync(HomePortConnection connection, WireProxy proxy, CancellationToken ct)
+    private async Task<string?> GateAddressAsync(
+        HomePortConnection connection, string hostId, string? connectionId, CancellationToken ct)
     {
         if (connection.Url is not { } url)
         {
@@ -498,11 +522,12 @@ public sealed partial class WirePipeline(
         }
 
         var rules = (await routes.ListRulesAsync(ct)).Rules
-            .Where(r => r.HostId == proxy.HostId && (proxy.ConnectionId is null || r.Rule.ConnectionId == proxy.ConnectionId))
+            .Where(r => r.HostId == hostId && r.Rule.ConnectionId == connectionId)
             .Select(r => r.Rule);
         if (rules.FirstOrDefault(r => r.SourceHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase)) is { } rule)
         {
-            return $"{rule.DestinationScheme}://{rule.DestinationHost}:{rule.DestinationPort}";
+            return new UriBuilder(rule.DestinationScheme, rule.DestinationHost.Trim('[', ']'), rule.DestinationPort)
+                .Uri.GetLeftPart(UriPartial.Authority);
         }
 
         return url.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || !url.IsDefaultPort
