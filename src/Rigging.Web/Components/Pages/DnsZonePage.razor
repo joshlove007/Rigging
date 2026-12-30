@@ -258,7 +258,7 @@ else
 
         await ChangeAsync(async actor =>
         {
-            var change = await Dns.DeleteAsync(_view!.HostId, record.FullName, record.Type, actor, CancellationToken.None);
+            var change = await Dns.DeleteAsync(_view!.HostId, _view.Zone, record.FullName, record.Type, actor, CancellationToken.None);
             if (change.State is DnsStates.Applied or DnsStates.Unchanged)
             {
                 Snackbar.Add($"Deleted {record.FullName}.", Severity.Success);

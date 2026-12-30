@@ -43,6 +43,7 @@ internal static class EndpointMatcher
         var edges = hosts.Where(h => h.IsEdgeHost).ToDictionary(h => h, h => FindEdgeContainer(h, index));
         var hostAddresses = hosts.SelectMany(h => h.Addresses).Select(NormalizeAddress).ToHashSet(StringComparer.Ordinal);
         var context = new Context(edges, index, hostAddresses);
+        var noEdge = new Context([], index, hostAddresses);
 
         foreach (var gate in gateApps)
         {
@@ -51,6 +52,7 @@ internal static class EndpointMatcher
                 continue;
             }
 
+            var seen = gate.OtherPortal ? noEdge : context;
             var exact = new List<HostedApp>();
             var doubtful = new List<(HostedApp App, string Doubt)>();
             foreach (var app in apps)
@@ -59,10 +61,10 @@ internal static class EndpointMatcher
                     .SelectMany(c => c.Inspected
                         ? new[]
                         {
-                            HostPort(context, app.Host, c, upstream), Name(context, app.Host, c, upstream),
-                            ContainerAddress(context, app.Host, c, upstream),
+                            HostPort(seen, app.Host, c, upstream), Name(seen, app.Host, c, upstream),
+                            ContainerAddress(seen, app.Host, c, upstream),
                         }
-                        : [NotInspected(context, app.Host, c, upstream)])
+                        : [NotInspected(seen, app.Host, c, upstream)])
                     .OfType<Verdict>()
                     .ToList();
                 if (verdicts.Any(v => v.Doubt is null))

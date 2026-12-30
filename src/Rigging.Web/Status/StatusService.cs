@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.HomePort;
 using Rigging.Web.Settings;
@@ -367,18 +368,55 @@ public sealed partial class StatusService(
         }
     }
 
+    /// <summary>Every portal's gate apps and tabs together. Ids from the second portal on are offset so they stay unique.</summary>
     private static async Task<(HomePortSnapshot?, HomePortState)> ReadHomePortAsync(
         IServiceProvider services, RiggingDb db, CancellationToken ct)
     {
-        var connection = await HomePortSettings.GetAsync(db, services.GetRequiredService<IDataProtectionProvider>(), ct);
-        if (connection.Url is null)
+        var portals = (await Portals.ListAsync(db, services.GetRequiredService<IDataProtectionProvider>(), ct))
+            .Where(p => p.Url is not null).ToList();
+        if (portals.Count == 0)
         {
             return (null, HomePortState.NotConfigured);
         }
 
         // An empty token makes the client answer "No HomePort token is set." without sending anything.
-        var snapshot = await services.GetRequiredService<HomePortClient>().FetchAsync(connection.Url, connection.Token ?? "", ct);
+        var client = services.GetRequiredService<HomePortClient>();
+        var snapshots = new List<HomePortSnapshot>();
+        foreach (var portal in portals)
+        {
+            snapshots.Add(await client.FetchAsync(portal.Url!, portal.Token ?? "", ct));
+        }
+
+        var snapshot = Merge(portals, snapshots);
         return (snapshot, new HomePortState(true, HomePortCheck.Problem(snapshot)));
+    }
+
+    private const int PortalIdSpace = 10_000_000;
+
+    internal static HomePortSnapshot Merge(IReadOnlyList<Portal> portals, IReadOnlyList<HomePortSnapshot> snapshots)
+    {
+        if (snapshots.Count == 1)
+        {
+            return snapshots[0];
+        }
+
+        var bad = snapshots.Select((s, i) => (s, i)).FirstOrDefault(p => p.s.Problem is not null);
+        // A portal that couldn't be read leaves the whole list unknown, so nothing is wrongly shown as unrouted.
+        return new(
+            snapshots.All(s => s.GateApps is not null)
+                ? [.. snapshots.SelectMany((s, i) => s.GateApps!.Select(a => a with { Id = a.Id + (i * PortalIdSpace), OtherPortal = i > 0 }))]
+                : null,
+            snapshots.All(s => s.Tabs is not null)
+                ? [.. snapshots.SelectMany((s, i) => s.Tabs!.Select(t => t with
+                {
+                    Id = t.Id + (i * PortalIdSpace),
+                    GatedAppId = t.GatedAppId + (i * PortalIdSpace),
+                }))]
+                : null,
+            snapshots[0].FetchedAt,
+            bad.s is null ? null : $"{portals[bad.i].Name}: {bad.s.Problem}",
+            bad.s?.ProblemCode,
+            snapshots.All(s => s.TabsNotOffered));
     }
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> ResolveAllAsync(IReadOnlyList<string> names, CancellationToken ct)

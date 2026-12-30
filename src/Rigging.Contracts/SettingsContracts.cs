@@ -25,7 +25,8 @@ public sealed record DnsSettingsView(
 
 /// <summary>The agent's Arcane settings in effect (<c>settings.get</c>).</summary>
 public sealed record ArcaneSettingsView(
-    bool Configured, string? Problem, SettingValue Url, SettingValue Environment, SettingValue ApiKey);
+    bool Configured, string? Problem, SettingValue Url, SettingValue Environment, SettingValue ApiKey,
+    SettingValue? WebUrl = null);
 
 /// <param name="CanReceiveSecrets">False when the agent can't decrypt secrets sent from the UI.</param>
 public sealed record AgentSettingsView(DnsSettingsView Dns, ArcaneSettingsView Arcane, bool CanReceiveSecrets = true);
@@ -39,7 +40,8 @@ public sealed record DnsSettingsInput(
     string? ClientId = null,
     int? Ttl = null);
 
-public sealed record ArcaneSettingsInput(string? Url = null, string? Environment = null);
+/// <param name="WebUrl">Where people open Arcane, for links; null keeps the saved one, empty removes it.</param>
+public sealed record ArcaneSettingsInput(string? Url = null, string? Environment = null, string? WebUrl = null);
 
 public static class SettingsSections
 {

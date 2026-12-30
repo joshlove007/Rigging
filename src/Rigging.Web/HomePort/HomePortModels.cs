@@ -27,7 +27,15 @@ public sealed record GateApp(
     int? Id = null,
     string? PathPrefix = null,
     int? HealthStatusCode = null,
-    bool Served = true);
+    bool Served = true)
+{
+    /// <summary>
+    /// From a HomePort other than the first. Rigging doesn't know where that one runs, so names and loopback addresses
+    /// in its routes can't be matched for certain.
+    /// </summary>
+    [JsonIgnore]
+    public bool OtherPortal { get; init; }
+}
 
 /// <summary>
 /// What HomePort's check of a gate app's upstream means for the app. HomePort's <c>up</c> is any HTTP answer: a 5xx is

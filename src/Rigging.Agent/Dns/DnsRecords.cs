@@ -9,8 +9,9 @@ using Rigging.Contracts;
 namespace Rigging.Agent.Dns;
 
 /// <summary>
-/// The DNS ops on the one configured zone. Rigging writes A and CNAME records and marks each with a hash of exactly
-/// what it wrote (the <c>rigging</c> metadata); it changes or deletes only records whose mark still matches.
+/// The DNS ops on the configured zones (several Azure DNS connections may each have some). Rigging writes A and CNAME
+/// records and marks each with a hash of exactly what it wrote (the <c>rigging</c> metadata); it changes or deletes only
+/// records whose mark still matches.
 /// </summary>
 internal sealed partial class DnsRecords(AgentSettings settings, string stateDirectory, HttpMessageHandler handler, TimeProvider time)
     : IDisposable
@@ -18,6 +19,9 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     private const int MaxRecords = 5000;
 
     private static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>More connections than the first one.</summary>
+    internal ConnectionStore? Connections { get; init; }
 
     public void Dispose() => handler.Dispose();
 
@@ -28,12 +32,45 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         "v2:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Create(CultureInfo.InvariantCulture, $"{zone}\n{type}\n{name}\n{target}\n{ttl}"))))[..32];
 
-    public async Task<DnsZone> ListAsync(CancellationToken ct)
+    private IReadOnlyList<DnsSettings> Zones() =>
+        Connections?.Zones() ?? (settings.Dns().Settings is { } only ? [only] : []);
+
+    /// <summary>The zone asked for, or else the longest zone the name ends in (a bare label goes to the first).</summary>
+    private (DnsSettings? Zone, string Problem) Pick(string? zone, string? name)
     {
-        var (dns, view) = settings.Dns();
+        var zones = Zones();
+        if (zones.Count == 0)
+        {
+            return (null, settings.Dns().View.Problem ?? "Azure DNS isn't set up on this host's agent.");
+        }
+
+        if (zone is not null)
+        {
+            var wanted = zone.Trim().TrimEnd('.').ToLowerInvariant();
+            return (zones.FirstOrDefault(z => z.Zone == wanted), $"Rigging doesn't manage the zone {wanted}.");
+        }
+
+        var value = (name ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        var match = zones.Where(z => value == z.Zone || value.EndsWith("." + z.Zone, StringComparison.Ordinal))
+            .MaxBy(z => z.Zone.Length);
+        return (match ?? (zones.Count == 1 || !value.Contains('.', StringComparison.Ordinal) ? zones[0] : null),
+            $"That name is outside the zones {string.Join(", ", zones.Select(z => z.Zone))}.");
+    }
+
+    public Task<DnsZone> ListAsync(CancellationToken ct) => ListAsync(new DnsListArgs(), ct);
+
+    public async Task<DnsZone> ListAsync(DnsListArgs args, CancellationToken ct)
+    {
+        var all = Zones().Select(z => z.Zone).ToList();
+        var (dns, problem) = Pick(args.Zone, null);
         if (dns is null)
         {
-            return new(view.Zone.Value, [], view.Problem);
+            return new(args.Zone ?? settings.Dns().View.Zone.Value, [], problem, all);
+        }
+
+        if (args.ZonesOnly)
+        {
+            return new(dns.Zone, [], null, all);
         }
 
         try
@@ -56,21 +93,22 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 }
             }
 
-            return new(dns.Zone, [.. records.OrderBy(r => r.Name, StringComparer.Ordinal).ThenBy(r => r.Type, StringComparer.Ordinal)]);
+            return new(dns.Zone, [.. records.OrderBy(r => r.Name, StringComparer.Ordinal).ThenBy(r => r.Type, StringComparer.Ordinal)],
+                null, all);
         }
         catch (Exception e) when (IsAzureFailure(e, ct))
         {
-            return new(dns.Zone, [], Describe(e));
+            return new(dns.Zone, [], Describe(e), all);
         }
     }
 
     public async Task<DnsChange> UpsertAsync(DnsUpsertArgs args, CancellationToken ct)
     {
-        var (dns, view) = settings.Dns();
+        var (dns, problem) = Pick(args.Zone, args.Name);
         DnsChange Refused(string message) => new(DnsStates.Refused, args.Name, "", args.Target, message);
         if (dns is null)
         {
-            return Refused(view.Problem!);
+            return Refused(problem);
         }
 
         var wrote = false;
@@ -144,11 +182,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
     public async Task<DnsChange> DeleteAsync(DnsDeleteArgs args, CancellationToken ct)
     {
-        var (dns, view) = settings.Dns();
+        var (dns, problem) = Pick(args.Zone, args.Name);
         DnsChange Refused(string message) => new(DnsStates.Refused, args.Name, args.Type, "", message);
         if (dns is null)
         {
-            return Refused(view.Problem!);
+            return Refused(problem);
         }
 
         if (args.Type is not ("A" or "CNAME"))
