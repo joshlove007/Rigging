@@ -117,7 +117,8 @@ else
                     }
                 </MudSelect>
             }
-            <MudTextField T="string" @bind-Value="edit.Name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            <MudTextField T="string" @bind-Value="edit.Name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off"
+                          Disabled="NameFixed(edit)" HelperText="@(NameFixed(edit) ? "The first one keeps its name." : null)" />
             @foreach (var field in edit.Type.Fields)
             {
                 <MudTextField T="string" @key="@($"{edit.Key}/{field.Key}")" Value="@edit.Values.GetValueOrDefault(field.Key)" ValueChanged="v => edit.Values[field.Key] = v" Immediate="true"
@@ -169,7 +170,19 @@ else
         public string? HostId { get; set; }
         public Dictionary<string, string?> Values { get; } = new(StringComparer.Ordinal);
         public IReadOnlyDictionary<string, SettingValue> Saved { get; init; } = new Dictionary<string, SettingValue>();
+
+        /// <summary>The first Azure DNS connection's parts saved here, sent back unless a new zone line is typed.</summary>
+        public Dictionary<string, string> DnsParts { get; } = new(StringComparer.Ordinal);
     }
+
+    // The first of each kind is the older single setting: it keeps its name, and the compose file can still back it.
+    private static bool IsFirst(string key) =>
+        key == $"cp/{ProviderCatalog.HomePort}" || key.EndsWith($"/{ProviderCatalog.AzureDns}", StringComparison.Ordinal)
+        || key.EndsWith($"/{ProviderCatalog.Arcane}", StringComparison.Ordinal);
+
+    private bool NameFixed(Editing edit) =>
+        edit.Key is { } key ? IsFirst(key)
+            : edit.Type.Id == ProviderCatalog.HomePort && _list?.Connections.Any(c => c.Key == $"cp/{ProviderCatalog.HomePort}") != true;
 
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
@@ -296,16 +309,33 @@ else
         }
     }
 
-    private void Edit(ConnectionInfo connection)
+    private async Task Edit(ConnectionInfo connection)
     {
         _editResult = null;
+        _busy = true;
+        try
+        {
+            _edit = await EditingAsync(connection);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Only what was saved here is filled in; values from the compose file or defaults stay as hints.
+    private async Task<Editing> EditingAsync(ConnectionInfo connection)
+    {
         var type = ProviderCatalog.Find(connection.Provider)!;
         var edit = new Editing
         {
             Type = type, Key = connection.Key, Title = connection.Name, Name = connection.Name,
             HostId = connection.HostId, Saved = connection.Values,
         };
-        // Only what was saved here is filled in; values from the compose file or defaults stay as hints.
         foreach (var field in type.Fields.Where(f => !f.Secret))
         {
             if (connection.Values.GetValueOrDefault(field.Key) is { Source: SettingSource.Ui, Value: { } value })
@@ -314,7 +344,25 @@ else
             }
         }
 
-        _edit = edit;
+        // The zone line's source is only the zone's, so the first connection is read part by part: a part saved here
+        // isn't lost, and one from the compose file isn't copied here.
+        if (type.Id == ProviderCatalog.AzureDns && IsFirst(connection.Key) && connection.HostId is { } hostId)
+        {
+            var dns = (await Connections.GetHostAsync(hostId, _cts.Token)).Settings?.Dns
+                ?? throw new OperationCanceledException();
+            var parts = new[] { ("subscriptionId", dns.SubscriptionId), ("resourceGroup", dns.ResourceGroup), ("zone", dns.Zone) };
+            foreach (var (name, part) in parts.Where(p => p.Item2 is { Source: SettingSource.Ui, Value: not null }))
+            {
+                edit.DnsParts[name] = part.Value!;
+            }
+
+            if (edit.DnsParts.Count < parts.Length)
+            {
+                edit.Values.Remove("zones");
+            }
+        }
+
+        return edit;
     }
 
     private void Cancel() => (_edit, _editResult) = (null, null);
@@ -325,13 +373,30 @@ else
         _editResult = null;
     }
 
-    private ConnectionDraft Draft(Editing edit) => new(
-        edit.Type.Id, edit.Name.Trim(),
-        edit.Type.Fields.Where(f => !f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
-            .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim()),
-        edit.Type.Fields.Where(f => f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
-            .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim()),
-        HostId: edit.Type.OnAgent ? edit.HostId : null, Key: edit.Key);
+    private ConnectionDraft Draft(Editing edit)
+    {
+        var values = edit.Type.Fields.Where(f => !f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
+            .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim());
+        if (!values.ContainsKey("zones"))
+        {
+            foreach (var (name, part) in edit.DnsParts)
+            {
+                values[name] = part;
+            }
+        }
+
+        // For the first Arcane, a missing web address means "keep it", so an emptied one is sent as empty.
+        if (edit.Type.Id == ProviderCatalog.Arcane && edit.Key is { } key && IsFirst(key)
+            && edit.Saved.GetValueOrDefault("webUrl") is { Source: SettingSource.Ui })
+        {
+            values.TryAdd("webUrl", "");
+        }
+
+        return new(edit.Type.Id, edit.Name.Trim(), values,
+            edit.Type.Fields.Where(f => f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
+                .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim()),
+            HostId: edit.Type.OnAgent ? edit.HostId : null, Key: edit.Key);
+    }
 
     private async Task TestEditAsync()
     {
@@ -339,6 +404,12 @@ else
         _busy = true;
         try
         {
+            // A test uses saved secrets, so it needs a session that's still good, like a change.
+            if (await ActorAsync() is null)
+            {
+                return;
+            }
+
             var result = await Connections.TestConnectionAsync(Draft(edit), _cts.Token);
             if (_edit == edit)
             {
@@ -357,16 +428,16 @@ else
 
     private async Task TestAsync(ConnectionInfo connection)
     {
-        var type = ProviderCatalog.Find(connection.Provider)!;
         _busy = true;
         _results.Remove(connection.Key);
         try
         {
-            var values = type.Fields
-                .Where(f => !f.Secret && connection.Values.GetValueOrDefault(f.Key) is { Source: SettingSource.Ui, Value: not null })
-                .ToDictionary(f => f.Key, f => connection.Values[f.Key].Value!);
-            _results[connection.Key] = await Connections.TestConnectionAsync(
-                new(connection.Provider, connection.Name, values, HostId: connection.HostId, Key: connection.Key), _cts.Token);
+            if (await ActorAsync() is null)
+            {
+                return;
+            }
+
+            _results[connection.Key] = await Connections.TestConnectionAsync(Draft(await EditingAsync(connection)), _cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -411,7 +482,9 @@ else
     private async Task RemoveAsync(ConnectionInfo connection)
     {
         var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove \"{connection.Name}\"?",
-            "Rigging stops using it and forgets its secrets. Nothing it already made (records, routes, containers) is changed.",
+            IsFirst(connection.Key) && connection.HostId is not null
+                ? "Forgets what was saved here, secrets included. Settings in the agent's compose file still apply."
+                : "Rigging stops using it and forgets its secrets. Nothing it already made (records, routes, containers) is changed.",
             yesText: "Remove", cancelText: "Cancel");
         if (confirmed != true)
         {
@@ -423,19 +496,32 @@ else
             var removed = await Connections.DeleteConnectionAsync(connection.Key, actor, CancellationToken.None);
             if (removed.Ok)
             {
-                Snackbar.Add($"Removed {connection.Name}.", Severity.Success);
                 if (_edit?.Key == connection.Key)
                 {
                     Cancel();
                 }
 
                 await ReloadAsync();
+                Snackbar.Add($"{connection.Name}: {removed.Message}", Severity.Success);
             }
-            else
+
+            // Still listed (the compose file backs it): say so where it is.
+            if (Mine.Any(c => c.Key == connection.Key))
             {
                 _results[connection.Key] = removed;
             }
         });
+    }
+
+    private async Task<Actor?> ActorAsync()
+    {
+        var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
+        if (actor is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/" + Navigation.ToBaseRelativePath(Navigation.Uri)), forceLoad: true);
+        }
+
+        return actor;
     }
 
     private async Task ChangeAsync(Func<Actor, Task> change)
@@ -443,13 +529,10 @@ else
         _busy = true;
         try
         {
-            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            if (await ActorAsync() is { } actor)
             {
-                Navigation.NavigateTo(SignInPaths.SignInFor("/" + Navigation.ToBaseRelativePath(Navigation.Uri)), forceLoad: true);
-                return;
+                await change(actor);
             }
-
-            await change(actor);
         }
         finally
         {
