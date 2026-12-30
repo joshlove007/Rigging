@@ -112,7 +112,7 @@ approve, disable, reset two-factor, unlink or sign someone out (the same rules a
 account** (the menu at the top right) changes your display name and picture.
 
 A display name and picture otherwise come from where you sign in: the `name` claim, the Microsoft Graph photo (Entra;
-needs the delegated `User.Read` permission, which new app registrations have) or the `picture` claim, and
+add `User.Read` to the provider's scopes, with the delegated permission on the app registration) or the `picture` claim, and
 `displayName` and `thumbnailPhoto` from the directory. Pictures are kept in `<data>/avatars`; one you upload is never
 replaced.
 

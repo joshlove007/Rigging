@@ -14,7 +14,7 @@ internal sealed partial class AvatarFiles(string dataPath)
 
     public const int MaxBytes = 5 * 1024 * 1024;
 
-    public string Folder => System.IO.Path.Combine(dataPath, "avatars");
+    public string Folder => System.IO.Path.GetFullPath(System.IO.Path.Combine(dataPath, "avatars"));
 
     /// <summary>The file extension for a complete, well-formed JPEG, PNG, GIF or WebP image (checked from its bytes, see <see cref="ImageCheck"/>), or null for anything else.</summary>
     public static string? Sniff(ReadOnlySpan<byte> bytes)
