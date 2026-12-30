@@ -192,7 +192,7 @@ internal sealed class ConnectionOperations(
 
             if (id == ProviderCatalog.Arcane)
             {
-                defaults.SaveArcane(new(), null, clearKey: true);
+                defaults.SaveArcane(new(WebUrl: ""), null, clearKey: true);
                 return new(true, "Removed what was saved. Environment settings still apply.");
             }
 

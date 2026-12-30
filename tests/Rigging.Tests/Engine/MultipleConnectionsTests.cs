@@ -104,6 +104,23 @@ public sealed class MultipleConnectionsTests
     }
 
     [Fact]
+    public async Task Removing_the_first_Arcane_connection_forgets_its_web_address()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        var connections = h.Get<ConnectionsService>();
+        await connections.SaveArcaneAsync(h.HostId, new("http://arcane.test:3552", WebUrl: "https://arcane.example.com"),
+            h.Arcane.ApiKey, clearKey: false, EngineHarness.Admin, h.Ct);
+        var key = Assert.Single((await connections.ListConnectionsAsync(h.Ct)).Connections).Key;
+
+        Assert.True((await connections.DeleteConnectionAsync(key, EngineHarness.Admin, h.Ct)).Ok);
+
+        Assert.Empty((await connections.ListConnectionsAsync(h.Ct)).Connections);
+        var settings = Assert.Single((await connections.GetAsync(h.Ct)).Hosts).Settings!;
+        Assert.Null(settings.Arcane.WebUrl!.Value);
+    }
+
+    [Fact]
     public void A_saved_secret_is_not_given_to_a_different_address()
     {
         var folder = Path.Combine(AppContext.BaseDirectory, $"connection-test-{Guid.NewGuid():N}");
