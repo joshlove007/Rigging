@@ -106,7 +106,7 @@ public sealed class TokenPageTests(ApiFixture fixture) : IClassFixture<ApiFixtur
 
         var code = await client.GetStringAsync(new Uri("/js/dock.js", UriKind.Relative), Ct);
 
-        Assert.Contains("const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in'];", code, StringComparison.Ordinal);
+        Assert.Contains("const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users'];", code, StringComparison.Ordinal);
     }
 
     private WebApplicationFactory<Program> Framable() =>

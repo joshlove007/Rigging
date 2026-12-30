@@ -471,7 +471,7 @@ else
         }
         catch (Exception)
         {
-            result = new JobResult(null, JobStates.Failed, "Rigging couldn't finish that. Check Activity and try again.");
+            result = new JobResult(null, JobStates.Failed, "Rigging couldn't finish that. Check the audit log and try again.");
         }
 
         if (hostId == HostId && appId == AppId)
