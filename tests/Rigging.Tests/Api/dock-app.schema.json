@@ -71,7 +71,8 @@
           "id": { "$ref": "#/$defs/token" },
           "label": { "$ref": "#/$defs/label" },
           "path": { "$ref": "#/$defs/path" },
-          "requires": { "$ref": "#/$defs/token" }
+          "requires": { "$ref": "#/$defs/token" },
+          "icon": { "allOf": [{ "$ref": "#/$defs/path" }, { "pattern": "^[^?#]*$" }] }
         }
       }
     },

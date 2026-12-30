@@ -111,25 +111,38 @@ else
     private List<string> Managers() =>
         [.. _overview!.Hosts.Where(h => h.Settings?.Arcane.Configured == true).Select(h => h.HostName)];
 
+    // A host that's offline or didn't answer may hold the settings, so "not set up" can't be claimed.
+    private bool Unread => _overview!.Hosts.Any(h => h.Settings is null);
+
     private List<Step> Steps() =>
     [
         new(_overview!.Hosts.Count > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
         new(_overview.HomePort.Configured, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
-        new(Zones().Count > 0, "Connect DNS", "Azure DNS, so publishing can make the records.", "/settings/dns"),
-        new(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers"),
+        .. Zones().Count > 0 || !Unread
+            ? [new Step(Zones().Count > 0, "Connect DNS", "Azure DNS, so publishing can make the records.", "/settings/dns")]
+            : Array.Empty<Step>(),
+        .. Managers().Count > 0 || !Unread
+            ? [new Step(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers")]
+            : Array.Empty<Step>(),
         new(_publicAddress, "Set your public address", "So Rigging can tell when a DNS name points somewhere else.", "/settings/dns"),
         new(SignIn.Providers.Values.Any(p => p.Enabled) || SignIn.Ldap.Enabled, "Set up single sign-on", "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in"),
     ];
+
+    // What a tile says for a kind of connection the hosts keep.
+    private (string State, Tone Tone, string Detail) HostTile(int count, string connected, string none) =>
+        count > 0 ? ("Connected", Tone.Good, connected)
+        : Unread ? ("Can't check", Tone.Warn, "A host is offline or didn't answer, so its settings can't be read.")
+        : ("Not set up", Tone.Warn, none);
 
     private IEnumerable<Tile> Tiles()
     {
         var zones = Zones();
         var managers = Managers();
         var routes = _report?.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count() ?? 0;
-        yield return new("DNS providers", Icons.Material.Outlined.Public, zones.Count > 0 ? "Connected" : "Not set up",
-            zones.Count > 0 ? Tone.Good : Tone.Warn, zones.Count > 0 ? $"Azure DNS: {string.Join(", ", zones)}" : "No DNS zone yet.", "/settings/dns");
-        yield return new("Container managers", Icons.Material.Outlined.ViewInAr, managers.Count > 0 ? "Connected" : "Not set up",
-            managers.Count > 0 ? Tone.Good : Tone.Warn, managers.Count > 0 ? $"Arcane on {string.Join(", ", managers)}" : "No Arcane yet.", "/settings/containers");
+        var dns = HostTile(zones.Count, $"Azure DNS: {string.Join(", ", zones)}", "No DNS zone yet.");
+        yield return new("DNS providers", Icons.Material.Outlined.Public, dns.State, dns.Tone, dns.Detail, "/settings/dns");
+        var arcane = HostTile(managers.Count, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
+        yield return new("Container managers", Icons.Material.Outlined.ViewInAr, arcane.State, arcane.Tone, arcane.Detail, "/settings/containers");
         var (state, tone) = !_overview!.HomePort.Configured ? ("Not set up", Tone.Warn)
             : _report?.HomePort.Problem is not null ? ("Problem", Tone.Bad)
             : ("Connected", Tone.Good);

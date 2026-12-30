@@ -6,8 +6,8 @@ namespace Rigging.Web.Dock;
 /// The app side of the Dock protocol in the browser: <c>wwwroot/js/dock.js</c>, written for Rigging from the spec, served
 /// from Rigging's own origin. It speaks only to the hosts in <c>Rigging:FrameAncestors</c> (manual pairing, protocol
 /// §10.8), and only when the page is framed. <c>/dock/theme.css</c> holds the host-chosen light and dark colours and,
-/// once the host shows Rigging's sections in its own bar, hides Rigging's header and menu (protocol §2.8). Signing out
-/// is on the Settings page.
+/// once docked, hides Rigging's header so the host's top bar is the only one (protocol §2.8). The side menu stays unless
+/// <see cref="Settings.DockSettings"/> moves it into the host's bar.
 /// </summary>
 internal static class DockScript
 {
@@ -20,12 +20,14 @@ internal static class DockScript
         $$"""
         html[data-dock-theme="light"] { color-scheme: light; {{RiggingTheme.PaletteVariables(RiggingTheme.Theme.PaletteLight)}}}
         html[data-dock-theme="dark"] { color-scheme: dark; {{RiggingTheme.PaletteVariables(RiggingTheme.Theme.PaletteDark)}}}
-        html[data-dock-sections] .rg-header, html[data-dock-sections] .rg-drawer:not(.rg-drawer-settings) { display: none !important; }
-        html[data-dock-sections] .mud-main-content { padding-top: 0 !important; }
+        html[data-docked] .rg-header { display: none !important; }
+        html[data-docked] .mud-main-content { padding-top: 0 !important; }
+        html[data-docked] .rg-drawer { top: 0 !important; height: 100% !important; }
+        html[data-docked] .rg-drawer-back { display: flex; }
+        @media (max-width: 959.98px) { html[data-docked] .rg-dock-menu { display: inline-flex; } }
+        html[data-dock-sections] .rg-drawer:not(.rg-drawer-settings) { display: none !important; }
         html[data-dock-sections] .mud-layout:not(:has(.rg-drawer-settings)) .mud-main-content { margin-left: 0 !important; }
-        html[data-dock-sections] .rg-drawer-settings { top: 0 !important; height: 100% !important; }
-        html[data-dock-sections] .rg-drawer-back { display: flex; }
-        @media (max-width: 959.98px) { html[data-dock-sections] .rg-dock-menu { display: inline-flex; } }
+        html[data-dock-sections] .mud-layout:not(:has(.rg-drawer-settings)) .rg-dock-menu { display: none; }
         """;
 
     /// <summary>The stylesheet's address with a hash of its content, so a new release never shows last release's copy.</summary>

@@ -107,12 +107,9 @@
     <MudMainContent>
         <MudContainer MaxWidth="MaxWidth.False" Class="py-6 rg-content">
             <SignInBanners />
-            @if (InSettings)
-            {
-                @* Only shown docked on a narrow screen, where the header that opens the settings menu is gone. *@
-                <MudButton Class="rg-dock-menu" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Menu"
-                           OnClick="ToggleDrawer">Settings menu</MudButton>
-            }
+            @* Only shown docked on a narrow screen, where the header that opens the menu is gone. *@
+            <MudButton Class="rg-dock-menu" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Menu"
+                       OnClick="ToggleDrawer">Menu</MudButton>
             @Body
         </MudContainer>
     </MudMainContent>

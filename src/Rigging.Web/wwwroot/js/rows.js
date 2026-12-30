@@ -1,5 +1,6 @@
 // Lists open an entry from anywhere in its row, not only from its link. The link stays the keyboard way in.
 // A row follows its .rg-row-link (a link or button) or, in a table, the link in its first cell.
+// Loaded as a module, so nothing here lands on window.
 const INTERACTIVE = 'a, button, input, select, textarea, label, summary, [role="button"], .mud-input-control, .mud-menu';
 
 function targetOf(row) {
@@ -7,7 +8,7 @@ function targetOf(row) {
     ?? (row.tagName === 'TR' && row.parentElement?.tagName === 'TBODY' ? row.cells[0]?.querySelector('a[href]') : null);
 }
 
-function open(event) {
+function openRow(event) {
   if (event.defaultPrevented || event.button > 1 || !(event.target instanceof Element)) return;
   if (event.target.closest(INTERACTIVE) || window.getSelection()?.toString()) return;
   const row = event.target.closest('tr, li, .rg-clickable');
@@ -21,5 +22,5 @@ function open(event) {
   }
 }
 
-document.addEventListener('click', open);
-document.addEventListener('auxclick', event => { if (event.button === 1) open(event); });
+document.addEventListener('click', openRow);
+document.addEventListener('auxclick', event => { if (event.button === 1) openRow(event); });
