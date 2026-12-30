@@ -1,0 +1,461 @@
+@using System.Text.RegularExpressions
+@using Rigging.Web.Apps
+@using Rigging.Web.Connections
+@using Rigging.Web.Engine
+@implements IDisposable
+@inject ConnectionsService Connections
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+@* One kind of connection, as many as you like: list, add, change, test and remove. Names, addresses and problems come from
+   the agents and are shown as text only. *@
+@if (_list is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Asking your hosts…</MudText>
+}
+else
+{
+    var mine = Mine;
+    @foreach (var note in _list.Hosts.Where(h => h.Problem is not null && Types.Any(t => t.OnAgent)))
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@note.Name: @note.Problem Connections it keeps aren't listed.</MudAlert>
+    }
+
+    @if (mine.Count == 0 && _edit is null)
+    {
+        <EmptyState Icon="@Icon" Text="@Empty" />
+    }
+
+    <div class="rg-grid-half">
+        @foreach (var connection in mine)
+        {
+            var type = ProviderCatalog.Find(connection.Provider)!;
+            <section class="rg-panel" @key="connection.Key" aria-label="@connection.Name">
+                <header class="rg-card-head">
+                    <h2 class="rg-panel-title">@connection.Name</h2>
+                    <Pill Text="@(connection.Configured ? "Ready" : "Needs setup")" Tone="@(connection.Configured ? Tone.Good : Tone.Warn)" />
+                </header>
+                <p class="rg-muted rg-small">@(type.Name == connection.Name ? "" : $"{type.Name} · ")@(connection.HostName is null ? "Kept by Rigging" : $"Kept by the agent on {connection.HostName}")</p>
+                @if (connection.Problem is { } problem)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@problem</MudAlert>
+                }
+                <dl class="rg-facts rg-facts-tight">
+                    @foreach (var field in type.Fields)
+                    {
+                        var value = connection.Values.GetValueOrDefault(field.Key);
+                        @if (field.Secret)
+                        {
+                            <dt>@Label(type, field)</dt>
+                            <dd><Pill Text="@(value?.Value is null ? "Not set" : "Set")" Tone="@(value?.Value is null ? Tone.Warn : Tone.Good)" /></dd>
+                        }
+                        else if (value?.Value is { } text)
+                        {
+                            <dt>@Label(type, field)</dt>
+                            <dd class="rg-wrap">
+                                @if (field.Key is "url" or "webUrl" && Uri.TryCreate(text, UriKind.Absolute, out var link) && link.Scheme.StartsWith("http", StringComparison.Ordinal))
+                                {
+                                    <a href="@link" target="_blank" rel="noopener noreferrer">@text</a>
+                                }
+                                else
+                                {
+                                    <span class="rg-pre">@text</span>
+                                }
+                                @if (value.Source == SettingSource.Environment)
+                                {
+                                    <span class="rg-muted rg-small">(from the agent's compose file)</span>
+                                }
+                            </dd>
+                        }
+                    }
+                    @if (type.Derived && connection.Values.GetValueOrDefault("url")?.Value is { } gate)
+                    {
+                        <dt>Portal</dt>
+                        <dd class="rg-wrap">@gate</dd>
+                    }
+                </dl>
+                @if (_results.GetValueOrDefault(connection.Key) is { } result)
+                {
+                    <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
+                }
+                <div class="rg-actions mt-3">
+                    @if (type.Derived)
+                    {
+                        <span class="rg-muted rg-small">Comes with its portal. <a href="/settings/portals">Change it there</a></span>
+                    }
+                    else
+                    {
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => Edit(connection)">Edit</MudButton>
+                        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => TestAsync(connection)"
+                                   title="Checks it can sign in and read; changes nothing">Test</MudButton>
+                        <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="() => RemoveAsync(connection)">Remove</MudButton>
+                    }
+                </div>
+            </section>
+        }
+    </div>
+
+    @if (_edit is { } edit)
+    {
+        <section class="rg-panel rg-settings mt-4" aria-labelledby="edit">
+            <h2 id="edit" class="rg-panel-title">@(edit.Key is null ? $"Add {edit.Type.Name}" : $"Change {edit.Title}")</h2>
+            @if (edit.Key is null && edit.Type.OnAgent)
+            {
+                <MudSelect T="string" Value="@edit.HostId" ValueChanged="HostChanged" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy"
+                           HelperText="@(edit.Type.Kind == ConnectionKind.Containers ? "Pick the Docker host this Arcane manages" : "Any host that's usually on")">
+                    @foreach (var host in Receivers)
+                    {
+                        <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            <MudTextField T="string" @bind-Value="edit.Name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            @foreach (var field in edit.Type.Fields)
+            {
+                <MudTextField T="string" @key="@($"{edit.Key}/{field.Key}")" Value="@edit.Values.GetValueOrDefault(field.Key)" ValueChanged="v => edit.Values[field.Key] = v" Immediate="true"
+                              Label="@(Label(edit.Type, field) + (field.Required ? "" : " (optional)"))" Lines="@(field.Key == "zones" ? 3 : 1)"
+                              InputType="@(field.Secret ? InputType.Password : InputType.Text)" Placeholder="@Hint(edit, field)"
+                              HelperText="@field.Help" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            }
+            @if (_editResult is { } result)
+            {
+                <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
+                if (!result.Ok && edit.Type.Id == ProviderCatalog.Unifi && Fingerprint().Match(result.Message) is { Success: true } seen)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" OnClick="() => Pin(seen.Value)">
+                        It matches my console: pin this certificate
+                    </MudButton>
+                }
+            }
+            <div class="rg-actions mt-3">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestEditAsync">@(_busy ? "Working…" : "Test")</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="Cancel">Cancel</MudButton>
+            </div>
+            <ProviderHelp Provider="@edit.Type.Id" />
+        </section>
+    }
+    else if (Types.Any(t => !t.Derived))
+    {
+        <div class="rg-actions mt-4">
+            @foreach (var type in Types.Where(t => !t.Derived))
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Add"
+                           Disabled="@(_busy || (type.OnAgent && !Receivers.Any()))" OnClick="() => Add(type)">Add @type.Name</MudButton>
+            }
+        </div>
+        @if (Types.Any(t => t.OnAgent) && !Receivers.Any())
+        {
+            <p class="rg-muted rg-small">A host's agent keeps these. <a href="/hosts">Add a host</a> first, or update its agent so it can receive secrets.</p>
+        }
+    }
+}
+
+@code {
+    private sealed class Editing
+    {
+        public required ProviderType Type { get; init; }
+        public string? Key { get; init; }
+        public string Title { get; init; } = "";
+        public string Name { get; set; } = "";
+        public string? HostId { get; set; }
+        public Dictionary<string, string?> Values { get; } = new(StringComparer.Ordinal);
+        public IReadOnlyDictionary<string, SettingValue> Saved { get; init; } = new Dictionary<string, SettingValue>();
+    }
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public ConnectionKind Kind { get; set; }
+
+    [Parameter]
+    public string Empty { get; set; } = "Nothing connected yet.";
+
+    [Parameter]
+    public string Icon { get; set; } = Icons.Material.Outlined.Cable;
+
+    /// <summary>A guess for a new connection's field on a host, such as where Arcane already runs.</summary>
+    [Parameter]
+    public Func<string, string, string?>? Suggest { get; set; }
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Dictionary<string, ConnectionReply> _results = new(StringComparer.Ordinal);
+    private ConnectionsList? _list;
+    private Editing? _edit;
+    private ConnectionReply? _editResult;
+    private bool _busy;
+
+    private IEnumerable<ProviderType> Types => ConnectionsService.Providers.Where(t => t.Kind == Kind);
+
+    private List<ConnectionInfo> Mine => [.. (_list?.Connections ?? []).Where(c => c.Kind == Kind && ProviderCatalog.Find(c.Provider) is not null)];
+
+    private IEnumerable<ConnectionHost> Receivers => _list?.Hosts.Where(h => h.CanReceiveSecrets) ?? [];
+
+    // Portals are kept by Rigging, so they're shown straight away, unless a slow agent holds up the list; the other
+    // kinds are only asked once the page is live.
+    protected override async Task OnInitializedAsync()
+    {
+        if (Types.All(t => !t.OnAgent))
+        {
+            using var quick = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                _list = await Connections.ListConnectionsAsync(quick.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Read again once the page is live.
+            }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && (_list is null || Types.Any(t => t.OnAgent)))
+        {
+            await ReloadAsync();
+        }
+    }
+
+    /// <summary>Reads the connections again, after a change made elsewhere on the page.</summary>
+    public async Task ReloadAsync()
+    {
+        try
+        {
+            _list = await Connections.ListConnectionsAsync(_cts.Token);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private static string Label(ProviderType type, ProviderField field) =>
+        type.Id == ProviderCatalog.HomePort && field.Key == "token" ? "HomePort service token" : field.Label;
+
+    private string? Hint(Editing edit, ProviderField field)
+    {
+        var saved = edit.Saved.GetValueOrDefault(field.Key);
+        if (field.Secret && saved?.Value is not null)
+        {
+            return "Saved. Leave empty to keep it";
+        }
+
+        return saved?.Source is SettingSource.Environment or SettingSource.Default ? saved.Value
+            : field.Key switch
+            {
+                "url" when edit.Type.Id == ProviderCatalog.HomePort => "https://homeport.example.com",
+                "url" when edit.Type.Id == ProviderCatalog.Arcane => "http://192.168.1.10:3552",
+                "url" when edit.Type.Id == ProviderCatalog.Unifi => "https://192.168.1.1",
+                "webUrl" => "https://containers.example.com",
+                "zones" => "subscription-id/resource-group/example.com",
+                _ => field.Default,
+            };
+    }
+
+    private void Add(ProviderType type)
+    {
+        _editResult = null;
+        _edit = new Editing { Type = type, Name = type.Name };
+        HostChanged(Receivers.FirstOrDefault()?.HostId);
+        if (Receivers.FirstOrDefault(h => Suggest?.Invoke(h.HostId, "url") is not null) is { } detected)
+        {
+            HostChanged(detected.HostId);
+        }
+    }
+
+    private void HostChanged(string? hostId)
+    {
+        if (_edit is not { } edit)
+        {
+            return;
+        }
+
+        var previous = edit.HostId;
+        edit.HostId = hostId;
+        foreach (var field in edit.Type.Fields.Where(f => !f.Secret))
+        {
+            // A guess from the previous host goes with it; what was typed stays.
+            var typed = edit.Values.GetValueOrDefault(field.Key);
+            if (!string.IsNullOrWhiteSpace(typed) && (previous is null || typed != Suggest?.Invoke(previous, field.Key)))
+            {
+                continue;
+            }
+
+            edit.Values[field.Key] = hostId is null ? null : Suggest?.Invoke(hostId, field.Key);
+        }
+    }
+
+    private void Edit(ConnectionInfo connection)
+    {
+        _editResult = null;
+        var type = ProviderCatalog.Find(connection.Provider)!;
+        var edit = new Editing
+        {
+            Type = type, Key = connection.Key, Title = connection.Name, Name = connection.Name,
+            HostId = connection.HostId, Saved = connection.Values,
+        };
+        // Only what was saved here is filled in; values from the compose file or defaults stay as hints.
+        foreach (var field in type.Fields.Where(f => !f.Secret))
+        {
+            if (connection.Values.GetValueOrDefault(field.Key) is { Source: SettingSource.Ui, Value: { } value })
+            {
+                edit.Values[field.Key] = value;
+            }
+        }
+
+        _edit = edit;
+    }
+
+    private void Cancel() => (_edit, _editResult) = (null, null);
+
+    private void Pin(string fingerprint)
+    {
+        _edit!.Values["fingerprint"] = fingerprint;
+        _editResult = null;
+    }
+
+    private ConnectionDraft Draft(Editing edit) => new(
+        edit.Type.Id, edit.Name.Trim(),
+        edit.Type.Fields.Where(f => !f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
+            .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim()),
+        edit.Type.Fields.Where(f => f.Secret && !string.IsNullOrWhiteSpace(edit.Values.GetValueOrDefault(f.Key)))
+            .ToDictionary(f => f.Key, f => edit.Values[f.Key]!.Trim()),
+        HostId: edit.Type.OnAgent ? edit.HostId : null, Key: edit.Key);
+
+    private async Task TestEditAsync()
+    {
+        var edit = _edit!;
+        _busy = true;
+        try
+        {
+            var result = await Connections.TestConnectionAsync(Draft(edit), _cts.Token);
+            if (_edit == edit)
+            {
+                _editResult = result;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task TestAsync(ConnectionInfo connection)
+    {
+        var type = ProviderCatalog.Find(connection.Provider)!;
+        _busy = true;
+        _results.Remove(connection.Key);
+        try
+        {
+            var values = type.Fields
+                .Where(f => !f.Secret && connection.Values.GetValueOrDefault(f.Key) is { Source: SettingSource.Ui, Value: not null })
+                .ToDictionary(f => f.Key, f => connection.Values[f.Key].Value!);
+            _results[connection.Key] = await Connections.TestConnectionAsync(
+                new(connection.Provider, connection.Name, values, HostId: connection.HostId, Key: connection.Key), _cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        var edit = _edit!;
+        if (edit.Name.Trim().Length == 0)
+        {
+            _editResult = new(false, "Give it a name.");
+            return;
+        }
+
+        await ChangeAsync(async actor =>
+        {
+            var saved = await Connections.SaveConnectionAsync(Draft(edit), actor, CancellationToken.None);
+            if (saved.Ok)
+            {
+                _edit = null;
+                _editResult = null;
+                if (saved.Id is { } key)
+                {
+                    _results[key] = saved;
+                }
+
+                await ReloadAsync();
+            }
+            else
+            {
+                _editResult = saved;
+            }
+        });
+    }
+
+    private async Task RemoveAsync(ConnectionInfo connection)
+    {
+        var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove \"{connection.Name}\"?",
+            "Rigging stops using it and forgets its secrets. Nothing it already made (records, routes, containers) is changed.",
+            yesText: "Remove", cancelText: "Cancel");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        await ChangeAsync(async actor =>
+        {
+            var removed = await Connections.DeleteConnectionAsync(connection.Key, actor, CancellationToken.None);
+            if (removed.Ok)
+            {
+                Snackbar.Add($"Removed {connection.Name}.", Severity.Success);
+                if (_edit?.Key == connection.Key)
+                {
+                    Cancel();
+                }
+
+                await ReloadAsync();
+            }
+            else
+            {
+                _results[connection.Key] = removed;
+            }
+        });
+    }
+
+    private async Task ChangeAsync(Func<Actor, Task> change)
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/" + Navigation.ToBaseRelativePath(Navigation.Uri)), forceLoad: true);
+                return;
+            }
+
+            await change(actor);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+
+    [GeneratedRegex("(?:[0-9A-F]{2}:){31}[0-9A-F]{2}")]
+    private static partial Regex Fingerprint();
+}

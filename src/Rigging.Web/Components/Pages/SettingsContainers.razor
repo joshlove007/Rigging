@@ -2,9 +2,7 @@
 @attribute [SettingsNav("Container managers", Order = 20, Icon = Icons.Material.Outlined.ViewInAr)]
 @using Microsoft.EntityFrameworkCore
 @using Rigging.Web.Components.Setup
-@using Rigging.Web.Connections
 @implements IDisposable
-@inject ConnectionsService Connections
 @inject StatusService Status
 @inject IServiceScopeFactory Scopes
 
@@ -12,15 +10,14 @@
 
 <PageHeader Title="Container managers" Subtitle="What installs, starts, stops and redeploys your containers." />
 
-<div class="rg-grid-half">
-    <ArcaneCard Hosts="_hosts" Detected="_arcane" OnSaved="LoadAsync" />
-</div>
+<ConnectionsPanel Kind="ConnectionKind.Containers" Icon="@Icons.Material.Outlined.ViewInAr" Suggest="Suggest"
+                  Empty="No container manager yet. Add Arcane to install apps and start, stop and redeploy them." />
 
 @code {
     private readonly CancellationTokenSource _cts = new();
-    private IReadOnlyList<HostConnections>? _hosts;
     private IReadOnlyDictionary<string, string> _arcane = new Dictionary<string, string>();
 
+    // Where Arcane already runs on each host, so its address can be filled in.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender)
@@ -30,8 +27,20 @@
 
         try
         {
-            _arcane = await DetectAsync();
-            await LoadAsync();
+            var report = await Status.GetAsync(_cts.Token);
+            await using var scope = Scopes.CreateAsyncScope();
+            var wirings = await HostWirings.GetAllAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token);
+            var found = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var row in report.Apps.Where(a => a.Containers.Any(c => c.Image.Reference.Contains("arcane", StringComparison.OrdinalIgnoreCase))))
+            {
+                var addresses = wirings.GetValueOrDefault(row.Status.HostId)?.Addresses ?? [];
+                if (AppFacts.LocalUrl(row, addresses) is { } url)
+                {
+                    found.TryAdd(row.Status.HostId, url);
+                }
+            }
+
+            _arcane = found;
             StateHasChanged();
         }
         catch (OperationCanceledException)
@@ -40,26 +49,7 @@
         }
     }
 
-    private async Task LoadAsync() => _hosts = (await Connections.GetAsync(_cts.Token)).Hosts;
-
-    // Where Arcane already runs, so its address can be filled in.
-    private async Task<Dictionary<string, string>> DetectAsync()
-    {
-        var report = await Status.GetAsync(_cts.Token);
-        await using var scope = Scopes.CreateAsyncScope();
-        var wirings = await HostWirings.GetAllAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token);
-        var found = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var row in report.Apps.Where(a => a.Containers.Any(c => c.Image.Reference.Contains("arcane", StringComparison.OrdinalIgnoreCase))))
-        {
-            var addresses = wirings.GetValueOrDefault(row.Status.HostId)?.Addresses ?? [];
-            if (AppFacts.LocalUrl(row, addresses) is { } url)
-            {
-                found.TryAdd(row.Status.HostId, url);
-            }
-        }
-
-        return found;
-    }
+    private string? Suggest(string hostId, string field) => field == "url" ? _arcane.GetValueOrDefault(hostId) : null;
 
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose() => _cts.Cancel();

@@ -54,6 +54,12 @@ public sealed class PagesTests
         await using var factory = new RiggingFactory();
         var (admin, _) = await CreateAdminAsync(factory, "pages");
         var token = await AddSessionAsync(factory, admin.Id);
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            await Rigging.Web.Settings.HomePortSettings.SetUrlAsync(db, "https://homeport.example.com", "admin pages", null, Ct);
+        }
+
         using var client = Client(factory, cookies: false);
 
         using var settings = await GetWithSessionAsync(client, "/settings", token);

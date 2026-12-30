@@ -4,9 +4,10 @@
 
 <PageTitle>Portals · Rigging</PageTitle>
 
-<PageHeader Title="Portals" Subtitle="The homepage people start from. Rigging adds tabs to it and reads each app's web address." />
+<PageHeader Title="Portals" Subtitle="The homepages people start from. Rigging adds tabs to the first one and reads web addresses from all of them." />
 
-<div class="rg-grid-half">
-    <HomePortCard />
+<ConnectionsPanel Kind="ConnectionKind.Portal" Icon="@Icons.Material.Outlined.Home" Empty="No portal yet. Connect HomePort to see web addresses, who gets in and tabs." />
+
+<div class="rg-grid-half mt-4">
     <DockedCard />
 </div>

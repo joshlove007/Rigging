@@ -1,36 +1,21 @@
 @page "/settings/proxies"
 @attribute [SettingsNav("Reverse proxies", Order = 40, Icon = Icons.Material.Outlined.AltRoute)]
+@using Rigging.Web.Components.Setup
 @inherits ReportPage
 
 <PageTitle>Reverse proxies · Rigging</PageTitle>
 
-<PageHeader Title="Reverse proxies" Subtitle="What sends a web address to the right container." />
+<PageHeader Title="Reverse proxies" Subtitle="What sends a web address to the right container and asks people to sign in." />
 
-<div class="rg-grid-half">
-    <section class="rg-panel" aria-labelledby="gate">
-        <header class="rg-card-head">
-            <h2 id="gate" class="rg-panel-title">HomePort's gate</h2>
-            @if (Report is not null)
-            {
-                var (state, tone) = !Report.HomePort.Configured ? ("Not set up", Tone.Warn)
-                    : Report.HomePort.Problem is not null ? ("Problem", Tone.Bad) : ("Connected", Tone.Good);
-                <Pill Text="@state" Tone="tone" />
-            }
-        </header>
-        <p class="rg-uses">Puts a sign-in in front of each published app. It's connected through HomePort, under Portals.</p>
-        @if (Report?.HomePort.Problem is { } problem)
-        {
-            <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@problem</MudAlert>
-        }
-        @if (Report is { HomePort.Configured: true })
-        {
-            var routes = Report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count();
-            <p><strong>@Format.Count(routes, "route")</strong> to apps on your hosts.</p>
-        }
-        <div class="rg-actions">
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/portals">
-                @(Report?.HomePort.Configured == false ? "Connect HomePort" : "Change the connection")
-            </MudButton>
-        </div>
-    </section>
-</div>
+@if (Report?.HomePort.Problem is { } problem)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@problem <a href="/settings/portals">Check the portal connection</a></MudAlert>
+}
+else if (Report is { HomePort.Configured: true })
+{
+    var routes = Report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count();
+    <p>HomePort's gate has <strong>@Format.Count(routes, "route")</strong> to apps on your hosts.</p>
+}
+
+<ConnectionsPanel Kind="ConnectionKind.ReverseProxy" Icon="@Icons.Material.Outlined.AltRoute"
+                  Empty="Connect HomePort under Portals: its gate is your first reverse proxy." />

@@ -312,6 +312,16 @@ code, .rg-secret {
   margin-bottom: 12px;
 }
 
+.rg-pre {
+  white-space: pre-line;
+}
+
+.rg-device-code {
+  font: 700 2rem/1.2 ui-monospace, monospace;
+  letter-spacing: .12em;
+  user-select: all;
+}
+
 .rg-section-title {
   font-size: 1.05rem;
   font-weight: 650;
