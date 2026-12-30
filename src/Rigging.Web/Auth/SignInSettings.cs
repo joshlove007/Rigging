@@ -405,7 +405,9 @@ internal sealed partial class SignInSettings
         // Spelled out too: Uri reads "https:\\host" as https, but the OpenIdConnect handler refuses it on every request.
         : !provider.Issuer.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
           !Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps ? "Issuer must be an https address"
-        : provider.DiscoveryUrl is { } discovery && !discovery.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? "DiscoveryUrl must be an https address"
+        : provider.DiscoveryUrl is { } discovery &&
+          (!discovery.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || !Uri.TryCreate(discovery, UriKind.Absolute, out var discoveryUri) ||
+           discoveryUri.Host.Length == 0) ? "DiscoveryUrl must be an https address"
         : provider.ClientAuth == "secret" && provider.ClientSecretFile is null && provider.SecretProtected is null ? "ClientSecretFile is missing"
         : provider.UsesCertificate && provider.CertificateFile is null && provider.CertificateProtected is null ? "CertificateFile is missing"
         : provider.PinnedKeys.FirstOrDefault(p => !PinFormat().IsMatch(p)) is { } pin ? $"PinnedKeys has '{pin}', which isn't an RFC 7638 SHA-256 thumbprint (43 base64url characters)"

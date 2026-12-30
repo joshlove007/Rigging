@@ -374,16 +374,17 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
-- Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
-  cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
+- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`, and restart Rigging.
+- Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
+  session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
   confirm this when you dock Rigging.
-- Dock Rigging by a **direct host name**, not through HomePort's gate. HomePort refuses to dock an app on HomePort's
-  own host name or on a host name its gate serves. So if Rigging is reached through HomePort's gate, give it a direct
-  host name instead (for example `rigging.example.com`, pointing at Rigging or your own proxy, not at HomePort's gate),
-  set `Rigging:PublicUrl` to it, and dock that address.
-- Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
+- In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
+  HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
+  and asks you to acknowledge that.
+- Docked, Rigging's sections (Overview, Apps, Hosts, DNS, Install apps, Settings, Activity) sit in HomePort's bar,
+  Rigging hides its own header and menu, and light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
 
@@ -421,17 +422,27 @@ How to run it is in [deploy/README.md](../deploy/README.md).
 
 ## Connections
 
-Azure DNS and Arcane are set per host in Rigging's UI, and the host's agent stores them in its state folder
-(`settings/`, readable only by the agent). Secrets are **write-only**: Rigging encrypts them to the agent's key and
-never stores or logs them, and the agent only ever says whether one is set. An agent shown as unable to receive secrets
-needs pairing again. A value saved in the UI wins over the matching environment variable; clear the field to fall back
-to it. **Test** checks a connection, before or after saving. Every save and every change Rigging makes is audited, and
-the agent logs each change too. There's no approval step on the host.
+Connections are added under **Connections** in Rigging's UI, and there can be several of each kind:
+
+- **DNS:** Azure DNS. One connection can cover several zones, one per line as `subscription ID/resource group/zone`.
+- **Container managers:** Arcane. A host's actions use the first one that's set up.
+- **Portals:** HomePort. The first one is the portal Rigging wires apps into; the status page reads all of them.
+- **Reverse proxies:** each portal's HomePort gate.
+
+Azure DNS and Arcane connections are kept by a host's agent in its state folder (`settings/`, readable only by the
+agent); portals are kept by Rigging, with the token encrypted. The settings saved before there could be several stay as
+the first connection of their kind. Secrets are **write-only**: Rigging encrypts them to the agent's key and never
+stores or logs them, and the agent only ever says whether one is set. A secret is only sent to the address it was saved
+for. An agent shown as unable to receive secrets needs pairing again. For the first Azure DNS and Arcane connections, a
+value saved in the UI wins over the matching environment variable; clear the field to fall back to it. **Test** checks a
+connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
+too. There's no approval step on the host.
 
 ## DNS records (Azure DNS)
 
 Optional. With Azure DNS set up on a host (under **Connections**, or with these variables on the **agent**), Rigging
-lists the zone's records and creates, updates and deletes A and CNAME records of its own.
+lists the zone's records and creates, updates and deletes A and CNAME records of its own. With several zones, a name
+goes to the longest zone it ends in.
 
 | Setting (variable) | What it is |
 | --- | --- |
@@ -451,7 +462,7 @@ Secret or certificate files must be readable by uid 1654 and by nobody else; mou
 `.../A/`. The built-in **DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to
 record names, so use a separate subzone that nothing else depends on (design-v1.md §4.2).
 
-**What Rigging won't do:** write outside the zone, the zone's own name, wildcard or underscore names (such as
+**What Rigging won't do:** write outside its zones, a zone's own name, wildcard or underscore names (such as
 `_acme-challenge`), or over (or delete) a record it didn't create. It marks each record it writes with a `rigging`
 metadata hash of exactly what it wrote; a record changed by hand since is left alone.
 

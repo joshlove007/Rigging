@@ -27,15 +27,23 @@ public static class AgentOps
     /// <summary>Starts, stops, restarts or redeploys one app through Arcane.</summary>
     public const string ArcaneAction = "arcane.action";
 
+    /// <summary>The connections this agent holds, without their secrets.</summary>
+    public const string ConnectionsList = "connections.list";
+
+    public const string ConnectionsTest = "connections.test";
+    public const string ConnectionsSave = "connections.save";
+    public const string ConnectionsDelete = "connections.delete";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
+        ConnectionsList, ConnectionsTest,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction,
+        DnsUpsert, DnsDelete, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

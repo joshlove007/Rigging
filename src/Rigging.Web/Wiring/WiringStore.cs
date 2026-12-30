@@ -14,7 +14,8 @@ public sealed record WiringRecord(
     string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null);
 
 /// <param name="Name">The full name.</param>
-public sealed record WiringDns(string HostId, string Name, string Type);
+/// <param name="Zone">The zone it was made in; null for wirings from before there could be several.</param>
+public sealed record WiringDns(string HostId, string Name, string Type, string? Zone = null);
 
 /// <summary>Stored as settings, <c>wiring:&lt;host id&gt;:&lt;app id&gt;</c>, so it needs no schema of its own.</summary>
 public static class WiringStore

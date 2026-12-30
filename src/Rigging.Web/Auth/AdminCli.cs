@@ -354,7 +354,9 @@ internal static class AdminCli
             return 0;
         }
 
-        public async Task<int> LinkAsync(string name, string providerId, string subject, string? issuerOption, bool replace)
+        /// <param name="allowed">Checked inside the link's transaction, so nothing that takes access away slips in between.</param>
+        public async Task<int> LinkAsync(
+            string name, string providerId, string subject, string? issuerOption, bool replace, Func<Task<bool>>? allowed = null)
         {
             if (settings.Provider(providerId) is not { } provider)
             {
@@ -392,6 +394,11 @@ internal static class AdminCli
             string message;
             await using (var transaction = await db.Database.BeginTransactionAsync())
             {
+                if (allowed is not null && !await allowed())
+                {
+                    return 1;
+                }
+
                 var holder = await db.AdminLinks.FirstOrDefaultAsync(l => l.Provider == providerId && l.Issuer == issuer && l.Subject == subject);
                 var admin = await db.Admins.FirstOrDefaultAsync(a => a.UserName == name);
                 if (holder is not null && holder.AdminId != admin?.Id)

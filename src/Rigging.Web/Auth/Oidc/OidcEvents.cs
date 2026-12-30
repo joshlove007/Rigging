@@ -210,11 +210,13 @@ internal sealed partial class OidcEvents(
             subject = IdTokenRules.String(claims, "sub")!;
         }
 
-        // Claims the ID token lacks may come from userinfo (never proof of MFA, which only the token gives).
+        // Proof of MFA comes from the ID token only, never from claims userinfo adds (a group claim set to "amr", say).
+        var mfa = IdTokenRules.ProvesMfa(claims, provider.TwoFactorAcr);
+
+        // Claims the ID token lacks may come from userinfo.
         claims = await WithUserInfoAsync(context, provider, claims);
 
         var groups = GroupMapping.FromClaims(claims.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal), provider.GroupClaim);
-        var mfa = IdTokenRules.ProvesMfa(claims, provider.TwoFactorAcr);
         if (items.TryGetValue(LinkItem, out var linking) && linking is not null)
         {
             // "Link my account" from the account page, not a sign-in.

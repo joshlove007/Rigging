@@ -17,17 +17,24 @@ public sealed record DnsRecordInfo(
     string Name, string Type, IReadOnlyList<string> Values, long Ttl, DnsRecordOwner Owner, string FullName);
 
 /// <summary><c>dns.list</c>: the zone's records, or <see cref="Problem"/> says why they can't be read.</summary>
-public sealed record DnsZone(string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null);
+/// <param name="Zones">Every zone this host's agent manages.</param>
+public sealed record DnsZone(
+    string? Zone, IReadOnlyList<DnsRecordInfo> Records, string? Problem = null, IReadOnlyList<string>? Zones = null);
+
+/// <param name="Zone">Null for the first.</param>
+/// <param name="ZonesOnly">Just which zones there are, without asking Azure.</param>
+public sealed record DnsListArgs(string? Zone = null, bool ZonesOnly = false);
 
 /// <summary>
 /// <c>dns.upsert</c>: creates the record, or updates Rigging's own. The type follows from the target (an IPv4 address
 /// makes an A record, a host name a CNAME). Zone and credentials are the agent's own settings.
 /// </summary>
 /// <param name="CreateOnly">Refuse to change a record that's already there, even one of Rigging's.</param>
-public sealed record DnsUpsertArgs(string Name, string Target, bool CreateOnly = false);
+/// <param name="Zone">Null picks the zone the name ends in.</param>
+public sealed record DnsUpsertArgs(string Name, string Target, bool CreateOnly = false, string? Zone = null);
 
 /// <summary><c>dns.delete</c>: removes one of Rigging's own records.</summary>
-public sealed record DnsDeleteArgs(string Name, string Type);
+public sealed record DnsDeleteArgs(string Name, string Type, string? Zone = null);
 
 public static class DnsStates
 {
