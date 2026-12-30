@@ -372,7 +372,8 @@ public sealed partial class WirePipeline(
         var hasHomePort = record is not null && !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal);
         if (record?.Proxy is { } old && (request.Proxy is { } next
                 ? next.HostId != old.HostId || (next.ConnectionId is not null && old.ConnectionId is not null && next.ConnectionId != old.ConnectionId)
-                    || (hasHomePort && !old.ToGate && request.Gate)
+                    // A rule never confirmed may be sent again when HomePort already has the gate it should point at.
+                    || (hasHomePort && !old.ToGate && request.Gate && !(old.RuleId is null && record.Gated))
                 : !old.ToGate && request.Gate))
         {
             // The old rule would be lost track of, or would send the name past a new gate.
@@ -706,7 +707,7 @@ public sealed partial class WirePipeline(
 
         // Saved before anything is sent, so whatever happens Unwire can find the items by their reference.
         var made = new WiringRecord(tabName, name, draft.ClientRef, new PlanRef(draft.ClientRef), Dns: created,
-            Proxy: record?.Proxy, Portal: request.Portal, HealthPath: request.HealthPath);
+            Proxy: record?.Proxy, Portal: request.Portal, HealthPath: request.HealthPath, Gated: request.Gate);
         await SaveAsync(db, key, made, isNew: record is null, actor, "wiring.wire");
         var applied = await wiring.ApplyAsync(url, token, draft, CancellationToken.None);
         if (applied.Problem is null && applied.Remaining is null)
