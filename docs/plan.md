@@ -43,6 +43,9 @@ fails, the old one stays in use and an alert is raised.
 | HomePort service tokens (needs a HomePort change) | Services with no API to rotate |
 | App secrets Rigging can write and restart safely | |
 
+For HomePort, an alternative to rotating is to let an admin issue service tokens that never expire. If HomePort adds
+that, it should only allow it for tokens locked to one network address, and revoking must stay one click.
+
 ## 5. Replacing hand-written automation
 
 Certificate renewal and import jobs, cloud secret rotation scripts and dynamic DNS updates move into Rigging. Each old
