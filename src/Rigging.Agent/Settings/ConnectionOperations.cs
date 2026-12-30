@@ -22,6 +22,11 @@ internal sealed class AzureDnsTest(DnsRecords dns) : IProviderTest
 
     public async Task<(bool Ok, string Message)> TestAsync(ConnectionValues connection, CancellationToken ct)
     {
+        if (ConnectionStore.BadZoneLine(connection.Value("zones")) is { } bad)
+        {
+            return (false, $"Check the DNS zone line \"{bad}\" (subscription ID/resource group/zone).");
+        }
+
         var zones = ConnectionStore.AzureZones(connection).ToList();
         if (zones.Count == 0)
         {
@@ -125,6 +130,8 @@ internal sealed class ConnectionOperations(
             return new(false, "This agent can't test that kind of connection.");
         }
 
+        var clear = args.ClearSecrets ?? [];
+
         // The first Azure DNS and Arcane connections are tested as they'd be saved, environment included.
         ConnectionValues connection;
         if (args.Id == ProviderCatalog.AzureDns && args.Provider == ProviderCatalog.AzureDns)
@@ -140,7 +147,7 @@ internal sealed class ConnectionOperations(
                 return new(false, e.Message);
             }
 
-            var (dns, view) = defaults.Dns(input, secrets.GetValueOrDefault("clientSecret"));
+            var (dns, view) = defaults.Dns(input, secrets.GetValueOrDefault("clientSecret"), clear.Contains("clientSecret"));
             if (dns is null)
             {
                 return new(false, view.Problem!);
@@ -154,7 +161,7 @@ internal sealed class ConnectionOperations(
         {
             var v = args.Values;
             var (arcane, view) = defaults.Arcane(v.Count == 0 ? null : new(v.GetValueOrDefault("url"),
-                v.GetValueOrDefault("environment")), secrets.GetValueOrDefault("apiKey"));
+                v.GetValueOrDefault("environment")), secrets.GetValueOrDefault("apiKey"), clear.Contains("apiKey"));
             if (view.Problem is { } problem)
             {
                 return new(false, problem);
@@ -166,8 +173,7 @@ internal sealed class ConnectionOperations(
         }
         else
         {
-            var saved = args.Values.Count == 0 && args.Id is { } id ? store.Get(id) : null;
-            connection = saved ?? store.Draft(args.Id, args.Provider, args.Name, args.Values, secrets);
+            connection = store.Draft(args.Id, args.Provider, args.Name, args.Values, secrets, clear);
         }
 
         var result = await test.TestAsync(connection, ct);

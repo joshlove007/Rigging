@@ -28,7 +28,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     private readonly string _folder = Path.Combine(stateDirectory, AgentSettings.Folder);
     private readonly Lock _lock = new();
 
-    private sealed record Saved(string Provider, string Name, Dictionary<string, string> Values, string? SecretOrigin = null);
+    /// <param name="SecretOrigin">The address the secrets were entered for.</param>
+    /// <param name="Order">Which was added first: the earlier one is used where only one can be.</param>
+    private sealed record Saved(
+        string Provider, string Name, Dictionary<string, string> Values, Dictionary<string, string>? Secrets = null,
+        string? SecretOrigin = null, long Order = 0);
 
     /// <summary>Connections of a kind, the first one first.</summary>
     public IReadOnlyList<ConnectionValues> List(ConnectionKind kind) =>
@@ -46,11 +50,16 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 return null;
             }
 
-            var usable = saved.SecretOrigin is null || saved.SecretOrigin == Origin(saved.Values.GetValueOrDefault("url"));
-            return new(id, saved.Provider, saved.Name, saved.Values,
-                field => usable ? ReadSecret(SecretPath(id, field)) : null);
+            // Taken now, with their address: a save meanwhile must not pair new secrets with this address.
+            var secrets = SecretsFor(saved, saved.Values.GetValueOrDefault("url"));
+            return new(id, saved.Provider, saved.Name, saved.Values, secrets.GetValueOrDefault);
         }
     }
+
+    private static Dictionary<string, string> SecretsFor(Saved saved, string? url) =>
+        saved.Secrets is { } secrets && (saved.SecretOrigin is null || saved.SecretOrigin == Origin(url))
+            ? new(secrets, StringComparer.Ordinal)
+            : [];
 
     /// <summary>The first DNS connections that are set up, one zone each, in order.</summary>
     public IReadOnlyList<DnsSettings> Zones()
@@ -122,10 +131,19 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     }
 
     public static IEnumerable<(string Subscription, string ResourceGroup, string Zone)> ZoneLines(string? zones) =>
-        (zones ?? "").Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        Lines(zones)
             .Select(l => l.Split('/'))
             .Where(p => p.Length == 3)
             .Select(p => (p[0], p[1], p[2].TrimEnd('.').ToLowerInvariant()));
+
+    /// <summary>The first zone line that isn't usable, or null.</summary>
+    public static string? BadZoneLine(string? zones) =>
+        Lines(zones).FirstOrDefault(line => line.Split('/') is not [var subscription, var group, var zone]
+            || !DnsSettings.IsValid("SUBSCRIPTION_ID", subscription) || !DnsSettings.IsValid("RESOURCE_GROUP", group)
+            || !DnsSettings.IsValid("ZONE", zone.TrimEnd('.').ToLowerInvariant()));
+
+    private static string[] Lines(string? zones) =>
+        (zones ?? "").Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <summary>What the UI shows for every connection, secrets masked.</summary>
     public IReadOnlyList<AgentConnection> Views()
@@ -172,7 +190,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 }
 
                 var values = saved.Values.ToDictionary(v => v.Key, v => new SettingValue(v.Value, SettingSource.Ui));
-                foreach (var field in type.Fields.Where(f => f.Secret && File.Exists(SecretPath(id, f.Key))))
+                foreach (var field in type.Fields.Where(f => f.Secret && saved.Secrets?.ContainsKey(f.Key) == true))
                 {
                     values[field.Key] = new(SettingValue.Masked, SettingSource.Ui);
                 }
@@ -197,24 +215,47 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             }
         }
 
-        return type.Id == ProviderCatalog.AzureDns && !AzureZones(c).Any()
-            ? "Check the tenant and client IDs and the DNS zones (subscription ID/resource group/zone)."
+        if (type.Id != ProviderCatalog.AzureDns)
+        {
+            return null;
+        }
+
+        return BadZoneLine(c.Value("zones")) is { } bad ? $"Check the DNS zone line \"{bad}\" (subscription ID/resource group/zone)."
+            : !AzureZones(c).Any() ? "Check the tenant and client IDs and the DNS zones (subscription ID/resource group/zone)."
             : null;
     }
 
     /// <summary>
-    /// The connection that saving <paramref name="values"/> and <paramref name="secrets"/> would make, for testing it.
-    /// Saved secrets only go to the address they were saved for.
+    /// The connection that saving these would make, for testing it. Saved secrets only go to the address they were saved
+    /// for.
     /// </summary>
     public ConnectionValues Draft(string? id, string provider, string name, IReadOnlyDictionary<string, string> values,
-        IReadOnlyDictionary<string, string> secrets)
+        IReadOnlyDictionary<string, string> secrets, IReadOnlyList<string> clear)
     {
-        var clean = Clean(provider, values);
-        var saved = id is null ? null : Read(id);
-        var sameAddress = saved is not null && saved.Provider == provider
-            && (saved.SecretOrigin is null || saved.SecretOrigin == Origin(clean.GetValueOrDefault("url")));
-        return new(id ?? "", provider, name, clean,
-            field => secrets.GetValueOrDefault(field) ?? (sameAddress ? ReadSecret(SecretPath(id!, field)) : null));
+        Saved? saved;
+        lock (_lock)
+        {
+            saved = id is null ? null : Read(id);
+        }
+
+        if (saved?.Provider != provider)
+        {
+            saved = null;
+        }
+
+        var clean = values.Count == 0 && saved is not null ? saved.Values : Clean(provider, values);
+        var effective = saved is null ? [] : SecretsFor(saved, clean.GetValueOrDefault("url"));
+        foreach (var field in clear)
+        {
+            effective.Remove(field);
+        }
+
+        foreach (var (field, secret) in secrets)
+        {
+            effective[field] = secret;
+        }
+
+        return new(id ?? "", provider, name, clean, effective.GetValueOrDefault);
     }
 
     /// <summary>Adds or updates a connection other than the first Azure DNS or Arcane one.</summary>
@@ -267,22 +308,29 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 throw new AgentRefusal("Enter the address with its secret.");
             }
 
+            if (BadZoneLine(clean.GetValueOrDefault("zones")) is { } bad)
+            {
+                throw new AgentRefusal($"Check the DNS zone line \"{bad}\" (subscription ID/resource group/zone).");
+            }
+
             var bound = secrets.Count > 0 ? origin : saved?.SecretOrigin;
             // Binding to a new address must not take along a secret that was entered for the old one.
             var moved = saved?.SecretOrigin is { } previous && bound != previous;
-            Write(ConnectionPath(id), JsonSerializer.Serialize(new Saved(provider, label, clean, bound), RiggingJson.Options));
-            foreach (var field in type.Fields.Where(f => f.Secret))
+            var kept = moved ? [] : new Dictionary<string, string>(saved?.Secrets ?? [], StringComparer.Ordinal);
+            foreach (var field in clear)
             {
-                if (secrets.TryGetValue(field.Key, out var secret))
-                {
-                    Write(SecretPath(id, field.Key), secret);
-                }
-                else if (moved || clear.Contains(field.Key))
-                {
-                    File.Delete(SecretPath(id, field.Key));
-                }
+                kept.Remove(field);
             }
 
+            foreach (var (field, secret) in secrets)
+            {
+                kept[field] = secret;
+            }
+
+            // One file, replaced at once: the secrets and the address they're for can't get out of step.
+            var order = saved?.Order ?? (Ids().Max(other => Read(other)?.Order) ?? 0) + 1;
+            Write(ConnectionPath(id), JsonSerializer.Serialize(
+                new Saved(provider, label, clean, kept, bound, order), RiggingJson.Options));
             return id;
         }
     }
@@ -291,14 +339,9 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     {
         lock (_lock)
         {
-            if (!IdShape().IsMatch(id) || Read(id) is not { } saved)
+            if (!IdShape().IsMatch(id) || Read(id) is null)
             {
                 return false;
-            }
-
-            foreach (var field in ProviderCatalog.Find(saved.Provider)?.Fields.Where(f => f.Secret) ?? [])
-            {
-                File.Delete(SecretPath(id, field.Key));
             }
 
             File.Delete(ConnectionPath(id));
@@ -327,7 +370,8 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     private IEnumerable<string> Ids() =>
         Directory.Exists(_folder)
             ? [.. Directory.EnumerateFiles(_folder, Prefix + "*.json").Select(f => Path.GetFileNameWithoutExtension(f)[Prefix.Length..])
-                .Where(id => IdShape().IsMatch(id)).Order(StringComparer.Ordinal)]
+                .Where(id => IdShape().IsMatch(id))
+                .OrderBy(id => Read(id)?.Order ?? long.MaxValue).ThenBy(id => id, StringComparer.Ordinal)]
             : [];
 
     private Saved? Read(string id)
@@ -340,18 +384,6 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static string? ReadSecret(string path)
-    {
-        try
-        {
-            return File.Exists(path) && File.ReadAllText(path).Trim() is { Length: > 0 } secret ? secret : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
@@ -372,8 +404,6 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     }
 
     private string ConnectionPath(string id) => Path.Combine(_folder, $"{Prefix}{id}.json");
-
-    private string SecretPath(string id, string field) => Path.Combine(_folder, $"{Prefix}{id}.{field}.secret");
 
     private static string? Origin(string? url) =>
         url is not null && Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.GetLeftPart(UriPartial.Authority) : null;

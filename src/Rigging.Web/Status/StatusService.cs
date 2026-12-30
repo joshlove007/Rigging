@@ -404,7 +404,7 @@ public sealed partial class StatusService(
         // A portal that couldn't be read leaves the whole list unknown, so nothing is wrongly shown as unrouted.
         return new(
             snapshots.All(s => s.GateApps is not null)
-                ? [.. snapshots.SelectMany((s, i) => s.GateApps!.Select(a => a with { Id = a.Id + (i * PortalIdSpace) }))]
+                ? [.. snapshots.SelectMany((s, i) => s.GateApps!.Select(a => a with { Id = a.Id + (i * PortalIdSpace), OtherPortal = i > 0 }))]
                 : null,
             snapshots.All(s => s.Tabs is not null)
                 ? [.. snapshots.SelectMany((s, i) => s.Tabs!.Select(t => t with

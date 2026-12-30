@@ -47,19 +47,40 @@ public static class Portals
 
     public static string NewId() => $"homeport-{Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3))}";
 
-    /// <summary>Saves a portal other than the first. A null token keeps the saved one.</summary>
-    internal static Task SaveAsync(
+    /// <summary>
+    /// Saves a portal other than the first. A null token keeps the saved one; false, saving nothing, when that would move
+    /// it to another address.
+    /// </summary>
+    internal static async Task<bool> SaveAsync(
         RiggingDb db, IDataProtectionProvider protection, string id, string name, Uri url, string? token, bool clearToken,
         string actor, string? address, CancellationToken ct)
     {
         var protectedToken = string.IsNullOrWhiteSpace(token) ? null : Protector(protection, id).Protect(token.Trim());
-        return HomePortSettings.WriteAsync(db, Prefix + id, setting =>
+        try
         {
-            setting.Value = JsonSerializer.Serialize(new Saved(name, url.AbsoluteUri), RiggingJson.Options);
-            setting.ProtectedValue = protectedToken ?? (clearToken ? null : setting.ProtectedValue);
-        }, actor, address, "settings.portal",
-            $"{name} at {url.GetLeftPart(UriPartial.Authority)}{(protectedToken is not null ? ", token replaced" : clearToken ? ", token removed" : "")}", ct);
+            await HomePortSettings.WriteAsync(db, Prefix + id, setting =>
+            {
+                // Checked inside the write, against what's saved now, not what the caller read.
+                if (protectedToken is null && !clearToken && setting.ProtectedValue is { Length: > 0 }
+                    && Read(setting, protection)?.Url?.GetLeftPart(UriPartial.Authority) != url.GetLeftPart(UriPartial.Authority))
+                {
+                    throw new TokenAddressChanged();
+                }
+
+                setting.Value = JsonSerializer.Serialize(new Saved(name, url.AbsoluteUri), RiggingJson.Options);
+                setting.ProtectedValue = protectedToken ?? (clearToken ? null : setting.ProtectedValue);
+            }, actor, address, "settings.portal",
+                $"{name} at {url.GetLeftPart(UriPartial.Authority)}{(protectedToken is not null ? ", token replaced" : clearToken ? ", token removed" : "")}", ct);
+            return true;
+        }
+        catch (TokenAddressChanged)
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
     }
+
+    private sealed class TokenAddressChanged : Exception;
 
     internal static async Task<bool> DeleteAsync(RiggingDb db, string id, string actor, string? address, CancellationToken ct)
     {

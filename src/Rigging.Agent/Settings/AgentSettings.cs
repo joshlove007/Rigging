@@ -42,7 +42,8 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
     /// The DNS settings in effect, or with <paramref name="trial"/> and <paramref name="trialSecret"/> what would be in
     /// effect once saved.
     /// </summary>
-    public (DnsSettings? Settings, DnsSettingsView View) Dns(DnsSettingsInput? trial = null, string? trialSecret = null)
+    public (DnsSettings? Settings, DnsSettingsView View) Dns(
+        DnsSettingsInput? trial = null, string? trialSecret = null, bool withoutSaved = false)
     {
         lock (_lock)
         {
@@ -56,7 +57,7 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
                 ["CLIENT_ID"] = saved.ClientId,
                 ["TTL"] = saved.Ttl?.ToString(CultureInfo.InvariantCulture),
             };
-            var savedSecret = trialSecret is null && File.Exists(DnsSecret);
+            var savedSecret = trialSecret is null && !withoutSaved && File.Exists(DnsSecret);
 
             string? Variable(string name)
             {
@@ -90,7 +91,8 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
     /// The Arcane settings in effect, or with <paramref name="trial"/> and <paramref name="trialKey"/> what would be in
     /// effect once saved.
     /// </summary>
-    public (ArcaneSettings Settings, ArcaneSettingsView View) Arcane(ArcaneSettingsInput? trial = null, string? trialKey = null)
+    public (ArcaneSettings Settings, ArcaneSettingsView View) Arcane(
+        ArcaneSettingsInput? trial = null, string? trialKey = null, bool withoutSaved = false)
     {
         lock (_lock)
         {
@@ -109,7 +111,7 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
             {
                 keySource = SettingSource.Ui;
             }
-            else if (File.Exists(ArcaneKey) && Origin(url) is { } origin && origin == saved.KeyOrigin)
+            else if (!withoutSaved && File.Exists(ArcaneKey) && Origin(url) is { } origin && origin == saved.KeyOrigin)
             {
                 (keyFile, keySource) = (ArcaneKey, SettingSource.Ui);
             }

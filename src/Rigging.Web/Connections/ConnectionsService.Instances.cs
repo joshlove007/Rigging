@@ -136,7 +136,8 @@ public sealed partial class ConnectionsService
         {
             var portal = id is null ? null : await Portals.GetAsync(db, protection, id.Replace(GateSuffix, "", StringComparison.Ordinal), ct);
             var (ok, message) = await TestPortalAsync(scope.ServiceProvider, portal,
-                draft.Values.GetValueOrDefault("url"), draft.Secrets?.GetValueOrDefault("token"), ct);
+                draft.Values.GetValueOrDefault("url"), draft.Secrets?.GetValueOrDefault("token"), ct,
+                draft.ClearSecrets?.Contains("token") == true);
             return new(ok, message);
         }
 
@@ -224,20 +225,23 @@ public sealed partial class ConnectionsService
             return new(false, "HomePort's address must be an http or https address.");
         }
 
-        if (string.IsNullOrWhiteSpace(token) && !clear && previous?.TokenSet == true
-            && previous.Url?.GetLeftPart(UriPartial.Authority) != url!.GetLeftPart(UriPartial.Authority))
+        if (!await Portals.SaveAsync(db, protection, id, name, url!, token, clear, actor.Name, actor.Address, ct))
         {
             return new(false, "Enter the HomePort token again: it's only sent to the address it was saved with.");
         }
 
-        await Portals.SaveAsync(db, protection, id, name, url!, token, clear, actor.Name, actor.Address, ct);
         status.MarkStale();
         return new(true, "Saved.", $"{Local}/{id}");
     }
 
     private static async Task<(bool Ok, string Message)> TestPortalAsync(
-        IServiceProvider services, Portal? saved, string? url, string? token, CancellationToken ct)
+        IServiceProvider services, Portal? saved, string? url, string? token, CancellationToken ct, bool withoutSaved = false)
     {
+        if (withoutSaved && saved is not null)
+        {
+            saved = saved with { Token = null };
+        }
+
         var target = saved?.Url;
         if (!string.IsNullOrWhiteSpace(url))
         {

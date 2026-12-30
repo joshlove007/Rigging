@@ -353,9 +353,9 @@ public sealed partial class WirePipeline(
 
         ct.ThrowIfCancellationRequested();
         var intent = new WiringDns(host.Id, name,
-            IPAddress.TryParse(target, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? "A" : "CNAME");
+            IPAddress.TryParse(target, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork ? "A" : "CNAME", zone);
         // One record is tracked per wiring, so another kind, or another agent, would lose sight of one of them.
-        if (record?.Dns is { } made && made != intent)
+        if (record?.Dns is { } made && made with { Zone = zone } != intent)
         {
             Set(run, WireSteps.Dns, StepState.Failed,
                 $"This wiring already made a {made.Type} record for {made.Name}. Unwire it before changing where it points.");
@@ -627,7 +627,7 @@ public sealed partial class WirePipeline(
             await SaveAsync(db, key, record with { OwnerRef = reference, Wire = new PlanRef(reference, Direct: true), Unwire = null },
                 isNew: false, actor, "wiring.unwire");
             Set(run, WireSteps.Dns, StepState.Running);
-            var change = await dns.DeleteAsync(made.HostId, made.Name, made.Type, actor, ct);
+            var change = await dns.DeleteAsync(made.HostId, made.Zone, made.Name, made.Type, actor, ct);
             if (change.State is DnsStates.Refused or DnsStates.Unknown)
             {
                 Set(run, WireSteps.Dns, StepState.Failed, change.Message);

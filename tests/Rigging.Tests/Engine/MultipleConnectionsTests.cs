@@ -116,6 +116,10 @@ public sealed class MultipleConnectionsTests
                 new Dictionary<string, string> { ["url"] = "https://10.0.0.1" }, secrets, []);
 
             Assert.Equal("key", store.Secret(id, "apiKey"));
+            var draft = store.Draft(id, ProviderCatalog.Unifi, "Router", new Dictionary<string, string>(), none, ["apiKey"]);
+            Assert.Null(draft.Secret("apiKey"));
+            Assert.ThrowsAny<Exception>(() => store.Save(null, ProviderCatalog.AzureDns, "Zones",
+                new Dictionary<string, string> { ["zones"] = "not a zone line" }, none, []));
             var moved = new Dictionary<string, string> { ["url"] = "https://10.0.0.2" };
             Assert.ThrowsAny<Exception>(() => store.Save(id, ProviderCatalog.Unifi, "Router", moved,
                 new Dictionary<string, string> { ["other"] = "value" }, []));

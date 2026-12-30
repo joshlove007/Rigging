@@ -99,7 +99,11 @@ public sealed class DnsService(
 
     /// <summary>Deletes one of Rigging's own records; <paramref name="name"/> is its <see cref="DnsRecordInfo.FullName"/>.</summary>
     public Task<DnsChange> DeleteAsync(string? hostId, string name, string type, Actor actor, CancellationToken ct) =>
-        ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type), name, type, "dns.record.deleted", actor, ct);
+        DeleteAsync(hostId, null, name, type, actor, ct);
+
+    /// <param name="zone">The zone it's listed in; null picks the one the name ends in.</param>
+    public Task<DnsChange> DeleteAsync(string? hostId, string? zone, string name, string type, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type, zone), name, type, "dns.record.deleted", actor, ct);
 
     private async Task<HostSummary?> HostAsync(string? hostId, string? name, CancellationToken ct)
     {
