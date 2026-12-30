@@ -131,7 +131,7 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _suggesti
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
         }
         <div class="rg-actions">
-            @if (!Unfinished(record) && _suggestion is not null)
+            @if (!Unfinished(record) && !record.Done && _suggestion is not null)
             {
                 @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
@@ -370,7 +370,8 @@ else if (_suggestion is { } suggestion)
 
     private Task CheckAsync() => StartAsync(actor => Pipeline.Start(
         new WireRequest(HostId!, AppId!, _record!.Address, _record.AppName,
-            Upstream: _routedUpstream ?? _suggestion?.Upstream, Image: _suggestion?.Image), actor));
+            Upstream: _routedUpstream ?? _suggestion?.Upstream, Image: _suggestion?.Image, HealthPath: _record.HealthPath,
+            Portal: _record.Portal), actor));
 
     private async Task UnpublishAsync()
     {

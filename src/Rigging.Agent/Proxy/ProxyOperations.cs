@@ -181,11 +181,11 @@ internal sealed partial class ProxyOperations(
             return await WithSessionAsync(connection, async (dsm, token) =>
             {
                 var marks = Marks();
-                var found = (await dsm.ListAsync(token)).Select(e => Read(connection, e, marks)).OfType<ProxyRule>()
-                    .Where(r => args.Id is null
-                        ? r.SourceHost.Equals(source, StringComparison.OrdinalIgnoreCase) && r.SourcePort == args.SourcePort
-                        : r.Id == args.Id)
-                    .ToList();
+                var found = (await dsm.ListAsync(token)).Select(e => Read(connection, e, marks)).OfType<ProxyRule>().ToList();
+                // By id, or, when there's none or it's gone (made again with the reply lost), by name and port.
+                List<ProxyRule> ByName() => [.. found.Where(r => r.SourceHost.Equals(source, StringComparison.OrdinalIgnoreCase)
+                    && r.SourcePort == args.SourcePort)];
+                found = found.Exists(r => r.Id == args.Id) ? [.. found.Where(r => r.Id == args.Id)] : ByName();
                 if (found.Count == 0)
                 {
                     return new ProxyChange(true, "Already gone.", connection.Id, args.Id);

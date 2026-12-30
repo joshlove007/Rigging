@@ -196,7 +196,7 @@ public sealed partial class WirePipeline(
         {
             var rules = (await routes.ListRulesAsync(ct)).Rules;
             fronting = proxies.FirstOrDefault(p => rules.Any(r => r.HostId == p.HostId && r.Rule.ConnectionId == p.ConnectionId
-                && r.Rule.SourceHost.Equals(front.IdnHost, StringComparison.OrdinalIgnoreCase)));
+                && Serves(r.Rule, front)));
         }
 
         return new(suggestion, [.. (await dns.ZonesAsync(ct)).Select(z => z.Zone)],
@@ -369,8 +369,10 @@ public sealed partial class WirePipeline(
             return;
         }
 
+        var hasHomePort = record is not null && !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal);
         if (record?.Proxy is { } old && (request.Proxy is { } next
                 ? next.HostId != old.HostId || (next.ConnectionId is not null && old.ConnectionId is not null && next.ConnectionId != old.ConnectionId)
+                    || (hasHomePort && !old.ToGate && request.Gate)
                 : !old.ToGate && request.Gate))
         {
             // The old rule would be lost track of, or would send the name past a new gate.
@@ -524,7 +526,7 @@ public sealed partial class WirePipeline(
         var rules = (await routes.ListRulesAsync(ct)).Rules
             .Where(r => r.HostId == hostId && r.Rule.ConnectionId == connectionId)
             .Select(r => r.Rule);
-        if (rules.FirstOrDefault(r => r.SourceHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase)) is { } rule)
+        if (rules.FirstOrDefault(r => Serves(r, url)) is { } rule)
         {
             return new UriBuilder(rule.DestinationScheme, rule.DestinationHost.Trim('[', ']'), rule.DestinationPort)
                 .Uri.GetLeftPart(UriPartial.Authority);
@@ -534,6 +536,11 @@ public sealed partial class WirePipeline(
             ? url.GetLeftPart(UriPartial.Authority)
             : null;
     }
+
+    // Whether this rule is how the address is reached: its scheme, name and port.
+    private static bool Serves(ProxyRule rule, Uri address) =>
+        rule.SourceHost.Equals(address.IdnHost, StringComparison.OrdinalIgnoreCase) && rule.SourcePort == address.Port
+        && rule.SourceScheme == address.Scheme;
 
     private static bool IsHealthPath(string path) =>
         path.Length <= 200 && path[0] == '/' && !path.StartsWith("//", StringComparison.Ordinal)
