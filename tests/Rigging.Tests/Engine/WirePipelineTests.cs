@@ -202,6 +202,30 @@ public sealed class WirePipelineTests
     }
 
     [Fact]
+    public async Task A_gated_rig_whose_DSM_save_failed_can_be_rigged_again()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await StartAsync(new FakeHomePort { DirectAllowed = true });
+        h.Synology.Add("home.lab.example.com", 4443);
+        await h.Get<ConnectionsService>().SaveConnectionAsync(new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
+            new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
+            new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId), EngineHarness.Admin, h.Ct);
+        var pipeline = h.Get<WirePipeline>();
+        var request = new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who", Proxy: new(h.HostId));
+
+        h.Synology.Refuse = 4000;
+        pipeline.Start(request, EngineHarness.Admin);
+        var failed = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+        h.Synology.Refuse = null;
+        pipeline.Start(request, EngineHarness.Admin);
+        var retried = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.Equal((StepState.Failed, StepState.Ok), (failed.Step(WireSteps.Proxy).State, failed.Step(WireSteps.HomePort).State));
+        Assert.True(retried.Succeeded, string.Join("; ", retried.Steps));
+        Assert.Equal(2, h.Synology.Rules.Count);
+    }
+
+    [Fact]
     public async Task A_tab_alone_is_added_without_a_gate_route()
     {
         var homePort = new FakeHomePort { DirectAllowed = true };

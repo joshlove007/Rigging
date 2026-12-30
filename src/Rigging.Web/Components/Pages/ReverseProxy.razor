@@ -54,29 +54,13 @@ else
                 {
                     <li class="rg-route" @key="route.Name">
                         <div class="rg-route-head">
-                            <a class="rg-strong" href="@Address(route)" target="_blank" rel="noopener noreferrer">@route.Name</a>
+                            <a class="rg-strong" href="@RouteChain.Address(route)" target="_blank" rel="noopener noreferrer">@route.Name</a>
                             @if (route.HostId is not null && route.AppId is not null)
                             {
                                 <a class="rg-row-link rg-small" href="@Links.App(route.HostId, route.AppId)">@route.AppName</a>
                             }
                         </div>
-                        <ol class="rg-chain" aria-label="@($"How {route.Name} is reached")">
-                            @if (!route.Hops.Any(h => h.Kind == "dns"))
-                            {
-                                <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">DNS</span><span>No record Rigging can see</span></li>
-                            }
-                            @foreach (var hop in route.Hops)
-                            {
-                                <li class="rg-hop rg-hop-@hop.Kind">
-                                    <span class="rg-hop-via">@hop.Via</span>
-                                    <span>@(hop.Kind == "dns" ? hop.Target : hop.Kind == "proxy" ? $"{hop.Label} → {hop.Target}" : hop.Label)</span>
-                                </li>
-                            }
-                            @if (!route.Hops.Any(h => h.Kind == "container"))
-                            {
-                                <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">Container</span><span>Not known</span></li>
-                            }
-                        </ol>
+                        <RouteChain Route="route" />
                     </li>
                 }
             </ul>
@@ -222,18 +206,6 @@ else
         return _routes!.Routes.Where(r => query.Length == 0
             || r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
             || r.AppName?.Contains(query, StringComparison.OrdinalIgnoreCase) == true);
-    }
-
-    // A DSM frontend's hop says its scheme and port; prefer HTTPS when a name has several.
-    private static string Address(NameRoute route)
-    {
-        var frontends = route.Hops.Where(h => h.Kind == "proxy")
-            .Select(h => Uri.TryCreate(h.Label, UriKind.Absolute, out var u) && u.Scheme.StartsWith("http", StringComparison.Ordinal) ? u : null)
-            .OfType<Uri>()
-            .OrderByDescending(u => u.Scheme == Uri.UriSchemeHttps)
-            .ThenByDescending(u => u.IsDefaultPort)
-            .ToList();
-        return frontends is [var first, ..] ? $"{first.GetLeftPart(UriPartial.Authority)}/" : $"https://{route.Name}/";
     }
 
     private void Add() => (_form, _result) = (new RuleForm { Proxy = _proxies.FirstOrDefault()?.Key }, null);

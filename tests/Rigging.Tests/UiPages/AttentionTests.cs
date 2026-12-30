@@ -26,7 +26,7 @@ public sealed class AttentionTests
             ["pi is offline", "db is stopped", "2 apps can be opened by port without signing in"],
             issues.Select(i => i.Title));
         Assert.Equal("/hosts/h2", issues[0].Href);
-        Assert.Equal("/apps/h1/container%3Adb#containers", issues[1].Href);
+        Assert.Equal("/apps/h1/container%3Adb?tab=containers", issues[1].Href);
         Assert.StartsWith("db: ", issues[1].Detail, StringComparison.Ordinal);
         Assert.Equal("/apps?show=direct", issues[2].Href);
     }
