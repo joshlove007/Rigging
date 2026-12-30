@@ -135,7 +135,13 @@ function safePath(path) {
 function navigate(path) {
   const url = safePath(path);
   if (url === null) return;
-  const lower = url.pathname.toLowerCase();
+  let lower;
+  try {
+    // Blazor routes the decoded path, so /settings/sign%2Din is /settings/sign-in.
+    lower = decodeURIComponent(url.pathname).toLowerCase();
+  } catch {
+    return;
+  }
   if (NO_NAVIGATE.some(p => lower === p || lower.startsWith(p + '/'))) return;
   if (url.searchParams.has('do')) return;
   const target = url.pathname + url.search;
