@@ -33,12 +33,28 @@ public sealed class SecretMaskTests
     [InlineData("DB_PASSWORD=\"first\nmiddle \\\"quoted\\\" text\nhunter2\"", "hunter2")]
     [InlineData("secrets:\n  db_password:\n    content: hunter2", "hunter2")]
     [InlineData("    command: curl --user alice:hunter2 https://example.com/health", "hunter2")]
+    [InlineData("    healthcheck: {test: [\"CMD\", \"redis-cli\", \"-a\", \"hunter2\", \"ping\"]}", "hunter2")]
+    [InlineData("    healthcheck: {test: [\"CMD\", \"redis-cli\",\n      \"-a\",\n      \"hunter2\"]}", "hunter2")]
+    [InlineData("services:\n  secrets:\n    environment:\n      DB_PASSWORD: hunter2", "hunter2")]
+    [InlineData("services:\n  volumes:\n    environment:\n      - DB_PASSWORD=hunter2", "hunter2")]
+    [InlineData("secrets:\n  db:\n    content: x\n# note\n  smtp:\n    content: hunter2", "hunter2")]
+    [InlineData("    command:\n      - redis-server\n# note\n      - --requirepass\n      - hunter2", "hunter2")]
+    [InlineData("DATABASE_URL=postgres://app:hun'ter2@db/app", "ter2")]
     public void Secret_looking_values_are_hidden(string text, string secret)
     {
         var masked = SecretMask.Apply(text);
 
         Assert.DoesNotContain(secret, masked, StringComparison.Ordinal);
         Assert.Contains(SettingValue.Masked, masked, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Everything_after_an_oversized_line_is_hidden()
+    {
+        var masked = SecretMask.Apply($"DB_PASSWORD=\"{new string('x', 2001)}\nhunter2\"\nTZ=UTC");
+
+        Assert.DoesNotContain("hunter2", masked, StringComparison.Ordinal);
+        Assert.DoesNotContain("UTC", masked, StringComparison.Ordinal);
     }
 
     [Fact]

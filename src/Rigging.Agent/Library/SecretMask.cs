@@ -24,11 +24,14 @@ internal static partial class SecretMask
     public static string Apply(string text)
     {
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        // Past an oversized line nothing can be followed reliably (an open quote, say), so the rest is hidden.
+        var oversized = Array.FindIndex(lines, l => l.Length > MaxLine);
+        var limit = oversized < 0 ? lines.Length : oversized;
         (int Indent, bool Lists)? below = null;
         (int Indent, bool Lists)? names = null;
         char? quote = null;
         var pem = false;
-        for (var i = 0; i < lines.Length; i++)
+        for (var i = 0; i < limit; i++)
         {
             var line = lines[i];
             var trimmed = line.Trim();
@@ -68,7 +71,7 @@ internal static partial class SecretMask
             {
                 if (trimmed.Length == 0 || Continues(line, list.Indent, list.Lists))
                 {
-                    lines[i] = Scrub(line);
+                    lines[i] = line.Contains('=', StringComparison.Ordinal) && IsSuspicious(line) ? Hide(line) : Scrub(line);
                     continue;
                 }
 
@@ -82,19 +85,20 @@ internal static partial class SecretMask
                 continue;
             }
 
-            if (line.Length > MaxLine)
-            {
-                lines[i] = Hide(line);
-                continue;
-            }
-
             if (Command().Match(line) is { Success: true } command)
             {
                 i = MaskCommand(lines, i, command) - 1;
                 continue;
             }
 
-            if (!SecretName().IsMatch(line))
+            // A [ or { left open: the lines up to its close are one value.
+            if (!trimmed.StartsWith('#') && Brackets(line) > 0)
+            {
+                i = MaskFlow(lines, i) - 1;
+                continue;
+            }
+
+            if (!IsSuspicious(line))
             {
                 lines[i] = Scrub(line);
                 continue;
@@ -104,19 +108,20 @@ internal static partial class SecretMask
             {
                 var key = match.Groups["key"].Value;
                 var value = match.Groups["value"].Value.Trim();
-                // Top-level "secrets:" defines them, maybe with their content; under a service it only lists names.
-                if (Names.Contains(key) && !(key == "secrets" && indent == 0))
+                // A list under one of these names things. A mapping doesn't (a service called "secrets", or the
+                // top-level definitions with their content), so its lines are judged like any others.
+                if (Names.Contains(key) && (value.Length > 0 ? !(key == "secrets" && indent == 0) : ListFollows(lines, i)))
                 {
                     lines[i] = Scrub(line);
                     if (value.Length == 0)
                     {
-                        // What's listed under it are names too.
                         names = (indent, !trimmed.StartsWith('-'));
                     }
                 }
                 else if (value.Length == 0 || BlockHeader().IsMatch(value))
                 {
-                    if (SecretName().IsMatch(key))
+                    // Top-level "secrets:" hides all it defines; a service that happens to be called that doesn't.
+                    if (SecretName().IsMatch(key) && (key != "secrets" || indent == 0))
                     {
                         below = (indent, !trimmed.StartsWith('-'));
                     }
@@ -142,7 +147,42 @@ internal static partial class SecretMask
             below = (indent, false);
         }
 
+        for (var i = limit; i < lines.Length; i++)
+        {
+            lines[i] = Hide(lines[i]);
+        }
+
         return string.Join('\n', lines);
+    }
+
+    private static bool IsSuspicious(string line) =>
+        line.Length > MaxLine || SecretName().IsMatch(line) || CredentialFlag().IsMatch(line)
+        || line.Contains("-----BEGIN", StringComparison.Ordinal);
+
+    private static bool ListFollows(string[] lines, int at)
+    {
+        var next = lines.Skip(at + 1).Select(l => l.Trim()).FirstOrDefault(l => l.Length > 0 && !l.StartsWith('#'));
+        return next is not null && next.StartsWith('-');
+    }
+
+    // A flow collection written over several lines: hidden whole if any of it looks secret.
+    private static int MaskFlow(string[] lines, int start)
+    {
+        var depth = Brackets(lines[start]);
+        var end = start + 1;
+        while (end < lines.Length && depth > 0)
+        {
+            depth += Brackets(lines[end]);
+            end++;
+        }
+
+        var secret = lines[start..end].Any(IsSuspicious);
+        for (var i = start; i < end; i++)
+        {
+            lines[i] = secret ? Hide(lines[i]) : Scrub(lines[i]);
+        }
+
+        return end;
     }
 
     // A command, entrypoint or healthcheck test with everything under it: hidden whole if any of it looks secret.
@@ -159,8 +199,7 @@ internal static partial class SecretMask
             end++;
         }
 
-        var secret = lines[start..end].Any(l => l.Length > MaxLine || SecretName().IsMatch(l) || CredentialFlag().IsMatch(l)
-            || l.Contains("-----BEGIN", StringComparison.Ordinal));
+        var secret = lines[start..end].Any(IsSuspicious);
         if (!secret)
         {
             for (var i = start; i < end; i++)
@@ -185,11 +224,13 @@ internal static partial class SecretMask
 
     private static int Indent(string line) => line.Length - line.TrimStart().Length;
 
-    private static int Brackets(string text) => text.Count(c => c == '[') - text.Count(c => c == ']');
+    private static int Brackets(string text) =>
+        text.Count(c => c is '[' or '{') - text.Count(c => c is ']' or '}');
 
-    // Deeper lines, and list items at the key's own depth, belong to it.
+    // Deeper lines, list items at the key's own depth, and comments (at any depth, they end nothing) belong to it.
     private static bool Continues(string line, int indent, bool lists) =>
-        Indent(line) > indent || (lists && Indent(line) == indent && line.TrimStart().StartsWith("- ", StringComparison.Ordinal));
+        Indent(line) > indent || line.TrimStart().StartsWith('#')
+        || (lists && Indent(line) == indent && line.TrimStart().StartsWith("- ", StringComparison.Ordinal));
 
     private static string Hide(string line) => line[..Indent(line)] + Hidden;
 
@@ -242,7 +283,8 @@ internal static partial class SecretMask
     [GeneratedRegex(@"^(?:[&!]\S{0,100}\s{1,20})*(?:[|>][0-9+\-]{0,4}|[&!]\S{0,100})?\s{0,20}(?:#.*)?$")]
     private static partial Regex BlockHeader();
 
-    [GeneratedRegex(@"(?<=://)[^\s""']{0,500}@")]
+    // Up to the last @ of the word: a password may hold quotes, slashes or another @.
+    [GeneratedRegex(@"(?<=://)\S{0,2000}@")]
     private static partial Regex UrlUser();
 
     [GeneratedRegex(@"^""?\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)""?$")]
