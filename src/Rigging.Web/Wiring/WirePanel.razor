@@ -233,7 +233,7 @@ else if (_suggestion is { } suggestion)
     private bool _review;
     private bool _busy;
     private bool _homePort;
-    private string? _zone;
+    private IReadOnlyList<string> _zones = [];
     private string? _message;
     private WireSuggestion? _suggestion;
     private WiringRecord? _record;
@@ -277,7 +277,7 @@ else if (_suggestion is { } suggestion)
                 (_host, _tabName, _category) = (s.HostName, s.TabName, s.Category);
                 _upstream = s.Upstream;
                 _dnsTarget = s.DnsTarget;
-                _zone = (await Dns.FindHostAsync(CancellationToken.None))?.Zone;
+                _zones = [.. (await Dns.ZonesAsync(CancellationToken.None)).Select(z => z.Zone)];
                 // Where HomePort already sends it, so "Check it" doesn't have to guess again.
                 var report = await Status.GetAsync(CancellationToken.None);
                 _routedUpstream = report.Apps.FirstOrDefault(a => a.Status.HostId == HostId && a.Status.AppId == AppId)?.Status
@@ -298,14 +298,14 @@ else if (_suggestion is { } suggestion)
     private string DnsSentence()
     {
         var name = HostText;
-        if (_zone is null)
+        if (_zones.Count == 0)
         {
             return $"If {name} doesn't resolve yet, you add its DNS record yourself (or set up Azure DNS under Connections first).";
         }
 
-        return name.EndsWith("." + _zone, StringComparison.Ordinal)
-            ? $"If {name} doesn't resolve yet, Rigging adds it to {_zone}" + (string.IsNullOrWhiteSpace(_dnsTarget) ? "." : $", pointing at {_dnsTarget}.")
-            : $"{name} is outside your zone {_zone}, so add its DNS record yourself.";
+        return _zones.Where(z => name.EndsWith("." + z, StringComparison.Ordinal)).MaxBy(z => z.Length) is { } zone
+            ? $"If {name} doesn't resolve yet, Rigging adds it to {zone}" + (string.IsNullOrWhiteSpace(_dnsTarget) ? "." : $", pointing at {_dnsTarget}.")
+            : $"{name} is outside your zone{(_zones.Count == 1 ? "" : "s")} {string.Join(", ", _zones)}, so add its DNS record yourself.";
     }
 
     private void OnRunChanged(WireRun run)

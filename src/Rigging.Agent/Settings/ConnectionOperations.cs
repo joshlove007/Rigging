@@ -87,12 +87,11 @@ internal sealed class ConnectionOperations(
             switch (args.Id)
             {
                 case ProviderCatalog.AzureDns when args.Provider == ProviderCatalog.AzureDns:
-                    defaults.SaveDns(new(V("tenantId"), V("subscriptionId"), V("resourceGroup"), V("zone"), V("clientId"),
-                        int.TryParse(V("ttl"), out var ttl) ? ttl : null), secrets.GetValueOrDefault("clientSecret"),
+                    defaults.SaveDns(FirstDns(args.Values), secrets.GetValueOrDefault("clientSecret"),
                         clear.Contains("clientSecret"));
                     return new(true, "Saved.", args.Id);
                 case ProviderCatalog.Arcane when args.Provider == ProviderCatalog.Arcane:
-                    defaults.SaveArcane(new(V("url"), V("environment")), secrets.GetValueOrDefault("apiKey"),
+                    defaults.SaveArcane(new(V("url"), V("environment"), V("webUrl")), secrets.GetValueOrDefault("apiKey"),
                         clear.Contains("apiKey"));
                     return new(true, "Saved.", args.Id);
                 default:
@@ -131,9 +130,17 @@ internal sealed class ConnectionOperations(
         if (args.Id == ProviderCatalog.AzureDns && args.Provider == ProviderCatalog.AzureDns)
         {
             var v = args.Values;
-            var (dns, view) = defaults.Dns(v.Count == 0 ? null : new(v.GetValueOrDefault("tenantId"),
-                v.GetValueOrDefault("subscriptionId"), v.GetValueOrDefault("resourceGroup"), v.GetValueOrDefault("zone"),
-                v.GetValueOrDefault("clientId")), secrets.GetValueOrDefault("clientSecret"));
+            DnsSettingsInput? input;
+            try
+            {
+                input = v.Count == 0 ? null : FirstDns(v);
+            }
+            catch (AgentRefusal e)
+            {
+                return new(false, e.Message);
+            }
+
+            var (dns, view) = defaults.Dns(input, secrets.GetValueOrDefault("clientSecret"));
             if (dns is null)
             {
                 return new(false, view.Problem!);
@@ -189,6 +196,29 @@ internal sealed class ConnectionOperations(
         {
             return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
         }
+    }
+
+    // The first Azure DNS connection is the older settings, which hold one zone.
+    private static DnsSettingsInput FirstDns(IReadOnlyDictionary<string, string> values)
+    {
+        var subscription = values.GetValueOrDefault("subscriptionId");
+        var group = values.GetValueOrDefault("resourceGroup");
+        var zone = values.GetValueOrDefault("zone");
+        if (values.TryGetValue("zones", out var text))
+        {
+            var lines = text.Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (lines.Length > 1)
+            {
+                throw new AgentRefusal("This first Azure DNS connection holds one zone. Add another Azure DNS connection for more zones.");
+            }
+
+            (subscription, group, zone) = lines.Length == 0 ? (null, null, null)
+                : lines[0].Split('/') is [var s, var g, var z] ? (s, g, z)
+                : throw new AgentRefusal("Give the zone as subscription ID/resource group/zone.");
+        }
+
+        return new(values.GetValueOrDefault("tenantId"), subscription, group, zone, values.GetValueOrDefault("clientId"),
+            int.TryParse(values.GetValueOrDefault("ttl"), out var ttl) ? ttl : null);
     }
 
     private Dictionary<string, string> Open(ConnectionArgs args)

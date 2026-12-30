@@ -77,6 +77,33 @@ public sealed class MultipleConnectionsTests
     }
 
     [Fact]
+    public async Task The_first_Azure_connection_is_edited_with_the_same_fields_and_keeps_its_zone()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        var connections = h.Get<ConnectionsService>();
+        var sub = Guid.NewGuid().ToString();
+        await connections.SaveDnsAsync(h.HostId, new("tenant", sub, "rg", "lab.example.com", Guid.NewGuid().ToString()),
+            "first-secret", clearSecret: false, EngineHarness.Admin, h.Ct);
+        var listed = Assert.Single((await connections.ListConnectionsAsync(h.Ct)).Connections);
+        ConnectionDraft Draft(string zones) => new(ProviderCatalog.AzureDns, listed.Name,
+            new Dictionary<string, string>
+            {
+                ["tenantId"] = "tenant",
+                ["clientId"] = listed.Values["clientId"].Value!,
+                ["zones"] = zones,
+            }, Key: listed.Key);
+
+        var saved = await connections.SaveConnectionAsync(Draft(listed.Values["zones"].Value!), EngineHarness.Admin, h.Ct);
+        var two = await connections.SaveConnectionAsync(
+            Draft($"{sub}/rg/one.example.com\n{sub}/rg/two.example.com"), EngineHarness.Admin, h.Ct);
+
+        Assert.True(saved.Ok, saved.Message);
+        Assert.False(two.Ok);
+        Assert.Equal("lab.example.com", Assert.Single(await h.Get<DnsService>().ZonesAsync(h.Ct)).Zone);
+    }
+
+    [Fact]
     public void A_saved_secret_is_not_given_to_a_different_address()
     {
         var folder = Path.Combine(AppContext.BaseDirectory, $"connection-test-{Guid.NewGuid():N}");
@@ -89,8 +116,10 @@ public sealed class MultipleConnectionsTests
                 new Dictionary<string, string> { ["url"] = "https://10.0.0.1" }, secrets, []);
 
             Assert.Equal("key", store.Secret(id, "apiKey"));
-            store.Save(id, ProviderCatalog.Unifi, "Router",
-                new Dictionary<string, string> { ["url"] = "https://10.0.0.2" }, none, []);
+            var moved = new Dictionary<string, string> { ["url"] = "https://10.0.0.2" };
+            Assert.ThrowsAny<Exception>(() => store.Save(id, ProviderCatalog.Unifi, "Router", moved,
+                new Dictionary<string, string> { ["other"] = "value" }, []));
+            store.Save(id, ProviderCatalog.Unifi, "Router", moved, none, []);
             Assert.Null(store.Secret(id, "apiKey"));
             Assert.Equal(id, Assert.Single(store.List(ConnectionKind.Router)).Id);
         }

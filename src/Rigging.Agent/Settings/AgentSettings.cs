@@ -28,7 +28,7 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
         string? ClientId = null, int? Ttl = null);
 
     /// <param name="KeyOrigin">The Arcane address the saved key was entered for; it's never sent anywhere else.</param>
-    private sealed record SavedArcane(string? Url = null, string? Environment = null, string? KeyOrigin = null);
+    private sealed record SavedArcane(string? Url = null, string? Environment = null, string? KeyOrigin = null, string? WebUrl = null);
 
     private string DnsFile => Path.Combine(_folder, "dns.json");
 
@@ -128,7 +128,8 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
             var problem = keyProblem ?? settings.Problem();
             var view = new ArcaneSettingsView(problem is null, problem, Value(ui.Url, "RIGGING_ARCANE_URL"),
                 Value(ui.Environment, "RIGGING_ARCANE_ENVIRONMENT", "0"),
-                new SettingValue(keySource == SettingSource.Unset ? null : SettingValue.Masked, keySource));
+                new SettingValue(keySource == SettingSource.Unset ? null : SettingValue.Masked, keySource),
+                Value(trial?.WebUrl ?? saved.WebUrl, "RIGGING_ARCANE_WEB_URL"));
             return (keyProblem is null ? settings : settings with { Url = null, ApiKeyFile = null }, view);
         }
     }
@@ -175,6 +176,12 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
             throw new AgentRefusal("The Arcane environment is its id, such as 0.");
         }
 
+        var web = Clean(input.WebUrl)?.TrimEnd('/');
+        if (web is not null && ArcaneSettings.UrlProblem(web) is not null)
+        {
+            throw new AgentRefusal("Arcane's web address must be an http or https address without a user name or query.");
+        }
+
         CheckSecret(key);
         lock (_lock)
         {
@@ -186,7 +193,8 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
 
             var saved = Read<SavedArcane>(ArcaneFile) ?? new SavedArcane();
             var origin = key is not null ? Origin(effective) : clearKey ? null : saved.KeyOrigin;
-            Write(ArcaneFile, JsonSerializer.Serialize(new SavedArcane(url, environmentId, origin), RiggingJson.Options));
+            Write(ArcaneFile, JsonSerializer.Serialize(
+                new SavedArcane(url, environmentId, origin, input.WebUrl is null ? saved.WebUrl : web), RiggingJson.Options));
             SaveSecret(ArcaneKey, key, clearKey);
         }
     }

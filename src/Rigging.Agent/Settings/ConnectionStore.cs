@@ -134,13 +134,14 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
         var dns = defaults.Dns().View;
         if (IsSet(dns.TenantId, dns.ClientId, dns.Zone, dns.ClientSecret))
         {
+            var line = IsSet(dns.SubscriptionId, dns.ResourceGroup, dns.Zone)
+                ? new SettingValue($"{dns.SubscriptionId.Value}/{dns.ResourceGroup.Value}/{dns.Zone.Value}", dns.Zone.Source)
+                : new(null, SettingSource.Unset);
             views.Add(new(ProviderCatalog.AzureDns, ProviderCatalog.AzureDns, "Azure DNS", dns.Configured, dns.Problem,
                 new Dictionary<string, SettingValue>
                 {
                     ["tenantId"] = dns.TenantId,
-                    ["subscriptionId"] = dns.SubscriptionId,
-                    ["resourceGroup"] = dns.ResourceGroup,
-                    ["zone"] = dns.Zone,
+                    ["zones"] = line,
                     ["clientId"] = dns.ClientId,
                     ["ttl"] = dns.Ttl,
                     ["clientSecret"] = dns.ClientSecret,
@@ -156,6 +157,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 {
                     ["url"] = arcane.Url,
                     ["environment"] = arcane.Environment,
+                    ["webUrl"] = arcane.WebUrl ?? new(null, SettingSource.Unset),
                     ["apiKey"] = arcane.ApiKey,
                 }));
         }
@@ -254,6 +256,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 throw new AgentRefusal("There's no such connection.");
             }
 
+            if (secrets.Keys.Any(k => !type.Fields.Any(f => f.Secret && f.Key == k)))
+            {
+                throw new AgentRefusal("That connection has no such secret.");
+            }
+
             var origin = Origin(clean.GetValueOrDefault("url"));
             if (secrets.Count > 0 && type.Fields.Any(f => f.Key == "url") && origin is null)
             {
@@ -261,6 +268,8 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             }
 
             var bound = secrets.Count > 0 ? origin : saved?.SecretOrigin;
+            // Binding to a new address must not take along a secret that was entered for the old one.
+            var moved = saved?.SecretOrigin is { } previous && bound != previous;
             Write(ConnectionPath(id), JsonSerializer.Serialize(new Saved(provider, label, clean, bound), RiggingJson.Options));
             foreach (var field in type.Fields.Where(f => f.Secret))
             {
@@ -268,7 +277,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 {
                     Write(SecretPath(id, field.Key), secret);
                 }
-                else if (clear.Contains(field.Key))
+                else if (moved || clear.Contains(field.Key))
                 {
                     File.Delete(SecretPath(id, field.Key));
                 }
