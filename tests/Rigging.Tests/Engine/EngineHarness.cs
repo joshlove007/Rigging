@@ -6,9 +6,11 @@ using Rigging.Agent.Channel;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Network;
 using Rigging.Agent.Settings;
 using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
+using Rigging.Tests.Network;
 using Rigging.Web.Agents;
 using Rigging.Web.Engine;
 
@@ -29,6 +31,8 @@ internal sealed class EngineHarness : IAsyncDisposable
     public FakeArcane Arcane { get; } = new();
 
     public FakeDocker Docker { get; } = new();
+
+    public FakeUniFi UniFi { get; } = new();
 
     public StringWriter AgentLog { get; } = new();
 
@@ -67,14 +71,15 @@ internal sealed class EngineHarness : IAsyncDisposable
         var store = new ConnectionStore(state.Directory, settings);
         var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store };
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
-        var connectionOps = new ConnectionOperations(store, settings, [new AzureDnsTest(dns), new ArcaneTest(h.Arcane)],
-            pairing.HostId, state.SealingKeyPath);
+        var connectionOps = new ConnectionOperations(store, settings,
+            [new AzureDnsTest(dns), new ArcaneTest(h.Arcane), new UniFiTest()], pairing.HostId, state.SealingKeyPath);
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
         };
         var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
         var key = state.LoadSigningKey();
+        var router = h.UniFi.Operations(store, state.Directory);
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
         {
             Dns = dns,
@@ -83,8 +88,9 @@ internal sealed class EngineHarness : IAsyncDisposable
             Library = library,
             Apps = apps,
             Jobs = jobs,
+            Router = router,
         };
-        h._owned.AddRange([jobs, key, controlPlane!]);
+        h._owned.AddRange([jobs, key, controlPlane!, router]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();
