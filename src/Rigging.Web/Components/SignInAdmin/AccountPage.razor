@@ -1,9 +1,13 @@
 @page "/account"
 @attribute [Authorize]
+@using System.Globalization
+@using Microsoft.AspNetCore.DataProtection
 @using Microsoft.EntityFrameworkCore
 @using Rigging.Web.Auth.Profiles
 @inject IServiceScopeFactory Scopes
 @inject AvatarFiles Files
+@inject SignInSettings Settings
+@inject IDataProtectionProvider Protection
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 
@@ -38,23 +42,126 @@
             <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveNameAsync">Save</MudButton>
         </div>
     </MudPaper>
+
+    <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in</MudText>
+        <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+            You sign in with @_methods. Linking an account makes you sign in with that provider only; a Rigging password is
+            removed.
+        </MudText>
+        @if (Query is { } result && LinkProblem(result) is { } problem)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">@problem</MudAlert>
+        }
+        <Rigging.Web.Components.Tokens.TopLevelOnly>
+            <ChildContent>
+                <div class="rg-field-row">
+                    @foreach (var provider in Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Name, StringComparer.Ordinal))
+                    {
+                        <a class="rg-button rg-button-link" href="@LinkUrl(provider)">Link to @provider.Name</a>
+                    }
+                </div>
+            </ChildContent>
+        </Rigging.Web.Components.Tokens.TopLevelOnly>
+    </MudPaper>
+
+    <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-4">Sessions</MudText>
+        <MudSimpleTable Dense="true">
+            <thead>
+                <tr><th>Signed in (UTC)</th><th>Last used (UTC)</th><th>With</th><th>From</th><th></th></tr>
+            </thead>
+            <tbody>
+                @foreach (var session in _sessions)
+                {
+                    <tr>
+                        <td class="rg-nowrap">@When(session.CreatedAt)</td>
+                        <td class="rg-nowrap">@When(session.LastSeenAt)</td>
+                        <td>@session.Method</td>
+                        <td>@(session.Address ?? "unknown") <div class="rg-muted">@session.UserAgent</div></td>
+                        <td>
+                            @if (session.Id == _current)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">This one</MudChip>
+                            }
+                            else
+                            {
+                                <MudButton Variant="Variant.Text" Size="Size.Small" OnClick="() => EndAsync(session.Id)">Sign out</MudButton>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    </MudPaper>
 }
 
 @code {
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
+    [SupplyParameterFromQuery(Name = "result")]
+    private string? Query { get; set; }
+
     private Admin? _admin;
     private string? _name;
+    private string? _current;
+    private string _methods = string.Empty;
+    private List<AdminSession> _sessions = [];
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
     private async Task LoadAsync()
     {
-        var id = (await AuthenticationState).User.AdminId();
+        var user = (await AuthenticationState).User;
+        var id = user.AdminId();
+        _current = user.FindFirst(AdminClaims.SessionId)?.Value;
         await using var scope = Scopes.CreateAsyncScope();
-        _admin = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _admin = await db.Admins.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
         _name = _admin?.DisplayName;
+        var providers = await db.AdminLinks.AsNoTracking().Where(l => l.AdminId == id).Select(l => l.Provider).Distinct().ToListAsync();
+        _methods = providers.Count == 0 ? "a Rigging password and authenticator code"
+            : string.Join(" or ", providers.Select(p => p == AdminOrigins.Ldap ? "LDAP" : Settings.Provider(p)?.Name ?? p));
+        var now = DateTimeOffset.UtcNow;
+        _sessions = await db.AdminSessions.AsNoTracking()
+            .Where(s => s.AdminId == id && s.RevokedAt == null && s.ExpiresAt > now)
+            .OrderByDescending(s => s.LastSeenAt).ToListAsync();
+    }
+
+    private string LinkUrl(SignInProvider provider) =>
+        $"/signin/oidc/{provider.Id}?link={Uri.EscapeDataString(AccountLinker.Intent(Protection, _current ?? string.Empty))}";
+
+    private static string? LinkProblem(string result) => result switch
+    {
+        "group" => "Not linked: your account there isn't in a group that makes a Rigging admin.",
+        "mfa" => "Not linked: the provider didn't prove two-factor sign-in, and there's no other second factor to use.",
+        "off" => "Not linked: sign-in through providers is switched off.",
+        "expired" => "That link expired. Try again.",
+        "refused" => "Not linked. It may belong to another admin, or you're the last local admin (keep one for when the provider is down).",
+        _ => null,
+    };
+
+    private static string When(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    private async Task EndAsync(string sessionId)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var user = (await AuthenticationState).User;
+        if (await LiveSession.ActorAsync(db, user) is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/account"), forceLoad: true);
+            return;
+        }
+
+        // Only your own sessions.
+        if (await db.AdminSessions.AnyAsync(s => s.Id == sessionId && s.AdminId == user.AdminId()))
+        {
+            await AdminSessions.RevokeAsync(db, sessionId, CancellationToken.None);
+        }
+
+        await LoadAsync();
     }
 
     // Only the signed-in admin's own row, and only while the session is still good.

@@ -75,7 +75,7 @@
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
         var sso = await SsoSwitch.ReadAsync(db, HttpContext.RequestAborted);
-        _providers = sso.Off ? [] : [.. Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Name, StringComparer.Ordinal)];
+        _providers = sso.Off ? [] : [.. Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Preset != "ship").ThenBy(p => p.Name, StringComparer.Ordinal)];
 
         if (HttpMethods.IsGet(HttpContext.Request.Method) && !sso.Off && AutoSignIn.Allowed(HttpContext.Request) &&
             await Store.AutoProviderAsync(db, HttpContext.RequestAborted) is { } auto &&

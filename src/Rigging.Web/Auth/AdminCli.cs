@@ -424,7 +424,7 @@ internal static class AdminCli
                         return 1;
                     }
 
-                    if (await IsLastLocalAdminAsync(admin))
+                    if (await AdminAccess.IsLastLocalAdminAsync(db, admin))
                     {
                         await error.WriteLineAsync(
                             $"{name} is the last local admin with two-factor set up. Keep one for when the provider is down; create another first.");
@@ -620,13 +620,6 @@ internal static class AdminCli
 
         private async Task<string?> LinkedProviderAsync(int adminId) =>
             await db.AdminLinks.Where(l => l.AdminId == adminId).Select(l => l.Provider).FirstOrDefaultAsync();
-
-        // Whether this is a usable local admin (enabled, with a password and an authenticator, no link) and the only one.
-        private async Task<bool> IsLastLocalAdminAsync(Admin admin) =>
-            !admin.Disabled && admin.PasswordHash is not null && admin.TotpSecretProtected is not null &&
-            !await db.AdminLinks.AnyAsync(l => l.AdminId == admin.Id) &&
-            !await db.Admins.AnyAsync(a => a.Id != admin.Id && !a.Disabled && a.PasswordHash != null && a.TotpSecretProtected != null &&
-                                           !db.AdminLinks.Any(l => l.AdminId == a.Id));
 
         private static string EnrollmentLine(Admin admin, DateTimeOffset now) =>
             $"Their enrollment code for setting up two-factor sign-in (valid 24 hours, shown once): {EnrollmentCodes.Issue(admin, now)}";

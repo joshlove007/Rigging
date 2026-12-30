@@ -75,7 +75,7 @@ internal static class WebSetup
     public static void MapSignInCertificate(this IEndpointRouteBuilder app) =>
         app.MapGet("/settings/sign-in/{id}/certificate.cer", (string id, SignInSettings settings, SignInProviderStore store) =>
         {
-            using var certificate = settings.Provider(id) is { ClientAuth: not "secret" } provider ? store.Certificate(provider) : null;
+            using var certificate = settings.Provider(id) is { UsesCertificate: true } provider ? store.Certificate(provider) : null;
             return certificate is null
                 ? Results.NotFound()
                 : Results.File(EntraCertificate.PublicCertificate(certificate), "application/pkix-cert", $"rigging-{id}.cer");
