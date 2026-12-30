@@ -15,7 +15,7 @@
 <PageTitle>DNS · Rigging</PageTitle>
 
 @* Record names and values come from Azure and are shown as text only. *@
-<PageHeader Title="DNS" Subtitle="@(_view?.Zone is { } z ? $"The records in {z}. Rigging changes only the ones it made." : "Your Azure DNS zone: what's in it and which app each name belongs to.")">
+<PageHeader Title="DNS" Subtitle="@(_view?.Zone is { } z ? $"The records in {z}. Rigging changes only the ones it made." : "Your zones: what's in them and which app each name belongs to.")">
     @if (_view is { Zone: not null })
     {
         <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_busy" OnClick="LoadAsync">Reload</MudButton>
@@ -36,25 +36,25 @@
 @if (_view is null)
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
-    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Reading the zone from Azure…</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Reading the zone…</MudText>
 }
 else if (_view.HostId is null)
 {
-    <EmptyState Icon="@Icons.Material.Outlined.Public" Text="Azure DNS isn't set up yet. Connect your zone to see its records here and let Rigging create the ones your apps need.">
-        <Action><MudButton Href="/settings/dns" Variant="Variant.Filled" Color="Color.Primary">Set up Azure DNS</MudButton></Action>
+    <EmptyState Icon="@Icons.Material.Outlined.Public" Text="No DNS provider yet. Connect Azure DNS, or free DuckDNS, to see its records here and let Rigging create the ones your apps need.">
+        <Action><MudButton Href="/settings/dns" Variant="Variant.Filled" Color="Color.Primary">Set up DNS</MudButton></Action>
     </EmptyState>
 }
 else if (_view.Zone is null)
 {
     @* Without the zone there's nothing to add to: a record typed here could land in another one. *@
-    <MudAlert Severity="Severity.Error" Class="mb-4">@(_view.Problem ?? "That zone couldn't be read.") <a href="/settings/dns">Check the Azure DNS connection</a></MudAlert>
+    <MudAlert Severity="Severity.Error" Class="mb-4">@(_view.Problem ?? "That zone couldn't be read.") <a href="/settings/dns">Check the DNS connection</a></MudAlert>
     <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadAsync">Try again</MudButton>
 }
 else
 {
     @if (_view.Problem is { } problem)
     {
-        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/settings/dns">Check the Azure DNS connection</a></MudAlert>
+        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/settings/dns">Check the DNS connection</a></MudAlert>
     }
     @if (_problem is not null)
     {
@@ -78,6 +78,19 @@ else
         </section>
     }
 
+    @if (Duck)
+    {
+        <section class="rg-panel mb-4" aria-labelledby="add">
+            <h2 id="add" class="rg-panel-title">Set the address</h2>
+            <div class="rg-field-row">
+                <MudTextField T="string" @bind-Value="_duckAddress" Label="Public IP address" Placeholder="Leave empty to use this host's" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SetDuckAsync">Set address</MudButton>
+            </div>
+            <div class="rg-muted rg-small">@_view.Zone and every name under it share one address, so apps need no records of their own.</div>
+        </section>
+    }
+    else
+    {
     <section class="rg-panel mb-4" aria-labelledby="add">
         <h2 id="add" class="rg-panel-title">@(_editing is null ? "Add a record" : $"Change {_editing}")</h2>
         <div class="rg-field-row">
@@ -92,8 +105,9 @@ else
                 <MudButton Variant="Variant.Text" OnClick="CancelEdit">Cancel</MudButton>
             }
         </div>
-        <div class="rg-muted rg-small">A host name makes a CNAME record, an IPv4 address an A record. Changes take effect in Azure right away.</div>
+        <div class="rg-muted rg-small">A host name makes a CNAME record, an IPv4 address an A record. Changes take effect right away.</div>
     </section>
+    }
 
     <section class="rg-panel" aria-labelledby="records">
         <h2 id="records" class="rg-panel-title">Records <span class="rg-count">@_view.Records.Count</span></h2>
@@ -175,6 +189,9 @@ else
     private string? _problem;
     private string? _shown;
     private bool _busy, _live;
+    private string? _duckAddress;
+
+    private bool Duck => _view?.Zone?.EndsWith(".duckdns.org", StringComparison.Ordinal) == true;
 
     [SupplyParameterFromQuery(Name = "zone")]
     public string? ZoneQuery { get; set; }
@@ -289,6 +306,23 @@ else
     private void CancelEdit()
     {
         (_editing, _name, _target) = (null, null, DefaultTarget());
+    }
+
+    private Task SetDuckAsync()
+    {
+        // Saving the name itself is the only way DuckDNS's address is replaced; "auto" is the host's public one.
+        var (hostId, zone) = (_view!.HostId, _view.Zone!);
+        var target = string.IsNullOrWhiteSpace(_duckAddress) ? "auto" : _duckAddress.Trim();
+        return ChangeAsync(zone, async actor =>
+        {
+            var change = await Dns.SaveAsync(hostId, zone, target, actor, CancellationToken.None);
+            if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+            {
+                Snackbar.Add($"Address of {zone} set.", Severity.Success);
+            }
+
+            return change;
+        });
     }
 
     private Task SaveAsync()

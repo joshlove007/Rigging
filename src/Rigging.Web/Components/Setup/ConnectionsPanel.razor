@@ -108,6 +108,15 @@ else
     {
         <section class="rg-panel rg-settings mt-4" aria-labelledby="edit">
             <h2 id="edit" class="rg-panel-title">@(edit.Key is null ? $"Add {edit.Type.Name}" : $"Change {edit.Title}")</h2>
+            @if (edit.Type.Steps.Count > 0)
+            {
+                <ol class="rg-small rg-muted mb-2 ps-4">
+                    @foreach (var step in edit.Type.Steps)
+                    {
+                        <li>@step</li>
+                    }
+                </ol>
+            }
             @if (edit.Key is null && edit.Type.OnAgent)
             {
                 <MudSelect T="string" Value="@edit.HostId" ValueChanged="HostChanged" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy"
@@ -123,7 +132,7 @@ else
             @foreach (var field in edit.Type.Fields)
             {
                 <MudTextField T="string" @key="@($"{edit.Key}/{field.Key}")" Value="@edit.Values.GetValueOrDefault(field.Key)" ValueChanged="v => edit.Set(field.Key, v)" Immediate="true"
-                              Label="@(Label(edit.Type, field) + (field.Required ? "" : " (optional)"))" Lines="@(field.Key == "zones" ? 3 : 1)"
+                              Label="@(Label(edit.Type, field) + (field.Required ? "" : " (optional)"))" Lines="@(field.Key is "zones" or "names" ? 3 : 1)"
                               InputType="@(field.Secret ? InputType.Password : InputType.Text)" Placeholder="@Hint(edit, field)"
                               HelperText="@field.Help" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
             }
@@ -283,6 +292,7 @@ else
                 "url" when edit.Type.Id == ProviderCatalog.SynologyProxy => "https://192.168.1.10:5001",
                 "webUrl" => "https://containers.example.com",
                 "zones" => "subscription-id/resource-group/example.com",
+                "names" => "myhome",
                 _ => field.Default,
             };
     }
