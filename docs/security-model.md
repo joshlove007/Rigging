@@ -26,10 +26,12 @@ wiring plans (design §5) come in v1.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
-   flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
+   flags. Its inventory never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
    There's simply no field for the rest. A container Docker can't inspect is marked "not inspected", so its risk shows
-   as unknown, not as safe.
+   as unknown, not as safe. The one exception is an app's page: with Arcane set up, the agent reads that project's
+   compose file and `.env` through Arcane (`arcane.app`) and masks secret-looking values before sending them. Masking
+   is a safeguard, not a guarantee: it can't recognise every secret.
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
    Rigging shows them as text and never acts on them.
 5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.

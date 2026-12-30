@@ -182,6 +182,24 @@ public sealed class WirePipelineTests
     }
 
     [Fact]
+    public async Task The_app_page_gets_Arcane_links_a_masked_compose_file_and_history()
+    {
+        await using var h = await StartAsync(new FakeHomePort());
+        var apps = h.Get<AppsService>();
+        await apps.RunAsync(h.HostId, "compose:who", AppAction.Restart, EngineHarness.Admin, null, h.Ct);
+
+        var extras = (await apps.GetExtrasAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.Null(extras.Problem);
+        Assert.Equal("http://192.168.1.10:3552/projects/p1", extras.ProjectUrl);
+        Assert.StartsWith("http://192.168.1.10:3552/containers/", Assert.Single(extras.ContainerUrls).Url, StringComparison.Ordinal);
+        Assert.DoesNotContain("abc123", extras.Compose!, StringComparison.Ordinal);
+        Assert.DoesNotContain("hunter2", extras.Env!, StringComparison.Ordinal);
+        Assert.Contains("TZ=Europe/Paris", extras.Env!, StringComparison.Ordinal);
+        Assert.Equal(["app.restart.result", "app.restart"], extras.History.Select(e => e.Action));
+    }
+
+    [Fact]
     public async Task A_tab_alone_is_added_without_a_gate_route()
     {
         var homePort = new FakeHomePort { DirectAllowed = true };

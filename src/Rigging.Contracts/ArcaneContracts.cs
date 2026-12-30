@@ -24,3 +24,13 @@ public enum AppAction { Start, Stop, Restart, Redeploy }
 /// containers itself.
 /// </summary>
 public sealed record AppActionArgs(AppAction Action, string? Project = null, string? Container = null);
+
+/// <summary><c>arcane.app</c>: what Arcane knows about one app.</summary>
+public sealed record ArcaneAppArgs(string? Project = null, string? Container = null);
+
+/// <param name="WebUrl">Where Arcane is opened; container pages are <c>{WebUrl}/containers/{id}</c>.</param>
+/// <param name="Compose">The project's compose file, with secret-looking values masked.</param>
+/// <param name="Env">The project's <c>.env</c>, masked the same way.</param>
+public sealed record ArcaneAppInfo(
+    bool Configured, string? Problem = null, string? WebUrl = null, string? ProjectUrl = null,
+    string? ComposeFileName = null, string? Compose = null, string? Env = null);

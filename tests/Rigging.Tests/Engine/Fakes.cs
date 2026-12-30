@@ -152,6 +152,9 @@ internal sealed class FakeArcane : HttpMessageHandler
     public string Projects { get; set; } =
         """{"success":true,"data":[{"id":"p1","name":"who","status":"running","serviceCount":1,"runningCount":1}],"pagination":{"totalItems":1}}""";
 
+    public string Compose { get; set; } =
+        """{"success":true,"data":{"composeFileName":"compose.yaml","composeContent":"services:\n  who:\n    image: traefik/whoami\n    environment:\n      - API_TOKEN=abc123\n","envContent":"DB_PASSWORD=hunter2\nTZ=Europe/Paris\n"}}""";
+
     /// <summary>Permissions the key doesn't have.</summary>
     public HashSet<string> Missing { get; } = [];
 
@@ -176,8 +179,10 @@ internal sealed class FakeArcane : HttpMessageHandler
             return FakeAzure.Json(HttpStatusCode.Forbidden, "{}");
         }
 
-        return FakeAzure.Json(HttpStatusCode.OK,
-            request.Method == HttpMethod.Get ? Projects : deploy ? Stream : """{"success":true,"data":{"id":"p1"}}""");
+        var body = request.Method == HttpMethod.Get
+            ? path.EndsWith("/compose", StringComparison.Ordinal) ? Compose : Projects
+            : deploy ? Stream : """{"success":true,"data":{"id":"p1"}}""";
+        return FakeAzure.Json(HttpStatusCode.OK, body);
     }
 }
 

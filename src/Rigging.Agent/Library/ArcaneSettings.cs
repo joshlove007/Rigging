@@ -7,6 +7,9 @@ namespace Rigging.Agent.Library;
 /// </summary>
 internal sealed record ArcaneSettings(string? Url, string? ApiKeyFile, string Environment = "0", string? ApiKey = null)
 {
+    /// <summary>Where people open Arcane, for links; the API address when not set.</summary>
+    public string? WebUrl { get; init; }
+
     // A record would print the key; never let it reach a log line.
     public override string ToString() => $"ArcaneSettings {{ Url = {Url} }}";
 
