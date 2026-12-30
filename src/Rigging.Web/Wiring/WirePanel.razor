@@ -100,7 +100,7 @@ else if (_run is not null)
         }
     </section>
 }
-else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null))
+else if (_record is { } record && (!(Unfinished(record) || _review) || _options is null || CannotRetry(record)))
 {
     <section class="rg-panel rg-settings">
         <h2 class="rg-panel-title">@RecordTitle(record)</h2>
@@ -117,6 +117,12 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
                 <li>A reverse proxy rule sends it @(rule.ToGate ? "to HomePort's gate" : "to the app").</li>
             }
         </ul>
+        @if (CannotRetry(record))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@(record.Gated
+                ? "The reverse proxy never confirmed its rule. Reconnect HomePort to try again, or Unrig."
+                : "The reverse proxy never confirmed its rule. Unrig, then rig it again.")</MudAlert>
+        }
         @if (record.Unwire?.ApprovalUrl is { } removal)
         {
             <p class="rg-small"><a href="@removal" target="_blank" rel="noopener noreferrer">Approve the removal in HomePort</a></p>
@@ -418,7 +424,7 @@ else if (_options is { } options)
                 // HomePort's gate is already decided for a rig it knows about; a retry mustn't send the name around it.
                 if (_record is { } known && HasHomePort(known))
                 {
-                    _gate = known.Gated || _routedUpstream is not null;
+                    _gate = known.Gated;
                 }
             }
         }
@@ -436,6 +442,11 @@ else if (_options is { } options)
     private static string ProxyKey(RigProxy? proxy) => proxy is null ? "" : $"{proxy.HostId}/{proxy.ConnectionId}";
 
     private static bool HasHomePort(WiringRecord record) => !record.OwnerRef.StartsWith("rigging-dns-", StringComparison.Ordinal);
+
+    // A retry that would send the name around HomePort's gate isn't offered: the gate needs HomePort connected,
+    // and a route the rig doesn't know it made can't be retried as ungated.
+    private bool CannotRetry(WiringRecord record) =>
+        HasHomePort(record) && record.Proxy is { RuleId: null } && (record.Gated ? !_homePort : _routedUpstream is not null);
 
     private async Task<bool> HomePortReadyAsync(RiggingDb db, string? portal) =>
         portal is not null && await Portals.GetAsync(db, Protection, portal, CancellationToken.None) is { Url: not null, Token: not null };
