@@ -304,10 +304,12 @@ public sealed partial class ConnectionsService
         var boxes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (field, secret) in draft.Secrets ?? new Dictionary<string, string>())
         {
-            if (string.IsNullOrWhiteSpace(secret))
+            var exact = ProviderCatalog.Find(draft.Provider)?.Fields.Any(f => f.Key == field && f.Password) == true;
+            if (string.IsNullOrEmpty(secret) || (!exact && string.IsNullOrWhiteSpace(secret)))
             {
                 continue;
             }
+
 
             const string cantSeal = "This host's agent can't receive secrets from the UI. Update it and pair it again.";
             if (host.AgentSealingKey is not { } key || !SealedSecrets.IsSupported)
@@ -317,7 +319,8 @@ public sealed partial class ConnectionsService
 
             try
             {
-                boxes[field] = SealedSecrets.Seal(key, secret.Trim(), ConnectionArgs.SecretContext(hostId, draft.Provider, field));
+                boxes[field] = SealedSecrets.Seal(key, exact ? secret : secret.Trim(),
+                    ConnectionArgs.SecretContext(hostId, draft.Provider, field));
             }
             catch (Exception e) when (e is CryptographicException or FormatException or ArgumentException)
             {

@@ -448,7 +448,7 @@ there can be several of each kind:
 - **DNS:** Azure DNS. One connection can cover several zones, one per line as `subscription ID/resource group/zone`.
 - **Container managers:** Arcane. A host's actions use the first one that's set up.
 - **Portals:** HomePort. The first one is the portal Rigging wires apps into; the status page reads all of them.
-- **Reverse proxies:** each portal's HomePort gate.
+- **Reverse proxies:** each portal's HomePort gate, and Synology DSM.
 
 Azure DNS and Arcane connections are kept by a host's agent in its state folder (`settings/`, readable only by the
 agent); portals are kept by Rigging, with the token encrypted. The settings saved before there could be several stay as
@@ -494,6 +494,16 @@ record names, so use a separate subzone that nothing else depends on (design-v1.
 **What Rigging won't do:** write outside its zones, a zone's own name, wildcard or underscore names (such as
 `_acme-challenge`), or over (or delete) a record it didn't create. It marks each record it writes with a `rigging`
 metadata hash of exactly what it wrote; a record changed by hand since is left alone.
+
+## Synology DSM reverse proxy
+
+Optional. Add a **Synology DSM** connection under **Connections** on the host whose agent can reach the NAS: DSM's
+https address (such as `https://192.168.1.10:5001`), an account and its password, and, for a self-signed certificate, the
+certificate's SHA-256 fingerprint. DSM only lets administrators edit the reverse proxy, so make a dedicated account in
+the administrators group, without 2-step verification. Rigging reads the rules (Control Panel > Login Portal >
+Advanced > Reverse Proxy), adds HTTPS rules when asked, and changes or removes only the rules it made and that nobody
+has edited since. DSM picks the certificate by name from its certificate list, so a wildcard certificate is easiest.
+DSM's WebAPI for this isn't published by Synology and may change between DSM versions.
 
 ## Arcane
 
