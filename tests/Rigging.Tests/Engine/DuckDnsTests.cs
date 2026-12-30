@@ -18,21 +18,21 @@ public sealed class DuckDnsTests
         var draft = new ConnectionDraft(ProviderCatalog.DuckDns, "Free",
             new Dictionary<string, string> { ["names"] = "MyHome.duckdns.org" },
             new Dictionary<string, string> { ["token"] = h.DuckDns.Token }, HostId: h.HostId);
-        h.DuckDns.Addresses["myhome"] = System.Net.IPAddress.Parse("192.0.2.1");
-        var wrong = await connections.TestConnectionAsync(
-            draft with { Secrets = new Dictionary<string, string> { ["token"] = "nope" } }, h.Ct);
         var tested = await connections.TestConnectionAsync(draft, h.Ct);
-        Assert.False(wrong.Ok);
         Assert.True(tested.Ok, tested.Message);
-        Assert.Equal("192.0.2.1", h.DuckDns.Addresses["myhome"].ToString());
-        Assert.DoesNotContain(h.DuckDns.Queries, q => q.Contains("txt", StringComparison.Ordinal));
-        h.DuckDns.Addresses.Clear();
+        Assert.Empty(h.DuckDns.Queries);
         Assert.True((await connections.SaveConnectionAsync(draft, EngineHarness.Admin, h.Ct)).Ok);
         var dns = h.Get<DnsService>();
 
         var made = await dns.CreateAsync(h.HostId, "photos.myhome.duckdns.org", "auto", EngineHarness.Admin, h.Ct);
         var again = await dns.CreateAsync(h.HostId, "music.myhome.duckdns.org", "198.51.100.1", EngineHarness.Admin, h.Ct);
         var listed = await dns.ListAsync(null, h.Ct);
+        h.DuckDns.Addresses.Clear();
+        // Resolvers still calling it empty don't get it overwritten; saving the name itself does change it.
+        var stale = await dns.CreateAsync(h.HostId, "tv.myhome.duckdns.org", "198.51.100.2", EngineHarness.Admin, h.Ct);
+        var apex = await dns.SaveAsync(h.HostId, "@.myhome.duckdns.org", "198.51.100.3", EngineHarness.Admin, h.Ct);
+        Assert.Equal((DnsStates.Unchanged, DnsStates.Applied), (stale.State, apex.State));
+        Assert.Equal("198.51.100.3", h.DuckDns.Addresses["myhome"].ToString());
         var text = await dns.SetTxtAsync("myhome.duckdns.org", "challenge", EngineHarness.Admin, h.Ct);
         var removed = await dns.DeleteAsync(h.HostId, "photos.myhome.duckdns.org", "A", EngineHarness.Admin, h.Ct);
 

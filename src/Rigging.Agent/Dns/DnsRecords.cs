@@ -28,6 +28,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     /// <summary>DuckDNS names count as zones of their own when this is set.</summary>
     internal DuckDns? Duck { get; init; }
 
+    private readonly SemaphoreSlim _duck = new(1, 1);
+
+    // When each DuckDNS name's address was last set from here.
+    private readonly Dictionary<string, DateTimeOffset> _duckSet = new(StringComparer.Ordinal);
+
     private IReadOnlyList<(string Zone, string Name, string Token)> DuckZones() =>
         Duck is null ? [] : Connections?.DuckZones() ?? [];
 
@@ -83,29 +88,48 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
         // Only saving the name itself may replace its address; a name under it can only fill in an empty one.
         var asked = args.Name.Trim().TrimEnd('.').ToLowerInvariant();
-        var itself = asked == "@" || asked == duck.Zone || asked == duck.Name;
-        if (args.CreateOnly || !itself)
+        var itself = asked == "@" || asked == "@." + duck.Zone || asked == duck.Zone || asked == duck.Name;
+        // One at a time, or two rigs could both find the name empty and the second overwrite the first.
+        await _duck.WaitAsync(ct);
+        try
         {
-            if (await Duck!.ResolveAsync(duck.Name, ct) is not { } current)
+            if (args.CreateOnly || !itself)
             {
-                return Result(DnsStates.Refused, $"{duck.Zone} couldn't be looked up, so its address was left alone.");
+                if (await Duck!.ResolveAsync(duck.Name, ct) is not { } current)
+                {
+                    return Result(DnsStates.Refused, $"{duck.Zone} couldn't be looked up, so its address was left alone.");
+                }
+
+                // Resolvers can go on saying it's empty for a while after it was set.
+                if (current.Count > 0
+                    || (_duckSet.TryGetValue(duck.Zone, out var at) && time.GetUtcNow() - at < TimeSpan.FromMinutes(15)))
+                {
+                    return Result(DnsStates.Unchanged, $"{duck.Zone} already has an address, which every name under it "
+                        + "shares. To change it, save the name @.");
+                }
             }
 
-            if (current.Count > 0)
+            using var writing = new CancellationTokenSource(WriteLimit);
+            var answer = await Duck!.AddressAsync(duck.Name, duck.Token, address, writing.Token);
+            if (answer.State != DnsStates.Refused)
             {
-                return Result(DnsStates.Unchanged, $"{duck.Zone} already has an address, which every name under it shares. "
-                    + "To change it, save the name @.");
+                _duckSet[duck.Zone] = time.GetUtcNow();
             }
+
+            return Result(answer.State, answer.State != DnsStates.Applied ? answer.Message
+                : $"{duck.Zone} now points at {address?.ToString() ?? "this host's public address"}, and so does every name under it.");
         }
-
-        using var writing = new CancellationTokenSource(WriteLimit);
-        return await Duck!.AddressAsync(duck.Name, duck.Token, address, writing.Token) is { } problem
-            ? Result(DnsStates.Refused, problem)
-            : Result(DnsStates.Applied, $"{duck.Zone} now points at {address?.ToString() ?? "this host's public address"}, "
-                + "and so does every name under it.");
+        finally
+        {
+            _duck.Release();
+        }
     }
 
-    public void Dispose() => handler.Dispose();
+    public void Dispose()
+    {
+        _duck.Dispose();
+        handler.Dispose();
+    }
 
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false };
 
@@ -290,9 +314,8 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
         ct.ThrowIfCancellationRequested();
         using var writing = new CancellationTokenSource(WriteLimit);
-        return await Duck!.TextAsync(duck.Name, duck.Token, args.Value, writing.Token) is { } problem
-            ? Result(DnsStates.Refused, problem)
-            : Result(DnsStates.Applied, args.Value is null ? "Cleared." : "Set.");
+        var answer = await Duck!.TextAsync(duck.Name, duck.Token, args.Value, writing.Token);
+        return Result(answer.State, answer.State != DnsStates.Applied ? answer.Message : args.Value is null ? "Cleared." : "Set.");
     }
 
     public async Task<DnsChange> DeleteAsync(DnsDeleteArgs args, CancellationToken ct)

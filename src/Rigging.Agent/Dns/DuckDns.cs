@@ -6,6 +6,9 @@ using Rigging.Contracts;
 
 namespace Rigging.Agent.Dns;
 
+/// <summary>A <see cref="DnsStates"/> state for one DuckDNS call, and why.</summary>
+internal sealed record DuckAnswer(string State, string Message);
+
 /// <summary>
 /// DuckDNS's update API. A <c>name.duckdns.org</c> has one IPv4 and one IPv6 address, which every
 /// <c>*.name.duckdns.org</c> shares, and a TXT record. It has no way to list an account's names, so the connection says
@@ -34,50 +37,33 @@ internal sealed partial class DuckDns(
 
     public async Task<(bool Ok, string Message)> TestAsync(ConnectionValues connection, CancellationToken ct)
     {
-        if (Names(connection.Value("names")) is not { Count: > 0 } names || connection.Secret("token") is not { } token)
+        if (Names(connection.Value("names")) is not { Count: > 0 } names || connection.Secret("token") is null)
         {
             return (false, "Enter your DuckDNS names and token.");
         }
 
-        var set = new List<string>();
-        var unset = new List<string>();
+        // Every DuckDNS call writes something, and a test mustn't, so only the names are looked up.
+        var found = new List<string>();
         foreach (var name in names)
         {
-            if (await ResolveAsync(name, ct) is not { } current)
-            {
-                return (false, $"{name}{Suffix} couldn't be looked up just now. Try again.");
-            }
-
-            if (current.Count == 0)
-            {
-                // Nothing can be written without changing something, so there's nothing to try the token with.
-                unset.Add(name + Suffix);
-                continue;
-            }
-
-            // Sending the address it already has proves the token owns the name and changes nothing.
-            if (await AddressAsync(name, token, current[0], ct) is { } problem)
-            {
-                return (false, $"{name}{Suffix}: {problem}");
-            }
-
-            set.Add(name + Suffix);
+            var addresses = await ResolveAsync(name, ct);
+            found.Add(addresses is null ? $"{name}{Suffix} couldn't be looked up just now"
+                : addresses.Count == 0 ? $"{name}{Suffix} has no address yet"
+                : $"{name}{Suffix} points at {string.Join(", ", addresses)}");
         }
 
-        var message = set.Count > 0 ? $"DuckDNS accepted the token for {string.Join(", ", set)}. " : "";
-        return (true, unset.Count == 0 ? message.TrimEnd()
-            : $"{message}{string.Join(", ", unset)} has no address yet, so the token is checked when Rigging first publishes.");
+        return (true, $"Nothing was changed. {string.Join("; ", found)}. DuckDNS can't check a token without changing "
+            + "something, so it's checked when Rigging first sets an address.");
     }
 
     /// <summary>Sets the name's IPv4 or IPv6 address; null lets DuckDNS use the agent's public address.</summary>
-    /// <returns>Null when done, otherwise why not.</returns>
-    public Task<string?> AddressAsync(string name, string token, IPAddress? address, CancellationToken ct) =>
+    public Task<DuckAnswer> AddressAsync(string name, string token, IPAddress? address, CancellationToken ct) =>
         UpdateAsync(name, token, address is null ? ""
             : address.AddressFamily == AddressFamily.InterNetworkV6 ? $"&ipv6={Uri.EscapeDataString(address.ToString())}"
             : $"&ip={address}", ct);
 
     /// <summary>Sets the name's TXT record, or clears it for null.</summary>
-    public Task<string?> TextAsync(string name, string token, string? value, CancellationToken ct) =>
+    public Task<DuckAnswer> TextAsync(string name, string token, string? value, CancellationToken ct) =>
         UpdateAsync(name, token, value is null ? "&txt=none&clear=true" : $"&txt={Uri.EscapeDataString(value)}", ct);
 
     /// <summary>What the name resolves to now: empty when it has no address, null when it couldn't be looked up.</summary>
@@ -100,7 +86,7 @@ internal sealed partial class DuckDns(
         }
     }
 
-    private async Task<string?> UpdateAsync(string name, string token, string query, CancellationToken ct)
+    private async Task<DuckAnswer> UpdateAsync(string name, string token, string query, CancellationToken ct)
     {
         try
         {
@@ -112,15 +98,15 @@ internal sealed partial class DuckDns(
             using var response = await http.GetAsync(new Uri(
                 $"https://www.duckdns.org/update?domains={name}&token={Uri.EscapeDataString(token)}{query}"), ct);
             var answer = response.IsSuccessStatusCode ? (await response.Content.ReadAsStringAsync(ct)).Trim() : "";
-            return answer.StartsWith("OK", StringComparison.Ordinal) ? null
+            return answer.StartsWith("OK", StringComparison.Ordinal) ? new(DnsStates.Applied, "Done.")
                 : answer.StartsWith("KO", StringComparison.Ordinal)
-                    ? "DuckDNS refused. Check the token, and that the name is one of yours."
-                    : $"DuckDNS answered {(int)response.StatusCode}.";
+                    ? new(DnsStates.Refused, "DuckDNS refused. Check the token, and that the name is one of yours.")
+                    : new(DnsStates.Unknown, $"DuckDNS answered {(int)response.StatusCode}, so it may or may not have changed.");
         }
         catch (Exception e) when (e is HttpRequestException or IOException
             || (e is OperationCanceledException && !ct.IsCancellationRequested))
         {
-            return "The agent couldn't reach DuckDNS.";
+            return new(DnsStates.Unknown, "DuckDNS didn't answer, so it may or may not have changed.");
         }
     }
 
