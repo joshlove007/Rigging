@@ -230,7 +230,7 @@ else
                 <h2 id="ports" class="rg-panel-title">Ports</h2>
                 @if (row.Containers.All(c => c.Ports.Count == 0))
                 {
-                    <p class="rg-muted">No published ports: only other containers can reach it.</p>
+                    <p class="rg-muted">No published ports.</p>
                 }
                 <div class="rg-table-scroll">
                     <table class="rg-table rg-table-cards">
@@ -319,7 +319,7 @@ else
                     foreach (var route in mine)
                     {
                         <div class="mb-3">
-                            <a class="rg-strong" href="@($"https://{route.Name}/")" target="_blank" rel="noopener noreferrer">@route.Name</a>
+                            <a class="rg-strong" href="@RouteChain.Address(route)" target="_blank" rel="noopener noreferrer">@route.Name</a>
                             <RouteChain Route="route" />
                         </div>
                     }
@@ -641,7 +641,8 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         await base.OnAfterRenderAsync(firstRender);
-        var key = $"{HostId}/{AppId}";
+        var (hostId, appId) = (HostId, AppId);
+        var key = $"{hostId}/{appId}";
         if (_row is null)
         {
             return;
@@ -649,7 +650,8 @@ else
 
         if (Current == "dns" && _routesFor != key)
         {
-            await LoadRoutesAsync(key);
+            // Every host and zone is read, which mustn't hold up this app's actions.
+            _ = LoadRoutesAsync(key);
         }
 
         if (_detailsFor == key)
@@ -658,7 +660,6 @@ else
         }
 
         _detailsFor = key;
-        var (hostId, appId) = (HostId, AppId);
         try
         {
             var details = await Apps.GetAsync(hostId, appId, Closed);

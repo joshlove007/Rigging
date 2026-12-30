@@ -22,4 +22,20 @@
 @code {
     [Parameter, EditorRequired]
     public NameRoute Route { get; set; } = default!;
+
+    /// <summary>Where a visitor opens the name: a DSM frontend's scheme and port (HTTPS first), and the gate's path.</summary>
+    public static string Address(NameRoute route)
+    {
+        var front = route.Hops.Where(h => h.Kind == "proxy")
+            .Select(h => Uri.TryCreate(h.Label, UriKind.Absolute, out var u) && u.Scheme.StartsWith("http", StringComparison.Ordinal) ? u : null)
+            .OfType<Uri>()
+            .OrderByDescending(u => u.Scheme == Uri.UriSchemeHttps)
+            .ThenByDescending(u => u.IsDefaultPort)
+            .FirstOrDefault();
+        // The gate's hop is the name followed by its path.
+        var path = route.Hops.Where(h => h.Kind == "proxy" && h.Label.StartsWith(route.Name + "/", StringComparison.OrdinalIgnoreCase))
+            .Select(h => h.Label[route.Name.Length..])
+            .FirstOrDefault() ?? "/";
+        return (front?.GetLeftPart(UriPartial.Authority) ?? $"https://{route.Name}") + path;
+    }
 }
