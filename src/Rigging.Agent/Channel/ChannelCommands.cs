@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
@@ -89,6 +90,9 @@ internal static class ChannelCommands
             using var arcaneHandler = ArcaneClient.CreateHandler();
             var connectionOps = new ConnectionOperations(connections, settings,
                 [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler), new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+            using var azureHandler = DnsRecords.CreateHandler();
+            using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
+                Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
             using var library = new LibraryInstaller(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
@@ -100,6 +104,7 @@ internal static class ChannelCommands
                 Dns = dns,
                 Settings = settingsOps,
                 Connections = connectionOps,
+                Azure = azure,
                 Library = library,
                 Apps = apps,
                 Jobs = jobs,

@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Rigging.Agent.Azure;
 using Rigging.Agent.Channel;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
@@ -78,6 +79,11 @@ internal sealed class EngineHarness : IAsyncDisposable
             VerifyDelay = TimeSpan.Zero,
         };
         var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
+        var azureSetup = new AzureSetup(h.Azure, store, settings, new AzureDnsTest(dns),
+            name => h.AgentEnvironment.GetValueOrDefault(name), TimeProvider.System, log)
+        {
+            RetryDelay = TimeSpan.Zero,
+        };
         var key = state.LoadSigningKey();
         var router = h.UniFi.Operations(store, state.Directory);
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
@@ -85,12 +91,13 @@ internal sealed class EngineHarness : IAsyncDisposable
             Dns = dns,
             Settings = settingsOps,
             Connections = connectionOps,
+            Azure = azureSetup,
             Library = library,
             Apps = apps,
             Jobs = jobs,
             Router = router,
         };
-        h._owned.AddRange([jobs, key, controlPlane!, router]);
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, router]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();

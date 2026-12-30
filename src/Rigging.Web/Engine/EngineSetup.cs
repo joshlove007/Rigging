@@ -13,6 +13,7 @@ public static class EngineSetup
     public static IServiceCollection AddEngine(this IServiceCollection services)
     {
         services.AddSingleton<ConnectionsService>();
+        services.AddSingleton<AzureSetupService>();
         services.AddSingleton<DnsService>();
         services.AddSingleton<NetworkService>();
         services.AddSingleton<LibraryService>();
