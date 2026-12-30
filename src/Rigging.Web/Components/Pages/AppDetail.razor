@@ -584,7 +584,7 @@ else
 
 @code {
     private AppExtras? _extras;
-    private bool _extrasFailed, _routesFailed;
+    private bool _extrasFailed, _routesFailed, _detailsFailed;
     private RouteList? _routes;
     private string? _routesFor;
     private AppRow? _row;
@@ -658,9 +658,10 @@ else
         }
 
         _detailsFor = key;
+        var (hostId, appId) = (HostId, AppId);
         try
         {
-            var details = await Apps.GetAsync(HostId, AppId, Closed);
+            var details = await Apps.GetAsync(hostId, appId, Closed);
             if (key == $"{HostId}/{AppId}")
             {
                 _details = details;
@@ -673,18 +674,18 @@ else
         }
         catch (Exception)
         {
-            // Asked again after the next report.
-            _detailsFor = null;
+            // Asked again after the next report, not the next render.
+            _detailsFailed = true;
         }
 
-        await LoadExtrasAsync(key);
+        await LoadExtrasAsync(key, hostId, appId);
     }
 
-    private async Task LoadExtrasAsync(string key)
+    private async Task LoadExtrasAsync(string key, string hostId, string appId)
     {
         try
         {
-            var extras = await Apps.GetExtrasAsync(HostId, AppId, Closed);
+            var extras = await Apps.GetExtrasAsync(hostId, appId, Closed);
             if (key == $"{HostId}/{AppId}")
             {
                 (_extras, _extrasFailed) = (extras, extras is null);
@@ -804,6 +805,10 @@ else
 
     protected override async Task OnReportAsync()
     {
+        if (_detailsFailed)
+        {
+            (_detailsFailed, _detailsFor) = (false, null);
+        }
         _row = Report?.Apps.FirstOrDefault(r => r.Status.HostId == HostId && r.Status.AppId == AppId);
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
