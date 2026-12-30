@@ -1,10 +1,6 @@
 @page "/settings/dns"
 @attribute [SettingsNav("DNS providers", Order = 10, Icon = Icons.Material.Outlined.Public)]
 @using Rigging.Web.Components.Setup
-@using Rigging.Web.Connections
-@implements IDisposable
-@inject ConnectionsService Connections
-@inject StatusService Status
 
 <PageTitle>DNS providers · Rigging</PageTitle>
 
@@ -12,44 +8,16 @@
     <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/dns" StartIcon="@Icons.Material.Outlined.List">See the records</MudButton>
 </PageHeader>
 
-<div class="rg-grid-half">
-    <DnsCard Hosts="_hosts" SuggestedZone="_zone" OnSaved="LoadAsync" />
+<AzureSignInPanel OnCreated="ReloadAsync" />
+
+<ConnectionsPanel @ref="_panel" Kind="ConnectionKind.Dns" Icon="@Icons.Material.Outlined.Public" Empty="No DNS provider yet. Sign in with Azure above, or add it by hand." />
+
+<div class="rg-grid-half mt-4">
     <PublicAddressCard />
 </div>
 
 @code {
-    private readonly CancellationTokenSource _cts = new();
-    private IReadOnlyList<HostConnections>? _hosts;
-    private string? _zone;
+    private ConnectionsPanel? _panel;
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (!firstRender)
-        {
-            return;
-        }
-
-        try
-        {
-            // The domain your web addresses already share is the zone you most likely mean.
-            var report = await Status.GetAsync(_cts.Token);
-            _zone = report.Apps.SelectMany(a => a.Status.Address.Hosts)
-                .Where(h => h.Count(c => c == '.') >= 2)
-                .GroupBy(h => h[(h.IndexOf('.', StringComparison.Ordinal) + 1)..], StringComparer.Ordinal)
-                .OrderByDescending(g => g.Count())
-                .Select(g => g.Key)
-                .FirstOrDefault();
-            await LoadAsync();
-            StateHasChanged();
-        }
-        catch (OperationCanceledException)
-        {
-            // The page closed.
-        }
-    }
-
-    private async Task LoadAsync() => _hosts = (await Connections.GetAsync(_cts.Token)).Hosts;
-
-    // Cancelled, not disposed: work still finishing after the page closed reads the token.
-    public void Dispose() => _cts.Cancel();
+    private Task ReloadAsync() => _panel?.ReloadAsync() ?? Task.CompletedTask;
 }

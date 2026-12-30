@@ -1,0 +1,65 @@
+@using Rigging.Web.Apps
+
+@* Where the values for each kind of connection come from. *@
+@switch (Provider)
+{
+    case ProviderCatalog.HomePort:
+        <details class="rg-notes">
+            <summary>How to make the token</summary>
+            <p class="rg-small">
+                In HomePort, under <em>Admin &gt; API tokens &gt; For an AI agent</em>, choose <em>A service integration</em>,
+                owner <em>Rigging</em>, with <code>read</code>, <code>gate:read</code>, and to publish apps also
+                <code>config:plan</code> and <code>gate:write</code>. To publish without approving each change, turn on
+                <em>Apply without approval</em> for the token.
+            </p>
+        </details>
+        break;
+    case ProviderCatalog.Arcane:
+        <details class="rg-notes">
+            <summary>How to make the API key</summary>
+            <p class="rg-small">
+                In Arcane, make an API key for the one environment with these permissions:
+                <code>@string.Join(", ", AppsService.ArcanePermissions)</code>. The <code>containers:</code> ones are for
+                Start, Stop, Restart and Redeploy. Treat the key like root on the host. The web address is where you open
+                Arcane yourself, for the links on app pages.
+            </p>
+        </details>
+        break;
+    case ProviderCatalog.AzureDns:
+        <details class="rg-notes">
+            <summary>Where do I find these?</summary>
+            <p class="rg-small">
+                <strong>Sign in with Azure</strong> above fills all of this in for you. By hand: an app registration in
+                Microsoft Entra gives the tenant ID, client ID and a client secret. Give it <em>DNS Zone Contributor</em>
+                on each zone only. The zone lines are under the zone's <em>Properties</em>, as
+                <code>subscription ID/resource group/zone</code>.
+            </p>
+        </details>
+        break;
+    case ProviderCatalog.SynologyProxy:
+        <details class="rg-notes">
+            <summary>Which account?</summary>
+            <p class="rg-small">
+                A DSM account in the <em>administrators</em> group that doesn't use two-factor sign-in, used only for this.
+                The address is DSM's own, such as <code>https://192.168.1.10:5001</code>. If its certificate is
+                self-signed, press Test to see its SHA-256 fingerprint, compare it, then pin it.
+            </p>
+        </details>
+        break;
+    case ProviderCatalog.Unifi:
+        <details class="rg-notes">
+            <summary>How to make the API key</summary>
+            <p class="rg-small">
+                In the UniFi Network app, signed in as an admin that can change settings, open Settings, Control Plane,
+                Integrations and create an API key. UniFi shows it once. The address is the console's, such as
+                <code>https://192.168.1.1</code>. Its certificate is usually self-signed: press Test to see its SHA-256
+                fingerprint, compare it with the one your browser shows, then pin it. The key isn't sent until it matches.
+            </p>
+        </details>
+        break;
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string Provider { get; set; } = default!;
+}

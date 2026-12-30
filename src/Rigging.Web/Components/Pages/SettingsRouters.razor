@@ -1,0 +1,11 @@
+@page "/settings/routers"
+@attribute [SettingsNav("Routers", Order = 50, Icon = Icons.Material.Outlined.Router)]
+@using Rigging.Web.Components.Setup
+
+<PageTitle>Routers · Rigging</PageTitle>
+
+<PageHeader Title="Routers" Subtitle="Your UniFi console. A host's agent on your network keeps the API key and talks to it.">
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/network" StartIcon="@Icons.Material.Outlined.Lan">See the network</MudButton>
+</PageHeader>
+
+<ConnectionsPanel Kind="ConnectionKind.Router" Icon="@Icons.Material.Outlined.Router" Empty="No router connected yet. Add UniFi to see your network and port forwards." />

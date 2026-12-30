@@ -29,7 +29,7 @@
     @if (_view?.Selected is not null)
     {
         <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_busy" OnClick="ReloadAsync">Reload</MudButton>
-        <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/network/connection">Router settings</MudButton>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/settings/routers">Router settings</MudButton>
     }
 </PageHeader>
 
@@ -41,14 +41,14 @@
 else if (_view.Selected is null)
 {
     <EmptyState Icon="@Icons.Material.Outlined.Router" Text="@(_view.Problem ?? NetworkService.NotSetUp)">
-        <Action><MudButton Href="/network/connection" Variant="Variant.Filled" Color="Color.Primary">Connect UniFi</MudButton></Action>
+        <Action><MudButton Href="/settings/routers" Variant="Variant.Filled" Color="Color.Primary">Connect UniFi</MudButton></Action>
     </EmptyState>
 }
 else
 {
     @if (_view.Problem is { } problem)
     {
-        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/network/connection">Check the router connection</a></MudAlert>
+        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/settings/routers">Check the router connection</a></MudAlert>
     }
     @if (_problem is not null)
     {

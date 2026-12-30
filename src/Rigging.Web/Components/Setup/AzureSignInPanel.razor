@@ -1,0 +1,265 @@
+@using Rigging.Web.Connections
+@implements IAsyncDisposable
+@inject ConnectionsService Connections
+@inject AzureSetupService Azure
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject TimeProvider Time
+
+@* Signing in happens on Microsoft's own page; the host's agent keeps the tokens. Zone and subscription names are
+   shown as text only. *@
+<section class="rg-panel mb-4" aria-labelledby="azure">
+    <header class="rg-card-head">
+        <h2 id="azure" class="rg-panel-title">Sign in with Azure</h2>
+    </header>
+    <p class="rg-uses">The quick way to add Azure DNS: sign in, pick your zones, and Rigging makes an app registration limited to them.</p>
+
+    @if (_hosts is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (_hosts.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">A host's agent signs in and keeps the result. <a href="/hosts">Add a host</a> first.</MudAlert>
+    }
+    else if (_code is null)
+    {
+        <div class="rg-field-row">
+            <MudSelect T="string" @bind-Value="_hostId" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
+                @foreach (var host in _hosts)
+                {
+                    <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
+                }
+            </MudSelect>
+            <MudTextField T="string" @bind-Value="_tenant" Label="Tenant (optional)" Placeholder="contoso.onmicrosoft.com" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="StartAsync">@(_busy ? "Starting…" : "Sign in with Azure")</MudButton>
+        </div>
+    }
+    else if (_status?.State != AzureSignInStates.SignedIn)
+    {
+        <p>Open <a href="@_code.VerificationUrl" target="_blank" rel="noopener noreferrer">@_code.VerificationUrl</a> and enter this code:</p>
+        <p class="rg-device-code" aria-label="Sign-in code">@_code.UserCode</p>
+        <div class="rg-waiting mb-2">
+            <MudProgressCircular Indeterminate="true" Size="Size.Small" /> <span class="rg-muted">Waiting for you to sign in…</span>
+        </div>
+        <MudButton Variant="Variant.Text" OnClick="CancelAsync">Cancel</MudButton>
+    }
+    else
+    {
+        <p class="rg-strong">Signed in. Which zones should Rigging manage?</p>
+        @if (_status.Zones.Count == 0)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">@(_status.Message ?? "This account can't see any DNS zone.")</MudAlert>
+        }
+        @foreach (var zone in _status.Zones)
+        {
+            <MudCheckBox T="bool" Value="@_chosen.Contains(zone.Line)" ValueChanged="on => Choose(zone.Line, on)" Color="Color.Primary" Disabled="_busy"
+                         Label="@($"{zone.Zone}  ({zone.SubscriptionName}, {zone.ResourceGroup})")" />
+        }
+        <MudTextField T="string" @bind-Value="_name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+        <div class="rg-actions mt-2">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || _chosen.Count == 0 || string.IsNullOrWhiteSpace(_name))" OnClick="CreateAsync">
+                @(_busy ? "Creating, up to 2 minutes…" : "Connect these zones")
+            </MudButton>
+            <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="CancelAsync">Cancel</MudButton>
+        </div>
+    }
+
+    @if (_problem is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@_problem</MudAlert>
+    }
+    @if (_done is not null)
+    {
+        <MudAlert Severity="Severity.Success" Dense="true" Class="mt-2">@_done</MudAlert>
+    }
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    [Parameter]
+    public EventCallback OnCreated { get; set; }
+
+    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource? _poll;
+    private IReadOnlyList<ConnectionHost>? _hosts;
+    private readonly HashSet<string> _chosen = new(StringComparer.Ordinal);
+    private string? _hostId, _tenant, _name = "Azure DNS", _problem, _done;
+    private AzureSignIn? _code;
+    private AzureSignInStatus? _status;
+    private string? _codeHost;
+    private bool _busy;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _hosts = [.. (await Connections.ListConnectionsAsync(_cts.Token)).Hosts.Where(h => h.Connected)];
+            _hostId = _hosts.FirstOrDefault()?.HostId;
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task StartAsync()
+    {
+        if (_hostId is not { } hostId || await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        (_busy, _problem, _done) = (true, null, null);
+        try
+        {
+            var code = await Azure.StartSignInAsync(hostId, string.IsNullOrWhiteSpace(_tenant) ? null : _tenant.Trim(), null, actor, _cts.Token);
+            if (code is { Problem: null, SessionId: { } session })
+            {
+                (_code, _codeHost, _status) = (code, hostId, null);
+                _chosen.Clear();
+                _poll?.Cancel();
+                _poll = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                _ = PollAsync(hostId, session, code, _poll.Token);
+            }
+            else
+            {
+                _problem = code.Problem ?? "Azure didn't give a sign-in code.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task PollAsync(string hostId, string session, AzureSignIn code, CancellationToken ct)
+    {
+        try
+        {
+            while (Time.GetUtcNow() < code.ExpiresAt)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(1, code.IntervalSeconds)), Time, ct);
+                var status = await Azure.GetSignInAsync(hostId, session, ct);
+                if (status.State == AzureSignInStates.Pending)
+                {
+                    continue;
+                }
+
+                await InvokeAsync(() =>
+                {
+                    if (status.State == AzureSignInStates.SignedIn)
+                    {
+                        _status = status;
+                        if (status.Zones.Count == 1)
+                        {
+                            _chosen.Add(status.Zones[0].Line);
+                        }
+                    }
+                    else
+                    {
+                        (_code, _problem) = (null, status.Message ?? "Signing in failed.");
+                    }
+
+                    StateHasChanged();
+                });
+                return;
+            }
+
+            await InvokeAsync(() =>
+            {
+                (_code, _problem) = (null, "The code expired before anyone signed in. Start again.");
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled, or the page closed.
+        }
+    }
+
+    private void Choose(string line, bool on)
+    {
+        if (on)
+        {
+            _chosen.Add(line);
+        }
+        else
+        {
+            _chosen.Remove(line);
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (_code?.SessionId is not { } session || _codeHost is not { } hostId || await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        (_busy, _problem) = (true, null);
+        try
+        {
+            var reply = await Azure.CreateAsync(hostId, session, _name!.Trim(), [.. _chosen], null, null, actor, CancellationToken.None);
+            if (reply.Ok)
+            {
+                (_code, _status, _done) = (null, null, reply.Message);
+                await OnCreated.InvokeAsync();
+            }
+            else
+            {
+                _problem = reply.Message;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        _poll?.Cancel();
+        var (session, host) = (_code?.SessionId, _codeHost);
+        (_code, _status, _problem) = (null, null, null);
+        if (session is not null && host is not null)
+        {
+            await Azure.CancelAsync(host, session, CancellationToken.None);
+        }
+    }
+
+    private async Task<Rigging.Web.Engine.Actor?> ActorAsync()
+    {
+        var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
+        if (actor is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
+        }
+
+        return actor;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _poll?.Cancel();
+        await _cts.CancelAsync();
+        // A sign-in left unfinished is dropped, so its tokens don't wait on the agent.
+        if (_code?.SessionId is { } session && _codeHost is { } host)
+        {
+            await Azure.CancelAsync(host, session, CancellationToken.None);
+        }
+    }
+}
