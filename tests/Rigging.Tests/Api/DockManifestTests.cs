@@ -37,9 +37,11 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.Equal(DockScript.Capabilities, root.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
         Assert.Equal("/dock/start", root.GetProperty("embed").GetProperty("url").GetString());
         Assert.True(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
-        Assert.Equal(["apps", "hosts", "settings", "audit"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
+        Assert.Equal(["overview", "apps", "hosts", "dns", "library", "settings", "audit"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
         Assert.All(root.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("id").GetString() is "settings" or "audit"),
             s => Assert.Equal("admin", s.GetProperty("requires").GetString()));
+        // HomePort's gate serves Rigging, so it only docks it when the manifest says so (protocol §13.7).
+        Assert.Equal("allowed", root.GetProperty("embed").GetProperty("hostGate").GetString());
         Assert.Contains(root.GetProperty("links").EnumerateArray(),
             l => l.GetProperty("rel").GetString() == "status" && l.GetProperty("path").GetString() == "/apps");
 
@@ -112,7 +114,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         var html = await final.Content.ReadAsStringAsync(Ct);
         if (signedIn)
         {
-            Assert.Equal("/apps", path);
+            Assert.Equal("/", path);
         }
         else
         {
@@ -170,19 +172,16 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.NotNull(typeof(Rigging.Web.Components.Layout.MainLayout).GetMethod("OnDockTheme"));
 
         // The live sections dock.js sends are the manifest's sections.
-        var liveSections = System.Text.RegularExpressions.Regex.Matches(code, @"\{ id: '([a-z]+)', label: '[^']+', path: '(/[a-z]+)' \}")
+        var liveSections = System.Text.RegularExpressions.Regex.Matches(code, @"\{ id: '([a-z]+)', label: '[^']+', path: '(/[a-z]*)' \}")
             .Select(m => (m.Groups[1].Value, m.Groups[2].Value));
         Assert.Equal(DockEndpoints.Manifest.Sections.Select(s => (s.Id, s.Path)), liveSections);
 
-        // Docked, the navigation goes but the header with the theme and account (sign-out) menus stays.
+        // Once HomePort's bar shows the sections, Rigging's header and menu go (protocol §2.8).
         using var css = await client.GetAsync(new Uri(DockScript.ThemeCssPath, UriKind.Relative), Ct);
         var rules = await css.Content.ReadAsStringAsync(Ct);
         Assert.Contains("html[data-dock-theme=\"dark\"]", rules, StringComparison.Ordinal);
         var hidden = rules.Split('\n').Single(r => r.Contains("display: none", StringComparison.Ordinal));
-        Assert.Contains(".rg-drawer", hidden, StringComparison.Ordinal);
-        Assert.Contains(".rg-brand", hidden, StringComparison.Ordinal);
-        Assert.DoesNotContain(".rg-header,", hidden, StringComparison.Ordinal);
-        Assert.DoesNotContain(".rg-header {", hidden, StringComparison.Ordinal);
-        Assert.DoesNotContain("padding-top", rules, StringComparison.Ordinal);
+        Assert.Contains("html[data-dock-sections] .rg-header", hidden, StringComparison.Ordinal);
+        Assert.Contains("html[data-dock-sections] .rg-drawer", hidden, StringComparison.Ordinal);
     }
 }

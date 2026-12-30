@@ -8,7 +8,7 @@ namespace Rigging.Web.Dock;
 
 public sealed record DockIcon(string Src, string Sizes, string Type);
 
-public sealed record DockEmbed(string Url, bool SameSiteRequired);
+public sealed record DockEmbed(string Url, bool SameSiteRequired, string? HostGate = null);
 
 public sealed record DockSection(string Id, string Label, string Path, string? Requires = null);
 
@@ -40,13 +40,13 @@ internal static class DockEndpoints
     /// <summary>
     /// What a docked tab loads (<c>embed.url</c>). A host checks it with no credentials and judges the final answer
     /// after redirects, with or without <c>Sec-Fetch-Dest: iframe</c> (protocol §10.4, revision 1.0.1), so it must be
-    /// framable either way. A page like <c>/apps</c> would send a signed-out check to the sign-in page, which is only
-    /// framable as the iframe notice. This answers a signed-in admin with a redirect to <c>/apps</c> and anyone else
+    /// framable either way. A page like <c>/</c> would send a signed-out check to the sign-in page, which is only
+    /// framable as the iframe notice. This answers a signed-in admin with a redirect to <c>/</c> and anyone else
     /// with the signed-out notice, both framable by the paired hosts.
     /// </summary>
     public const string StartPath = "/dock/start";
 
-    private const string AppsPath = "/apps";
+    private const string HomePath = "/";
 
     public static readonly DockManifest Manifest = new(
         ManifestVersion: 1,
@@ -57,14 +57,18 @@ internal static class DockEndpoints
         Description: "Wires your self-hosted apps into DNS, certificates, HomePort routes and tabs, and shows what each one is wired to.",
         Icons: [new DockIcon(IconPath, "any", "image/svg+xml")],
         // Rigging's session cookie is SameSite=Strict, so a host on another site would frame a signed-out page.
-        Embed: new DockEmbed(StartPath, SameSiteRequired: true),
+        // HostGate: HomePort's own gate serves Rigging, so it may dock it that way too (protocol §13.7).
+        Embed: new DockEmbed(StartPath, SameSiteRequired: true, HostGate: "allowed"),
         Capabilities: DockScript.Capabilities,
         Sections:
         [
+            new DockSection("overview", "Overview", "/"),
             new DockSection("apps", "Apps", "/apps"),
             new DockSection("hosts", "Hosts", "/hosts"),
+            new DockSection("dns", "DNS", "/dns"),
+            new DockSection("library", "Install apps", "/library"),
             new DockSection("settings", "Settings", "/settings", Requires: "admin"),
-            new DockSection("audit", "Audit", "/audit", Requires: "admin"),
+            new DockSection("audit", "Activity", "/audit", Requires: "admin"),
         ],
         Links: [new DockLink("status", "/apps", "Apps")]);
 
@@ -99,10 +103,10 @@ internal static class DockEndpoints
                 if (session.Succeeded)
                 {
                     http.Response.Headers.CacheControl = "no-store";
-                    return Results.Redirect(AppsPath);
+                    return Results.Redirect(HomePath);
                 }
 
-                await FramedSignIn.WriteNoticeAsync(http, AppsPath);
+                await FramedSignIn.WriteNoticeAsync(http, HomePath);
                 return Results.Empty;
             })
             .AllowAnonymous()

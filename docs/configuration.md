@@ -199,6 +199,17 @@ sign-in pages never show inside another site.
 `tests/Rigging.GateTests` checks this in a real browser, with HomePort in a container in front of Rigging and both
 cookie settings. It runs with `RIGGING_GATE_TESTS=1` and Docker; CI runs it on every pull request.
 
+## Docking into HomePort
+
+Set `Rigging:FrameAncestors` to HomePort's address (for example `https://homepage.example.com`) and restart Rigging,
+then in HomePort add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging allows the gated
+kind (`embed.hostGate`), so this works while HomePort's gate serves Rigging; HomePort then sees everything Rigging
+shows, which it already does as its proxy. Both need the same site and https.
+
+Docked, Rigging's sections (Overview, Apps, Hosts, DNS, Install apps, Settings, Activity) sit in HomePort's bar,
+Rigging hides its own, and light or dark follows HomePort. Sign-out is on Rigging's Settings page. Sign-in, API tokens
+and sign-in settings open in their own tab.
+
 ## Sign-in limits
 
 Failed sign-ins are limited; successful ones don't count. A password may fail 5 times per address and user name, 50
