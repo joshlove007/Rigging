@@ -20,10 +20,10 @@ wiring plans (design §5) come in v1.
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `cert.status`,
    `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`) and changes only through `dns.upsert`, `dns.delete`, `library.deploy`, `arcane.action`,
-   `settings.set`, `connections.save`, `connections.delete` and `azure.create`. It never passes Docker's or Arcane's API
-   through. Signing in to Azure (`azure.signin`, `azure.status`, `azure.cancel`) keeps the account's tokens in the
-   agent's memory only.
+   `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `library.deploy`,
+   `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `router.forward.save` and
+   `router.forward.delete`. It never passes Docker's, Arcane's or a router's API through. Signing in to Azure
+   (`azure.signin`, `azure.status`, `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
    flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
@@ -79,6 +79,13 @@ redeploy the apps on its host ([configuration.md](configuration.md#arcane)). The
 built-in recipe, so the control plane chooses no more than the recipe, the project name and the port; for actions it
 names an app, and the agent finds that app's containers itself. It refuses to stop Rigging or Arcane. Arcane, and any
 key that can deploy through it, are as powerful as root on that host.
+
+## Router (optional)
+
+An agent with a UniFi API key can add, change and delete port forwards on that console
+([configuration.md](configuration.md#router-unifi)), when an admin asks in Rigging. It changes only forwards it made
+unless the admin confirms, refuses one that overlaps a port already forwarded, and writes nothing else on the router.
+A forward exposes something to the internet, and the key is as powerful as the UniFi admin who made it.
 
 ## Signing in to Rigging
 

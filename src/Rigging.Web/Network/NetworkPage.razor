@@ -1,0 +1,475 @@
+@page "/network"
+@using Microsoft.AspNetCore.Components.Web
+@using Rigging.Contracts
+@using Rigging.Web.Components.Layout
+@using Rigging.Web.Components.Parts
+@using Rigging.Web.Engine
+@implements IDisposable
+@inject NetworkService Network
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject IDialogService Dialogs
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Network · Rigging</PageTitle>
+
+@* Names come from the router, its devices and containers: shown as text only. *@
+<PageHeader Title="Network" Subtitle="Your router, what's on your network, and which ports are open to the internet.">
+    @if (_view is { Choices.Count: > 1 })
+    {
+        <MudSelect T="string" Value="@_view.Selected?.Key" ValueChanged="SelectAsync" Label="Router" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
+            @foreach (var choice in _view.Choices)
+            {
+                <MudSelectItem T="string" Value="@choice.Key">@choice.Name (@choice.HostName)</MudSelectItem>
+            }
+        </MudSelect>
+    }
+    @if (_view?.Selected is not null)
+    {
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_busy" OnClick="ReloadAsync">Reload</MudButton>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/network/connection">Router settings</MudButton>
+    }
+</PageHeader>
+
+@if (_view is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Asking the router…</MudText>
+}
+else if (_view.Selected is null)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.Router" Text="@(_view.Problem ?? NetworkService.NotSetUp)">
+        <Action><MudButton Href="/network/connection" Variant="Variant.Filled" Color="Color.Primary">Connect UniFi</MudButton></Action>
+    </EmptyState>
+}
+else
+{
+    @if (_view.Problem is { } problem)
+    {
+        <MudAlert Severity="Severity.Error" Class="mb-4">@problem <a href="/network/connection">Check the router connection</a></MudAlert>
+    }
+    @if (_problem is not null)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-4">@_problem</MudAlert>
+    }
+
+    @if (_view.Overview is { Router: { } router } overview)
+    {
+        <section class="rg-panel mb-4" aria-labelledby="router">
+            <h2 id="router" class="rg-panel-title">@(router.Name ?? "Router")</h2>
+            <dl class="rg-facts">
+                <dt>Internet</dt>
+                <dd><Pill Text="@(router.WanStatus == "ok" ? "Connected" : router.WanStatus ?? "Unknown")" Tone="@(router.WanStatus == "ok" ? Tone.Good : Tone.Warn)" /></dd>
+                <dt>Public IP</dt>
+                <dd><code>@(router.PublicIp ?? "–")</code></dd>
+                <dt>Provider</dt>
+                <dd>@(router.Isp ?? "–")</dd>
+                <dt>Model</dt>
+                <dd>@(router.Model ?? "–") @router.Version</dd>
+                <dt>Up for</dt>
+                <dd>@Uptime(router.UptimeSeconds)</dd>
+            </dl>
+        </section>
+
+        var findings = ForwardAudit.Findings(overview.Forwards, _view.Hosts);
+        var suggestion = ForwardAudit.Suggest443(overview.Forwards, _view.Hosts);
+        @if (findings.Count > 0 || suggestion is not null)
+        {
+            <section class="rg-panel mb-4" aria-labelledby="audit">
+                <h2 id="audit" class="rg-panel-title">Worth a look <span class="rg-count">@(findings.Count + (suggestion is null ? 0 : 1))</span></h2>
+                <ul class="rg-issues">
+                    @if (suggestion is not null)
+                    {
+                        <li class="rg-issue rg-tone-neutral">
+                            <MudIcon Icon="@Icons.Material.Outlined.Lightbulb" Class="rg-issue-icon" />
+                            <div class="rg-issue-text">
+                                <div class="rg-strong">Port 443 isn't forwarded to @suggestion.Proxy</div>
+                                <div class="rg-muted">
+                                    @if (suggestion.Forward is { } f)
+                                    {
+                                        @($"Apps published through {suggestion.Proxy} can't be reached from outside. This would send public port 443 to {f.ForwardIp}:{f.ForwardPort}.")
+                                    }
+                                    else
+                                    {
+                                        <text>Add @suggestion.HostName's address on <a href="@Links.Host(suggestion.HostId)">its page</a> to forward it with one click.</text>
+                                    }
+                                </div>
+                            </div>
+                            @if (suggestion.Forward is not null)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => SuggestAsync(suggestion)">Forward 443</MudButton>
+                            }
+                        </li>
+                    }
+                    @foreach (var finding in findings)
+                    {
+                        <li class="rg-issue rg-tone-@finding.Tone.ToString().ToLowerInvariant()">
+                            <MudIcon Icon="@Icons.Material.Outlined.Warning" Class="rg-issue-icon" />
+                            <div class="rg-issue-text">
+                                <div class="rg-strong">@finding.Title</div>
+                                <div class="rg-muted">@finding.Detail</div>
+                            </div>
+                        </li>
+                    }
+                </ul>
+            </section>
+        }
+
+        <section class="rg-panel mb-4" aria-labelledby="forwards">
+            <h2 id="forwards" class="rg-panel-title">Port forwards <span class="rg-count">@overview.Forwards.Count</span></h2>
+            @if (overview.Forwards.Count == 0)
+            {
+                <EmptyState Icon="@Icons.Material.Outlined.Router" Text="Nothing is forwarded from the internet." />
+            }
+            else
+            {
+                <div class="rg-table-scroll">
+                    <table class="rg-table rg-table-cards">
+                        <thead><tr><th>Name</th><th>Public port</th><th>Goes to</th><th>From</th><th>Made by</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+                        <tbody>
+                            @foreach (var item in overview.Forwards)
+                            {
+                                var f = item.Forward;
+                                <tr @key="item.Id">
+                                    <td data-label="Name"><span class="rg-strong">@f.Name</span> @if (!f.Enabled)
+                                    {
+                                        <Pill Text="Off" />
+                                    }</td>
+                                    <td data-label="Public port"><code>@f.ExternalPort</code> @ProtocolName(f.Protocol)</td>
+                                    <td data-label="Goes to"><code>@f.ForwardIp:@f.ForwardPort</code> <span class="rg-muted">@NameOf(f.ForwardIp)</span></td>
+                                    <td data-label="From">@(f.Source == "any" ? "Anywhere" : f.Source)</td>
+                                    <td data-label="Made by">
+                                        @switch (item.Owner)
+                                        {
+                                            case ForwardOwner.Rigging:
+                                                <Pill Text="Rigging" Tone="Tone.Good" />
+                                                break;
+                                            case ForwardOwner.RiggingChangedElsewhere:
+                                                <Pill Text="Changed outside Rigging" Tone="Tone.Warn" />
+                                                break;
+                                            default:
+                                                <span class="rg-muted">You, outside Rigging</span>
+                                                break;
+                                        }
+                                    </td>
+                                    <td class="rg-row-actions">
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" Disabled="_busy" OnClick="() => StartEdit(item)" aria-label="@($"Change {f.Name}")" />
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" Color="Color.Error" Disabled="_busy" OnClick="() => DeleteAsync(item)" aria-label="@($"Delete {f.Name}")" />
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            <h3 class="rg-panel-title mt-4">@(_editing is null ? "Add a port forward" : $"Change \"{_editing.Forward.Name}\"")</h3>
+            <div class="rg-form-grid">
+                <MudTextField T="string" @bind-Value="_name" Label="Name" Placeholder="HTTPS" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_external" Label="Public port" Placeholder="443" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_ip" Label="Send to (LAN IP)" Placeholder="192.168.1.10" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_port" Label="Port there" Placeholder="@(_external ?? "443")" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+                <MudSelect T="string" @bind-Value="_protocol" Label="Protocol" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelectItem T="string" Value="@("tcp")">TCP</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("udp")">UDP</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("tcp_udp")">TCP and UDP</MudSelectItem>
+                </MudSelect>
+                <MudTextField T="string" @bind-Value="_source" Label="Allow from" Placeholder="any" HelperText="An IP or subnet, or empty for anywhere" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            </div>
+            <div class="rg-actions">
+                <MudSwitch T="bool" @bind-Value="_enabled" Color="Color.Primary" Label="On" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync"
+                           Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_external) || string.IsNullOrWhiteSpace(_ip))">
+                    @(_editing is null ? "Add" : "Save")
+                </MudButton>
+                @if (_editing is not null)
+                {
+                    <MudButton Variant="Variant.Text" OnClick="ClearForm">Cancel</MudButton>
+                }
+            </div>
+            <div class="rg-muted rg-small">Changes reach the router right away. Rigging doesn't touch firewall, VLAN or DHCP settings.</div>
+        </section>
+
+        <section class="rg-panel mb-4" aria-labelledby="devices">
+            <h2 id="devices" class="rg-panel-title">UniFi devices <span class="rg-count">@overview.Devices.Count</span></h2>
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>Name</th><th>Model</th><th>Address</th><th>State</th></tr></thead>
+                    <tbody>
+                        @foreach (var device in overview.Devices)
+                        {
+                            <tr>
+                                <td data-label="Name"><span class="rg-strong">@device.Name</span></td>
+                                <td data-label="Model">@device.Model @device.Version</td>
+                                <td data-label="Address"><code>@(device.Ip ?? "–")</code></td>
+                                <td data-label="State"><Pill Text="@(device.Online ? "Online" : "Offline")" Tone="@(device.Online ? Tone.Good : Tone.Warn)" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="rg-panel" aria-labelledby="clients">
+            <h2 id="clients" class="rg-panel-title">Connected now <span class="rg-count">@overview.Clients.Count</span></h2>
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>Name</th><th>Address</th><th>Connection</th><th>In Rigging</th></tr></thead>
+                    <tbody>
+                        @foreach (var (client, role) in overview.Clients.Select(c => (c, Role(c.Ip)))
+                            .OrderBy(x => x.Item2 is null).ThenBy(x => x.c.Name, StringComparer.OrdinalIgnoreCase))
+                        {
+                            <tr>
+                                <td data-label="Name"><span class="rg-strong">@client.Name</span></td>
+                                <td data-label="Address"><code>@(client.Ip ?? "–")</code></td>
+                                <td data-label="Connection">@(client.Wired ? "Wired" : "Wi-Fi") <span class="rg-muted">@client.Network</span></td>
+                                <td data-label="In Rigging">
+                                    @if (role is not null)
+                                    {
+                                        <span>@role</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="rg-muted">–</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private NetworkView? _view;
+    private PortForwardInfo? _editing;
+    private string? _name, _external, _ip, _port, _source;
+    private string _protocol = "tcp";
+    private bool _enabled = true;
+    private string? _problem;
+    private bool _busy;
+
+    // The agent reads the router, so only once the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            await LoadAsync(null);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task LoadAsync(string? key)
+    {
+        _view = await Network.GetAsync(key, _cts.Token);
+        if (_editing is not { } editing || _view.Overview is not { Problem: null } overview)
+        {
+            return;
+        }
+
+        // The form holds what was on the router when it opened: saving it over a newer version would undo that change.
+        var now = overview.Forwards.FirstOrDefault(f => f.Id == editing.Id);
+        if (now?.Revision == editing.Revision)
+        {
+            _editing = now;
+        }
+        else
+        {
+            ClearForm();
+            _problem = string.Join(' ', _problem, $"\"{editing.Forward.Name}\" changed on the router, so the form was cleared. Edit it again if it's still there.").Trim();
+        }
+    }
+
+    private Task ReloadAsync() => BusyAsync(() => LoadAsync(_view?.Selected?.Key));
+
+    private Task SelectAsync(string key)
+    {
+        ClearForm();
+        _problem = null;
+        return BusyAsync(() => LoadAsync(key));
+    }
+
+    private async Task BusyAsync(Func<Task> work)
+    {
+        _busy = true;
+        try
+        {
+            await work();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string Uptime(long? seconds) => seconds is not { } s ? "–"
+        : TimeSpan.FromSeconds(s) is { TotalDays: >= 1 } up ? $"{up.Days} d {up.Hours} h"
+        : $"{TimeSpan.FromSeconds(s).Hours} h {TimeSpan.FromSeconds(s).Minutes} min";
+
+    private static string ProtocolName(string protocol) => protocol switch
+    {
+        "tcp" => "TCP",
+        "udp" => "UDP",
+        "tcp_udp" => "TCP+UDP",
+        _ => protocol,
+    };
+
+    private string? NameOf(string ip) => _view?.Overview?.Clients.FirstOrDefault(c => c.Ip == ip)?.Name;
+
+    // Which of your hosts or containers has this address.
+    private string? Role(string? ip)
+    {
+        if (ip is null || _view is null)
+        {
+            return null;
+        }
+
+        if (_view.Hosts.FirstOrDefault(h => h.Has(ip)) is { } host)
+        {
+            return $"Host {host.Name}, {host.Containers.Count} container{(host.Containers.Count == 1 ? "" : "s")}";
+        }
+
+        return _view.Hosts.SelectMany(h => h.Containers.Where(c => c.Networks.Any(n => n.IpAddress == ip))
+                .Select(c => $"Container {c.Name.TrimStart('/')} on {h.Name}"))
+            .FirstOrDefault();
+    }
+
+    private void StartEdit(PortForwardInfo item)
+    {
+        var f = item.Forward;
+        _editing = item;
+        (_name, _external, _ip, _port, _protocol, _enabled) = (f.Name, f.ExternalPort, f.ForwardIp, f.ForwardPort, f.Protocol, f.Enabled);
+        _source = f.Source == "any" ? null : f.Source;
+        _problem = null;
+    }
+
+    private void ClearForm()
+    {
+        (_editing, _name, _external, _ip, _port, _source, _protocol, _enabled) = (null, null, null, null, null, null, "tcp", true);
+    }
+
+    private async Task SaveAsync()
+    {
+        var editing = _editing;
+        var forward = new PortForwardSpec(_name!.Trim(), _external!.Trim(), _ip!.Trim(),
+            string.IsNullOrWhiteSpace(_port) ? _external!.Trim() : _port.Trim(), _protocol,
+            string.IsNullOrWhiteSpace(_source) ? "any" : _source.Trim(), _enabled);
+        var confirmed = false;
+        if (editing is { Owner: not ForwardOwner.Rigging })
+        {
+            confirmed = await ConfirmAsync($"Change \"{editing.Forward.Name}\"?",
+                "Rigging didn't make this port forward (or it was changed since). Something else may depend on it.", "Change anyway");
+            if (!confirmed)
+            {
+                return;
+            }
+        }
+
+        await ChangeAsync(async (router, actor) =>
+        {
+            var change = await Network.SaveAsync(router, editing, forward, confirmed, actor, CancellationToken.None);
+            if (change.State is RouterStates.Applied or RouterStates.Unchanged)
+            {
+                ClearForm();
+            }
+
+            return change;
+        });
+    }
+
+    private async Task SuggestAsync(ProxySuggestion suggestion)
+    {
+        var forward = suggestion.Forward!;
+        var guess = suggestion.Guessed
+            ? $" Rigging took that address from the device your router calls \"{suggestion.HostName}\": check it's your server."
+            : "";
+        if (!await ConfirmAsync("Forward port 443?",
+            $"Anyone on the internet will be able to reach {forward.ForwardIp}:{forward.ForwardPort} on port 443.{guess}", "Forward 443"))
+        {
+            return;
+        }
+
+        await ChangeAsync((router, actor) => Network.SaveAsync(router, null, forward, false, actor, CancellationToken.None));
+    }
+
+    private async Task DeleteAsync(PortForwardInfo item)
+    {
+        var f = item.Forward;
+        var theirs = item.Owner != ForwardOwner.Rigging;
+        var effect = $"Traffic on port {f.ExternalPort} stops reaching {f.ForwardIp} right away.";
+        if (!await ConfirmAsync($"Delete \"{f.Name}\"?",
+            theirs ? $"Rigging didn't make this port forward (or it was changed since). {effect}" : effect,
+            theirs ? "Delete anyway" : "Delete"))
+        {
+            return;
+        }
+
+        await ChangeAsync(async (router, actor) =>
+        {
+            var change = await Network.DeleteAsync(router, item, theirs, actor, CancellationToken.None);
+            if (_editing?.Id == item.Id)
+            {
+                ClearForm();
+            }
+
+            return change;
+        });
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string message, string yes) =>
+        await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") == true;
+
+    private async Task ChangeAsync(Func<RouterChoice, Actor, Task<ForwardChange>> change)
+    {
+        if (_view?.Selected is not { } router)
+        {
+            return;
+        }
+
+        _busy = true;
+        _problem = null;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/network"), forceLoad: true);
+                return;
+            }
+
+            var result = await change(router, actor);
+            if (result.State is RouterStates.Applied or RouterStates.Unchanged)
+            {
+                Snackbar.Add(result.Message, Severity.Success);
+            }
+            else
+            {
+                _problem = result.Message;
+            }
+
+            await LoadAsync(router.Key);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

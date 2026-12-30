@@ -502,3 +502,34 @@ the same name again.
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
 Arcane.
+
+## Router (UniFi)
+
+Optional. Connect a UniFi console (**Network > Router settings**, through a host's agent on your network) and the
+**Network** page shows the router and its internet link, the public address, UniFi devices, connected clients and port
+forwards.
+It flags risky forwards (a container reachable without your reverse proxy, plain HTTP, admin and database ports, wide
+port ranges), offers to forward port 443 to your reverse proxy when nothing does, and adds, changes and deletes port
+forwards. Changes reach the router right away, with no approval on the host, and every one is audited. Rigging never
+touches firewall, VLAN or DHCP settings.
+
+1. In the UniFi Network app, sign in as an admin that can change settings, then open **Settings > Control Plane >
+   Integrations** and create an API key (name it `Rigging`). UniFi shows it once. The key is as powerful as that admin.
+2. In Rigging, open **Network**, press **Connect UniFi** and choose the host whose agent is on your network. Enter:
+
+   | Field | What to enter |
+   | --- | --- |
+   | Console address | `https://` and the console's LAN address, such as `https://192.168.1.1` |
+   | API key | The key from step 1 |
+   | Site | `default`, unless the console has several sites (the short name in the Network app's address bar) |
+   | Certificate SHA-256 | For the console's self-signed certificate: see below. Empty for a publicly trusted one |
+
+3. Press **Test**. With a self-signed certificate it answers with the certificate's SHA-256 fingerprint without sending
+   the key. Check it against the one your browser shows for the console, paste it in, **Test** again and **Save**.
+
+The key is kept by the agent, write-only, and only sent to the address it was saved for. Port forwards go through the
+Network app's own API (`/proxy/network/api/s/{site}/rest/portforward`), which accepts the same key: UniFi's official
+integration API has no port forwards.
+
+Rigging changes and deletes the forwards it made. Any other one (made in UniFi, or changed there since) needs you to
+confirm first.
