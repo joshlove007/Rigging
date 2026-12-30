@@ -1,0 +1,27 @@
+@using Rigging.Web.Auth.Profiles
+
+@* An admin's profile picture, or their initial. *@
+<MudAvatar Size="Size" Class="@Class">
+    @if (AvatarFiles.UrlOf(Picture) is { } url)
+    {
+        <MudImage Src="@url" Alt="" ObjectFit="ObjectFit.Cover" />
+    }
+    else
+    {
+        @(Name is { Length: > 0 } ? char.ToUpperInvariant(Name[0]) : '?')
+    }
+</MudAvatar>
+
+@code {
+    [Parameter]
+    public string? Picture { get; set; }
+
+    [Parameter]
+    public string? Name { get; set; }
+
+    [Parameter]
+    public Size Size { get; set; } = Size.Medium;
+
+    [Parameter]
+    public string? Class { get; set; }
+}

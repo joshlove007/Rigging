@@ -64,6 +64,16 @@ public sealed class Admin
 {
     public int Id { get; set; }
     public required string UserName { get; set; }
+    /// <summary>The name shown in the UI, from the sign-in provider or chosen by the admin.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(128)]
+    public string? DisplayName { get; set; }
+    /// <summary>Set once the admin picks their own display name, which providers then leave alone.</summary>
+    public bool DisplayNameChosen { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(254)]
+    public string? Email { get; set; }
+    /// <summary>The profile picture's file name in <c>&lt;data&gt;/avatars</c>, or null.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(64)]
+    public string? Picture { get; set; }
     /// <summary>A password hash (never the password), in the format the auth code chooses. Null for external admins.</summary>
     public string? PasswordHash { get; set; }
     /// <summary>How the account came to be: <c>local</c>, <c>oidc:&lt;provider&gt;</c> or <c>ldap</c>. Display and audit only.</summary>

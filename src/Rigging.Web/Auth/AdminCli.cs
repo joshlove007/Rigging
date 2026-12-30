@@ -18,7 +18,7 @@ namespace Rigging.Web.Auth;
 /// </summary>
 internal static class AdminCli
 {
-    private const string Actor = "system (admin command)";
+    private const string CliActor = "system (admin command)";
 
     private const string Usage =
         "Usage: admin create <name> | admin list | admin reset-password <name> | admin reset-totp <name> | " +
@@ -96,7 +96,7 @@ internal static class AdminCli
             return refused;
         }
 
-        var cli = new Session(db, settings, output, error);
+        var cli = new Session(db, settings, output, error, CliActor);
 
         return command switch
         {
@@ -206,8 +206,11 @@ internal static class AdminCli
                 : null;
         }
     }
-    private sealed class Session(RiggingDb db, SignInSettings settings, TextWriter output, TextWriter error)
+    /// <summary>The account changes, for the command and for Settings &gt; Users (whose admin is the audit actor).</summary>
+    internal sealed class Session(RiggingDb db, SignInSettings settings, TextWriter output, TextWriter error, string actor)
     {
+        private string Actor => actor;
+
         public async Task<int> ChangeAsync(string name, string command)
         {
             string message;

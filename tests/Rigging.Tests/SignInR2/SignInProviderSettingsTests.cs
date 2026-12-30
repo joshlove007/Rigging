@@ -2,12 +2,14 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using Rigging.Tests.WebAuth;
 using Rigging.Web.Auth;
+using Rigging.Web.Auth.Profiles;
 using Rigging.Web.Data;
 using static Rigging.Tests.SignInR2.OidcFixture;
 
@@ -156,6 +158,46 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
         using var entraClient = _fixture.Client();
         using var entra = await SignInAsync(entraClient, "entra", _fixture.Entra, "entra-cert");
         Assert.Equal("/settings", await NavigationTargetAsync(entra));
+    }
+
+    [Fact]
+    public async Task A_providers_name_and_picture_are_shown_until_the_person_picks_their_own()
+    {
+        var pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");
+        var pictures = new PictureHandler(pixel);
+        await using var app = _fixture.App.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+            s.AddHttpClient<AvatarHttp>().ConfigurePrimaryHttpMessageHandler(() => pictures)));
+        _fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; c["name"] = "Sam Ship"; c["picture"] = "https://pictures.test/sam.png"; };
+
+        async Task SignIn()
+        {
+            using var client = app.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+            using var callback = await SignInAsync(client, "ship", _fixture.Ship, "guid-sam");
+            await NavigationTargetAsync(callback);
+        }
+
+        await SignIn();
+        var sam = await DbAsync(db => db.Admins.SingleAsync(a => a.UserName == "guid-sam", Ct));
+        Assert.Equal("Sam Ship", sam.DisplayName);
+        Assert.NotNull(sam.Picture);
+        Assert.Equal("https://pictures.test/sam.png", Assert.Single(pictures.Requests));
+
+        await DbAsync(db => db.Admins.Where(a => a.Id == sam.Id).ExecuteUpdateAsync(
+            s => s.SetProperty(a => a.DisplayName, "Sammy").SetProperty(a => a.DisplayNameChosen, true).SetProperty(a => a.Picture, "upload-00000000000000000000000000000000.png"), Ct));
+        await SignIn();
+        sam = await DbAsync(db => db.Admins.SingleAsync(a => a.Id == sam.Id, Ct));
+        Assert.Equal(("Sammy", "upload-00000000000000000000000000000000.png"), (sam.DisplayName, sam.Picture));
+    }
+
+    private sealed class PictureHandler(byte[] picture) : HttpMessageHandler
+    {
+        public List<string> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(picture) });
+        }
     }
 
     private async Task<T> DbAsync<T>(Func<RiggingDb, Task<T>> read)

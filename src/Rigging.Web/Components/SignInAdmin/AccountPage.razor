@@ -1,0 +1,127 @@
+@page "/account"
+@attribute [Authorize]
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Auth.Profiles
+@inject IServiceScopeFactory Scopes
+@inject AvatarFiles Files
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+
+<PageTitle>Your account · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Your account</MudText>
+
+@if (_admin is { } admin)
+{
+    <MudPaper Outlined="true" Class="pa-6 rg-settings">
+        <MudText Typo="Typo.h6" HtmlTag="h2">Picture</MudText>
+        <div class="rg-field-row mt-2">
+            <UserAvatar Picture="@admin.Picture" Name="@(admin.DisplayName ?? admin.UserName)" Size="Size.Large" />
+            <MudFileUpload T="IBrowserFile" Accept=".jpg,.jpeg,.png,.gif,.webp" FilesChanged="UploadAsync">
+                <CustomContent>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Upload a picture</MudButton>
+                </CustomContent>
+            </MudFileUpload>
+            @if (admin.Picture is not null)
+            {
+                <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="() => SetPictureAsync(null)">Remove</MudButton>
+            }
+        </div>
+        <MudText Typo="Typo.body2" Class="rg-muted">
+            JPEG, PNG, GIF or WebP up to 5 MB. Without an upload, the picture comes from your sign-in provider or directory.
+        </MudText>
+
+        <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-6">Display name</MudText>
+        <div class="rg-field-row mt-2">
+            <MudTextField @bind-Value="_name" Label="Display name" Variant="Variant.Outlined" MaxLength="ProfileSync.MaxName"
+                          HelperText="Leave empty to use the one from your sign-in provider." />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveNameAsync">Save</MudButton>
+        </div>
+    </MudPaper>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private Admin? _admin;
+    private string? _name;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var id = (await AuthenticationState).User.AdminId();
+        await using var scope = Scopes.CreateAsyncScope();
+        _admin = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id);
+        _name = _admin?.DisplayName;
+    }
+
+    // Only the signed-in admin's own row, and only while the session is still good.
+    private async Task<bool> ChangeAsync(Func<IQueryable<Admin>, Task> change)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var user = (await AuthenticationState).User;
+        if (await LiveSession.ActorAsync(db, user) is null || user.AdminId() is not { } id)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/account"), forceLoad: true);
+            return false;
+        }
+
+        await change(db.Admins.Where(a => a.Id == id));
+        return true;
+    }
+
+    private async Task SaveNameAsync()
+    {
+        var name = ProfileSync.Clean(_name, ProfileSync.MaxName);
+        if (await ChangeAsync(admin => admin.ExecuteUpdateAsync(s => s
+                .SetProperty(a => a.DisplayName, name)
+                .SetProperty(a => a.DisplayNameChosen, name != null))))
+        {
+            Navigation.Refresh(forceReload: true);
+        }
+    }
+
+    private async Task UploadAsync(IBrowserFile? file)
+    {
+        if (file is null)
+        {
+            return;
+        }
+
+        if (file.Size > AvatarFiles.MaxBytes)
+        {
+            Snackbar.Add("That picture is over 5 MB.", Severity.Error);
+            return;
+        }
+
+        using var buffer = new MemoryStream();
+        await using (var stream = file.OpenReadStream(AvatarFiles.MaxBytes))
+        {
+            await stream.CopyToAsync(buffer);
+        }
+
+        if (await Files.SaveAsync(buffer.ToArray(), upload: true, CancellationToken.None) is not { } saved)
+        {
+            Snackbar.Add("That isn't a complete JPEG, PNG, GIF or WebP picture.", Severity.Error);
+            return;
+        }
+
+        await SetPictureAsync(saved);
+    }
+
+    private async Task SetPictureAsync(string? picture)
+    {
+        var old = _admin?.Picture;
+        if (!await ChangeAsync(admin => admin.ExecuteUpdateAsync(s => s.SetProperty(a => a.Picture, picture))))
+        {
+            Files.Delete(picture);
+            return;
+        }
+
+        Files.Delete(old);
+        Navigation.Refresh(forceReload: true);
+    }
+}

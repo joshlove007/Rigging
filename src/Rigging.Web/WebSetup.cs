@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
 using Rigging.Web.Auth.Ldap;
+using Profiles = Rigging.Web.Auth.Profiles;
 using Rigging.Web.Components;
 using Rigging.Web.Hosting;
 
@@ -52,6 +53,11 @@ internal static class WebSetup
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
         services.AddScoped<ExternalSignIn>();
+        services.AddSingleton(sp => new Profiles.AvatarFiles(
+            Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>())));
+        services.AddHttpClient<Profiles.AvatarHttp>(client => client.Timeout = Profiles.AvatarHttp.Timeout)
+            .ConfigurePrimaryHttpMessageHandler(Profiles.AvatarHttp.CreateHandler);
+        services.AddSingleton<Profiles.ProfileSync>();
         services.AddSingleton(sp => LdapCertificateAuthority.ForDataPath(
             Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>())));
         services.TryAddSingleton(sp => new LdapGateway(sp.GetRequiredService<LdapCertificateAuthority>()));
@@ -104,5 +110,19 @@ internal static class WebSetup
         app.MapSignOut();
         app.MapRiggingOidc();
         app.MapSignInCertificate();
+        app.MapAvatars();
     }
+
+    /// <summary>Profile pictures, for signed-in admins only (the fallback policy). A picture's name never gets other bytes.</summary>
+    private static void MapAvatars(this IEndpointRouteBuilder app) =>
+        app.MapGet("/avatars/{file}", (string file, Profiles.AvatarFiles files, HttpContext http) =>
+        {
+            if (files.Find(file) is not { } found)
+            {
+                return Results.NotFound();
+            }
+
+            http.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return Results.File(found.Path, found.ContentType);
+        });
 }

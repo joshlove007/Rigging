@@ -17,7 +17,7 @@ internal static class SecurityHeaders
     /// passwords are typed, and token management and sign-in settings, where credentials are made (a framing host could
     /// steer clicks).
     /// </summary>
-    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens", "/settings/sign-in"];
+    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens", "/settings/sign-in", "/settings/users"];
 
     public static string ContentSecurityPolicy(string frameAncestors) =>
         "default-src 'self'; " +
