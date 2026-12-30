@@ -36,6 +36,10 @@ public sealed record DnsUpsertArgs(string Name, string Target, bool CreateOnly =
 /// <summary><c>dns.delete</c>: removes one of Rigging's own records.</summary>
 public sealed record DnsDeleteArgs(string Name, string Type, string? Zone = null);
 
+/// <summary><c>dns.txt</c>: sets a DuckDNS name's TXT record, or clears it when <see cref="Value"/> is null.</summary>
+/// <param name="Zone">Such as <c>myhome.duckdns.org</c>.</param>
+public sealed record DnsTxtArgs(string Zone, string? Value = null);
+
 public static class DnsStates
 {
     public const string Applied = "applied";

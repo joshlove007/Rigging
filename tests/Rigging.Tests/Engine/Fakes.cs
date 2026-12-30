@@ -372,6 +372,36 @@ internal sealed class FakeSynology : HttpMessageHandler
         FakeAzure.Json(HttpStatusCode.OK, $$"""{ "success": true, "data": {{data}} }""");
 }
 
+/// <summary>DuckDNS's update API, and what its names resolve to.</summary>
+internal sealed class FakeDuckDns : HttpMessageHandler
+{
+    public string Token { get; set; } = "duck-token";
+
+    public HashSet<string> Owned { get; } = ["myhome"];
+
+    public Dictionary<string, IPAddress> Addresses { get; } = [];
+
+    public List<string> Queries { get; } = [];
+
+    public Task<IPAddress[]> ResolveAsync(string host, CancellationToken ct) =>
+        Task.FromResult(Addresses.TryGetValue(host.Split('.')[^3], out var ip) ? new[] { ip } : []);
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Assert.Equal(("www.duckdns.org", "/update"), (request.RequestUri!.Host, request.RequestUri.AbsolutePath));
+        var query = request.RequestUri.Query.TrimStart('?').Split('&').Select(p => p.Split('=', 2))
+            .ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1]));
+        Queries.Add(request.RequestUri.Query);
+        var ok = query["token"] == Token && Owned.Contains(query["domains"]);
+        if (ok && !query.ContainsKey("txt"))
+        {
+            Addresses[query["domains"]] = IPAddress.Parse(query.GetValueOrDefault("ip", "203.0.113.9"));
+        }
+
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ok ? "OK" : "KO") });
+    }
+}
+
 /// <summary>A host's containers, settable by the test.</summary>
 internal sealed class FakeDocker : IAgentOperations
 {

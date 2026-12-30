@@ -22,7 +22,7 @@ public sealed record ManagedZone(HostSummary Host, string Zone);
 public sealed class DnsService(
     IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, TimeProvider time)
 {
-    public const string NotSetUp = "Azure DNS isn't set up on a connected host. Set it up under Connections.";
+    public const string NotSetUp = "DNS isn't set up on a connected host. Set it up under Connections.";
 
     /// <summary>Every zone a connected host's agent manages, hosts by name; a zone on two hosts is listed once.</summary>
     public async Task<IReadOnlyList<ManagedZone>> ZonesAsync(CancellationToken ct)
@@ -96,6 +96,13 @@ public sealed class DnsService(
     public Task<DnsChange> CreateAsync(string? hostId, string name, string target, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target, CreateOnly: true), name, target,
             "dns.record.saved", actor, ct);
+
+    /// <summary>Sets, or with null clears, the TXT record of a DuckDNS name such as <c>myhome.duckdns.org</c>.</summary>
+    public async Task<DnsChange> SetTxtAsync(string zone, string? value, Actor actor, CancellationToken ct) =>
+        await FindZoneAsync(zone, ct) is var (host, _)
+            ? await ChangeAsync(host.Id, AgentOps.DnsTxt, new DnsTxtArgs(zone, value), zone, value ?? "(cleared)",
+                "dns.txt.saved", actor, ct)
+            : new(DnsStates.Refused, zone, "TXT", value ?? "", NotSetUp);
 
     /// <summary>Deletes one of Rigging's own records; <paramref name="name"/> is its <see cref="DnsRecordInfo.FullName"/>.</summary>
     public Task<DnsChange> DeleteAsync(string? hostId, string name, string type, Actor actor, CancellationToken ct) =>

@@ -1,0 +1,47 @@
+using Microsoft.EntityFrameworkCore;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
+using Rigging.Tests.Channel;
+using Rigging.Web.Connections;
+using Rigging.Web.DnsRecords;
+
+namespace Rigging.Tests.Engine;
+
+public sealed class DuckDnsTests
+{
+    [Fact]
+    public async Task DuckDNS_names_are_zones_whose_address_every_app_shares()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        var connections = h.Get<ConnectionsService>();
+        var draft = new ConnectionDraft(ProviderCatalog.DuckDns, "Free",
+            new Dictionary<string, string> { ["names"] = "MyHome.duckdns.org" },
+            new Dictionary<string, string> { ["token"] = h.DuckDns.Token }, HostId: h.HostId);
+        var wrong = await connections.TestConnectionAsync(
+            draft with { Secrets = new Dictionary<string, string> { ["token"] = "nope" } }, h.Ct);
+        var tested = await connections.TestConnectionAsync(draft, h.Ct);
+        Assert.False(wrong.Ok);
+        Assert.True(tested.Ok, tested.Message);
+        Assert.Empty(h.DuckDns.Addresses);
+        Assert.True((await connections.SaveConnectionAsync(draft, EngineHarness.Admin, h.Ct)).Ok);
+        var dns = h.Get<DnsService>();
+
+        var made = await dns.CreateAsync(h.HostId, "photos.myhome.duckdns.org", "auto", EngineHarness.Admin, h.Ct);
+        var again = await dns.CreateAsync(h.HostId, "music.myhome.duckdns.org", "198.51.100.1", EngineHarness.Admin, h.Ct);
+        var listed = await dns.ListAsync(null, h.Ct);
+        var text = await dns.SetTxtAsync("myhome.duckdns.org", "challenge", EngineHarness.Admin, h.Ct);
+        var removed = await dns.DeleteAsync(h.HostId, "photos.myhome.duckdns.org", "A", EngineHarness.Admin, h.Ct);
+
+        Assert.Equal("myhome.duckdns.org", Assert.Single(await dns.ZonesAsync(h.Ct)).Zone);
+        Assert.Equal((DnsStates.Applied, DnsStates.Unchanged), (made.State, again.State));
+        Assert.Equal(["myhome.duckdns.org", "*.myhome.duckdns.org"], listed.Records.Select(r => r.FullName));
+        Assert.Equal("203.0.113.9", Assert.Single(listed.Records[0].Values));
+        Assert.Equal((DnsStates.Applied, DnsStates.Unchanged), (text.State, removed.State));
+        Assert.Contains("txt=challenge", h.DuckDns.Queries[^1], StringComparison.Ordinal);
+
+        var stored = await AgentTestHost.WithDbAsync(h.App, async db =>
+            string.Join('\n', await db.Audit.Select(a => a.Details).ToListAsync(h.Ct)));
+        Assert.DoesNotContain(h.DuckDns.Token, stored + h.AgentLog, StringComparison.Ordinal);
+    }
+}

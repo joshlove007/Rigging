@@ -34,6 +34,8 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public FakeSynology Synology { get; } = new();
 
+    public FakeDuckDns DuckDns { get; } = new();
+
     public FakeDocker Docker { get; } = new();
 
     public FakeUniFi UniFi { get; } = new();
@@ -73,11 +75,12 @@ internal sealed class EngineHarness : IAsyncDisposable
         var settings = new AgentSettings(state.Directory, name => h.AgentEnvironment.GetValueOrDefault(name));
         var jobs = new AgentJobs(log, TimeProvider.System);
         var store = new ConnectionStore(state.Directory, settings);
-        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store };
+        var duck = new DuckDns(h.DuckDns, h.DuckDns.ResolveAsync);
+        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store, Duck = duck };
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
         var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
         var connectionOps = new ConnectionOperations(store, settings,
-            [new AzureDnsTest(dns), new ArcaneTest(h.Arcane), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -22,6 +24,64 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
     /// <summary>More connections than the first one.</summary>
     internal ConnectionStore? Connections { get; init; }
+
+    /// <summary>DuckDNS names count as zones of their own when this is set.</summary>
+    internal DuckDns? Duck { get; init; }
+
+    private IReadOnlyList<(string Zone, string Name, string Token)> DuckZones() =>
+        Duck is null ? [] : Connections?.DuckZones() ?? [];
+
+    // The DuckDNS name asked for, or the one the record's name is under.
+    private (string Zone, string Name, string Token)? PickDuck(string? zone, string? name)
+    {
+        var value = (zone ?? name ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        var found = DuckZones()
+            .Where(z => value == z.Zone || (zone is null && value.EndsWith("." + z.Zone, StringComparison.Ordinal)))
+            .ToList();
+        return found.Count > 0 ? found[0] : null;
+    }
+
+    private async Task<DnsZone> ListDuckAsync(
+        (string Zone, string Name, string Token) duck, bool zonesOnly, IReadOnlyList<string> all, CancellationToken ct)
+    {
+        var records = new List<DnsRecordInfo>();
+        if (!zonesOnly)
+        {
+            foreach (var family in (await Duck!.ResolveAsync(duck.Name, ct)).GroupBy(a => a.AddressFamily))
+            {
+                var type = family.Key == AddressFamily.InterNetworkV6 ? "AAAA" : "A";
+                IReadOnlyList<string> values = [.. family.Select(a => a.ToString())];
+                records.Add(new("@", type, values, 60, DnsRecordOwner.Other, duck.Zone));
+                records.Add(new("*", type, values, 60, DnsRecordOwner.Other, "*." + duck.Zone));
+            }
+        }
+
+        return new(duck.Zone, records, null, all);
+    }
+
+    private async Task<DnsChange> UpsertDuckAsync(
+        (string Zone, string Name, string Token) duck, DnsUpsertArgs args, CancellationToken ct)
+    {
+        var target = args.Target.Trim();
+        var address = IPAddress.TryParse(target, out var parsed) ? parsed : null;
+        DnsChange Result(string state, string message) => new(state, duck.Zone,
+            address?.AddressFamily == AddressFamily.InterNetworkV6 ? "AAAA" : "A", target, message);
+        if (address is null && target != DuckDns.Automatic)
+        {
+            return Result(DnsStates.Refused, $"DuckDNS takes an IP address, or \"{DuckDns.Automatic}\" for this host's public one.");
+        }
+
+        if (args.CreateOnly && (await Duck!.ResolveAsync(duck.Name, ct)).Count > 0)
+        {
+            return Result(DnsStates.Unchanged, $"{duck.Zone} already has an address, which every name under it shares.");
+        }
+
+        using var writing = new CancellationTokenSource(WriteLimit);
+        return await Duck!.AddressAsync(duck.Name, duck.Token, address, writing.Token) is { } problem
+            ? Result(DnsStates.Refused, problem)
+            : Result(DnsStates.Applied, $"{duck.Zone} now points at {address?.ToString() ?? "this host's public address"}, "
+                + "and so does every name under it.");
+    }
 
     public void Dispose() => handler.Dispose();
 
@@ -61,7 +121,19 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
     public async Task<DnsZone> ListAsync(DnsListArgs args, CancellationToken ct)
     {
-        var all = Zones().Select(z => z.Zone).ToList();
+        var azureZones = Zones();
+        var duckZones = DuckZones();
+        var all = azureZones.Select(z => z.Zone).Concat(duckZones.Select(z => z.Zone)).ToList();
+        if (PickDuck(args.Zone, null) is { } duck)
+        {
+            return await ListDuckAsync(duck, args.ZonesOnly, all, ct);
+        }
+
+        if (args.Zone is null && azureZones.Count == 0 && duckZones.Count > 0)
+        {
+            return await ListDuckAsync(duckZones[0], args.ZonesOnly, all, ct);
+        }
+
         var (dns, problem) = Pick(args.Zone, null);
         if (dns is null)
         {
@@ -104,6 +176,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
     public async Task<DnsChange> UpsertAsync(DnsUpsertArgs args, CancellationToken ct)
     {
+        if (PickDuck(args.Zone, args.Name) is { } duck)
+        {
+            return await UpsertDuckAsync(duck, args, ct);
+        }
+
         var (dns, problem) = Pick(args.Zone, args.Name);
         DnsChange Refused(string message) => new(DnsStates.Refused, args.Name, "", args.Target, message);
         if (dns is null)
@@ -180,8 +257,31 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         }
     }
 
+    /// <summary>A DuckDNS name's TXT record, which certificate challenges use.</summary>
+    public async Task<DnsChange> TextAsync(DnsTxtArgs args, CancellationToken ct)
+    {
+        DnsChange Result(string state, string message) => new(state, args.Zone, "TXT", args.Value ?? "", message);
+        if (PickDuck(args.Zone, null) is not { } duck)
+        {
+            return Result(DnsStates.Refused, "Rigging only writes TXT records on DuckDNS names it manages.");
+        }
+
+        ct.ThrowIfCancellationRequested();
+        using var writing = new CancellationTokenSource(WriteLimit);
+        return await Duck!.TextAsync(duck.Name, duck.Token, args.Value, writing.Token) is { } problem
+            ? Result(DnsStates.Refused, problem)
+            : Result(DnsStates.Applied, args.Value is null ? "Cleared." : "Set.");
+    }
+
     public async Task<DnsChange> DeleteAsync(DnsDeleteArgs args, CancellationToken ct)
     {
+        if (PickDuck(args.Zone, args.Name) is { } duck)
+        {
+            // The address is shared by every app under the name, so removing one app must not take it away.
+            return new(DnsStates.Unchanged, args.Name, args.Type, "",
+                $"Kept {duck.Zone}: every name under it shares its address.");
+        }
+
         var (dns, problem) = Pick(args.Zone, args.Name);
         DnsChange Refused(string message) => new(DnsStates.Refused, args.Name, args.Type, "", message);
         if (dns is null)

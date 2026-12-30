@@ -82,16 +82,19 @@ internal static class ChannelCommands
             var settings = new AgentSettings(state.Directory, Environment.GetEnvironmentVariable);
             using var jobs = new AgentJobs(Console.Out, TimeProvider.System);
             var connections = new ConnectionStore(state.Directory, settings);
+            using var duckHandler = DnsRecords.CreateHandler();
+            var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
             using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
             {
                 Connections = connections,
+                Duck = duck,
             };
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), new ArcaneTest(arcaneHandler), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);

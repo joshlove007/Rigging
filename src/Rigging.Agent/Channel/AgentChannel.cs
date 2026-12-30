@@ -276,6 +276,11 @@ internal sealed class AgentChannel(
                 }
 
                 return Ok(await ChangedAsync(Dns.UpsertAsync(dns, ct), c => $"dns.upsert {c.Name} {c.Type} {c.Target}: {c.State}. {c.Message}"));
+            case AgentOps.DnsTxt when Dns is not null:
+                return ChannelMessages.ReadBody<DnsTxtArgs>(args) is { Zone.Length: > 0 and <= 253 } txt
+                    && (txt.Value?.Length ?? 0) <= 255
+                    ? Ok(await ChangedAsync(Dns.TextAsync(txt, ct), c => $"dns.txt {c.Name}: {c.State}. {c.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.DnsDelete when Dns is not null:
                 var delete = ChannelMessages.ReadBody<DnsDeleteArgs>(args);
                 if (delete is not { Name.Length: > 0 and <= 253, Type.Length: > 0 and <= 10 })

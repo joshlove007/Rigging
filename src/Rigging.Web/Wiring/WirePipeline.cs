@@ -576,7 +576,7 @@ public sealed partial class WirePipeline(
         var zones = await dns.ZonesAsync(ct);
         if (zones.Count == 0)
         {
-            Set(run, WireSteps.Dns, StepState.Skipped, $"Azure DNS isn't set up, so add a record for {name} yourself.");
+            Set(run, WireSteps.Dns, StepState.Skipped, $"DNS isn't set up, so add a record for {name} yourself.");
             return record;
         }
 
@@ -589,6 +589,19 @@ public sealed partial class WirePipeline(
         }
 
         var (host, zone) = (managed.Host, managed.Zone);
+
+        if (zone.EndsWith(".duckdns.org", StringComparison.Ordinal))
+        {
+            // Every name under a DuckDNS name shares its address, so there's no record to track or take back.
+            var wanted = string.IsNullOrWhiteSpace(request.DnsTarget)
+                ? await DnsTargetAsync(db, connection, name, ct)
+                : request.DnsTarget.Trim();
+            var address = IPAddress.TryParse(wanted, out _) || !string.IsNullOrWhiteSpace(request.DnsTarget) ? wanted! : "auto";
+            var set = await dns.CreateAsync(host.Id, zone, address, actor, CancellationToken.None);
+            Set(run, WireSteps.Dns, set.State is DnsStates.Applied or DnsStates.Unchanged ? StepState.Ok : StepState.Failed,
+                set.Message);
+            return record;
+        }
 
         var target = string.IsNullOrWhiteSpace(request.DnsTarget)
             ? await DnsTargetAsync(db, connection, name, ct)

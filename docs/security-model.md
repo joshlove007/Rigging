@@ -20,7 +20,7 @@ wiring plans (design §5) come in v1.
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `cert.status`,
    `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `library.deploy`,
+   `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save` and `router.forward.delete`; it reads reverse proxy rules with `proxy.rules`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
@@ -74,6 +74,9 @@ An agent with Azure DNS set up can write A and CNAME records in the zones it was
 ([configuration.md](configuration.md#dns-records-azure-dns)), when an admin asks in Rigging. It refuses names outside
 those zones, a zone's own name, wildcard and underscore names, and any record whose `rigging` mark doesn't match what
 Rigging wrote, so it never overwrites or deletes someone else's.
+
+For a DuckDNS name the admin added, the agent sets its address (an app being rigged only fills in an empty one) or its
+TXT record, and never clears its addresses.
 
 ## Library installs and app actions (optional)
 
