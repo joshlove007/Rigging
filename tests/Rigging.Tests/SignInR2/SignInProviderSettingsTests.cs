@@ -250,6 +250,7 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
             Issuer = "https://ship.test",
             Audience = "rigging",
             IssuedAt = DateTime.UtcNow,
+            Expires = DateTime.UtcNow.AddMinutes(2),
             Claims = new Dictionary<string, object>
             {
                 ["sid"] = "provider-session-guid-bcl",
@@ -262,7 +263,7 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
         {
             using var provider = _fixture.CookielessClient();
             using var content = new FormUrlEncodedContent(new Dictionary<string, string> { ["logout_token"] = token });
-            using var response = await provider.PostAsync(new Uri("/signin/oidc/ship/backchannel-logout", UriKind.Relative), content, Ct);
+            using var response = await provider.PostAsync(new Uri("/signin/oidc/ship/backchannel", UriKind.Relative), content, Ct);
             return response.StatusCode;
         }
 

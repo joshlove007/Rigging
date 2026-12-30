@@ -163,8 +163,8 @@ secrets are stored encrypted, and for Entra Rigging can make a certificate and g
 
 A provider's page also has: whether group members get accounts automatically (`AutoCreate`), a client secret expiry date
 (Sign-in warns 30 days before it, or before a certificate runs out), and, except for Entra, back-channel logout
-(`BackChannelLogout`): register the shown `/signin/oidc/<id>/backchannel-logout` address so signing out or deactivating
-someone at the provider ends their Rigging sessions.
+(`BackChannelLogout`): register the shown `/signin/oidc/<id>/backchannel` address so signing out or deactivating
+someone at the provider ends their Rigging sessions and pauses their API tokens until they sign in again.
 
 The `Rigging:SignIn:Providers:<id>` settings below still work for the first start: they're imported once, and from then
 on the database wins (changing or removing them does nothing). The sign-in page shows a "Sign in with <Name>"

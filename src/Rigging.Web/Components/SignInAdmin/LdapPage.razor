@@ -183,9 +183,9 @@
             GroupMappings = groups,
             DirectoryType = _type,
             StartTls = _startTls,
-            // Spaces and commas matter in a prefix or suffix, so only an empty box is dropped.
-            UserPrefix = string.IsNullOrWhiteSpace(_prefix) ? null : _prefix.Trim(),
-            UserSuffix = string.IsNullOrWhiteSpace(_suffix) ? null : _suffix.Trim(),
+            // Spaces matter inside a prefix or suffix ("CN=Service "), so only an empty box is dropped.
+            UserPrefix = string.IsNullOrEmpty(_prefix) ? null : _prefix,
+            UserSuffix = string.IsNullOrEmpty(_suffix) ? null : _suffix,
             DirectoryOnly = _directoryOnly,
             AutoCreate = _autoCreate,
         };

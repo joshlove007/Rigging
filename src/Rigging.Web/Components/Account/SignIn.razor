@@ -99,6 +99,9 @@
     [SupplyParameterFromQuery(Name = "local")]
     private string? LocalForm { get; set; }
 
+    [SupplyParameterFromQuery(Name = "preview")]
+    private string? Preview { get; set; }
+
     private List<SignInProvider> _providers = [];
 
     private string _layout = SignInPageSettings.LayoutSsoFirst;
@@ -158,7 +161,9 @@
     protected override async Task OnInitializedAsync()
     {
         _returnUrl = SignInPaths.LocalOrHome(ReturnUrl ?? ReturnUrlQuery);
-        if (HttpMethods.IsGet(HttpContext.Request.Method) && HttpContext.User.Identity?.IsAuthenticated == true)
+        // Settings' preview shows the page to a signed-in admin.
+        var preview = Preview == "1" && HttpMethods.IsGet(HttpContext.Request.Method);
+        if (HttpMethods.IsGet(HttpContext.Request.Method) && !preview && HttpContext.User.Identity?.IsAuthenticated == true)
         {
             Navigation.NavigateTo(_returnUrl);
             return;
@@ -176,7 +181,7 @@
             _layout = SignInPageSettings.LayoutSsoFirst;
         }
 
-        if (HttpMethods.IsGet(HttpContext.Request.Method) && !sso.Off && AutoSignIn.Allowed(HttpContext.Request) &&
+        if (HttpMethods.IsGet(HttpContext.Request.Method) && !preview && !sso.Off && AutoSignIn.Allowed(HttpContext.Request) &&
             await Store.AutoProviderAsync(db, HttpContext.RequestAborted) is { } auto &&
             _providers.FirstOrDefault(p => p.Id == auto) is { } chosen)
         {

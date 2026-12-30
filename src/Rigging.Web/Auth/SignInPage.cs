@@ -37,7 +37,7 @@ internal sealed record SignInPageSettings
         Uri.TryCreate(url, UriKind.Absolute, out var link) && (link.Scheme == Uri.UriSchemeHttps || link.Scheme == Uri.UriSchemeHttp);
 }
 
-internal sealed partial class SignInPageStore(IServiceScopeFactory scopes, string dataPath, TimeProvider time)
+internal sealed partial class SignInPageStore(IServiceScopeFactory scopes, string dataPath, TimeProvider time) : IDisposable
 {
     public const string Key = "signin.page";
     public const string BackgroundPath = "/signin/background/";
@@ -56,12 +56,31 @@ internal sealed partial class SignInPageStore(IServiceScopeFactory scopes, strin
         }
     }
 
+    private readonly SemaphoreSlim _saving = new(1, 1);
+
+    public void Dispose() => _saving.Dispose();
+
     /// <summary>
     /// Saves the options; <paramref name="upload"/> replaces the background photo, <paramref name="removeBackground"/>
     /// drops it. Returns why nothing was saved, or null.
     /// </summary>
     public async Task<string?> SaveAsync(
         SignInPageSettings draft, byte[]? upload, bool removeBackground, string actor, string? address, CancellationToken ct = default)
+    {
+        // One save at a time, so the photo a save keeps can't be the one another just deleted.
+        await _saving.WaitAsync(ct);
+        try
+        {
+            return await SaveOneAsync(draft, upload, removeBackground, actor, address, ct);
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    private async Task<string?> SaveOneAsync(
+        SignInPageSettings draft, byte[]? upload, bool removeBackground, string actor, string? address, CancellationToken ct)
     {
         var next = draft with { Background = removeBackground ? null : Current.Background, Dim = Math.Clamp(draft.Dim, SignInPageSettings.MinDim, SignInPageSettings.MaxDim) };
         if (next.Layout is not (SignInPageSettings.LayoutClassic or SignInPageSettings.LayoutSsoFirst or SignInPageSettings.LayoutSsoOnly))

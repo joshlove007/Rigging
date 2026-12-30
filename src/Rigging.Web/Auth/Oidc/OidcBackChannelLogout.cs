@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -22,7 +23,7 @@ internal sealed record LogoutRequest(string? Sid, string? Sub, string Jti);
 /// </summary>
 internal static class OidcBackChannelLogout
 {
-    public const string Path = "/signin/oidc/{provider}/backchannel-logout";
+    public const string Path = "/signin/oidc/{provider}/backchannel";
 
     public const string BackChannelEvent = "http://schemas.openid.net/event/backchannel-logout";
 
@@ -30,9 +31,9 @@ internal static class OidcBackChannelLogout
 
     private static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(5);
 
-    private static readonly TimeSpan Skew = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan Skew = TimeSpan.FromMinutes(1);
 
-    public static string PathFor(string provider) => $"/signin/oidc/{provider}/backchannel-logout";
+    public static string PathFor(string provider) => $"/signin/oidc/{provider}/backchannel";
 
     public static void AddLimit(RateLimiterOptions limiter) => limiter.AddPolicy(Policy, http => RateLimitPartition.GetFixedWindowLimiter(
         "oidc-logout:" + ClientAddress.Key(http.Connection.RemoteIpAddress),
@@ -49,10 +50,9 @@ internal static class OidcBackChannelLogout
             }
 
             var ct = http.RequestAborted;
-            var token = http.Request.HasFormContentType && http.Request.ContentLength is <= 32_768
-                ? (await http.Request.ReadFormAsync(ct))["logout_token"].ToString()
-                : string.Empty;
+            var token = await ReadTokenAsync(http.Request, ct);
             var request = await ValidateAsync(found, options.Get(found.Scheme), token, time.GetUtcNow(), ct);
+            // Remembered per provider (so per issuer), so one can't block another's logout.
             if (request is null || !consumed.TryConsume($"logout:{found.Id}:{request.Jti}"))
             {
                 return Results.BadRequest();
@@ -61,6 +61,25 @@ internal static class OidcBackChannelLogout
             await SignOutAsync(db, http, found, request, time.GetUtcNow(), ct);
             return Results.Ok();
         }).AllowAnonymous().DisableAntiforgery().RequireRateLimiting(Policy);
+
+    // Bounded as it's read: a chunked request says nothing about its length.
+    private static async Task<string> ReadTokenAsync(HttpRequest request, CancellationToken ct)
+    {
+        if (request.ContentType?.StartsWith("application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase) != true)
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            using var reader = new FormReader(request.Body) { ValueCountLimit = 4, KeyLengthLimit = 64, ValueLengthLimit = 32_768 };
+            return (await reader.ReadFormAsync(ct)).GetValueOrDefault("logout_token").ToString();
+        }
+        catch (InvalidDataException)
+        {
+            return string.Empty;
+        }
+    }
 
     private static async Task<LogoutRequest?> ValidateAsync(
         SignInProvider provider, OpenIdConnectOptions options, string logoutToken, DateTimeOffset now, CancellationToken ct)
@@ -108,7 +127,7 @@ internal static class OidcBackChannelLogout
         var configuration = await options.ConfigurationManager!.GetConfigurationAsync(ct);
         var parameters = options.TokenValidationParameters.Clone();
         parameters.IssuerSigningKeys = configuration.SigningKeys;
-        // A logout token needn't expire; its age is checked from iat.
+        // exp and iat are checked with the logout token's own rules.
         parameters.ValidateLifetime = false;
         parameters.RequireExpirationTime = false;
         return await handler.ValidateTokenAsync(token, parameters);
@@ -126,7 +145,7 @@ internal static class OidcBackChannelLogout
         var bad =
             (claims.TryGetProperty("azp", out _) && Text(claims, "azp") != clientId) ||
             Time(claims, "iat") is not { } issued || issued > now + Skew || issued < now - MaxAge - Skew ||
-            (claims.TryGetProperty("exp", out _) && (Time(claims, "exp") is not { } expires || expires < now - Skew)) ||
+            Time(claims, "exp") is not { } expires || expires < now - Skew ||
             // With a nonce it would be an ID token.
             claims.TryGetProperty("nonce", out _) ||
             !claims.TryGetProperty("events", out var events) || events.ValueKind != JsonValueKind.Object ||
@@ -137,36 +156,45 @@ internal static class OidcBackChannelLogout
         return bad || jti is not { Length: <= 500 } || (sid is null && sub is null) ? null : new LogoutRequest(sid, sub, jti);
     }
 
+    /// <summary>
+    /// docs/design-signin.md section 6: end the (issuer, sid) sessions, or all of (issuer, sub) without a sid, and pause the
+    /// admin (API tokens and other sessions) until a later sign-in. A sub is also remembered, so a sign-in under way can't
+    /// finish.
+    /// </summary>
     private static async Task SignOutAsync(
         RiggingDb db, HttpContext http, SignInProvider provider, LogoutRequest request, DateTimeOffset now, CancellationToken ct)
     {
-        int ended;
+        var issuer = provider.Issuer!;
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var admins = new HashSet<int>();
+        if (request.Sub is { } sub)
+        {
+            await IdentityRevocations.RecordAsync(db, provider.Id, issuer, sub, RevocationKinds.Logout, now, ct);
+            admins.UnionWith(await db.AdminLinks.AsNoTracking().Where(l => l.Provider == provider.Id && l.Issuer == issuer && l.Subject == sub)
+                .Select(l => l.AdminId).ToListAsync(ct));
+        }
+
+        var ended = 0;
         if (request.Sid is { } sid)
         {
             var method = provider.Method;
-            var issuer = provider.Issuer;
-            ended = await db.AdminSessions.Where(s => s.Method == method && s.ProviderIssuer == issuer && s.ProviderSid == sid && s.RevokedAt == null)
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), ct);
+            var sessions = db.AdminSessions.Where(s => s.Method == method && s.ProviderIssuer == issuer && s.ProviderSid == sid && s.RevokedAt == null);
+            admins.UnionWith(await sessions.Select(s => s.AdminId).ToListAsync(ct));
+            ended = await sessions.ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), ct);
         }
-        else
-        {
-            // Entra's links are by object id, not sub; it has no back-channel logout.
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            await IdentityRevocations.RecordAsync(db, provider.Id, provider.Issuer!, request.Sub!, RevocationKinds.Logout, now, ct);
-            var link = await db.AdminLinks.AsNoTracking()
-                .FirstOrDefaultAsync(l => l.Provider == provider.Id && l.Issuer == provider.Issuer && l.Subject == request.Sub, ct);
-            ended = 0;
-            if (link is not null)
-            {
-                await db.Admins.Where(a => a.Id == link.AdminId).ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, (DateTimeOffset?)null), ct);
-                ended = await AdminSessions.RevokeAllAsync(db, link.AdminId, ct);
-            }
 
-            await db.SaveChangesAsync(ct);
-            await transaction.CommitAsync(ct);
+        foreach (var id in admins)
+        {
+            await db.Admins.Where(a => a.Id == id).ExecuteUpdateAsync(
+                s => s.SetProperty(a => a.AuthorizedUntil, (DateTimeOffset?)null).SetProperty(a => a.DeauthorizedAt, now), ct);
+            if (request.Sid is null)
+            {
+                ended += await AdminSessions.RevokeAllAsync(db, id, ct);
+            }
         }
 
         AuditLog.Add(db, http, AuditLog.System, "admin.signout.provider", $"{provider.Id}: {ended} session(s) ended by back-channel logout");
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 }

@@ -168,9 +168,11 @@ internal sealed partial class DirectorySignIn(
             return (null, default, "too many wrong passwords for this name");
         }
 
+        // The account name in the very name that was bound, so a prefix can't point the groups at somebody else.
+        var account = bindName[(bindName.IndexOf('\\', StringComparison.Ordinal) + 1)..];
         var lookup = bindName.Contains('=', StringComparison.Ordinal) ? Lookup(ldap, bindName, login, null)
             : bindName.Contains('@', StringComparison.Ordinal) ? Lookup(ldap, null, login, $"(userPrincipalName={LdapFilter.Escape(bindName)})")
-            : Lookup(ldap, null, login, $"(sAMAccountName={LdapFilter.Escape(login)})");
+            : Lookup(ldap, null, login, $"(sAMAccountName={LdapFilter.Escape(account)})");
         var bound = await gateway.BindAsync(server, bindName, password, lookup, CancellationToken.None);
         if (bound.Status != LdapBindStatus.Ok)
         {
