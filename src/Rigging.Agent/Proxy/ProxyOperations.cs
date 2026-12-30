@@ -16,6 +16,8 @@ namespace Rigging.Agent.Proxy;
 internal sealed partial class ProxyOperations(
     ConnectionStore store, string stateDirectory, Func<string?, HttpMessageHandler> handlers) : IProviderTest, IDisposable
 {
+    private static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(45);
+
     private readonly string _ledger = Path.Combine(stateDirectory, AgentSettings.Folder, "proxy-rules.json");
     private readonly SemaphoreSlim _lock = new(1, 1);
 
@@ -100,28 +102,46 @@ internal sealed partial class ProxyOperations(
                 entry["description"] = $"{args.Description.Trim()} (Rigging)";
                 Set(Child(entry, "frontend"), source, args.SourcePort, "https");
                 Set(Child(entry, "backend"), destination, args.DestinationPort, args.DestinationScheme);
-                if (existing.Entry is null)
+
+                // Noted before DSM is asked, so a rule it takes is still Rigging's if the answer gets lost. Once asked,
+                // the change is seen through even if the request goes away.
+                var pending = PendingKey(connection.Id, source, args.SourcePort);
+                marks[pending] = Intent(entry);
+                Save(marks);
+                using var writing = new CancellationTokenSource(WriteLimit);
+                try
                 {
-                    await dsm.CreateAsync(entry, token);
+                    if (existing.Entry is null)
+                    {
+                        await dsm.CreateAsync(entry, writing.Token);
+                    }
+                    else
+                    {
+                        await dsm.UpdateAsync(entry, writing.Token);
+                    }
                 }
-                else
+                catch (SynologyException)
                 {
-                    await dsm.UpdateAsync(entry, token);
+                    marks.Remove(pending);
+                    Save(marks);
+                    throw;
                 }
 
                 // DSM doesn't say what it made, so it's read back.
-                var made = (await dsm.ListAsync(token)).Select(e => Read(connection, e, marks))
-                    .FirstOrDefault(r => r is not null && IsFor(r));
-                if (made is null)
+                var made = (await dsm.ListAsync(writing.Token))
+                    .Select(e => (Entry: e, Rule: Read(connection, e, marks)))
+                    .FirstOrDefault(p => p.Rule is not null && IsFor(p.Rule));
+                if (made.Rule is null)
                 {
                     return new ProxyChange(false, "DSM took the rule but doesn't list it.");
                 }
 
-                marks[Key(connection.Id, made.Id)] = Mark(made);
+                marks.Remove(pending);
+                marks[Key(connection.Id, made.Rule.Id)] = Mark(made.Entry);
                 Save(marks);
                 return new ProxyChange(true,
                     $"{source} goes to {args.DestinationScheme}://{destination}:{args.DestinationPort} on {connection.Name}.",
-                    connection.Id, made.Id, existing.Entry is null);
+                    connection.Id, made.Rule.Id, existing.Entry is null);
             }, ct);
         }
         catch (Exception e) when (IsFailure(e, ct))
@@ -160,8 +180,10 @@ internal sealed partial class ProxyOperations(
                         $"The rule for {rule.SourceHost} wasn't made by Rigging or was changed since, so it's left alone.");
                 }
 
-                await dsm.DeleteAsync(args.Id, token);
+                using var writing = new CancellationTokenSource(WriteLimit);
+                await dsm.DeleteAsync(args.Id, writing.Token);
                 marks.Remove(Key(connection.Id, args.Id));
+                marks.Remove(PendingKey(connection.Id, rule.SourceHost, rule.SourcePort));
                 Save(marks);
                 return new ProxyChange(true, $"Removed the rule for {rule.SourceHost}.", connection.Id, args.Id);
             }, ct);
@@ -258,7 +280,11 @@ internal sealed partial class ProxyOperations(
             var rule = new ProxyRule(connection.Id, connection.Name, id, entry["description"]?.ToString() ?? "",
                 (int?)front["protocol"] == 1 ? "https" : "http", front["fqdn"]?.ToString() ?? "", (int?)front["port"] ?? 0,
                 (int?)back["protocol"] == 1 ? "https" : "http", back["fqdn"]?.ToString() ?? "", (int?)back["port"] ?? 0, false);
-            return rule with { Owned = marks.GetValueOrDefault(Key(connection.Id, id)) == Mark(rule) };
+            return rule with
+            {
+                Owned = marks.GetValueOrDefault(Key(connection.Id, id)) == Mark(entry)
+                    || marks.GetValueOrDefault(PendingKey(connection.Id, rule.SourceHost, rule.SourcePort)) == Intent(entry),
+            };
         }
         catch (Exception e) when (e is InvalidOperationException or FormatException)
         {
@@ -268,8 +294,27 @@ internal sealed partial class ProxyOperations(
 
     private static string Key(string connectionId, string id) => $"{connectionId}/{id}";
 
-    private static string Mark(ProxyRule r) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-        $"{r.SourceScheme}|{r.SourceHost.ToLowerInvariant()}|{r.SourcePort}|{r.DestinationScheme}|{r.DestinationHost.ToLowerInvariant()}|{r.DestinationPort}")))[..32];
+    private static string PendingKey(string connectionId, string source, int port) =>
+        $"pending:{connectionId}/{source.ToLowerInvariant()}:{port}";
+
+    // The whole entry, so any edit in DSM (access control, headers, description) makes it no longer Rigging's.
+    private static string Mark(JsonObject entry) => Hash(Canonical(entry));
+
+    // What a save asked for; DSM may add fields of its own, so only what Rigging set is compared.
+    private static string Intent(JsonObject entry) => Hash(string.Join('|',
+        entry["description"]?.ToString(), Canonical(entry["backend"]?["fqdn"]), Canonical(entry["backend"]?["port"]),
+        Canonical(entry["backend"]?["protocol"])));
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32];
+
+    private static string Canonical(JsonNode? node) => node switch
+    {
+        JsonObject o => "{" + string.Join(',', o.Where(p => p.Key is not ("UUID" or "uuid" or "_key"))
+            .OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}:{Canonical(p.Value)}")) + "}",
+        JsonArray a => "[" + string.Join(',', a.Select(Canonical)) + "]",
+        null => "null",
+        _ => node.ToJsonString(),
+    };
 
     private Dictionary<string, string> Marks()
     {
