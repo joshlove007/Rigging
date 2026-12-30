@@ -25,6 +25,14 @@ internal sealed class FakeAzure : HttpMessageHandler
     public string? Cname(string name) =>
         Records.TryGetValue("CNAME/" + name, out var r) ? (string?)r.Properties["CNAMERecord"]!["cname"] : null;
 
+    /// <summary>The DNS zones a signed-in account sees, as "subscription/group/zone".</summary>
+    public List<string> AccountZones { get; } = [];
+
+    /// <summary>Graph and role assignment calls, as "METHOD path".</summary>
+    public List<string> Setup { get; } = [];
+
+    public bool RefuseRoles { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
@@ -32,13 +40,53 @@ internal sealed class FakeAzure : HttpMessageHandler
         if (uri.Host == "login.microsoftonline.com")
         {
             var form = await request.Content!.ReadAsStringAsync(cancellationToken);
+            if (uri.AbsolutePath.EndsWith("/devicecode", StringComparison.Ordinal))
+            {
+                return Json(HttpStatusCode.OK, """{ "device_code": "dc", "user_code": "ABCD-EFGH", "verification_uri": "https://microsoft.com/devicelogin", "expires_in": 900, "interval": 1 }""");
+            }
+
+            if (form.Contains("grant_type=refresh_token", StringComparison.Ordinal) || form.Contains("device_code=dc", StringComparison.Ordinal))
+            {
+                return Json(HttpStatusCode.OK, """{ "access_token": "token", "refresh_token": "user-refresh", "expires_in": 3600 }""");
+            }
+
             Secrets.Add(Uri.UnescapeDataString(form.Split('&').Single(p => p.StartsWith("client_secret=", StringComparison.Ordinal))[14..]));
             return Json(HttpStatusCode.OK, """{ "access_token": "token", "expires_in": 3600 }""");
         }
 
-        Assert.Equal("management.azure.com", uri.Host);
         Assert.Equal("token", request.Headers.Authorization!.Parameter);
         var parts = uri.AbsolutePath.Split('/');
+        if (uri.Host == "graph.microsoft.com" || uri.AbsolutePath.Contains("/roleAssignments/", StringComparison.Ordinal))
+        {
+            Setup.Add($"{request.Method} {uri.AbsolutePath}");
+            if (RefuseRoles && request.Method == HttpMethod.Put)
+            {
+                return Json(HttpStatusCode.Forbidden, """{ "error": { "code": "AuthorizationFailed" } }""");
+            }
+
+            return Json(HttpStatusCode.Created, parts[^1] == "addPassword"
+                ? """{ "secretText": "made-secret" }"""
+                : """{ "id": "object-1", "appId": "11111111-2222-3333-4444-555555555555" }""");
+        }
+
+        Assert.Equal("management.azure.com", uri.Host);
+        if (parts[^1] == "subscriptions")
+        {
+            var subs = AccountZones.Select(z => z.Split('/')[0]).Distinct()
+                .Select(s => (JsonNode)new JsonObject { ["subscriptionId"] = s, ["displayName"] = "Sub" });
+            return Json(HttpStatusCode.OK, new JsonObject { ["value"] = new JsonArray([.. subs]) }.ToJsonString());
+        }
+
+        if (parts[^1] == "dnszones")
+        {
+            var found = AccountZones.Select(z => z.Split('/')).Where(z => z[0] == parts[2])
+                .Select(z => (JsonNode)new JsonObject
+                {
+                    ["id"] = $"/subscriptions/{z[0]}/resourceGroups/{z[1]}/providers/Microsoft.Network/dnszones/{z[2]}",
+                });
+            return Json(HttpStatusCode.OK, new JsonObject { ["value"] = new JsonArray([.. found]) }.ToJsonString());
+        }
+
         if (parts[^1] == "recordsets")
         {
             var items = new JsonArray([.. Records.Select(r => (JsonNode)new JsonObject

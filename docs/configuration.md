@@ -431,6 +431,14 @@ Optional. With Azure DNS set up on a host (under **Connections**, or with these 
 lists the zone's records and creates, updates and deletes A and CNAME records of its own. With several zones, a name
 goes to the longest zone it ends in.
 
+**Sign in with Azure.** Instead of typing IDs, sign in from **Connections**: Rigging shows a code to enter at
+Microsoft's device sign-in page, lists the DNS zones your account can see, and for the zones you tick creates an app
+registration with a secret (valid two years) and **DNS Zone Contributor** on those zones only. Your account needs to be
+allowed to register apps and to assign roles on the zones (Owner or User Access Administrator). The host's agent does
+all of it: your tokens stay in its memory until the connection is made (at most 20 minutes), and the new secret is
+stored only on the agent. It signs in with the Azure CLI's public client; set another in the sign-in form or with
+`RIGGING_AZURE_CLIENT_ID` on the agent. Conditional access policies that block device code sign-in will refuse it.
+
 | Setting (variable) | What it is |
 | --- | --- |
 | Tenant ID (`RIGGING_DNS_TENANT_ID`) | The Entra tenant of the app registration |

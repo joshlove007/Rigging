@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Rigging.Agent.Azure;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
@@ -52,6 +53,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The connection ops.</summary>
     internal ConnectionOperations? Connections { get; init; }
+
+    /// <summary>Azure DNS setup by sign-in.</summary>
+    internal AzureSetup? Azure { get; init; }
 
     /// <summary><c>job.status</c>.</summary>
     internal AgentJobs? Jobs { get; init; }
@@ -301,6 +305,25 @@ internal sealed class AgentChannel(
                 return ChannelMessages.ReadBody<ConnectionIdArgs>(args) is { Id.Length: > 0 and <= 64 } gone
                     ? Ok(await ChangedAsync(Task.FromResult(Connections.Delete(gone.Id)),
                         r => $"connections.delete {ReadCommands.TerminalSafe(gone.Id)}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AzureSignIn when Azure is not null:
+                return Ok(await Azure.StartAsync(ChannelMessages.ReadBody<AzureSignInArgs>(args) ?? new(), ct));
+            case AgentOps.AzureStatus when Azure is not null:
+                return ChannelMessages.ReadBody<AzureSessionArgs>(args) is { SessionId.Length: > 0 and <= 64 } polled
+                    ? Ok(await Azure.StatusAsync(polled, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AzureCancel when Azure is not null:
+                return ChannelMessages.ReadBody<AzureSessionArgs>(args) is { SessionId.Length: > 0 and <= 64 } cancel
+                    ? Ok(new ConnectionReply(await Azure.CancelAsync(cancel, ct), "Cancelled."))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AzureCreate when Azure is not null:
+                return ChannelMessages.ReadBody<AzureCreateArgs>(args) is
+                {
+                    SessionId.Length: > 0 and <= 64, Name: not null and { Length: <= 100 },
+                    Zones: not null and { Count: <= 100 },
+                } create
+                    ? Ok(await ChangedAsync(Azure.CreateAsync(create, ct),
+                        r => $"azure.create {ReadCommands.TerminalSafe(create.Name)}: {(r.Ok ? r.Message : "failed: " + r.Message)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.JobStatus when Jobs is not null:
                 return ChannelMessages.ReadBody<JobArgs>(args) is { Id.Length: > 0 and <= 64 } job
