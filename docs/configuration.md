@@ -199,17 +199,6 @@ sign-in pages never show inside another site.
 `tests/Rigging.GateTests` checks this in a real browser, with HomePort in a container in front of Rigging and both
 cookie settings. It runs with `RIGGING_GATE_TESTS=1` and Docker; CI runs it on every pull request.
 
-## Docking into HomePort
-
-Set `Rigging:FrameAncestors` to HomePort's address (for example `https://homepage.example.com`) and restart Rigging,
-then in HomePort add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging allows the gated
-kind (`embed.hostGate`), so this works while HomePort's gate serves Rigging; HomePort then sees everything Rigging
-shows, which it already does as its proxy. Both need the same site and https.
-
-Docked, Rigging's sections (Overview, Apps, Hosts, DNS, Install apps, Settings, Activity) sit in HomePort's bar,
-Rigging hides its own, and light or dark follows HomePort. Sign-out is on Rigging's Settings page. Sign-in, API tokens
-and sign-in settings open in their own tab.
-
 ## Sign-in limits
 
 Failed sign-ins are limited; successful ones don't count. A password may fail 5 times per address and user name, 50
@@ -362,16 +351,17 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
-- Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
-  cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
+- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`, and restart Rigging.
+- Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
+  session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
   confirm this when you dock Rigging.
-- Dock Rigging by a **direct host name**, not through HomePort's gate. HomePort refuses to dock an app on HomePort's
-  own host name or on a host name its gate serves. So if Rigging is reached through HomePort's gate, give it a direct
-  host name instead (for example `rigging.example.com`, pointing at Rigging or your own proxy, not at HomePort's gate),
-  set `Rigging:PublicUrl` to it, and dock that address.
-- Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
+- In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
+  HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
+  and asks you to acknowledge that.
+- Docked, Rigging's sections (Overview, Apps, Hosts, DNS, Install apps, Settings, Activity) sit in HomePort's bar,
+  Rigging hides its own header and menu, and light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
 
