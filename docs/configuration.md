@@ -470,7 +470,7 @@ metadata hash of exactly what it wrote; a record changed by hand since is left a
 ## Synology DSM reverse proxy
 
 Optional. Add a **Synology DSM** connection under **Connections** on the host whose agent can reach the NAS: DSM's
-address (such as `https://192.168.1.10:5001`), an account and its password, and, for a self-signed certificate, the
+https address (such as `https://192.168.1.10:5001`), an account and its password, and, for a self-signed certificate, the
 certificate's SHA-256 fingerprint. DSM only lets administrators edit the reverse proxy, so make a dedicated account in
 the administrators group, without 2-step verification. Rigging reads the rules (Control Panel > Login Portal >
 Advanced > Reverse Proxy), adds HTTPS rules when asked, and changes or removes only the rules it made and that nobody

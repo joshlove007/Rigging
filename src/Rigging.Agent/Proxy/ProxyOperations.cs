@@ -1,3 +1,4 @@
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -73,8 +74,9 @@ internal sealed partial class ProxyOperations(
         }
 
         var source = args.SourceHost.Trim().TrimEnd('.').ToLowerInvariant();
-        var destination = args.DestinationHost.Trim().ToLowerInvariant();
-        if (!HostName().IsMatch(source) || !source.Contains('.', StringComparison.Ordinal) || !HostName().IsMatch(destination)
+        var destination = args.DestinationHost.Trim().Trim('[', ']').ToLowerInvariant();
+        if (!HostName().IsMatch(source) || !source.Contains('.', StringComparison.Ordinal)
+            || !(IPAddress.TryParse(destination, out _) || HostName().IsMatch(destination))
             || args.DestinationScheme is not ("http" or "https")
             || args.SourcePort is < 1 or > 65535 || args.DestinationPort is < 1 or > 65535)
         {
@@ -106,7 +108,7 @@ internal sealed partial class ProxyOperations(
                 // Noted before DSM is asked, so a rule it takes is still Rigging's if the answer gets lost. Once asked,
                 // the change is seen through even if the request goes away.
                 var pending = PendingKey(connection.Id, source, args.SourcePort);
-                marks[pending] = Intent(entry);
+                marks[pending] = entry.ToJsonString();
                 Save(marks);
                 using var writing = new CancellationTokenSource(WriteLimit);
                 try
@@ -127,13 +129,18 @@ internal sealed partial class ProxyOperations(
                     throw;
                 }
 
-                // DSM doesn't say what it made, so it's read back.
+                // DSM doesn't say what it made, so it's read back, and only taken as Rigging's if it's what was sent.
                 var made = (await dsm.ListAsync(writing.Token))
                     .Select(e => (Entry: e, Rule: Read(connection, e, marks)))
                     .FirstOrDefault(p => p.Rule is not null && IsFor(p.Rule));
                 if (made.Rule is null)
                 {
                     return new ProxyChange(false, "DSM took the rule but doesn't list it.");
+                }
+
+                if (!Holds(made.Entry, entry) || (existing.Rule is { } previous && previous.Id != made.Rule.Id))
+                {
+                    return new ProxyChange(false, $"The rule for {source} isn't what Rigging sent; check it in DSM.");
                 }
 
                 marks.Remove(pending);
@@ -213,6 +220,12 @@ internal sealed partial class ProxyOperations(
             throw new SynologyException("Enter the DSM address, account and password.");
         }
 
+        // The DSM password goes with the sign-in, so only over TLS.
+        if (address.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new SynologyException("Use DSM's https address (port 5001), so the password isn't sent in the clear.");
+        }
+
         using var handler = handlers(connection.Value("fingerprint"));
         using var dsm = new SynologyClient(
             new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(20) }, address);
@@ -283,10 +296,11 @@ internal sealed partial class ProxyOperations(
             return rule with
             {
                 Owned = marks.GetValueOrDefault(Key(connection.Id, id)) == Mark(entry)
-                    || marks.GetValueOrDefault(PendingKey(connection.Id, rule.SourceHost, rule.SourcePort)) == Intent(entry),
+                    || (marks.GetValueOrDefault(PendingKey(connection.Id, rule.SourceHost, rule.SourcePort)) is { } sent
+                        && JsonNode.Parse(sent) is JsonObject asked && Holds(entry, asked)),
             };
         }
-        catch (Exception e) when (e is InvalidOperationException or FormatException)
+        catch (Exception e) when (e is InvalidOperationException or FormatException or JsonException)
         {
             return null;
         }
@@ -300,10 +314,13 @@ internal sealed partial class ProxyOperations(
     // The whole entry, so any edit in DSM (access control, headers, description) makes it no longer Rigging's.
     private static string Mark(JsonObject entry) => Hash(Canonical(entry));
 
-    // What a save asked for; DSM may add fields of its own, so only what Rigging set is compared.
-    private static string Intent(JsonObject entry) => Hash(string.Join('|',
-        entry["description"]?.ToString(), Canonical(entry["backend"]?["fqdn"]), Canonical(entry["backend"]?["port"]),
-        Canonical(entry["backend"]?["protocol"])));
+    // Everything that was sent is there unchanged; DSM may have added fields of its own.
+    private static bool Holds(JsonNode? actual, JsonNode? sent) => sent switch
+    {
+        JsonObject o => actual is JsonObject a
+            && o.Where(p => p.Key is not ("UUID" or "uuid" or "_key")).All(p => Holds(a[p.Key], p.Value)),
+        _ => Canonical(actual) == Canonical(sent),
+    };
 
     private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..32];
 

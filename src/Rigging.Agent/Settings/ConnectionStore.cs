@@ -288,9 +288,16 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             throw new AgentRefusal("The address must be an http or https address without a user name or query.");
         }
 
-        foreach (var secret in secrets.Values)
+        foreach (var (field, secret) in secrets)
         {
-            if (secret.Length is 0 or > 1024 || !secret.All(c => c is > ' ' and <= '~'))
+            if (type.Fields.Any(f => f.Key == field && f.Password))
+            {
+                if (secret.Length is 0 or > 1024 || secret.Any(char.IsControl))
+                {
+                    throw new AgentRefusal("A password is up to 1024 characters on one line.");
+                }
+            }
+            else if (secret.Length is 0 or > 1024 || !secret.All(c => c is > ' ' and <= '~'))
             {
                 throw new AgentRefusal("A secret or API key is up to 1024 printable characters without spaces.");
             }

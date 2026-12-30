@@ -1,12 +1,15 @@
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.DnsRecords;
 using Rigging.Web.Engine;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status;
+using Rigging.Web.Status.Catalog;
 
 namespace Rigging.Web.ReverseProxies;
 
@@ -87,13 +90,25 @@ public sealed class RoutesService(
         var (rules, ruleProblems, addresses) = await ReadRulesAsync(ct);
         notes.AddRange(ruleProblems);
         // A proxy's destination is matched like a route: by host address and published port. Its localhost is itself.
-        var destinations = rules.Select((r, i) => new GateApp(r.Rule.SourceHost, Destination(r, addresses), null, null,
-            GateHealth.Unknown, Id: i) { OtherPortal = true }).ToList();
-        var proxyApps = EndpointMatcher.Match(apps, destinations, index)
-            .SelectMany(m => m.Value.Where(g => g.Kind == GateMatchKind.Exact).Select(g => (Rule: g.Gate.Id!.Value, App: m.Key)))
-            .ToDictionary(m => m.Rule, m => m.App);
+        var portalUrls = (await Portals.ListAsync(db, scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>(), ct))
+            .Select(p => p.Url).OfType<Uri>().ToList();
+        var proxyApps = DestinationApps(rules, addresses, apps, index);
+        bool IsPortal(HostedApp app) => app.App.Containers.Any(c => index.Match(c.Image.Reference)?.Id == "homeport");
 
-        var dnsRecords = new Dictionary<string, DnsRecordInfo>(StringComparer.OrdinalIgnoreCase);
+        // A rule leads to HomePort when it ends at HomePort, or goes where the portal's own name goes.
+        bool ReachesPortal(int i)
+        {
+            var rule = rules[i].Rule;
+            return (proxyApps.TryGetValue(i, out var app) && IsPortal(app))
+                || portalUrls.Any(url => url.IdnHost.Equals(rule.SourceHost, StringComparison.OrdinalIgnoreCase)
+                    || (url.DnsSafeHost.Equals(rule.DestinationHost, StringComparison.OrdinalIgnoreCase) && url.Port == rule.DestinationPort)
+                    || rules.Any(other => other.HostId == rules[i].HostId
+                        && other.Rule.SourceHost.Equals(url.IdnHost, StringComparison.OrdinalIgnoreCase)
+                        && other.Rule.DestinationHost.Equals(rule.DestinationHost, StringComparison.OrdinalIgnoreCase)
+                        && other.Rule.DestinationPort == rule.DestinationPort));
+        }
+
+        var dnsRecords = new Dictionary<string, List<DnsRecordInfo>>(StringComparer.OrdinalIgnoreCase);
         foreach (var zone in await dns.ZonesAsync(ct))
         {
             var view = await dns.ListAsync(zone.Host.Id, zone.Zone, ct);
@@ -104,12 +119,17 @@ public sealed class RoutesService(
 
             foreach (var record in view.Records.Where(r => r.Type is "A" or "AAAA" or "CNAME"))
             {
-                dnsRecords.TryAdd(record.FullName, record);
+                if (!dnsRecords.TryGetValue(record.FullName, out var sets))
+                {
+                    dnsRecords[record.FullName] = sets = [];
+                }
+
+                sets.Add(record);
             }
         }
 
         var names = gates.Select(g => g.Host).Concat(rules.Select(r => r.Rule.SourceHost))
-            .Concat(dnsRecords.Values.Where(r => r.Owner == DnsRecordOwner.Rigging).Select(r => r.FullName))
+            .Concat(dnsRecords.Values.SelectMany(s => s).Where(r => r.Owner == DnsRecordOwner.Rigging).Select(r => r.FullName))
             .Where(n => n.Length > 0)
             .Select(n => n.ToLowerInvariant())
             .Distinct(StringComparer.Ordinal)
@@ -118,13 +138,13 @@ public sealed class RoutesService(
         foreach (var name in names)
         {
             var hops = new List<RouteHop>();
-            if (dnsRecords.TryGetValue(name, out var record))
+            foreach (var record in dnsRecords.GetValueOrDefault(name) ?? [])
             {
                 hops.Add(new("dns", "Azure DNS", name, $"{record.Type} {string.Join(", ", record.Values)}"));
             }
 
             HostedApp? end = null;
-            var behindGate = true;
+            bool? behindGate = null;
             for (var i = 0; i < rules.Count; i++)
             {
                 var rule = rules[i].Rule;
@@ -135,14 +155,16 @@ public sealed class RoutesService(
 
                 hops.Add(new("proxy", rule.ConnectionName, $"{rule.SourceScheme}://{rule.SourceHost}:{rule.SourcePort}",
                     $"{rule.DestinationScheme}://{rule.DestinationHost}:{rule.DestinationPort}"));
-                if (proxyApps.TryGetValue(i, out var app) && app.App.Containers.All(c => index.Match(c.Image.Reference)?.Id != "homeport"))
+                var reaches = ReachesPortal(i);
+                behindGate = reaches || behindGate == true;
+                if (!reaches && proxyApps.TryGetValue(i, out var app))
                 {
-                    // A rule straight to an app skips the gate.
-                    (behindGate, end) = (false, app);
+                    end ??= app;
                 }
             }
 
-            if (behindGate)
+            // Without a rule the name goes to the gate; with one, only when the rule leads there.
+            if (behindGate != false)
             {
                 foreach (var gate in gates.Where(g => g.Host.Equals(name, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -177,17 +199,55 @@ public sealed class RoutesService(
         return result;
     }
 
-    private static string Destination(HostProxyRule r, IReadOnlyDictionary<(string, string), string> addresses)
+    /// <summary>
+    /// Which app each rule's destination is, when that's certain: by host address and published port, or for the
+    /// proxy's own loopback by the ports published on the host that is the proxy.
+    /// </summary>
+    private static Dictionary<int, HostedApp> DestinationApps(
+        IReadOnlyList<HostProxyRule> rules, IReadOnlyDictionary<(string, string), string> addresses,
+        IReadOnlyList<HostedApp> apps, KnownAppIndex index)
     {
-        var host = r.Rule.DestinationHost;
-        if (host is "localhost" or "127.0.0.1" or "::1"
-            && addresses.TryGetValue((r.HostId, r.Rule.ConnectionId), out var url)
-            && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        var result = new Dictionary<int, HostedApp>();
+        var remote = new List<GateApp>();
+        for (var i = 0; i < rules.Count; i++)
         {
-            host = uri.Host;
+            var rule = rules[i].Rule;
+            var host = rule.DestinationHost.Trim('[', ']');
+            if (host is not ("localhost" or "127.0.0.1" or "::1"))
+            {
+                var target = host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host;
+                remote.Add(new GateApp(rule.SourceHost, $"{rule.DestinationScheme}://{target}:{rule.DestinationPort}", null, null,
+                    GateHealth.Unknown, Id: i) { OtherPortal = true });
+                continue;
+            }
+
+            if (!addresses.TryGetValue((rules[i].HostId, rule.ConnectionId), out var url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            {
+                continue;
+            }
+
+            var proxy = EndpointMatcher.NormalizeAddress(uri.DnsSafeHost);
+            var local = apps.Where(a => (uri.IsLoopback ? a.Host.HostId == rules[i].HostId
+                        : a.Host.Addresses.Any(x => EndpointMatcher.NormalizeAddress(x) == proxy))
+                    && a.App.Containers.Any(c => c.Ports.Any(p => p.HostPort == rule.DestinationPort
+                        && string.Equals(p.Protocol, "tcp", StringComparison.OrdinalIgnoreCase)
+                        && p.HostIp is "" or "0.0.0.0" or "127.0.0.1" or "::" or "::1")))
+                .ToList();
+            if (local is [var only])
+            {
+                result[i] = only;
+            }
         }
 
-        return $"{r.Rule.DestinationScheme}://{(host.Contains(':', StringComparison.Ordinal) ? $"[{host}]" : host)}:{r.Rule.DestinationPort}";
+        foreach (var (app, found) in EndpointMatcher.Match(apps, remote, index))
+        {
+            foreach (var match in found.Where(m => m.Kind == GateMatchKind.Exact))
+            {
+                result[match.Gate.Id!.Value] = app;
+            }
+        }
+
+        return result;
     }
 
     private async Task<(IReadOnlyList<HostProxyRule> Rules, IReadOnlyList<string> Problems, IReadOnlyDictionary<(string, string), string> Addresses)>

@@ -20,6 +20,9 @@ public sealed class ReverseProxyTests
             new Dictionary<string, string> { ["url"] = "https://192.168.0.10:5001", ["account"] = "rigging" },
             new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId);
         var tested = await connections.TestConnectionAsync(draft, h.Ct);
+        var plain = await connections.TestConnectionAsync(
+            draft with { Values = new Dictionary<string, string> { ["url"] = "http://192.168.0.10:5000", ["account"] = "rigging" } }, h.Ct);
+        Assert.False(plain.Ok);
         var saved = await connections.SaveConnectionAsync(draft, EngineHarness.Admin, h.Ct);
         Assert.True(tested.Ok && saved.Ok, tested.Message + saved.Message);
         var routes = h.Get<RoutesService>();
