@@ -57,12 +57,26 @@ public sealed class RouterOperationsTests : IDisposable
     {
         using var router = _unifi.Operations(_state);
         await router.SaveAsync(new(null, null, Https()), Ct);
-        _unifi.Forwards.Values.Single()["fwd"] = "192.168.1.99";
+        // The same ids on another console (a restored backup) aren't Rigging's there.
+        using (var other = _unifi.Operations(_state, "https://192.168.2.1"))
+        {
+            Assert.Equal(ForwardOwner.Other, (await Single(other, "HTTPS")).Owner);
+        }
+
+        // A setting Rigging doesn't manage counts too.
+        _unifi.Forwards.Values.Single()["log"] = true;
 
         var changed = await Single(router, "HTTPS");
 
         Assert.Equal(ForwardOwner.RiggingChangedElsewhere, changed.Owner);
         Assert.Equal(RouterStates.Refused, (await router.DeleteAsync(new(null, changed.Id, changed.Revision), Ct)).State);
+
+        // An edit made between the agent's two reads isn't overwritten.
+        _unifi.AfterNextList = () => _unifi.Forwards.Values.Single()["fwd"] = "192.168.1.99";
+        var raced = await router.SaveAsync(
+            new(null, changed.Id, changed.Forward with { Name = "Web" }, changed.Revision, ConfirmNotRiggings: true), Ct);
+        Assert.Equal(RouterStates.Refused, raced.State);
+        Assert.Equal("192.168.1.99", (string?)_unifi.Forwards[changed.Id]["fwd"]);
     }
 
     [Fact]
@@ -82,7 +96,12 @@ public sealed class RouterOperationsTests : IDisposable
             Assert.Equal(RouterStates.Refused, (await router.SaveAsync(new(null, null, bad), Ct)).State);
         }
 
-        Assert.Single(_unifi.Forwards);
+        _unifi.Forwards[_unifi.Add("Office", "9000", "192.168.1.20", "9000")]["src"] = "203.0.113.0/24";
+        var overlapping = await router.SaveAsync(
+            new(null, null, Https() with { ExternalPort = "9000", Source = "203.0.113.7" }), Ct);
+        Assert.Contains("already forwarded", overlapping.Message, StringComparison.Ordinal);
+
+        Assert.Equal(2, _unifi.Forwards.Count);
         _unifi.LoseAnswers = true;
         var lost = await router.SaveAsync(new(null, null, Https() with { ExternalPort = "8443" }), Ct);
         Assert.Equal(RouterStates.Unknown, lost.State);

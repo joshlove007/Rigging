@@ -21,11 +21,14 @@ internal sealed class FakeUniFi : HttpMessageHandler
     /// <summary>Writes happen, but the console answers with a server error.</summary>
     public bool LoseAnswers { get; set; }
 
+    /// <summary>Runs once, right after the next read of the port forwards: someone else editing meanwhile.</summary>
+    public Action? AfterNextList { get; set; }
+
     public static RouterConnectionRef Connection { get; } = new("r1", "Home router");
 
-    public RouterOperations Operations(string stateDirectory) => new(
+    public RouterOperations Operations(string stateDirectory, string url = "https://192.168.1.1") => new(
         () => [Connection],
-        _ => (new UniFiRouter(UniFiRouter.Read("https://192.168.1.1", Key, null, null).Connection!, this), null),
+        _ => (new UniFiRouter(UniFiRouter.Read(url, Key, null, null).Connection!, this), null),
         stateDirectory);
 
     /// <summary>The same over an agent's saved connections.</summary>
@@ -71,7 +74,11 @@ internal sealed class FakeUniFi : HttpMessageHandler
             case "stat/sta":
                 return Data("""{ "hostname": "nas", "ip": "192.168.1.10", "is_wired": true }""");
             case "rest/portforward" when request.Method == HttpMethod.Get:
-                return Data([.. Forwards.Values.Select(f => f.ToJsonString())]);
+                var listed = Data([.. Forwards.Values.Select(f => f.ToJsonString())]);
+                var meanwhile = AfterNextList;
+                AfterNextList = null;
+                meanwhile?.Invoke();
+                return listed;
             case "rest/portforward":
                 var id = rest.Length > 2 ? rest[2] : $"f{++_id}";
                 if (request.Method == HttpMethod.Delete)

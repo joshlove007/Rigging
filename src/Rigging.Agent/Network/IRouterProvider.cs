@@ -3,7 +3,8 @@ using Rigging.Contracts;
 namespace Rigging.Agent.Network;
 
 /// <summary>A port forward as a router reports it.</summary>
-internal sealed record RouterForward(string Id, PortForwardSpec Forward);
+/// <param name="Revision">A hash of every setting the router keeps for it, not only the ones Rigging manages.</param>
+internal sealed record RouterForward(string Id, PortForwardSpec Forward, string Revision);
 
 /// <summary>
 /// One router's API. Failures throw <see cref="RouterException"/>. A new router kind implements this; ownership,
@@ -11,6 +12,9 @@ internal sealed record RouterForward(string Id, PortForwardSpec Forward);
 /// </summary>
 internal interface IRouterProvider : IDisposable
 {
+    /// <summary>Which router (and site) this is: forward ids are only unique within it.</summary>
+    string Identity { get; }
+
     Task<RouterInfo> InfoAsync(CancellationToken ct);
 
     Task<IReadOnlyList<RouterDevice>> DevicesAsync(CancellationToken ct);
@@ -20,11 +24,14 @@ internal interface IRouterProvider : IDisposable
 
     Task<IReadOnlyList<RouterForward>> ForwardsAsync(CancellationToken ct);
 
-    /// <summary>Creates a forward and returns it as the router saved it.</summary>
-    Task<RouterForward> CreateForwardAsync(PortForwardSpec forward, CancellationToken ct);
+    /// <summary>Creates a forward and returns its id.</summary>
+    Task<string> CreateForwardAsync(PortForwardSpec forward, CancellationToken ct);
 
-    /// <summary>Changes a forward, keeping the settings Rigging doesn't manage.</summary>
-    Task<RouterForward> UpdateForwardAsync(string id, PortForwardSpec forward, CancellationToken ct);
+    /// <summary>
+    /// Changes a forward, keeping the settings Rigging doesn't manage. Fails when it's no longer at
+    /// <paramref name="revision"/>.
+    /// </summary>
+    Task UpdateForwardAsync(string id, PortForwardSpec forward, string revision, CancellationToken ct);
 
     Task DeleteForwardAsync(string id, CancellationToken ct);
 }

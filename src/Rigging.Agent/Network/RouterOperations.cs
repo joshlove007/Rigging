@@ -22,7 +22,7 @@ internal sealed class RouterOperations(
 {
     public const string NotSetUp = "No router is connected on this host.";
 
-    private const string Changed = "That port forward changed since the page was read. Reload and try again.";
+    internal const string Changed = "That port forward changed since the page was read. Reload and try again.";
 
     private static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(30);
 
@@ -32,10 +32,6 @@ internal sealed class RouterOperations(
     private string MarksFile => Path.Combine(_folder, "forwards.json");
 
     public void Dispose() => _writing.Dispose();
-
-    /// <summary>A hash of exactly what a forward says.</summary>
-    internal static string Revision(PortForwardSpec forward) =>
-        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(forward, RiggingJson.Options)))[..32];
 
     public async Task<RouterOverview> OverviewAsync(RouterArgs args, CancellationToken ct)
     {
@@ -67,7 +63,7 @@ internal sealed class RouterOperations(
                 var clients = await router.ClientsAsync(ct);
                 var marks = ReadMarks();
                 return new(connection, all, info, devices, clients,
-                    [.. forwards.Select(f => new PortForwardInfo(f.Id, f.Forward, Owner(marks, f), Revision(f.Forward)))]);
+                    [.. forwards.Select(f => new PortForwardInfo(f.Id, f.Forward, Owner(marks, router, f), f.Revision))]);
             }
             catch (RouterException e)
             {
@@ -98,18 +94,18 @@ internal sealed class RouterOperations(
         {
             if (forwards.FirstOrDefault(f => f.Id == args.Id) is not { } current)
             {
-                Remember(args.Id, null);
+                Remember(router, args.Id, null);
                 return new(RouterStates.Unchanged, args.Id, "Already gone.");
             }
 
-            if (Refusal(current, args.Revision, args.ConfirmNotRiggings) is { } refusal)
+            if (Refusal(router, current, args.Revision, args.ConfirmNotRiggings) is { } refusal)
             {
                 return refusal;
             }
 
             using var limit = write();
             await router.DeleteForwardAsync(args.Id, limit.Token);
-            Remember(args.Id, null);
+            Remember(router, args.Id, null);
             return new(RouterStates.Applied, args.Id, $"Deleted \"{current.Forward.Name}\".");
         }, ct);
 
@@ -127,11 +123,25 @@ internal sealed class RouterOperations(
         }
 
         using var limit = write();
-        var created = await router.CreateForwardAsync(spec, limit.Token);
-        var message = Remember(created.Id, Revision(created.Forward))
+        var id = await router.CreateForwardAsync(spec, limit.Token);
+        var message = await RecordAsync(router, id, spec, limit.Token)
             ? $"Added \"{spec.Name}\"."
             : $"Added \"{spec.Name}\", but the agent couldn't record it as Rigging's, so changing it will ask you to confirm.";
-        return new(RouterStates.Applied, created.Id, message);
+        return new(RouterStates.Applied, id, message);
+    }
+
+    // Recorded as the router reads it back, which may hold more than what was sent.
+    private async Task<bool> RecordAsync(IRouterProvider router, string id, PortForwardSpec spec, CancellationToken ct)
+    {
+        try
+        {
+            var saved = (await router.ForwardsAsync(ct)).FirstOrDefault(f => f.Id == id);
+            return saved?.Forward == spec && Remember(router, id, saved.Revision);
+        }
+        catch (Exception e) when (e is RouterException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private async Task<ForwardChange> UpdateAsync(
@@ -143,7 +153,7 @@ internal sealed class RouterOperations(
             return new(RouterStates.Refused, args.Id, "That port forward is gone. Reload.");
         }
 
-        if (Refusal(current, args.Revision, args.ConfirmNotRiggings) is { } refusal)
+        if (Refusal(router, current, args.Revision, args.ConfirmNotRiggings) is { } refusal)
         {
             return refusal;
         }
@@ -161,13 +171,13 @@ internal sealed class RouterOperations(
             return new(RouterStates.Refused, current.Id, conflict);
         }
 
-        var owner = Owner(ReadMarks(), current);
+        var owner = Owner(ReadMarks(), router, current);
         using var limit = write();
-        var updated = await router.UpdateForwardAsync(current.Id, spec, limit.Token);
+        await router.UpdateForwardAsync(current.Id, spec, current.Revision, limit.Token);
         // Editing someone else's forward doesn't make it Rigging's.
         if (owner != ForwardOwner.Other)
         {
-            Remember(current.Id, Revision(updated.Forward));
+            await RecordAsync(router, current.Id, spec, limit.Token);
         }
 
         return new(RouterStates.Applied, current.Id, $"Changed \"{spec.Name}\".");
@@ -220,14 +230,14 @@ internal sealed class RouterOperations(
         }
     }
 
-    private ForwardChange? Refusal(RouterForward current, string? revision, bool confirmed)
+    private ForwardChange? Refusal(IRouterProvider router, RouterForward current, string? revision, bool confirmed)
     {
-        if (revision != Revision(current.Forward))
+        if (revision != current.Revision)
         {
             return new(RouterStates.Refused, current.Id, Changed);
         }
 
-        return Owner(ReadMarks(), current) != ForwardOwner.Rigging && !confirmed
+        return Owner(ReadMarks(), router, current) != ForwardOwner.Rigging && !confirmed
             ? new(RouterStates.Refused, current.Id,
                 $"Rigging didn't make \"{current.Forward.Name}\" (or it was changed since), so changing it needs your confirmation.")
             : null;
@@ -243,7 +253,7 @@ internal sealed class RouterOperations(
         var other = forwards.FirstOrDefault(f => f.Id != self && f.Forward.Enabled
             && PortList.SameProtocol(f.Forward.Protocol, spec.Protocol)
             && PortList.Overlap(f.Forward.ExternalPort, spec.ExternalPort)
-            && (f.Forward.Source == "any" || spec.Source == "any" || f.Forward.Source == spec.Source));
+            && SourceList.Overlap(f.Forward.Source, spec.Source));
         return other is null
             ? null
             : $"Port {spec.ExternalPort} is already forwarded by \"{other.Forward.Name}\". Change that one instead.";
@@ -288,9 +298,12 @@ internal sealed class RouterOperations(
         return (id is null ? (all.Count > 0 ? all[0] : null) : all.FirstOrDefault(c => c.Id == id), all);
     }
 
-    private static ForwardOwner Owner(Dictionary<string, string> marks, RouterForward forward) =>
-        !marks.TryGetValue(forward.Id, out var mark) ? ForwardOwner.Other
-        : mark == Revision(forward.Forward) ? ForwardOwner.Rigging
+    // Forward ids are only unique on one router: a restored backup repeats them.
+    private static string MarkKey(IRouterProvider router, string id) => $"{router.Identity}|{id}";
+
+    private static ForwardOwner Owner(Dictionary<string, string> marks, IRouterProvider router, RouterForward forward) =>
+        !marks.TryGetValue(MarkKey(router, forward.Id), out var mark) ? ForwardOwner.Other
+        : mark == forward.Revision ? ForwardOwner.Rigging
         : ForwardOwner.RiggingChangedElsewhere;
 
     private Dictionary<string, string> ReadMarks()
@@ -309,19 +322,20 @@ internal sealed class RouterOperations(
     }
 
     /// <summary>Records (or with null forgets) a forward Rigging made; false when it couldn't be written.</summary>
-    private bool Remember(string id, string? mark)
+    private bool Remember(IRouterProvider router, string id, string? mark)
     {
         var marks = ReadMarks();
+        var key = MarkKey(router, id);
         if (mark is null)
         {
-            if (!marks.Remove(id))
+            if (!marks.Remove(key))
             {
                 return true;
             }
         }
         else
         {
-            marks[id] = mark;
+            marks[key] = mark;
         }
 
         try

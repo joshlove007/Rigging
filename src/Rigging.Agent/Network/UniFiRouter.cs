@@ -44,6 +44,8 @@ internal sealed partial class UniFiRouter : IRouterProvider
 
     public void Dispose() => _http.Dispose();
 
+    public string Identity => $"{_connection.Url.GetLeftPart(UriPartial.Authority)}|{_connection.Site}";
+
     /// <summary>Checks typed values: the connection, or why they aren't usable.</summary>
     public static (UniFiConnection? Connection, string? Problem) Read(string? url, string? apiKey, string? site, string? fingerprint)
     {
@@ -128,7 +130,7 @@ internal sealed partial class UniFiRouter : IRouterProvider
     public async Task<IReadOnlyList<RouterForward>> ForwardsAsync(CancellationToken ct) =>
         [.. (await ListAsync("rest/portforward", ct)).Select(Forward).OfType<RouterForward>()];
 
-    public async Task<RouterForward> CreateForwardAsync(PortForwardSpec forward, CancellationToken ct)
+    public async Task<string> CreateForwardAsync(PortForwardSpec forward, CancellationToken ct)
     {
         var body = new JsonObject
         {
@@ -138,18 +140,22 @@ internal sealed partial class UniFiRouter : IRouterProvider
         };
         Apply(body, forward);
         var data = await SendAsync(HttpMethod.Post, "rest/portforward", body, ct);
-        return data.Select(Forward).OfType<RouterForward>().FirstOrDefault()
+        return data.Select(f => Text(f, "_id")).OfType<string>().FirstOrDefault()
             ?? throw new RouterException("UniFi didn't return the new port forward. Check the list.", lost: true);
     }
 
-    public async Task<RouterForward> UpdateForwardAsync(string id, PortForwardSpec forward, CancellationToken ct)
+    public async Task UpdateForwardAsync(string id, PortForwardSpec forward, string revision, CancellationToken ct)
     {
         var current = (await ListAsync("rest/portforward", ct)).FirstOrDefault(f => Text(f, "_id") == id) as JsonObject
             ?? throw new RouterException("That port forward is gone.");
+        if (Revision(current) != revision)
+        {
+            throw new RouterException(RouterOperations.Changed);
+        }
+
         var body = (JsonObject)current.DeepClone();
         Apply(body, forward);
-        var data = await SendAsync(HttpMethod.Put, $"rest/portforward/{Uri.EscapeDataString(id)}", body, ct);
-        return data.Select(Forward).OfType<RouterForward>().FirstOrDefault(f => f.Id == id) ?? new RouterForward(id, forward);
+        await SendAsync(HttpMethod.Put, $"rest/portforward/{Uri.EscapeDataString(id)}", body, ct);
     }
 
     public async Task DeleteForwardAsync(string id, CancellationToken ct) =>
@@ -167,11 +173,19 @@ internal sealed partial class UniFiRouter : IRouterProvider
     }
 
     private static RouterForward? Forward(JsonNode f) =>
-        Text(f, "_id") is { } id
+        f is JsonObject raw && Text(f, "_id") is { } id
             ? new RouterForward(id, new PortForwardSpec(
                 Text(f, "name") ?? "", Text(f, "dst_port") ?? "", Text(f, "fwd") ?? "", Text(f, "fwd_port") ?? "",
-                Text(f, "proto") ?? "tcp_udp", Text(f, "src") ?? "any", Flag(f, "enabled", true)))
+                Text(f, "proto") ?? "tcp_udp", Text(f, "src") ?? "any", Flag(f, "enabled", true)), Revision(raw))
             : null;
+
+    // Every setting, in name order, so the router's own ordering doesn't count as a change.
+    private static string Revision(JsonObject forward)
+    {
+        var sorted = new JsonObject(forward.OrderBy(p => p.Key, StringComparer.Ordinal)
+            .Select(p => KeyValuePair.Create(p.Key, p.Value?.DeepClone())));
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sorted.ToJsonString())))[..32];
+    }
 
     private async Task<IReadOnlyList<JsonNode>> RawDevicesAsync(CancellationToken ct) =>
         _devices ??= await ListAsync("stat/device", ct);

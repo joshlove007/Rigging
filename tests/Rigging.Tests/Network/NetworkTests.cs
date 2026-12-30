@@ -17,7 +17,9 @@ public sealed class NetworkTests
 
     private static readonly LanHost Nas = new("h1", "nas", ["192.168.1.10"],
     [
-        Inv.Container("npm", "jc21/nginx-proxy-manager:2", ports: [Inv.Port("0.0.0.0", 4443, 443), Inv.Port("0.0.0.0", 8181, 80)]),
+        // The admin page is on the host's 443; the proxy's HTTPS listener is on 4443.
+        Inv.Container("npm", "jc21/nginx-proxy-manager:2",
+            ports: [Inv.Port("0.0.0.0", 443, 81), Inv.Port("0.0.0.0", 4443, 443), Inv.Port("0.0.0.0", 8181, 80)]),
         Inv.Container("sonarr", "linuxserver/sonarr", ports: [Inv.Port("0.0.0.0", 8989, 8989)]),
     ]);
 
@@ -44,6 +46,11 @@ public sealed class NetworkTests
         // A device's name is only a guess at the host's address, and is said to be one.
         Assert.True(ForwardAudit.Suggest443(forwards, [Nas with { Addresses = [], Guessed = "192.168.1.66" }])!.Guessed);
         Assert.False(suggestion.Guessed);
+        // Judged by the port inside the container, and a /0 source is everyone.
+        var admin = Forward("admin", "4444", "192.168.1.10", "443");
+        var finding = Assert.Single(ForwardAudit.Findings([admin with { Forward = admin.Forward with { Source = "0.0.0.0/0" } }], [Nas]));
+        Assert.Equal(Tone.Bad, finding.Tone);
+        Assert.Contains("Nginx Proxy Manager admin", finding.Title, StringComparison.Ordinal);
     }
 
     [Fact]

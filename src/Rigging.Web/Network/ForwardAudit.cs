@@ -68,12 +68,15 @@ public static class ForwardAudit
         foreach (var info in forwards.Where(f => f.Forward.Enabled))
         {
             var f = info.Forward;
-            var from = f.Source == "any" ? "" : $" Only {f.Source} can connect.";
+            var limited = !SourceList.IsAny(f.Source);
+            var from = limited ? $" Only {f.Source} can connect." : "";
             void Add(Tone tone, string title, string detail) => findings.Add(new(
-                f.Source != "any" && tone == Tone.Bad ? Tone.Warn : tone, info.Id, title, detail + from));
+                limited && tone == Tone.Bad ? Tone.Warn : tone, info.Id, title, detail + from));
 
             var route = $"Port {f.ExternalPort} on your public address goes to {f.ForwardIp}:{f.ForwardPort}.";
-            var sensitive = Sensitive.Where(s => PortList.Contains(f.ForwardPort, s.Port) || PortList.Contains(f.ExternalPort, s.Port))
+            var targets = Targets(f, hosts).ToList();
+            var sensitive = Sensitive.Where(s => PortList.Contains(f.ForwardPort, s.Port) || PortList.Contains(f.ExternalPort, s.Port)
+                    || targets.Any(t => ListensFor(t.Host, t.Container, t.ContainerPorts, s.Port)))
                 .OrderByDescending(s => s.Tone).FirstOrDefault();
             if (sensitive.What is not null)
             {
@@ -93,7 +96,7 @@ public static class ForwardAudit
                 Add(Tone.Warn, $"\"{f.Name}\" opens {width} ports", $"{route} Forward only the ports something needs.");
             }
 
-            foreach (var (host, container) in Targets(f, hosts).Where(t => !IsReverseProxy(t.Container, t.Host)))
+            foreach (var (host, container, _) in targets.Where(t => !IsReverseProxy(t.Container, t.Host)))
             {
                 Add(Tone.Warn, $"\"{f.Name}\" exposes the container {Name(container)} directly",
                     $"{route} That's {Name(container)} on {host.Name}, without your reverse proxy's HTTPS or sign-in in front.");
@@ -118,7 +121,9 @@ public static class ForwardAudit
             .SelectMany(h => h.Containers
                 .Where(c => c.State == ContainerState.Running && IsReverseProxy(c, h))
                 .SelectMany(c => c.Ports
-                    .Where(p => p.Protocol == "tcp" && !p.IsLoopback && (p.ContainerPort == 443 || p.HostPort == 443))
+                    // By the port inside: a proxy can publish its admin page on the host's 443.
+                    .Where(p => p.Protocol == "tcp" && !p.IsLoopback
+                        && (p.ContainerPort == 443 || (p.ContainerPort == 8443 && p.HostPort == 443)))
                     .Select(p => (Host: h, Container: c, p.HostPort, Ip: BoundAddress(p) ?? Lan(h)))
                     .Concat(c.Risk.HostNetwork ? [(Host: h, Container: c, HostPort: 443, Ip: Lan(h))] : [])))
             .OrderBy(x => x.Ip is null)
@@ -150,21 +155,29 @@ public static class ForwardAudit
             && Proxies.Contains(image.Path[(image.Path.LastIndexOf('/') + 1)..]);
     }
 
+    // Inside a container, ports such as 5000 or 8443 are often just an app's own; 81 means something on a proxy.
+    private static bool ListensFor(LanHost host, ContainerInfo container, IReadOnlyList<int> containerPorts, int port) =>
+        containerPorts.Contains(port) && port is not (5000 or 5001 or 8443 or 9000)
+        && (port != 81 || IsReverseProxy(container, host));
+
     /// <summary>The containers a forward lands on: a published port on a host's address, or the container's own LAN address.</summary>
-    private static IEnumerable<(LanHost Host, ContainerInfo Container)> Targets(PortForwardSpec f, IReadOnlyList<LanHost> hosts)
+    private static IEnumerable<(LanHost Host, ContainerInfo Container, IReadOnlyList<int> ContainerPorts)> Targets(
+        PortForwardSpec f, IReadOnlyList<LanHost> hosts)
     {
         foreach (var host in hosts)
         {
             var onHost = host.Has(f.ForwardIp);
             foreach (var container in host.Containers.Where(c => c.State == ContainerState.Running))
             {
-                var published = container.Ports.Any(p => !p.IsLoopback
-                    && PortList.Contains(f.ForwardPort, p.HostPort)
-                    && PortList.SameProtocol(f.Protocol, p.Protocol)
-                    && (BoundAddress(p) is { } bound ? bound == f.ForwardIp : onHost));
-                if (published || container.Networks.Any(n => n.IpAddress == f.ForwardIp))
+                var published = container.Ports.Where(p => !p.IsLoopback
+                        && PortList.Contains(f.ForwardPort, p.HostPort)
+                        && PortList.SameProtocol(f.Protocol, p.Protocol)
+                        && (BoundAddress(p) is { } bound ? bound == f.ForwardIp : onHost))
+                    .Select(p => p.ContainerPort)
+                    .ToList();
+                if (published.Count > 0 || container.Networks.Any(n => n.IpAddress == f.ForwardIp))
                 {
-                    yield return (host, container);
+                    yield return (host, container, published);
                 }
             }
         }
