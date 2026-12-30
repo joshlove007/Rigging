@@ -157,6 +157,8 @@ else
         public bool Editing { get; init; }
         public string? Proxy { get; set; }
         public string? Source { get; set; }
+        public int SourcePort { get; init; } = 443;
+        public string Description { get; init; } = "Rigging";
         public string Scheme { get; set; } = "http";
         public string? Target { get; set; }
         public int? Port { get; set; }
@@ -227,10 +229,17 @@ else
     private void Edit(HostProxyRule item)
     {
         var rule = item.Rule;
+        // The agent adds " (Rigging)" itself, so what it added before comes off.
+        var description = rule.Description;
+        while (description.EndsWith(" (Rigging)", StringComparison.Ordinal))
+        {
+            description = description[..^" (Rigging)".Length];
+        }
+
         (_form, _result) = (new RuleForm
         {
-            Editing = true, Proxy = $"{item.HostId}/{rule.ConnectionId}", Source = rule.SourceHost,
-            Scheme = rule.DestinationScheme.ToLowerInvariant(), Target = rule.DestinationHost, Port = rule.DestinationPort,
+            Editing = true, Proxy = $"{item.HostId}/{rule.ConnectionId}", Source = rule.SourceHost, SourcePort = rule.SourcePort,
+            Description = description, Scheme = rule.DestinationScheme.ToLowerInvariant(), Target = rule.DestinationHost, Port = rule.DestinationPort,
         }, null);
     }
 
@@ -239,10 +248,8 @@ else
         var form = _form!;
         var slash = form.Proxy!.IndexOf('/', StringComparison.Ordinal);
         var (hostId, connectionId) = (form.Proxy[..slash], form.Proxy[(slash + 1)..]);
-        var existing = _rules?.Rules.FirstOrDefault(r => r.HostId == hostId && r.Rule.ConnectionId == connectionId
-            && r.Rule.SourceHost.Equals(form.Source!.Trim(), StringComparison.OrdinalIgnoreCase))?.Rule;
         var args = new ProxySaveArgs(connectionId, form.Source!.Trim(), form.Scheme, form.Target!.Trim(), form.Port!.Value,
-            existing?.Description ?? "Rigging", existing?.SourcePort ?? 443);
+            form.Description, form.SourcePort);
         return ChangeAsync(actor => Routes.SaveRuleAsync(hostId, args, actor, CancellationToken.None));
     }
 
