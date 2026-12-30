@@ -56,7 +56,9 @@ internal sealed record SignInProvider(
     string? SecretProtected = null,
     string? CertificateProtected = null,
     string? DiscoveryUrl = null,
-    bool LinkByUserName = false)
+    bool LinkByUserName = false,
+    bool AutoCreate = true,
+    DateOnly? SecretExpires = null)
 {
     /// <summary>The ASP.NET authentication scheme that signs in with this provider.</summary>
     public string Scheme => "oidc-" + Id;
@@ -101,8 +103,17 @@ internal sealed record LdapSignIn(
     string? BindPasswordFile,
     IReadOnlyDictionary<string, string> GroupMappings,
     int MaxFailuresPerName,
-    string? BindPasswordProtected = null)
+    string? BindPasswordProtected = null,
+    string DirectoryType = "activeDirectory",
+    bool StartTls = false,
+    string? UserPrefix = null,
+    string? UserSuffix = null,
+    bool DirectoryOnly = false,
+    bool AutoCreate = true)
 {
+    /// <summary>No search account: the person is bound as <c>prefix + name + suffix</c> (HomePort's way).</summary>
+    public bool DirectBind => BindUsername is null && (UserPrefix is not null || UserSuffix is not null);
+
     /// <summary>How long a sign-in lasts. Like OIDC while there's no background recheck.</summary>
     public static readonly TimeSpan Window = TimeSpan.FromHours(SignInSettings.MaxRecheckHours);
 }
@@ -156,7 +167,7 @@ internal sealed partial class SignInSettings
     public string PolicyFor(string provider)
     {
         var text = provider == Data.AdminOrigins.Ldap
-            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}|{string.Join(' ', Ldap.Hosts)}"
+            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}|{string.Join(' ', Ldap.Hosts)}|{Ldap.DirectoryType}|{Ldap.StartTls}|{Ldap.UserPrefix}|{Ldap.UserSuffix}"
             : Provider(provider) is { } p
                 ? $"{p.Id}|{p.Enabled}|{p.Issuer}|{p.TenantId}|{p.ClientId}|{p.GroupClaim}|{p.TwoFactor}|{p.TwoFactorAcr}|{p.DiscoveryUrl}"
                 : "none";
@@ -353,7 +364,8 @@ internal sealed partial class SignInSettings
             DeniedMeansDeprovision: Bool(section, "DeniedMeansDeprovision", false),
             CertificatePasswordFile: Text(section, "CertificatePasswordFile"),
             DiscoveryUrl: Text(section, "DiscoveryUrl"),
-            LinkByUserName: Bool(section, "LinkByUserName", false));
+            LinkByUserName: Bool(section, "LinkByUserName", false),
+            AutoCreate: Bool(section, "AutoCreate", true));
 
         try
         {
@@ -433,8 +445,11 @@ internal sealed partial class SignInSettings
             SignOutAtProvider: true, BackChannelLogout: false, DeniedMeansDeprovision: false);
     }
 
-    /// <summary>Whether <paramref name="id"/> can name a provider: it's part of its callback address.</summary>
-    public static bool IsProviderId(string id) => ProviderId().IsMatch(id) && id != Data.AdminOrigins.Ldap;
+    /// <summary>
+    /// Whether <paramref name="id"/> can name a provider: it's part of its callback address. <c>ldap</c>, <c>local</c> and
+    /// <c>page</c> are Settings pages of their own.
+    /// </summary>
+    public static bool IsProviderId(string id) => ProviderId().IsMatch(id) && id is not (Data.AdminOrigins.Ldap or "local" or "page");
 
     /// <summary>
     /// An issuer the way it's compared and stored: Entra writes its own in lower case, with the tenant as a dashed GUID,

@@ -235,6 +235,64 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
     });
 
     [Fact]
+    public async Task A_back_channel_logout_ends_the_session_once()
+    {
+        Assert.Null(await Store.SaveAsync(Settings.Provider("ship")! with { BackChannelLogout = true }, null, create: false, "admin test", null, Ct));
+        _fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; };
+        using var client = _fixture.Client();
+        using (var callback = await SignInAsync(client, "ship", _fixture.Ship, "guid-bcl"))
+        {
+            await NavigationTargetAsync(callback);
+        }
+
+        string Token(RsaSecurityKey key) => new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "https://ship.test",
+            Audience = "rigging",
+            IssuedAt = DateTime.UtcNow,
+            Expires = DateTime.UtcNow.AddMinutes(2),
+            Claims = new Dictionary<string, object>
+            {
+                ["sid"] = "provider-session-guid-bcl",
+                ["jti"] = Guid.NewGuid().ToString(),
+                ["events"] = new Dictionary<string, object> { ["http://schemas.openid.net/event/backchannel-logout"] = new Dictionary<string, object>() },
+            },
+            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
+        });
+        async Task<HttpStatusCode> LogoutAsync(string token)
+        {
+            using var provider = _fixture.CookielessClient();
+            using var content = new FormUrlEncodedContent(new Dictionary<string, string> { ["logout_token"] = token });
+            using var response = await provider.PostAsync(new Uri("/signin/oidc/ship/backchannel", UriKind.Relative), content, Ct);
+            return response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.BadRequest, await LogoutAsync(Token(FakeOidcProvider.NewKey("key-1"))));
+        using (var before = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct))
+        {
+            Assert.Equal(HttpStatusCode.OK, before.StatusCode);
+        }
+
+        var good = Token(_fixture.Ship.SigningKey);
+        Assert.Equal(HttpStatusCode.OK, await LogoutAsync(good));
+        Assert.Equal(HttpStatusCode.BadRequest, await LogoutAsync(good));
+        using var after = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.Redirect, after.StatusCode);
+    }
+
+    [Fact]
+    public async Task Provider_buttons_only_keeps_the_local_form_behind_local_1()
+    {
+        var page = _fixture.App.Services.GetRequiredService<SignInPageStore>();
+        Assert.Contains("http", await page.SaveAsync(new SignInPageSettings { ResetUrl = "javascript:alert(1)" }, null, false, "admin test", null, Ct), StringComparison.Ordinal);
+        Assert.Null(await page.SaveAsync(new SignInPageSettings { Layout = SignInPageSettings.LayoutSsoOnly }, null, false, "admin test", null, Ct));
+        using var client = _fixture.Client();
+
+        Assert.DoesNotContain("signin-password", await client.GetStringAsync(new Uri("/signin", UriKind.Relative), Ct), StringComparison.Ordinal);
+        Assert.Contains("signin-password", await client.GetStringAsync(new Uri("/signin?local=1", UriKind.Relative), Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_providers_name_and_picture_are_shown_until_the_person_picks_their_own()
     {
         var pixel = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=");

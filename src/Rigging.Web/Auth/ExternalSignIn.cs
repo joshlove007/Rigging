@@ -149,6 +149,10 @@ internal sealed class ExternalSignIn(
                         : await AdminAccess.IsLastLocalAdminAsync(db, existing, ct) ? $"admin {name} is the last local admin, so it stays local"
                         : null;
                 }
+                else if (problem is null && !(isLdap ? settings.Ldap.AutoCreate : provider!.AutoCreate))
+                {
+                    problem = "not linked, and new accounts aren't created automatically";
+                }
 
                 if (problem is not null)
                 {

@@ -36,6 +36,7 @@ internal static partial class OidcSetup
         services.AddRateLimiter(limiter => limiter.AddPolicy(ChallengePolicy, http => RateLimitPartition.GetFixedWindowLimiter(
             "oidc:" + ClientAddress.Key(http.Connection.RemoteIpAddress),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = AttemptsPerMinute, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
+        services.AddRateLimiter(OidcBackChannelLogout.AddLimit);
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<OpenIdConnectOptions>, OpenIdConnectPostConfigureOptions>());
         services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>, OidcOptionsSetup>();
         // One scheme per enabled provider, added and removed by the store as providers change.
@@ -43,7 +44,9 @@ internal static partial class OidcSetup
     }
 
     /// <summary><c>GET /signin/oidc/&lt;id&gt;?returnUrl=</c> starts a sign-in with that provider; anyone may open it.</summary>
-    public static void MapRiggingOidc(this IEndpointRouteBuilder app) =>
+    public static void MapRiggingOidc(this IEndpointRouteBuilder app)
+    {
+        OidcBackChannelLogout.Map(app);
         app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
         {
             if (settings.Provider(provider) is not { Enabled: true } found)
@@ -88,6 +91,7 @@ internal static partial class OidcSetup
                 return Results.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
             }
         }).AllowAnonymous().RequireRateLimiting(ChallengePolicy);
+    }
 
     [LoggerMessage(LogLevel.Warning, "Sign-in provider {Provider} couldn't be reached")]
     private static partial void LogUnreachable(ILogger logger, string provider, Exception exception);

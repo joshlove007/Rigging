@@ -123,16 +123,30 @@ registration password (accounts wait for approval on Users), and "Forgot passwor
 30 minutes, and only from the local networks). On **Your account** a local admin changes their password and email and
 makes recovery codes, which stand in for the authenticator once each.
 
+## The sign-in page
+
+**Sign-in > Sign-in page** sets the layout (provider buttons first, form first, or buttons only; `/signin?local=1` still
+shows the form), a heading and text, links to your identity provider's "Forgot password?", "Forgot username?" and
+"Create account" pages, and a background photo (up to 5 MB, shown to anyone who opens the page).
+
 ## Signing in with a directory account (LDAP)
 
-Off by default; set it up in **Settings > Sign-in > Set up LDAP**: the `ldaps://` servers, the base DN, a read-only
-search account, your domain's root CA (when the system doesn't already trust it), and the groups (sAMAccountName or DN,
-nested membership counts) whose members may be admins. Active Directory only.
+Off by default; set it up in **Settings > Sign-in > Set up LDAP**: Active Directory, OpenLDAP (including Synology LDAP
+Server) or FreeIPA; the `ldaps://` servers (or `ldap://` with StartTLS); the base DN; your root CA (when the system
+doesn't already trust it); and the groups (name or DN, nested membership counts) whose members may be admins. Rigging
+never sends a password unencrypted.
+
+It finds people with a read-only search account, or, without one, binds as them with a prefix and suffix around their
+name (for example the suffix `@example.com`, or `uid=` and `,cn=users,dc=example,dc=com`). **Test a sign-in** checks a
+name and password against the saved settings without signing anyone in.
 
 People use the normal sign-in form, then Rigging's authenticator code. A first sign-in by a group member leaves the
-account waiting for `admin approve <name>`, which prints the enrollment code. A sign-in lasts 8 hours. Three wrong
-passwords for one account in 30 minutes stop further tries from Rigging, so the form can't lock the account in the
-domain (keep the domain's lockout threshold above 3).
+account waiting for `admin approve <name>`, which prints the enrollment code (turn off "Create accounts" to allow only
+people already linked). A sign-in lasts 8 hours. Three wrong passwords for one account in 30 minutes stop further tries
+from Rigging, so the form can't lock the account in the domain (keep the domain's lockout threshold above 3).
+
+**Directory only** refuses local admin passwords while the directory answers; they work again when it can't be reached.
+Sign-in through an OIDC provider isn't affected.
 
 ## Signing in with a provider (OIDC)
 
@@ -146,6 +160,11 @@ mapping and the provider's proof of MFA, and never the last local admin.
 Providers are set up in **Settings > Sign-in**: add, change, turn on or off and delete them without a restart. Client
 secrets are stored encrypted, and for Entra Rigging can make a certificate and give you its public `.cer` to upload.
 **Sign in automatically with** sends `/signin` straight to a provider; `/signin?local=1` always shows the local form.
+
+A provider's page also has: whether group members get accounts automatically (`AutoCreate`), a client secret expiry date
+(Sign-in warns 30 days before it, or before a certificate runs out), and, except for Entra, back-channel logout
+(`BackChannelLogout`): register the shown `/signin/oidc/<id>/backchannel` address so signing out or deactivating
+someone at the provider ends their Rigging sessions and pauses their API tokens until they sign in again.
 
 The `Rigging:SignIn:Providers:<id>` settings below still work for the first start: they're imported once, and from then
 on the database wins (changing or removing them does nothing). The sign-in page shows a "Sign in with <Name>"
