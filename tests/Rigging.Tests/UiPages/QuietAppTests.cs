@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Rigging.Contracts;
 using Rigging.Web.Components.Parts;
 using Rigging.Web.Data;
+using Rigging.Web.Health;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status;
 using Rigging.Web.Wiring;
@@ -60,38 +61,71 @@ public sealed class QuietAppTests
         Assert.False(One(new HomePortSnapshot(null, null, Now, "no answer"), Stopped("web", 0)).StoppedOnPurpose);
 
     [Fact]
-    public async Task A_quieted_app_stays_quiet_until_it_is_up_again()
+    public async Task A_quieted_app_sends_nothing_and_stays_quiet_until_its_containers_are_up_again()
     {
         await using var harness = await StatusHarness.CreateAsync();
-        await harness.AddHostAsync("h1", "nas", Snapshot(Stopped("web", 1)));
+        var down = Container("web", state: ContainerState.Exited, exitCode: 1, restartPolicy: "always") with { Runtime = new ContainerRuntime(0, true, null, DateTimeOffset.UtcNow, false) };
+        await harness.AddHostAsync("h1", "nas", Snapshot(down));
         var service = harness.CreateService();
+        using var watch = new HealthWatch(harness.Scopes, TimeProvider.System);
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, DateTimeOffset.UtcNow);
         async Task<AppRow> RowAsync() => Assert.Single((await service.RefreshAsync(Ct)).Apps);
-        var down = await RowAsync();
-        Assert.Contains(AppFacts.Issues(down), i => i.App is not null);
+        var row = await RowAsync();
+        Assert.Contains(AppFacts.Issues(row), i => i.App is not null);
 
-        await harness.WithDbAsync((db, _) => QuietApps.QuietAsync(db, "h1", down.Status.AppId, "web on nas", "admin", null, Ct));
+        await harness.WithDbAsync((db, _) =>
+            QuietApps.QuietAsync(db, "h1", row.Status.AppId, "web on nas", QuietApps.ContainersDown, "admin", null, Ct));
+        await watch.ObserveAsync("h1", facts, Snapshot(down), Ct);
         var quiet = await RowAsync();
 
         Assert.True(quiet.Status.Quiet);
         Assert.Equal(("Stopped", Tone.Neutral), AppFacts.State(quiet.Status));
         Assert.Equal("quieted", AppFacts.StateDetail(quiet.Status));
         Assert.DoesNotContain(AppFacts.Issues(quiet), i => i.App is not null);
-
-        // It comes back up: listed again, so the next time it goes down is news.
         await harness.WithDbAsync(async (db, _) =>
-        {
-            var record = await db.Inventories.AsTracking().SingleAsync(Ct);
-            record.SnapshotJson = JsonSerializer.Serialize(Snapshot(Container("web")), RiggingJson.Options);
-            await db.SaveChangesAsync(Ct);
-        });
+            Assert.DoesNotContain(await db.Audit.Select(a => a.Action).ToListAsync(Ct), a => a == HealthWatch.ProblemAction));
 
-        Assert.False((await RowAsync()).Status.Quiet);
-        await harness.WithDbAsync(async (db, _) =>
-        {
-            Assert.Empty(await QuietApps.ListAsync(db, Ct));
-            Assert.Equal([QuietApps.QuietAction, QuietApps.ShownAction],
-                await db.Audit.OrderBy(a => a.Id).Select(a => a.Action).ToListAsync(Ct));
-        });
+        // It comes back up, with nobody looking: listed and alerted again, so the next time it goes down is news.
+        await watch.ObserveAsync("h1", facts, Snapshot(Container("web", restartPolicy: "always")), Ct);
+        await harness.WithDbAsync(async (db, _) => Assert.Empty(await QuietApps.ListAsync(db, Ct)));
+        await watch.ObserveAsync("h1", facts, Snapshot(down), Ct);
+        await harness.WithDbAsync(async (db, _) => Assert.Equal(
+            [QuietApps.QuietAction, QuietApps.ShownAction, HealthWatch.ProblemAction],
+            await db.Audit.OrderBy(a => a.Id).Select(a => a.Action).ToListAsync(Ct)));
+    }
+
+    [Theory]
+    [InlineData(ContainerState.Restarting, HealthState.None)]
+    [InlineData(ContainerState.Running, HealthState.Unhealthy)]
+    [InlineData(ContainerState.Running, HealthState.Starting)]
+    public async Task A_quieted_app_that_is_not_well_stays_quiet(ContainerState state, HealthState health)
+    {
+        await using var harness = await StatusHarness.CreateAsync();
+        using var watch = new HealthWatch(harness.Scopes, TimeProvider.System);
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, DateTimeOffset.UtcNow);
+        await harness.WithDbAsync((db, _) =>
+            QuietApps.QuietAsync(db, "h1", "container:web", "web on nas", QuietApps.ContainersDown, "admin", null, Ct));
+
+        await watch.ObserveAsync("h1", facts, Snapshot(Container("web", state: state, health: health)), Ct);
+
+        await harness.WithDbAsync(async (db, _) => Assert.Single(await QuietApps.ListAsync(db, Ct)));
+    }
+
+    [Fact]
+    public async Task One_only_the_gate_called_unhealthy_is_listed_again_by_the_status_report()
+    {
+        await using var harness = await StatusHarness.CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(Container("web")));
+        using var watch = new HealthWatch(harness.Scopes, TimeProvider.System);
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, DateTimeOffset.UtcNow);
+        await harness.WithDbAsync((db, _) =>
+            QuietApps.QuietAsync(db, "h1", "container:web", "web on nas", QuietApps.GateOnly, "admin", null, Ct));
+
+        // Its containers looked fine all along, so an inventory says nothing about the gate.
+        await watch.ObserveAsync("h1", facts, Snapshot(Container("web")), Ct);
+        await harness.WithDbAsync(async (db, _) => Assert.Single(await QuietApps.ListAsync(db, Ct)));
+
+        Assert.False(Assert.Single((await harness.CreateService().RefreshAsync(Ct)).Apps).Status.Quiet);
     }
 
     [Fact]
@@ -100,11 +134,11 @@ public sealed class QuietAppTests
         await using var harness = await StatusHarness.CreateAsync();
         await harness.WithDbAsync(async (db, _) =>
         {
-            await QuietApps.QuietAsync(db, "h1", "compose:media", "media on nas", "admin", null, Ct);
-            Assert.Equal([("h1", "compose:media")], await QuietApps.ListAsync(db, Ct));
+            await QuietApps.QuietAsync(db, "h1", "compose:media", "media on nas", QuietApps.ContainersDown, "admin", null, Ct);
+            Assert.Equal([("h1", "compose:media")], (await QuietApps.ListAsync(db, Ct)).Keys);
             await QuietApps.ShowAsync(db, "h1", "compose:media", "media on nas", "admin", null, Ct);
             Assert.Empty(await QuietApps.ListAsync(db, Ct));
-            await QuietApps.QuietAsync(db, "h1", "compose:media", "media on nas", "admin", null, Ct);
+            await QuietApps.QuietAsync(db, "h1", "compose:media", "media on nas", QuietApps.ContainersDown, "admin", null, Ct);
             Assert.Single(await QuietApps.ListAsync(db, Ct));
         });
     }
@@ -171,7 +205,7 @@ public sealed class QuietAppTests
         Assert.Contains("web is stopped", before, StringComparison.Ordinal);
         Assert.Contains("aria-label=\"Quiet: web is stopped\"", before, StringComparison.Ordinal);
 
-        await DbAsync(db => QuietApps.QuietAsync(db, "h1", "container:web", "web on nas", "admin", null, Ct));
+        await DbAsync(db => QuietApps.QuietAsync(db, "h1", "container:web", "web on nas", QuietApps.ContainersDown, "admin", null, Ct));
         var after = await OverviewAsync();
         Assert.DoesNotContain("web is stopped", after, StringComparison.Ordinal);
         Assert.Contains("1 quieted app", after, StringComparison.Ordinal);

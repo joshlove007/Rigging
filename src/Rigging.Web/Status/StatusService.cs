@@ -316,14 +316,10 @@ public sealed partial class StatusService(
         foreach (var status in statuses)
         {
             var name = hostNames.GetValueOrDefault(status.HostId, status.HostId);
-            var muted = quiet.Contains((status.HostId, status.AppId));
-            // Up and well again, so it's listed again next time. Not while HomePort's view of it is missing.
-            // Unknown here is only the gate not having checked: the containers themselves are all up.
-            if (muted && homePort is not { GateApps: null } && status.Health is
-                {
-                    Overall: HealthVerdict.Healthy or HealthVerdict.NoCheck or HealthVerdict.Unknown,
-                    Containers: ContainerHealth.AllHealthy or ContainerHealth.NoCheck,
-                })
+            var muted = quiet.TryGetValue((status.HostId, status.AppId), out var why);
+            // The gate answers again, so it's listed again next time. Containers that recover are seen by HealthWatch.
+            if (muted && why == QuietApps.GateOnly && homePort is not { GateApps: null }
+                && status.Health.Overall is HealthVerdict.Healthy or HealthVerdict.NoCheck)
             {
                 await QuietApps.ShowAsync(db, status.HostId, status.AppId, $"{status.Name} on {name} is running again",
                     "system (status)", null, ct);

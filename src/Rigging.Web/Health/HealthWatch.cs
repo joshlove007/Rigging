@@ -6,6 +6,7 @@ using Rigging.Contracts;
 using Rigging.Web.Agents;
 using Rigging.Web.Components.Parts;
 using Rigging.Web.Data;
+using Rigging.Web.Status;
 
 namespace Rigging.Web.Health;
 
@@ -119,17 +120,26 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             var after = new Dictionary<string, Track>(StringComparer.Ordinal);
             var found = new List<HealthProblem>();
             var started = new List<HealthProblem>();
-            foreach (var container in snapshot.Containers)
+            var steps = snapshot.Containers.Select(container =>
             {
                 var earlier = before.Containers.GetValueOrDefault(container.Name);
                 var (track, problems) = Step(earlier, container, now);
+                return (Container: container, Earlier: earlier, Track: track, Problems: problems);
+            }).ToList();
+            // A running moment in a crash loop, or a failure not yet old enough to say, isn't a recovery.
+            var sick = steps.Where(s => s.Problems.Any(p => p.Kind != HealthProblemKind.OutOfMemory))
+                .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
+            var quieted = await QuietedAsync(db, hostId, hostName, snapshot, sick, ct);
+            foreach (var (container, earlier, track, problems) in steps)
+            {
                 var name = Clean(container.Name);
                 var announced = (earlier?.Announced ?? []).Where(k => problems.Any(p => p.Kind == k)).ToList();
                 foreach (var problem in problems)
                 {
                     found.Add(new(hostId, name, problem.Kind, problem.Detail));
                     // Held back while it was alerted within the hour, then said if it's still there.
-                    if (!announced.Contains(problem.Kind)
+                    // Nothing is sent about a quieted app.
+                    if (!quieted.Contains(container.Name) && !announced.Contains(problem.Kind)
                         && !(track.Raised.TryGetValue(problem.Kind, out var raised) && now - raised < RaiseEvery && raised <= now))
                     {
                         track.Raised[problem.Kind] = now;
@@ -168,6 +178,34 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
         {
             _one.Release();
         }
+    }
+
+    // The containers of the host's quieted apps, after listing again those that have recovered.
+    private static async Task<HashSet<string>> QuietedAsync(
+        RiggingDb db, string hostId, string hostName, InventorySnapshot snapshot, HashSet<string> sick, CancellationToken ct)
+    {
+        var quiet = await QuietApps.ListAsync(db, ct);
+        var containers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var app in AppGrouping.Group(snapshot))
+        {
+            if (!quiet.TryGetValue((hostId, app.Id), out var why))
+            {
+                continue;
+            }
+
+            var finished = StatusColumns.FinishedSteps(app.Containers, new HashSet<string>(StringComparer.Ordinal));
+            if (why == QuietApps.ContainersDown && app.Containers.Except(finished).All(c =>
+                c is { State: ContainerState.Running, Health: HealthState.None or HealthState.Healthy } && !sick.Contains(c.Name)))
+            {
+                await QuietApps.ShowAsync(db, hostId, app.Id, $"{app.Name} on {hostName} is running again", Actor, null, ct);
+            }
+            else
+            {
+                containers.UnionWith(app.Containers.Select(c => c.Name));
+            }
+        }
+
+        return containers;
     }
 
     /// <summary>The audit sentence for what started on a host. The count comes first, as the alert cuts long lists.</summary>

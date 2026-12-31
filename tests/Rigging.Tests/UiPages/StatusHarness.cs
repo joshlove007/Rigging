@@ -104,6 +104,8 @@ internal sealed class StatusHarness : IAsyncDisposable
             CertificateTimeout = certificateTimeout ?? TimeSpan.FromSeconds(10),
         };
 
+    public IServiceScopeFactory Scopes => _services.GetRequiredService<IServiceScopeFactory>();
+
     public async Task WithDbAsync(Func<RiggingDb, IDataProtectionProvider, Task> action)
     {
         await using var scope = _services.CreateAsyncScope();

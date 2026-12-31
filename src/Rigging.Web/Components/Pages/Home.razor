@@ -281,7 +281,9 @@ else
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var (hostId, appId, name) = (row.Status.HostId, row.Status.AppId, $"{row.Status.Name} on {row.HostName}");
             await (quiet
-                ? QuietApps.QuietAsync(db, hostId, appId, name, actor.Name, actor.Address, Closed)
+                ? QuietApps.QuietAsync(db, hostId, appId, name,
+                    row.Status.Health.Containers is ContainerHealth.AllHealthy or ContainerHealth.NoCheck ? QuietApps.GateOnly : QuietApps.ContainersDown,
+                    actor.Name, actor.Address, Closed)
                 : QuietApps.ShowAsync(db, hostId, appId, name, actor.Name, actor.Address, Closed));
             Status.MarkStale();
             await RefreshAsync();
