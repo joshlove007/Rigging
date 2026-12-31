@@ -126,12 +126,16 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
                 var (track, problems) = Step(earlier, container, now);
                 return (Container: container, Earlier: earlier, Track: track, Problems: problems);
             }).ToList();
-            // A running moment in a crash loop, or a failure not yet old enough to say, isn't a recovery.
-            var sick = steps.Where(s => s.Problems.Any(p => p.Kind != HealthProblemKind.OutOfMemory))
+            // Running and passing its check, with no failure waiting to be old enough to say and no restart lately: a
+            // crash loop's running moment isn't a recovery.
+            var well = steps.Where(s => s.Container is { State: ContainerState.Running, Health: HealthState.None or HealthState.Healthy }
+                    && s.Problems.All(p => p.Kind == HealthProblemKind.OutOfMemory)
+                    && s.Earlier is not { RestartingRuns: > 0 }
+                    && (s.Track.Restarts.Count == 0 || s.Track.Restarts[^1].Count == s.Track.Restarts[0].Count))
                 .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
             var fresh = steps.Where(s => s.Problems.Any(p => s.Earlier?.Problems.Contains(p.Kind) != true))
                 .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
-            var quieted = await QuietedAsync(db, hostId, hostName, snapshot, sick, fresh, ct);
+            var quieted = await QuietedAsync(db, hostId, hostName, snapshot, well, fresh, now, ct);
             foreach (var (container, earlier, track, problems) in steps)
             {
                 var name = Clean(container.Name);
@@ -183,10 +187,11 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     }
 
     // The containers of the host's quieted apps, after ending the quiet of those that recovered or where something that
-    // was fine broke. It happens here, on every inventory, so it doesn't wait for anyone to look.
+    // was fine broke. It happens here, on every inventory, so it doesn't wait for anyone to look. A container that was
+    // down and is well again is struck off the quiet's list, so its next failure counts as something breaking.
     private static async Task<HashSet<string>> QuietedAsync(
-        RiggingDb db, string hostId, string hostName, InventorySnapshot snapshot, HashSet<string> sick, HashSet<string> fresh,
-        CancellationToken ct)
+        RiggingDb db, string hostId, string hostName, InventorySnapshot snapshot, HashSet<string> well, HashSet<string> fresh,
+        DateTimeOffset now, CancellationToken ct)
     {
         var quiet = await QuietApps.ListAsync(db, ct);
         var containers = new HashSet<string>(StringComparer.Ordinal);
@@ -200,8 +205,8 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             var finished = StatusColumns.FinishedSteps(app.Containers, new HashSet<string>(StringComparer.Ordinal));
             var counted = app.Containers.Except(finished).ToList();
             var broke = counted.Any(c => !down.Contains(AppGrouping.ContainerName(c)) && (QuietApps.IsDown(c) || fresh.Contains(c.Name)));
-            var recovered = down.Count > 0 && counted.All(c =>
-                c is { State: ContainerState.Running, Health: HealthState.None or HealthState.Healthy } && !sick.Contains(c.Name));
+            var still = counted.Where(c => !well.Contains(c.Name)).Select(AppGrouping.ContainerName).Where(down.Contains).ToList();
+            var recovered = down.Count > 0 && still.Count == 0;
             if (broke || recovered)
             {
                 var why = broke ? "had something else break" : "is running again";
@@ -209,6 +214,11 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             }
             else
             {
+                if (still.Count < down.Count)
+                {
+                    await QuietApps.NarrowAsync(db, hostId, app.Id, still, now, ct);
+                }
+
                 containers.UnionWith(app.Containers.Select(c => c.Name));
             }
         }

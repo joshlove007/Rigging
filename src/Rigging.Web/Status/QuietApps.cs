@@ -51,6 +51,19 @@ public static class QuietApps
         HomePortSettings.WriteAsync(db, Key(hostId, appId), s => s.Value = JsonSerializer.Serialize(down), actor, address,
             QuietAction, Details(hostId, appId, name), ct);
 
+    /// <summary>
+    /// Rewrites which containers a quiet is waiting for. Nothing happens if the app was listed again meanwhile.
+    /// </summary>
+    public static Task NarrowAsync(
+        RiggingDb db, string hostId, string appId, IReadOnlyList<string> down, DateTimeOffset now, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var key = Key(hostId, appId);
+        var value = JsonSerializer.Serialize(down);
+        return db.Settings.Where(s => s.Key == key)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, value).SetProperty(x => x.UpdatedAt, now), ct);
+    }
+
     // A value Rigging can't read names nothing, so the first container down ends the quiet.
     private static HashSet<string> Names(string? json)
     {

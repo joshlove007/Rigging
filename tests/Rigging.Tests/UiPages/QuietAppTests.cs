@@ -185,6 +185,43 @@ public sealed class QuietAppTests
     }
 
     [Fact]
+    public async Task A_container_that_came_back_and_fails_again_ends_the_quiet_while_another_is_still_down()
+    {
+        await using var harness = await StatusHarness.CreateAsync();
+        using var watch = new HealthWatch(harness.Scopes, TimeProvider.System);
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, DateTimeOffset.UtcNow);
+        var web = Container("web", project: "media");
+        var webDown = Container("web", project: "media", state: ContainerState.Exited, exitCode: 1);
+        var extra = Container("extra", project: "media", state: ContainerState.Exited, exitCode: 1);
+        await watch.ObserveAsync("h1", facts, Snapshot(webDown, extra), Ct);
+        await harness.WithDbAsync((db, _) =>
+            QuietApps.QuietAsync(db, "h1", "compose:media", "media on nas", ["web", "extra"], "admin", null, Ct));
+
+        await watch.ObserveAsync("h1", facts, Snapshot(web, extra), Ct);
+        await harness.WithDbAsync(async (db, _) => Assert.Equal(["extra"], Assert.Single(await QuietApps.ListAsync(db, Ct)).Value));
+
+        await watch.ObserveAsync("h1", facts, Snapshot(webDown, extra), Ct);
+        await harness.WithDbAsync(async (db, _) => Assert.Empty(await QuietApps.ListAsync(db, Ct)));
+    }
+
+    // Docker restarted it since the last look: running right now says nothing.
+    [Fact]
+    public async Task A_crash_loops_running_moment_is_not_struck_off()
+    {
+        await using var harness = await StatusHarness.CreateAsync();
+        using var watch = new HealthWatch(harness.Scopes, TimeProvider.System);
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, DateTimeOffset.UtcNow);
+        var looping = Container("web", state: ContainerState.Restarting) with { Runtime = new ContainerRuntime(1, false, null, null) };
+        var between = Container("web") with { Runtime = new ContainerRuntime(2, false, null, null) };
+        await watch.ObserveAsync("h1", facts, Snapshot(looping), Ct);
+        await harness.WithDbAsync((db, _) => QuietApps.QuietAsync(db, "h1", "container:web", "web on nas", ["web"], "admin", null, Ct));
+
+        await watch.ObserveAsync("h1", facts, Snapshot(between), Ct);
+
+        await harness.WithDbAsync(async (db, _) => Assert.Equal(["web"], Assert.Single(await QuietApps.ListAsync(db, Ct)).Value));
+    }
+
+    [Fact]
     public async Task Show_again_undoes_it_and_it_can_be_quieted_again()
     {
         await using var harness = await StatusHarness.CreateAsync();
