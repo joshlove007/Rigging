@@ -14,7 +14,7 @@ internal static class DockScript
     public const string ThemeCssPath = "/dock/theme.css";
 
     /// <summary>What dock.js implements; the manifest offers exactly these.</summary>
-    public static readonly IReadOnlyList<string> Capabilities = ["theme", "navigate", "sections"];
+    public static readonly IReadOnlyList<string> Capabilities = ["theme", "navigate", "sections", "search", "shortcuts"];
 
     private static readonly string ThemeCss =
         $$"""

@@ -404,6 +404,8 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 - Docked, HomePort's top bar is the only one: Rigging hides its own and its menu (Overview, Apps, Containers, Hosts,
   DNS, Reverse proxy, Network, Settings) moves into HomePort's bar, so the frame shows one menu. **Settings > Portals >
   Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, and Ctrl+K inside Rigging opens it. **Settings >
+  Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages.
 - Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.

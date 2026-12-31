@@ -14,6 +14,8 @@ public sealed record DockSection(string Id, string Label, string Path, string? R
 
 public sealed record DockLink(string Rel, string Path, string? Label = null);
 
+public sealed record DockSearchSpec(int MaxResults, int TimeoutMs, int MinQueryLength);
+
 /// <summary>The Dock app manifest (HomePort <c>docs/dock/protocol.md</c> §11): static, public and anonymous.</summary>
 public sealed record DockManifest(
     int ManifestVersion,
@@ -26,7 +28,8 @@ public sealed record DockManifest(
     DockEmbed Embed,
     IReadOnlyList<string> Capabilities,
     IReadOnlyList<DockSection> Sections,
-    IReadOnlyList<DockLink> Links);
+    IReadOnlyList<DockLink> Links,
+    DockSearchSpec Search);
 
 /// <summary>
 /// <c>/.well-known/dock-app.json</c> and the icon it names, <c>/dock/icon.svg</c>. Both are anonymous and the same for
@@ -73,7 +76,8 @@ internal static class DockEndpoints
             Section("network", "Network", "/network"),
             Section("settings", "Settings", "/settings"),
         ],
-        Links: [new DockLink("status", "/apps", "Apps")]);
+        Links: [new DockLink("status", "/apps", "Apps")],
+        Search: new DockSearchSpec(DockSearch.MaxResults, DockSearch.TimeoutMs, Search.RiggingSearch.MinQueryLength));
 
     private static readonly byte[] Icon = ReadIcon();
 
@@ -135,6 +139,7 @@ internal static class DockEndpoints
             .ExcludeFromDescription();
 
         app.MapDockScript();
+        app.MapDockSearch();
     }
 
     // Public like the manifest; hosts on the same site may also show it straight from here (protocol §11.3).
