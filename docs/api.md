@@ -237,13 +237,18 @@ combined with any other scope, and never with a write scope (a token asking for 
   both by HomePort's clock).
   - If the `GET` ever answers `"state": "none"` with `"removedByAdmin": true`, Rigging revokes its side and **keeps its
     own record** of the removal, holding HomePort's `removedAt`.
-  - Rigging also records a removal when HomePort refuses Rigging's token with `401 auth.token-refused` on any call,
-    or refuses a credential call (`GET`, `PUT` or `DELETE /api/admin/v1/integrations/rigging/credential`) with
-    `403 auth.scope`. A `401` or `403` without that problem code never counts, and neither does a `403` on another
-    call. Timeouts, `5xx` errors, network errors and `429`s never count either. That record holds the last
+  - Rigging also records a removal when HomePort answers `401 auth.token-revoked` (a genuine token an Admin revoked)
+    on any call with Rigging's token, or refuses a credential call (`GET`, `PUT` or
+    `DELETE /api/admin/v1/integrations/rigging/credential`) with `403 auth.scope`. Nothing else counts: a `401` or
+    `403` without one of those problem codes never does, and neither does a `403` on another call.
+    `401 auth.token-refused` never records a removal either, because HomePort also answers it when the token's Admin
+    is briefly locked out or the call comes from a disallowed address, and anyone who can lock an Admin out could
+    otherwise break the connection. On it, Rigging shows **Problem** with the reason, keeps its tokens, and retries
+    with backoff. Timeouts, `5xx` errors, network errors and `429`s never count either. That record holds the last
     `connectedAt` Rigging saw, and only a `connectedAt` newer than it (or the Admin's Reconnect in Rigging) clears it.
     If Rigging never saw a `connectedAt` (an older HomePort), only the Admin's Reconnect clears it.
-  - So when Rigging's own HomePort token simply expires, the handover stops until an Admin reconnects the two.
+  - When Rigging's own HomePort token simply expires, Rigging shows **Problem** with "reconnect needed" (or, if
+    HomePort has a separate code for an expired token, acts on that code). It doesn't record a removal.
   - An Admin saving a new HomePort token in Rigging counts as Reconnect (step-up, audited) and clears the record.
   - While that record stands, Rigging doesn't hand over a token by itself, not even after a HomePort restore.
   - **Reconnecting in HomePort** clears it: a later `GET` whose `connectedAt` is newer than the recorded `removedAt`.
