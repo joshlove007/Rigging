@@ -214,8 +214,13 @@ public sealed partial class WirePipeline(
         IReadOnlyList<string> categories = connection is { Url: { } url, Token: { } token }
             ? await services.GetRequiredService<WiringService>().CategoriesAsync(url, token, ct)
             : [];
-        var proxies = (await connections.ListConnectionsAsync(ct)).Connections
-            .Where(c => c is { Provider: ProviderCatalog.SynologyProxy, Configured: true, HostId: not null })
+        var configured = (await connections.ListConnectionsAsync(ct)).Connections
+            .Where(c => c is { Provider: ProviderCatalog.SynologyProxy or ProviderCatalog.CaddyEdge, Configured: true, HostId: not null })
+            .ToList();
+        // Rigging serves https://name, so a Caddy that isn't on 443 is only offered with a DSM there to send the name on.
+        var proxies = configured
+            .Where(c => c.Provider == ProviderCatalog.SynologyProxy || c.Values.GetValueOrDefault("port")?.Value == "443"
+                || configured.Exists(d => d.Provider == ProviderCatalog.SynologyProxy && d.HostId == c.HostId))
             .Select(c => new RigProxy(c.HostId!, c.HostName!, c.Key[(c.HostId!.Length + 1)..], c.Name))
             .ToList();
         RigProxy? fronting = null;
@@ -524,7 +529,10 @@ public sealed partial class WirePipeline(
         // A null connection means the host's first; settled now, so discovery, the rule and the record agree.
         var connectionId = proxy.ConnectionId ?? record?.Proxy?.ConnectionId
             ?? (await connections.ListConnectionsAsync(ct)).Connections
-                .FirstOrDefault(c => c.HostId == proxy.HostId && c.Provider == ProviderCatalog.SynologyProxy)?.Key[(proxy.HostId.Length + 1)..];
+                .Where(c => c.HostId == proxy.HostId && c.Provider is ProviderCatalog.SynologyProxy or ProviderCatalog.CaddyEdge)
+                // DSM's own, when the host has one.
+                .OrderBy(c => c.Provider == ProviderCatalog.CaddyEdge)
+                .FirstOrDefault()?.Key[(proxy.HostId.Length + 1)..];
         var target = proxy.Target?.Trim()
             ?? (request.Gate ? await GateAddressAsync(connection, proxy.HostId, connectionId, ct) : upstream);
         if (target is null)
@@ -552,8 +560,10 @@ public sealed partial class WirePipeline(
             Portal = record?.Portal ?? request.Portal,
         };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
+        // Rigging checks the name on port 443, so where Caddy isn't on it, DSM sends the name there.
         var change = await routes.SaveRuleAsync(proxy.HostId, new ProxySaveArgs(connectionId, name,
-            destination.Scheme, destination.IdnHost, destination.Port, request.TabName.Trim()), actor, CancellationToken.None);
+            destination.Scheme, destination.IdnHost, destination.Port, request.TabName.Trim(),
+            Front: connectionId == EdgeNames.ConnectionId ? true : null), actor, CancellationToken.None);
         if (!change.Ok)
         {
             Set(run, WireSteps.Proxy, StepState.Failed, change.Message);

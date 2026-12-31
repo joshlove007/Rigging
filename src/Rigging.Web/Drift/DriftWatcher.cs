@@ -289,7 +289,8 @@ public sealed partial class DriftWatcher : BackgroundService
         var name = seen.Name ?? record.AppName;
         name = name.EndsWith(" (Rigging)", StringComparison.Ordinal) ? name[..^" (Rigging)".Length] : name;
         var change = await _routes.SaveRuleAsync(made.HostId,
-            new ProxySaveArgs(seen.Connection, record.Address, seen.Scheme!, seen.Host!, seen.Port, name), actor, CancellationToken.None);
+            new ProxySaveArgs(seen.Connection, record.Address, seen.Scheme!, seen.Host!, seen.Port, name,
+                Front: seen.Connection == EdgeNames.ConnectionId ? true : null), actor, CancellationToken.None);
         if (!change.Ok)
         {
             return (false, change.Message);
