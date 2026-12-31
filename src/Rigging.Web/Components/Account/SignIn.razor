@@ -1,4 +1,5 @@
 @page "/signin"
+@using Microsoft.EntityFrameworkCore
 @inject Rigging.Web.Auth.Ldap.DirectorySignIn Directory
 @inject NavigationManager Navigation
 @inject SignInSettings Settings
@@ -18,6 +19,13 @@
     @if (_error is not null)
     {
         <p class="rg-signin-error" role="alert">@_error</p>
+    }
+    @if (_noAdmin)
+    {
+        <p class="rg-muted">
+            No admin yet. Make the first one on the server that runs Rigging:
+            <code class="rg-wrap">docker exec -it rigging dotnet Rigging.Web.dll admin create yourname</code>
+        </p>
     }
     @if (_providers.Count > 0 && _layout != SignInPageSettings.LayoutClassic)
     {
@@ -157,6 +165,7 @@
 
     private string _returnUrl = "/";
     private string? _error;
+    private bool _noAdmin;
 
     protected override async Task OnInitializedAsync()
     {
@@ -174,6 +183,8 @@
         var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
         var sso = await SsoSwitch.ReadAsync(db, HttpContext.RequestAborted);
         _providers = sso.Off ? [] : [.. Settings.Providers.Values.Where(p => p.Enabled).OrderBy(p => p.Preset != "ship").ThenBy(p => p.Name, StringComparer.Ordinal)];
+        // A fresh install has a form nobody can use yet. With a provider or a directory, admins can arrive by signing in.
+        _noAdmin = _providers.Count == 0 && !Settings.Ldap.Enabled && !await db.Admins.AnyAsync(HttpContext.RequestAborted);
         // As HomePort: the layout only matters with a provider button, and ?local=1 (or a posted form) shows the form.
         _layout = _providers.Count > 0 ? Page.Current.Layout : SignInPageSettings.LayoutClassic;
         if (_layout == SignInPageSettings.LayoutSsoOnly && (LocalForm == "1" || HttpMethods.IsPost(HttpContext.Request.Method)))

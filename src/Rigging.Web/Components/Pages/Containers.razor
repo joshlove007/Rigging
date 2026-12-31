@@ -130,12 +130,12 @@ else
                                         }
                                         if (app.Containers.Any(c => c.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting))
                                         {
-                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.RestartAlt" Disabled="busy"
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.RestartAlt" Color="Color.Primary" Disabled="busy"
                                                            OnClick="() => ActAsync(app, AppAction.Restart)" title="Restart" aria-label="@($"Restart {app.Name}")" />
                                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Stop" Color="Color.Error" Disabled="busy"
                                                            OnClick="() => ActAsync(app, AppAction.Stop)" title="Stop" aria-label="@($"Stop {app.Name}")" />
                                         }
-                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.CloudSync" Disabled="busy"
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.CloudSync" Color="Color.Primary" Disabled="busy"
                                                        OnClick="() => ActAsync(app, AppAction.Redeploy)" title="Redeploy: pull newer images and recreate"
                                                        aria-label="@($"Redeploy {app.Name}")" />
                                     }

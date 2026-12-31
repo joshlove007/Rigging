@@ -20,7 +20,7 @@
     <RowTemplate>
         <MudTd DataLabel="When" Class="rg-nowrap"><LocalTime Value="@context.At.UtcDateTime" Exact="true" /></MudTd>
         <MudTd DataLabel="Who">@Who(context.Actor)</MudTd>
-        <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action)</span></MudTd>
+        <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action, context.Details)</span></MudTd>
         @{ var (details, id) = SplitDetails(context.Details); }
         <MudTd DataLabel="Details" Class="rg-wrap"><span title="@id">@details</span></MudTd>
         <MudTd DataLabel="From">@context.Address</MudTd>
@@ -170,6 +170,28 @@
     }
 
     internal static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;
+
+    /// <summary>
+    /// As <see cref="Describe(string)"/>, but an app action or install that didn't work, or whose end Rigging didn't see,
+    /// doesn't read as "finished".
+    /// </summary>
+    internal static string Describe(string action, string? details)
+    {
+        var words = Describe(action);
+        var install = action == "library.install.result";
+        if (details is null || !(install || (action.StartsWith("app.", StringComparison.Ordinal) && action.EndsWith(".result", StringComparison.Ordinal))))
+        {
+            return words;
+        }
+
+        // The entry reads "<what>: <state>. <message>". For an install "running" is the app, up; for a job it's Rigging
+        // giving up waiting.
+        bool Says(string state) => details.Contains($": {state}. ", StringComparison.Ordinal);
+        var end = Says(Rigging.Contracts.JobStates.Failed) || (install && Says(Rigging.Contracts.LibraryStates.Refused)) ? "failed"
+            : Says(Rigging.Contracts.JobStates.Unknown) || Says(install ? Rigging.Contracts.LibraryStates.Deploying : Rigging.Contracts.JobStates.Running) ? "not confirmed"
+            : "finished";
+        return words.Replace("finished", end, StringComparison.Ordinal);
+    }
 
     // Newest first, one page at a time from the database.
     private async Task<TableData<AuditEntry>> LoadAsync(TableState state, CancellationToken cancellationToken)

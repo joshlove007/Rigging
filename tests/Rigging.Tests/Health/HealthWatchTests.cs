@@ -9,6 +9,8 @@ using Rigging.Web.Agents;
 using Rigging.Web.Alerts;
 using Rigging.Web.Data;
 using Rigging.Web.Health;
+using Rigging.Web.Status;
+using Inv = Rigging.Tests.Status.Inv;
 
 namespace Rigging.Tests.Health;
 
@@ -200,6 +202,12 @@ public sealed class HealthWatchTests
         var problem = Assert.Single(watch.Problems("h1"));
         Assert.Equal(("web", HealthProblemKind.CrashLoop), (problem.Container, problem.Kind));
         Assert.Contains(watch.Issues("h1", "nas"), i => i.Title == "nas: web keeps restarting" && i.Href == "/hosts/h1");
+        // With the app known, the item opens it; another host's app of the same name doesn't count.
+        var web = Inv.Container("web");
+        var rows = Inv.Compute(null, Inv.Host("h1", Inv.Snapshot(web))).Select(s => new AppRow(s, "nas", [web])).ToList();
+        Assert.Contains(watch.Issues("h1", "nas", apps: rows), i => i.Href == "/apps/h1/container%3Aweb" && i.Action == "Open app");
+        var elsewhere = rows.Select(r => r with { Status = r.Status with { HostId = "h2" } }).ToList();
+        Assert.Contains(watch.Issues("h1", "nas", apps: elsewhere), i => i.Href == "/hosts/h1");
         var audit = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().OrderBy(a => a.Id).ToListAsync(Ct));
         var entry = Assert.Single(audit, a => a.Action == HealthWatch.ProblemAction);
         var alert = AlertWatcher.Classify(entry)!;

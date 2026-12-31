@@ -16,6 +16,8 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Images.ImageUpdates ImageChecks
+@inject Rigging.Web.Health.HealthWatch HealthWatch
+@inject Rigging.Web.Agents.AgentConnections Channel
 @inject BackupCoverage BackupChecks
 @inject Rigging.Web.Drift.DriftWatcher Drift
 
@@ -47,7 +49,11 @@ else
     var local = AppFacts.LocalUrl(row, _addresses);
     // The certificates and secrets it uses that expire soon, unless its status already says so.
     var issues = ExpiryView.Combine(AppFacts.Issues(row), Expiry.Latest?.ForApp(app.HostId, app.AppId) ?? [], [app], Time.GetUtcNow());
-    var problems = issues.Where(i => i.Tone != Tone.Neutral).ToList();
+    // What the overview says about its containers over time (crash loops, out of memory), shown where its link lands.
+    var health = Channel.IsConnected(app.HostId)
+        ? HealthWatch.Issues(app.HostId, row.HostName, apps: [row]).Where(i => i.Action == "Open app").Select(i => i with { Href = null })
+        : [];
+    var problems = health.Concat(issues.Where(i => i.Tone != Tone.Neutral)).ToList();
     var notes = issues.Where(i => i.Tone == Tone.Neutral).ToList();
     var arcaneUrl = _extras?.ProjectUrl ?? (_extras is { ContainerUrls: [var onlyLink] } ? onlyLink.Url : null);
 
@@ -466,7 +472,7 @@ else
                                     <tr>
                                         <td data-label="When" title="@item.At.UtcDateTime.ToString("u")">@Format.Ago(item.At, Time.GetUtcNow())</td>
                                         <td data-label="Who">@item.Actor</td>
-                                        <td data-label="What happened">@Audit.Describe(item.Action)</td>
+                                        <td data-label="What happened">@Audit.Describe(item.Action, item.Details)</td>
                                         <td data-label="Details" class="rg-small rg-wrap">@Plain(item.Details)</td>
                                     </tr>
                                 }
