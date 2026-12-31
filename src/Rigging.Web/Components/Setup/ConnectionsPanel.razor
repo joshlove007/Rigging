@@ -307,11 +307,12 @@ else
         _ = CheckUntriedAsync();
     }
 
-    // A connection nobody has tried since Rigging started is tried once, in the background, so its card can say
-    // whether it works rather than only that it's saved. Tries are shared between pages and remembered.
+    // A connection nobody has tried since Rigging started, or not for a while, is tried in the background, so its card
+    // can say whether it works rather than only that it's saved. Tries are shared between pages and remembered.
     private async Task CheckUntriedAsync()
     {
-        var untried = Mine.Where(c => c is { Configured: true, Locked: false, Check: null } && !_checking.Contains(c.Key)).ToList();
+        var now = Time.GetUtcNow();
+        var untried = Mine.Where(c => c is { Configured: true, Locked: false } && (c.Check is null || c.Check.Stale(now)) && !_checking.Contains(c.Key)).ToList();
         if (untried.Count == 0 || await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is null)
         {
             return;

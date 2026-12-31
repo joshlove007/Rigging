@@ -8,6 +8,8 @@
 @inject StatusService Status
 @inject IServiceScopeFactory Scopes
 @inject SignInSettings SignIn
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject TimeProvider Time
 
 <PageTitle>Settings · Rigging</PageTitle>
 
@@ -117,7 +119,51 @@ else
         catch (OperationCanceledException)
         {
             // The page closed.
+            return;
         }
+
+        await CheckUntriedAsync();
+    }
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    // Connections nobody has tried since Rigging started, or not for a while, are tried again, so the checklist and
+    // tiles say whether they work. The tries are shared with the connection pages.
+    private async Task CheckUntriedAsync()
+    {
+        var untried = _overview!.Connections
+            .Where(c => c is { Kind: ConnectionKind.Dns or ConnectionKind.Containers, Configured: true, Locked: false }
+                && (c.Check is null || c.Check.Stale(Time.GetUtcNow())))
+            .ToList();
+        if (untried.Count == 0 || await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is null)
+        {
+            return;
+        }
+
+        var checks = await Task.WhenAll(untried.Select(async c =>
+        {
+            try
+            {
+                return (c.Key, Check: await Connections.CheckAsync(c, _cts.Token));
+            }
+            catch (Exception)
+            {
+                // The page closed, or the try couldn't be made: the tile stays "not checked".
+                return (c.Key, Check: (ConnectionCheck?)null);
+            }
+        }));
+        var byKey = checks.Where(c => c.Check is not null).ToDictionary(c => c.Key, c => c.Check, StringComparer.Ordinal);
+        if (_cts.IsCancellationRequested || byKey.Count == 0)
+        {
+            return;
+        }
+
+        _overview = _overview with
+        {
+            Connections = [.. _overview.Connections.Select(c => byKey.TryGetValue(c.Key, out var check) ? c with { Check = check } : c)],
+        };
+        await InvokeAsync(StateHasChanged);
     }
 
     private List<string> Zones() =>
@@ -136,26 +182,37 @@ else
     // A host that's offline or didn't answer may hold the settings, so "not set up" can't be claimed.
     private bool Unread => _overview!.Hosts.Any(h => h.Problem is not null);
 
-    private IReadOnlyList<ConnectionInfo> Of(ConnectionKind kind) => [.. _overview!.Connections.Where(c => c.Kind == kind && c.Configured)];
+    private IReadOnlyList<ConnectionInfo> Of(ConnectionKind kind) => [.. _overview!.Connections.Where(c => c.Kind == kind && ConnectionState.Saved(c))];
+
+    // A connection counts as done once it was tried and worked: saved isn't working.
+    private Step Checked(ConnectionKind kind, string title, string hint, string href)
+    {
+        var (done, why) = ConnectionState.Step(Of(kind));
+        return new(done, title, why ?? hint, href);
+    }
 
     private List<Step> Steps() =>
     [
         new(_hostCount > 0, "Add a host", "One command on your Docker machine; its containers show up.", "/hosts"),
-        new(Of(ConnectionKind.Portal).Count > 0, "Connect your portal", "HomePort: web addresses, who gets in and tabs.", "/settings/portals"),
+        new(Of(ConnectionKind.Portal).Count > 0 && _report?.HomePort.Problem is null, "Connect your portal",
+            Of(ConnectionKind.Portal).Count > 0 && _report?.HomePort.Problem is { } portalProblem
+                ? $"Saved, but it doesn't work: {portalProblem}"
+                : "HomePort: web addresses, who gets in and tabs.",
+            "/settings/portals"),
         .. Zones().Count > 0 || !Unread
-            ? [new Step(Zones().Count > 0, "Connect DNS", "So rigging an app can make its records.", "/settings/dns")]
+            ? [Checked(ConnectionKind.Dns, "Connect DNS", "So rigging an app can make its records.", "/settings/dns")]
             : Array.Empty<Step>(),
         .. Managers().Count > 0 || !Unread
-            ? [new Step(Managers().Count > 0, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers")]
+            ? [Checked(ConnectionKind.Containers, "Connect a container manager", "Arcane, for installing, starting and stopping apps.", "/settings/containers")]
             : Array.Empty<Step>(),
         new(_publicAddress, "Set your public address", "So Rigging can tell when a DNS name points somewhere else.", "/settings/dns"),
         new(SignIn.Providers.Values.Any(p => p.Enabled) || SignIn.Ldap.Enabled, "Set up single sign-on",
             "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in", TopLevelOnly: true),
     ];
 
-    // What a tile says for a kind of connection the hosts keep.
-    private (string State, Tone Tone, string Detail) HostTile(int count, string connected, string none) =>
-        count > 0 ? ("Connected", Tone.Good, connected)
+    // What a tile says for a kind of connection the hosts keep: whether they work, not only that they're saved.
+    private (string State, Tone Tone, string Detail) HostTile(ConnectionKind kind, string connected, string none) =>
+        ConnectionState.Tile(Of(kind), connected) is { } known ? known
         : Unread ? ("Can't check", Tone.Warn, "A host is offline or didn't answer, so its settings can't be read.")
         : ("Not set up", Tone.Warn, none);
 
@@ -163,9 +220,9 @@ else
     {
         var zones = Zones();
         var managers = Managers();
-        var dns = HostTile(zones.Count, $"Zones: {string.Join(", ", zones)}", "No DNS zone yet.");
+        var dns = HostTile(ConnectionKind.Dns, zones.Count > 0 ? $"Zones: {string.Join(", ", zones)}" : "Saved.", "No DNS zone yet.");
         yield return new("DNS providers", Icons.Material.Outlined.Public, dns.State, dns.Tone, dns.Detail, "/settings/dns");
-        var arcane = HostTile(managers.Count, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
+        var arcane = HostTile(ConnectionKind.Containers, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
         yield return new("Container managers", Icons.Material.Outlined.ViewInAr, arcane.State, arcane.Tone, arcane.Detail, "/settings/containers");
         var portals = Of(ConnectionKind.Portal);
         var (state, tone) = portals.Count == 0 ? ("Not set up", Tone.Warn)

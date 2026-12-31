@@ -10,6 +10,7 @@
 @inject TimeProvider Time
 @inject Rigging.Web.Expiry.ExpiryService Expiry
 @inject AppsService Apps
+@inject Rigging.Web.Wiring.WirePipeline Pipeline
 @inject IDialogService Dialogs
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
@@ -81,6 +82,20 @@ else
     @if (Error is not null)
     {
         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@Error</MudAlert>
+    }
+
+    @if (Pipeline.Get(app.HostId, app.AppId) is { } run && Rigging.Web.Wiring.WirePipeline.IsWaiting(run))
+    {
+        @* Otherwise only the Rig page shows it, and the approval gets forgotten. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
+            @(run.Unwire ? "Unrigging" : "Rigging") @app.Name is waiting for approval in HomePort.
+            @if (Rigging.Web.Wiring.WirePipeline.ApprovalLink(run) is { } approve)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="@approve" Target="_blank"
+                           rel="noopener noreferrer" Class="ml-2">Approve in HomePort</MudButton>
+            }
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Href="@Links.Publish(app.HostId, app.AppId)" Class="ml-1">See the steps</MudButton>
+        </MudAlert>
     }
 
     <div class="rg-facts-strip">

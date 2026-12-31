@@ -185,15 +185,16 @@ else
 
     protected override void OnInitialized() => _report = Expiry.Latest;
 
-    // The first list can take a few seconds (it asks agents), so only once the page is live.
+    // The first list can take a few seconds (it asks agents), so only once the page is live. With a list already
+    // there, everything but the certificates is read again, so what was made since the hourly check shows up.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _report is not null)
+        if (!firstRender)
         {
             return;
         }
 
-        await LoadAsync(ct => Expiry.GetAsync(ct));
+        await LoadAsync(ct => _report is null ? Expiry.GetAsync(ct) : Expiry.RefreshCheapAsync(ct));
     }
 
     private async Task CheckAsync()

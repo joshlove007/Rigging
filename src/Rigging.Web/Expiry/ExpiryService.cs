@@ -43,6 +43,24 @@ public sealed partial class ExpiryService(
     /// <summary>A new list, every source read again; shares a check that's already running.</summary>
     public Task<ExpiryReport> RefreshAsync(CancellationToken ct) => Start().WaitAsync(ct);
 
+    /// <summary>
+    /// A new list with every source read again except the certificates, which probe each address over the network and
+    /// keep what they found last. Quick enough for a page load, so a token or connection made a minute ago is listed
+    /// without waiting for the hourly check. A full check that's already running is shared instead.
+    /// </summary>
+    public Task<ExpiryReport> RefreshCheapAsync(CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            if (_running is { } running)
+            {
+                return running.WaitAsync(ct);
+            }
+        }
+
+        return ComputeAsync(read: true, ct, only: source => source.Id != TlsExpirySource.SourceId);
+    }
+
     /// <summary>Sets an "expires on" or "rotate by" date on an item that takes one.</summary>
     public async Task<ServiceResult> SetDateAsync(string key, DateOnly date, ExpiryDateKind kind, Actor actor, CancellationToken ct)
     {
@@ -176,16 +194,18 @@ public sealed partial class ExpiryService(
         }
     }
 
-    /// <param name="read">Read every source first; otherwise use what each gave last.</param>
-    internal async Task<ExpiryReport> ComputeAsync(bool read, CancellationToken ct)
+    /// <param name="read">Read the sources first; otherwise use what each gave last.</param>
+    /// <param name="only">With <paramref name="read"/>, the sources to read; the others keep what they gave last.</param>
+    internal async Task<ExpiryReport> ComputeAsync(bool read, CancellationToken ct, Func<IExpirySource, bool>? only = null)
     {
         if (read)
         {
             var sourcesNow = time.GetUtcNow();
-            var results = await Task.WhenAll(_sources.Select(source => ReadAsync(source, sourcesNow, ct)));
-            for (var i = 0; i < _sources.Count; i++)
+            var reading = _sources.Where(source => only?.Invoke(source) ?? true).ToList();
+            var results = await Task.WhenAll(reading.Select(source => ReadAsync(source, sourcesNow, ct)));
+            for (var i = 0; i < reading.Count; i++)
             {
-                _current[_sources[i].Id] = results[i];
+                _current[reading[i].Id] = results[i];
             }
         }
 

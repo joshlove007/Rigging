@@ -24,6 +24,65 @@ public static class ConnectionState
         };
     }
 
+    /// <summary>
+    /// Saved connections that count on the settings overview: set up, or kept behind a locked store (the agent reports
+    /// those as not set up, which they aren't).
+    /// </summary>
+    public static bool Saved(ConnectionInfo connection) => connection is { Configured: true } or { Locked: true };
+
+    /// <summary>
+    /// What a settings tile says about a kind of connection: the worst of them first, and "Working" only when every
+    /// one was tried and worked. Null when none is saved.
+    /// </summary>
+    /// <param name="working">The detail when all of them work, such as "Arcane on josh-pc".</param>
+    public static (string State, Tone Tone, string Detail)? Tile(IReadOnlyList<ConnectionInfo> saved, string working)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        if (saved.Count == 0)
+        {
+            return null;
+        }
+
+        if (saved.FirstOrDefault(c => c.Locked) is { } locked)
+        {
+            return (locked.Store == Rigging.Contracts.SecretStoreStates.Damaged ? "Store damaged" : "Store locked", Tone.Bad, locked.StoreProblem!);
+        }
+
+        if (saved.FirstOrDefault(c => c.Check is { Ok: false }) is { } failing)
+        {
+            return ("Not working", Tone.Bad, $"{Where(failing)}: {failing.Check!.Message}");
+        }
+
+        return saved.Any(c => c.Check is null)
+            ? ("Saved, not checked", Tone.Neutral, working)
+            : ("Working", Tone.Good, working);
+    }
+
+    /// <summary>
+    /// A setup step for a kind of connection: done only once one of them was tried and worked, with a hint that says
+    /// why not otherwise. Null hint: the step's usual one.
+    /// </summary>
+    public static (bool Done, string? Hint) Step(IReadOnlyList<ConnectionInfo> saved)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        if (saved.Any(c => c is { Locked: false, Check.Ok: true }))
+        {
+            return (true, null);
+        }
+
+        return saved switch
+        {
+            [] => (false, null),
+            _ when saved.FirstOrDefault(c => c.Locked) is { } locked => (false, locked.StoreProblem),
+            _ when saved.FirstOrDefault(c => c.Check is { Ok: false }) is { } failing =>
+                (false, $"Saved, but it doesn't work. {Where(failing)}: {failing.Check!.Message}"),
+            _ => (false, "Saved. Rigging is checking that it works."),
+        };
+    }
+
+    private static string Where(ConnectionInfo connection) =>
+        connection.HostName is { } host ? $"{connection.Name} on {host}" : connection.Name;
+
     /// <summary>The address fields of a connection form: they must be web addresses.</summary>
     public static bool IsAddressField(string key) => key is "url" or "webUrl";
 

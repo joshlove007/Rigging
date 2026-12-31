@@ -46,7 +46,13 @@ public sealed record ConnectionInfo(
 }
 
 /// <summary>What happened when Rigging last tried a saved connection.</summary>
-public sealed record ConnectionCheck(bool Ok, string Message, DateTimeOffset At);
+public sealed record ConnectionCheck(bool Ok, string Message, DateTimeOffset At)
+{
+    /// <summary>How long a try speaks for a connection before a page that shows it tries again.</summary>
+    public static readonly TimeSpan MaxAge = TimeSpan.FromMinutes(30);
+
+    public bool Stale(DateTimeOffset now) => now - At > MaxAge;
+}
 
 /// <summary>A host that connections can be added to.</summary>
 public sealed record ConnectionHost(string HostId, string Name, bool Connected, bool CanReceiveSecrets, string? Problem);

@@ -431,6 +431,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             "auth.required" or "auth.token-refused" => "HomePort refused the token. Replace it in Settings.",
             "plan.owner-ref-needs-owner" => "The HomePort token must be a service token owned by rigging.",
             "owner.not-yours" => $"HomePort refused the plan{step}: that item isn't Rigging's.",
+            { } when answer.Status == System.Net.HttpStatusCode.NotFound =>
+                $"HomePort couldn't find what Rigging asked for{step}. It may have been removed in HomePort already, or this HomePort is older than Rigging needs.",
             { } code => $"HomePort refused the request{step} (HTTP {(int?)answer.Status}, {code}).",
             null => $"HomePort answered HTTP {(int?)answer.Status}{step}.",
         };
