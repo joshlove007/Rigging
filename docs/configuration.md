@@ -499,6 +499,20 @@ value saved in the UI wins over the matching environment variable; clear the fie
 connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
 too. There's no approval step on the host.
 
+## Backups of Rigging's database
+
+**Settings > Backups** backs Rigging's database up every day by default (or every week, or only on request), keeps
+the newest 14 (1 to 365), and has **Back up now**. Each backup is a consistent copy made with SQLite's online backup
+while Rigging runs, written to `backups` beside the database (`<Rigging:DataPath>/backups/rigging-<UTC time>.db`),
+readable only by the user Rigging runs as. Every backup, failure and settings change is in the audit log.
+
+A backup holds exactly what the database holds: hosts, apps, settings, admin accounts with their password hashes,
+the audit log, and the secrets Rigging keeps itself, still encrypted. It doesn't hold the Data Protection keys in
+`<Rigging:DataPath>/keys`, which those secrets need, so keep a copy of that folder somewhere safe too. Nor does it
+hold anything an agent keeps on its host (its secret store and state): back those up with the host. Restoring from
+the page and exports come later (see [plan.md](plan.md)); to restore by hand, stop Rigging, copy a backup over
+`rigging.db` and delete any `rigging.db-wal` and `rigging.db-shm` beside it, then start Rigging.
+
 ## Certificates and secrets that expire
 
 **Settings > Expiring** lists every certificate and secret Rigging knows about: its name, kind, where it's used, the
