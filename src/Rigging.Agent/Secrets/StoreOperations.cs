@@ -19,9 +19,14 @@ internal sealed class StoreOperations(SecretStore store, string hostId, string s
         {
             if (args.Saved)
             {
-                return store.ForgetRecoveryKey()
-                    ? new(true, "Saved. The agent no longer keeps the recovery key, so keep your copy safe.")
-                    : new(true, "No recovery key was waiting.");
+                if (store.ForgetRecoveryKey(args.SavedKey))
+                {
+                    return new(true, "Saved. The agent no longer keeps the recovery key, so keep your copy safe.");
+                }
+
+                return store.PendingRecoveryKey() is null
+                    ? new(true, "No recovery key was waiting.")
+                    : new(false, "The recovery key was replaced since it was shown, so that one no longer works. Show the new one.");
             }
 
             if (args.SealedRecoveryKey is { } box)
@@ -33,6 +38,13 @@ internal sealed class StoreOperations(SecretStore store, string hostId, string s
             if (args.ReceiverKey is not { Length: > 0 } receiver)
             {
                 return new(false, "Nothing to seal the recovery key to.");
+            }
+
+            if (args.Replace)
+            {
+                var replaced = store.ReplaceRecoveryKey();
+                return new(true, "The old recovery key no longer works. Save this new one somewhere safe, away from this host's backups.",
+                    SealedSecrets.Seal(receiver, SecretStore.FormatRecoveryKey(replaced), StoreRecoveryArgs.SecretContext(hostId)), Replaced: true);
             }
 
             if (store.PendingRecoveryKey() is not { } pending)

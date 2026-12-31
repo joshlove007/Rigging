@@ -318,7 +318,8 @@ public sealed partial class StatusService(
             .OrderBy(r => r.Status.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return new StatusReport(now, rows, hosts.Count, homePortState, notes);
+        var gateRoutes = homePort?.GateApps?.Select(g => (g.Host, g.PathPrefix)).Distinct().Count();
+        return new StatusReport(now, rows, hosts.Count, homePortState, notes, gateRoutes);
     }
 
     /// <summary>

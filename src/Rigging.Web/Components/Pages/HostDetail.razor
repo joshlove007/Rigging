@@ -13,11 +13,12 @@
 @inject StatusService Status
 @inject IDataProtectionProvider Protection
 @inject HomePortClient HomePort
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Connections.RecoveryKeys RecoveryKeys
+@inject Rigging.Web.Auth.StepUp StepUp
 @inject TimeProvider Time
 
 <PageTitle>@(_host?.Name ?? "Host") · Rigging</PageTitle>
@@ -110,6 +111,8 @@ else
         </section>
     </div>
 
+    <HostHealthPanel HostId="@host.Id" Facts="_facts" Connected="host.Connected" />
+
     @if (_secrets is { } store)
     {
         @* Secret names and what uses them are metadata only; connection names are untrusted text. *@
@@ -127,7 +130,8 @@ else
                 <div class="d-flex gap-2 align-center mb-2">
                     <MudTextField T="string" @bind-Value="_unlockKey" Label="Recovery key" Variant="Variant.Outlined" Margin="Margin.Dense"
                                   InputType="InputType.Password" autocomplete="off" Class="rg-grow" />
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected" OnClick="UnlockAsync">Unlock</MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected"
+                               OnClick="@(() => ConfirmedAsync(KeyAction.Unlock))">Unlock</MudButton>
                 </div>
             }
             else if (store.State == SecretStoreStates.Damaged)
@@ -138,15 +142,54 @@ else
                 </MudAlert>
             }
 
+            @if (_stepUp is { } need)
+            {
+                <MudAlert Severity="Severity.Info" Class="mb-2">
+                    @if (need.Way == StepUpWay.Code)
+                    {
+                        <p>Confirm it's you: enter a code from your authenticator app.</p>
+                        <div class="d-flex gap-2 align-center mt-2">
+                            <MudTextField T="string" @bind-Value="_stepUpCode" Label="Authenticator code" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                          InputMode="InputMode.numeric" autocomplete="one-time-code" MaxLength="6" />
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy" OnClick="ConfirmCodeAsync">Confirm</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="CancelStepUp">Cancel</MudButton>
+                        </div>
+                    }
+                    else if (need.Way == StepUpWay.Provider)
+                    {
+                        @* Providers won't show their sign-in page inside a frame, so docked it opens in a new tab. *@
+                        <Rigging.Web.Components.Tokens.TopLevelOnly>
+                            <ChildContent>
+                                <p>Confirm it's you: sign in again with @need.ProviderName. You come back here afterwards; then click the button again.</p>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Href="@need.StartUrl">Sign in again</MudButton>
+                            </ChildContent>
+                            <Otherwise>
+                                <p>Confirm it's you: sign in again with @need.ProviderName in the tab that opens, then come back here and click the button again.</p>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Href="@need.StartUrl" Target="_blank" rel="noopener">Sign in again</MudButton>
+                            </Otherwise>
+                        </Rigging.Web.Components.Tokens.TopLevelOnly>
+                        <MudButton Variant="Variant.Text" Class="mt-2" OnClick="CancelStepUp">Cancel</MudButton>
+                    }
+                    else
+                    {
+                        <p>Rigging needs a second factor to confirm it's you, and this account has none it can ask for. Set up two-factor sign-in first.</p>
+                    }
+                </MudAlert>
+            }
+
             @if (_recoveryKey is { } key)
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">
                     <p>
-                        This is the recovery key for this host's secret store, and Rigging won't show it again. Keep it
-                        somewhere safe, such as your password manager, and not with the host's backups: together with a
-                        backup of the state folder it opens every secret.
+                        This is the recovery key for this host's secret store. Keep it somewhere safe, such as your
+                        password manager, and not with the host's backups: together with a backup of the state folder it
+                        opens every secret.
                     </p>
-                    <p class="mt-2"><code class="rg-strong" aria-label="Recovery key">@key</code></p>
+                    <p class="mt-2">
+                        Until you press "I've saved it", Rigging offers to show it again here. After that it can't: if it's
+                        lost, use Replace recovery key.
+                    </p>
+                    <CopyBox Value="@key" Label="Recovery key" />
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Disabled="_recoveryBusy" OnClick="SavedRecoveryAsync">I've saved it</MudButton>
                 </MudAlert>
             }
@@ -156,8 +199,16 @@ else
                     This host's secret store has a recovery key that hasn't been saved yet. You need it to bring the
                     agent's secrets back on a new machine.
                     <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" Disabled="_recoveryBusy || !host.Connected"
-                               OnClick="ShowRecoveryAsync">Show recovery key</MudButton>
+                               OnClick="@(() => ConfirmedAsync(KeyAction.Show))">Show recovery key</MudButton>
                 </MudAlert>
+            }
+            else if (store.State == SecretStoreStates.Open)
+            {
+                <p class="rg-small mb-2">
+                    Lost the recovery key, or think someone else has it?
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected"
+                               OnClick="ReplaceRecoveryAsync">Replace recovery key</MudButton>
+                </p>
             }
 
             @if (store.Items.Count > 0)
@@ -201,9 +252,9 @@ else
                             var access = AppFacts.Access(row);
                             <tr>
                                 <td data-label="App"><div class="rg-app-name"><AppIcon App="row.Status" /><a class="rg-strong rg-app-link rg-row-link" href="@Links.App(host.Id, row.Status.AppId)">@row.Status.Name</a></div></td>
-                                <td data-label="Status"><Pill Text="@state" Tone="tone" Title="@row.Status.Health.Text" /></td>
+                                <td data-label="Status"><StatusBadge Label="@state" Status="tone" Title="@row.Status.Health.Text" /></td>
                                 <td data-label="Ports" class="rg-small">@(AppFacts.OpenPorts(row.Containers) is { Count: > 0 } ports ? string.Join(", ", ports) : "none")</td>
-                                <td data-label="Who can reach it"><Pill Text="@access.Label" Tone="access.Tone" Title="@access.Detail" /></td>
+                                <td data-label="Who can reach it"><StatusBadge Label="@access.Label" Status="access.Tone" Title="@access.Detail" /></td>
                             </tr>
                         }
                     </tbody>
@@ -231,6 +282,13 @@ else
     private string? _recoveryKey;
     private string? _unlockKey;
     private bool _recoveryBusy;
+
+    private enum KeyAction { Show, Unlock, Replace }
+
+    // The fresh second factor asked for before an action with the recovery key, and the action it's for.
+    private StepUpNeed? _stepUp;
+    private KeyAction? _stepUpFor;
+    private string? _stepUpCode;
     private string? _addresses;
     private bool _edge;
     private string? _edgeContainer;
@@ -253,6 +311,7 @@ else
         var id = _loadedId = HostId;
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
         (_secrets, _recoveryKey, _unlockKey) = (null, null, null);
+        (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
         _report = Status.Latest;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -458,11 +517,11 @@ else
     private async Task RemoveAsync()
     {
         var host = _host!;
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             $"Remove {host.Name}?",
             "Its agent's key stops working straight away and its inventory is deleted. Its containers keep running. To add the host again, pair it with a new code.",
-            yesText: "Remove", cancelText: "Cancel");
-        if (confirmed != true)
+            "Remove", "Cancel");
+        if (!confirmed)
         {
             return;
         }
@@ -494,7 +553,72 @@ else
         _ => "Secret",
     };
 
-    private async Task ShowRecoveryAsync()
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    // Every action with the recovery key needs the session to have confirmed it's the admin just now.
+    private async Task ConfirmedAsync(KeyAction action)
+    {
+        var id = HostId;
+        var session = await SessionIdAsync();
+        if (!StepUp.IsFresh(session))
+        {
+            var need = await StepUp.HowAsync(session, Links.Host(id), _cts.Token);
+            if (id == HostId)
+            {
+                (_stepUp, _stepUpFor, _stepUpCode) = (need, action, null);
+            }
+
+            return;
+        }
+
+        (_stepUp, _stepUpFor) = (null, null);
+        await (action switch
+        {
+            KeyAction.Show => ShowRecoveryAsync(replace: false),
+            KeyAction.Replace => ShowRecoveryAsync(replace: true),
+            _ => UnlockAsync(),
+        });
+    }
+
+    private async Task ConfirmCodeAsync()
+    {
+        var code = _stepUpCode;
+        _stepUpCode = null;
+        _recoveryBusy = true;
+        try
+        {
+            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
+            {
+                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+                return;
+            }
+        }
+        finally
+        {
+            _recoveryBusy = false;
+        }
+
+        if (_stepUpFor is { } action)
+        {
+            await ConfirmedAsync(action);
+        }
+    }
+
+    private void CancelStepUp() => (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
+
+    private async Task ReplaceRecoveryAsync()
+    {
+        var confirmed = await Confirm.AskAsync(
+            "Replace the recovery key?",
+            "Rigging makes a new recovery key and shows it to you. The current one stops working straight away, so only the new one can unlock this host's secrets.",
+            "Replace", "Cancel");
+        if (confirmed)
+        {
+            await ConfirmedAsync(KeyAction.Replace);
+        }
+    }
+
+    private async Task ShowRecoveryAsync(bool replace)
     {
         var id = HostId;
         _recoveryBusy = true;
@@ -506,7 +630,10 @@ else
                 return;
             }
 
-            var reply = await RecoveryKeys.ShowAsync(id, actor, _cts.Token);
+            var session = await SessionIdAsync();
+            var reply = replace
+                ? await RecoveryKeys.ReplaceAsync(id, actor, session, _cts.Token)
+                : await RecoveryKeys.ShowAsync(id, actor, session, _cts.Token);
             if (id != HostId)
             {
                 return;
@@ -539,7 +666,7 @@ else
                 return;
             }
 
-            var result = await RecoveryKeys.UnlockAsync(id, _unlockKey ?? "", actor, _cts.Token);
+            var result = await RecoveryKeys.UnlockAsync(id, _unlockKey ?? "", actor, await SessionIdAsync(), _cts.Token);
             if (id != HostId)
             {
                 return;
@@ -571,7 +698,7 @@ else
                 return;
             }
 
-            var result = await RecoveryKeys.SavedAsync(id, actor, _cts.Token);
+            var result = await RecoveryKeys.SavedAsync(id, actor, _recoveryKey ?? "", _cts.Token);
             if (id != HostId)
             {
                 return;
@@ -597,7 +724,7 @@ else
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose()
     {
-        (_recoveryKey, _unlockKey) = (null, null);
+        (_recoveryKey, _unlockKey, _stepUpCode) = (null, null, null);
         _cts.Cancel();
     }
 }

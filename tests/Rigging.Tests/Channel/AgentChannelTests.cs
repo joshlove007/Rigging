@@ -55,6 +55,62 @@ public sealed class AgentChannelTests
     }
 
     [Fact]
+    public async Task Rigging_knows_how_far_off_a_hosts_clock_is_even_when_it_refuses_it()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        using var cts = new CancellationTokenSource(Patience);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var (good, goodPairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var (ahead, aheadPairing, _) = await PairAgentAsync(app, factory, cts.Token, hostName: "pc",
+            agentTime: new OffsetTime(TimeSpan.FromMinutes(3)));
+
+        var session = good.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(goodPairing.HostId), cts.Token);
+        await ahead.RunOnceAsync(Connect(app), cts.Token);
+
+        Assert.True(connections.Clock(goodPairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+        Assert.False(connections.IsConnected(aheadPairing.HostId));
+        var offset = connections.Clock(aheadPairing.HostId)!.Offset;
+        Assert.InRange(offset, TimeSpan.FromMinutes(3) - TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(10));
+        connections.Disconnect(goodPairing.HostId);
+        await session.WaitAsync(cts.Token);
+    }
+
+    [Fact]
+    public async Task An_old_or_refused_message_never_moves_the_clock_reading_over_an_accepted_one()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        using var cts = new CancellationTokenSource(Patience);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var (good, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var session = good.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var minutes = (int m) => now + (long)TimeSpan.FromMinutes(m).TotalMilliseconds;
+
+        // Connected: a refused message (someone resending an old hello, say) says nothing about the clock.
+        connections.NoteClock(pairing.HostId, minutes(-5), accepted: false);
+        Assert.True(connections.Clock(pairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+
+        connections.Disconnect(pairing.HostId);
+        await session.WaitAsync(cts.Token);
+        // Gone, but sent before the last accepted message: an old one resent.
+        connections.NoteClock(pairing.HostId, minutes(-5), accepted: false);
+        Assert.True(connections.Clock(pairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+
+        // Gone, and sent after it: the host's clock really is off, and that's why it can't connect.
+        connections.NoteClock(pairing.HostId, minutes(4), accepted: false);
+        Assert.InRange(connections.Clock(pairing.HostId)!.Offset, TimeSpan.FromMinutes(4) - TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(10));
+    }
+
+    private sealed class OffsetTime(TimeSpan offset) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => System.GetUtcNow() + offset;
+    }
+
+    [Fact]
     public async Task Pairing_the_first_inventory_and_removal_show_in_the_status_report_at_once()
     {
         await using var factory = new RiggingFactory();
@@ -639,7 +695,7 @@ public sealed class AgentChannelTests
 
     private static async Task<(AgentChannel Channel, PairingInfo Pairing, string Output)> PairAgentAsync(
         WebApplicationFactory<Program> app, RiggingFactory factory, CancellationToken ct,
-        string hostName = "nas", IAgentOperations? operations = null)
+        string hostName = "nas", IAgentOperations? operations = null, TimeProvider? agentTime = null)
     {
         var code = await AgentTestHost.NewCodeAsync(app, hostName);
         var state = new AgentState(Path.Combine(factory.DataPath, "agent-state-" + hostName));
@@ -659,7 +715,7 @@ public sealed class AgentChannelTests
         }
         Assert.True(PeerKey.TryImport(pairing.ControlPlaneKey, out var controlPlane));
         var channel = new AgentChannel(
-            pairing, state.LoadSigningKey(), controlPlane!, operations ?? new FakeOperations(), TimeProvider.System, TextWriter.Null);
+            pairing, state.LoadSigningKey(), controlPlane!, operations ?? new FakeOperations(), agentTime ?? TimeProvider.System, TextWriter.Null);
         return (channel, pairing, output.ToString());
     }
 

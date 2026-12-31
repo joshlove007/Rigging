@@ -57,7 +57,7 @@
                 Pairing code for <strong>@_codeHostName</strong>: <code class="rg-code">@_code.Code</code>
             </MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                Works once, until @_code.ExpiresAt.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture) UTC.
+                Works once, until @Zone.Clock(_code.ExpiresAt.UtcDateTime).
                 @if (_code.RePairsHostId is not null)
                 {
                     <span>It pairs the existing host @_codeHostName again and replaces its key.</span>
@@ -157,7 +157,7 @@ else
                 <header>
                     <MudIcon Icon="@Icons.Material.Outlined.Dns" Class="rg-host-icon" />
                     <h2 class="rg-grow">@host.Name</h2>
-                    <Pill Text="@(host.Connected ? "Online" : "Offline")" Tone="@(host.Connected ? Tone.Good : Tone.Bad)" />
+                    <StatusBadge Label="@(host.Connected ? "Online" : "Offline")" Status="@(host.Connected ? Tone.Good : Tone.Warn)" />
                 </header>
                 <dl class="rg-facts rg-facts-tight">
                     <dt>System</dt>
@@ -376,6 +376,10 @@ else
             });
         }, CancellationToken.None);
     }
+
+    // The viewer's time zone, from the layout's BrowserZone.
+    [CascadingParameter]
+    private BrowserTimeZone Zone { get; set; } = BrowserTimeZone.Utc;
 
     private async Task CopyAsync(string text)
     {

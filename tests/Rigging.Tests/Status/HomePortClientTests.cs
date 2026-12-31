@@ -480,6 +480,18 @@ public sealed class HomePortClientTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Client(handler).FetchAsync(BaseUrl, Token, cts.Token));
     }
 
+    [Fact]
+    public async Task A_token_refused_for_gate_apps_and_tabs_alike_is_said_once()
+    {
+        var handler = new StubHandler(_ => Problem(401, "auth.token-refused"));
+
+        var snapshot = await Client(handler).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
+
+        Assert.StartsWith("HomePort refused the token", snapshot.Problem, StringComparison.Ordinal);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(snapshot.Problem!, "refused the token"));
+        Assert.DoesNotContain("Tabs:", snapshot.Problem, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Unauthorized, "HTTP 401")]
     [InlineData(HttpStatusCode.Found, "redirect")]
@@ -509,7 +521,7 @@ public sealed class HomePortClientTests
         var down = await Client(failing).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
         var notJson = await Client(garbage).FetchAsync(BaseUrl, Token, TestContext.Current.CancellationToken);
 
-        Assert.Equal("Couldn't connect to HomePort.", down.Problem);
+        Assert.StartsWith("Couldn't connect to HomePort: nothing answered at that address and port.", down.Problem, StringComparison.Ordinal);
         Assert.StartsWith("HomePort's answer wasn't JSON.", notJson.Problem, StringComparison.Ordinal);
         Assert.DoesNotContain(Token, notJson.Problem, StringComparison.Ordinal);
     }

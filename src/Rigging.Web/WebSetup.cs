@@ -29,6 +29,7 @@ internal static class WebSetup
             mud.SnackbarConfiguration.VisibleStateDuration = 4000;
             mud.SnackbarConfiguration.PreventDuplicates = true;
         });
+        services.AddScoped<Components.Parts.ConfirmDialogs>();
 
         services.AddAuthentication(AdminSessionHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, AdminSessionHandler>(AdminSessionHandler.SchemeName, null);
@@ -50,6 +51,7 @@ internal static class WebSetup
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
+        services.AddSingleton<StepUp>();
         services.AddSingleton<LocalSignInStore>();
         services.AddSingleton(sp => new SignInPageStore(
             sp.GetRequiredService<IServiceScopeFactory>(),

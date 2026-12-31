@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Json.Schema;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Web.Dock;
 using Rigging.Web.Hosting;
@@ -203,7 +204,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
     }
 
     [Fact]
-    public async Task The_page_tells_dock_js_to_move_the_menu_into_the_host_only_when_set()
+    public async Task The_page_tells_dock_js_to_move_the_menu_into_the_host_unless_the_side_menu_is_kept()
     {
         await using var framed = fixture.App.WithWebHostBuilder(b => b.UseSetting(SecurityHeaders.FrameAncestorsSetting, "https://homeport.example.com"));
         var session = await SessionAsync(framed, await AddAdminAsync(framed, "dock-nav"));
@@ -222,10 +223,33 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
                 scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>(), inHost, "admin test", null, Ct);
         }
 
+        // By default the menu goes into the host's bar (cohesion item 4).
+        Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
+        await SetAsync(false);
         Assert.DoesNotContain("rigging-dock-nav", await PageAsync(), StringComparison.Ordinal);
         await SetAsync(true);
         Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
-        await SetAsync(false);
+
+        async Task StoreRawAsync(string? value)
+        {
+            await using var scope = framed.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
+            var row = await db.Settings.AsTracking().SingleOrDefaultAsync(s => s.Key == Rigging.Web.Settings.DockSettings.Key, Ct);
+            if (row is null)
+            {
+                row = new Rigging.Web.Data.Setting { Key = Rigging.Web.Settings.DockSettings.Key };
+                db.Settings.Add(row);
+            }
+
+            row.Value = value;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        // Rows the old switch left: on stored "true", which still means HomePort's bar.
+        await StoreRawAsync("true");
+        Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
+        // Turned on and then off again, the old switch left the row with a null value: that admin chose the side menu.
+        await StoreRawAsync(null);
         Assert.DoesNotContain("rigging-dock-nav", await PageAsync(), StringComparison.Ordinal);
     }
 }

@@ -3,6 +3,7 @@
 @attribute [MainNav("Apps", Order = 20, Icon = Icons.Material.Outlined.Apps)]
 @inherits ReportPage
 @inject TimeProvider Time
+@inject Rigging.Web.Wiring.WirePipeline Wiring
 
 <PageTitle>Apps · Rigging</PageTitle>
 
@@ -116,10 +117,10 @@ else
                             </td>
                             <td data-label="Status">
                                 <div class="rg-chips">
-                                    <Pill Text="@state" Tone="tone" Title="@app.Health.Text" />
+                                    <StatusBadge Label="@state" Status="tone" Title="@app.Health.Text" />
                                     @if (row.Containers.Any(c => !c.Inspected))
                                     {
-                                        <Pill Text="not inspected" Tone="Tone.Warn" Title="Docker couldn't inspect a container." />
+                                        <StatusBadge Label="not inspected" Status="Tone.Warn" Title="Docker couldn't inspect a container." />
                                     }
                                 </div>
                                 @if (issues > 0)
@@ -132,13 +133,17 @@ else
                                 {
                                     <a href="@url" target="_blank" rel="noopener noreferrer">@Shown(url)<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
                                 }
+                                else if (Rigging.Web.Wiring.WirePipeline.IsWaiting(Wiring.Get(app.HostId, app.AppId)))
+                                {
+                                    <a href="@Links.Publish(app.HostId, app.AppId)"><StatusBadge Label="Waiting for approval in HomePort" Status="Tone.Warn" /></a>
+                                }
                                 else
                                 {
                                     <span class="rg-muted">none</span>
                                 }
                             </td>
                             <td data-label="Who can reach it">
-                                <Pill Text="@access.Label" Tone="access.Tone" Title="@access.Detail" />
+                                <StatusBadge Label="@access.Label" Status="access.Tone" Title="@access.Detail" />
                             </td>
                             <td class="rg-row-actions">
                                 @if (app.Route.Routes.Count == 0 && AppFacts.OpenPorts(row.Containers).Count > 0)

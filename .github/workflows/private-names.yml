@@ -1,0 +1,33 @@
+name: Private names
+
+# Fails when a blocked name appears anywhere in the tree. The list lives in the PRIVATE_NAMES repository secret, one
+# case-insensitive fixed string per line, and is never committed. Logs on this repo are public, so the job prints only
+# file:line for each hit, never the list or the matched text. Without the secret (forks, or not set yet) it skips.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-names-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Private names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check the tree for private names
+        env:
+          PRIVATE_NAMES: ${{ secrets.PRIVATE_NAMES }}
+        run: bash .github/scripts/check-private-names.sh

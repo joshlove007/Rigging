@@ -197,14 +197,76 @@ internal sealed partial class SecretStore
         }
     }
 
-    /// <summary>An admin saved the recovery key: the store forgets it. False when none was waiting.</summary>
+    /// <summary>
+    /// Makes a new recovery key in place of the old one, which stops working at once. The data key is replaced too, so
+    /// the old recovery key can't open the store as it is now even with an older copy of its wrap; an older backup still
+    /// opens with it, with the secrets as they were then. The new key waits, encrypted inside the store, until an admin
+    /// has saved it, like the first one.
+    /// </summary>
+    /// <returns>The new key.</returns>
+    /// <exception cref="AgentRefusal">There's no store, or it's locked or damaged.</exception>
+    public string ReplaceRecoveryKey()
+    {
+        lock (_lock)
+        {
+            using var held = HoldLock();
+            var opened = Load(keepKey: true);
+            try
+            {
+                if (opened is not { State: SecretStoreStates.Open, Envelope: { } envelope, DataKey: { } dataKey, Contents: { } contents })
+                {
+                    throw new AgentRefusal(opened.State == SecretStoreStates.None
+                        ? "This host's agent hasn't stored any secrets yet, so it has no recovery key."
+                        : "The agent's secret store isn't open, so its recovery key can't be replaced. Unlock it first.");
+                }
+
+                var machine = ReadKey() ?? throw new AgentRefusal("The agent's secret store key file went missing. Unlock the store first.");
+                var recovery = RandomNumberGenerator.GetString(Alphabet, RecoveryLength);
+                var kek = RecoveryKek(recovery, envelope.Id);
+                var newKey = RandomNumberGenerator.GetBytes(KeyLength);
+                try
+                {
+                    var next = envelope with
+                    {
+                        MachineKey = SealBox(machine, newKey, Aad(envelope.Id, "machine")),
+                        RecoveryKey = SealBox(kek, newKey, Aad(envelope.Id, "recovery")),
+                    };
+                    WriteEnvelope(next with
+                    {
+                        Payload = SealPayload(newKey, next, contents with { PendingRecoveryKey = recovery, RecoveryKeySavedAt = null }),
+                    });
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(kek);
+                    CryptographicOperations.ZeroMemory(newKey);
+                    CryptographicOperations.ZeroMemory(machine);
+                }
+
+                return recovery;
+            }
+            finally
+            {
+                if (opened.DataKey is { } key)
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// An admin saved the recovery key: the store forgets it. With <paramref name="shown"/> (its
+    /// <see cref="StoreRecoveryArgs.KeyHash"/>), only if that's the key waiting, so a key replaced meanwhile isn't dropped unseen.
+    /// False when none, or another one, was waiting.
+    /// </summary>
     /// <exception cref="AgentRefusal">The store is locked or damaged.</exception>
-    public bool ForgetRecoveryKey()
+    public bool ForgetRecoveryKey(string? shown = null)
     {
         var forgot = false;
         Edit(_ => { }, contents =>
         {
-            forgot = contents.PendingRecoveryKey is not null;
+            forgot = contents.PendingRecoveryKey is { } pending && (shown is null || shown == StoreRecoveryArgs.KeyHash(FormatRecoveryKey(pending)));
             return forgot ? contents with { PendingRecoveryKey = null, RecoveryKeySavedAt = _time.GetUtcNow() } : contents;
         });
         return forgot;

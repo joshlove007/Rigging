@@ -76,6 +76,20 @@ public static class AppFacts
     public static IReadOnlyList<int> OpenPorts(IReadOnlyList<ContainerInfo> containers) =>
         [.. containers.SelectMany(c => c.Ports).Where(p => !p.IsLoopback).Select(p => p.HostPort).Distinct().Order()];
 
+    /// <summary>Ports published on a loopback address only, such as <c>127.0.0.1:5432</c>: only the host itself opens them.</summary>
+    public static IReadOnlyList<int> HostOnlyPorts(IReadOnlyList<ContainerInfo> containers)
+    {
+        ArgumentNullException.ThrowIfNull(containers);
+        var open = OpenPorts(containers).ToHashSet();
+        return [.. containers.SelectMany(c => c.Ports).Where(p => p.IsLoopback && !open.Contains(p.HostPort)).Select(p => p.HostPort).Distinct().Order()];
+    }
+
+    /// <summary>"Only this host can open it: port 5432 is published on 127.0.0.1." The same words as the Ports tab.</summary>
+    public static string HostOnlyText(IReadOnlyList<int> ports) =>
+        $"Only this host can open it: {(ports.Count == 1 ? "port" : "ports")} {List(ports)} {(ports.Count == 1 ? "is" : "are")} published on 127.0.0.1.";
+
+    private static string List(IReadOnlyList<int> ports) => string.Join(", ", ports.Take(3)) + (ports.Count > 3 ? ", …" : "");
+
     public static Access Access(AppRow row)
     {
         ArgumentNullException.ThrowIfNull(row);
@@ -97,8 +111,7 @@ public static class AppFacts
         var ports = OpenPorts(row.Containers);
         if (ports.Count > 0)
         {
-            var list = string.Join(", ", ports.Take(3)) + (ports.Count > 3 ? ", …" : "");
-            return new Access($"Port {list}", Tone.Neutral, "Reachable on your network by port, without a web address.");
+            return new Access($"Port {List(ports)}", Tone.Neutral, "Reachable on your network by port, without a web address.");
         }
 
         if (row.Containers.Any(c => c.Risk.HostNetwork))
@@ -106,8 +119,14 @@ public static class AppFacts
             return new Access("Host network", Tone.Neutral, "Shares the host's network, so its ports are the host's.");
         }
 
-        return row.Containers.Any(c => !c.Inspected)
-            ? new Access("Unknown", Tone.Neutral, "Docker couldn't inspect a container, so its ports aren't known.")
+        if (row.Containers.Any(c => !c.Inspected))
+        {
+            return new Access("Unknown", Tone.Neutral, "Docker couldn't inspect a container, so its ports aren't known.");
+        }
+
+        // Published, but on 127.0.0.1: the Ports tab calls these "This host only", so this says so too.
+        return HostOnlyPorts(row.Containers) is { Count: > 0 } local
+            ? new Access("This host only", Tone.Neutral, HostOnlyText(local))
             : new Access("Internal only", Tone.Neutral, "No published ports: only other containers can reach it.");
     }
 

@@ -11,10 +11,10 @@ public sealed class ContractsTests
         var container = new ContainerInfo(
             "abc", "sonarr", ContainerState.Running, HealthState.Healthy, "unless-stopped", DateTimeOffset.UnixEpoch,
             new ImageInfo("lscr.io/linuxserver/sonarr:latest", "sha256:01"),
-            new ComposeInfo("arr", "sonarr", "/volume1/docker/arr", ["/volume1/docker/arr/compose.yaml"], new string('a', 64)),
+            new ComposeInfo("arr", "sonarr", "/path/to/docker/arr", ["/path/to/docker/arr/compose.yaml"], new string('a', 64)),
             [new PortBinding("0.0.0.0", 8989, 8989, "tcp")],
             [new NetworkAttachment("bridge", "172.17.0.2", [])],
-            [new MountInfo(MountKind.Bind, "/config", "/volume1/docker/sonarr", null, null, null, false)],
+            [new MountInfo(MountKind.Bind, "/config", "/path/to/docker/sonarr", null, null, null, false)],
             ["com.docker.compose.project"],
             new Dictionary<string, string> { ["com.docker.compose.project"] = "arr" },
             new RiskFlags(false, false, false, false, false, []));
@@ -50,7 +50,7 @@ public sealed class ContractsTests
     [InlineData("::1", true)]
     [InlineData("0.0.0.0", false)]
     [InlineData("::", false)]
-    [InlineData("192.168.0.113", false)]
+    [InlineData("192.168.1.10", false)]
     [InlineData("0:0:0:0:0:0:0:1", true)]
     [InlineData("::ffff:127.0.0.1", true)]
     [InlineData("", false)]
@@ -65,7 +65,7 @@ public sealed class ContractsTests
         {
             ["com.docker.compose.project"] = "arr",
             ["com.docker.compose.service"] = "Bad Service!",
-            ["com.docker.compose.project.working_dir"] = "/volume1/docker/arr",
+            ["com.docker.compose.project.working_dir"] = "/path/to/docker/arr",
             ["com.docker.compose.project.config_files"] = "https://user:CANARY-tok@host/compose.yaml",
             ["org.opencontainers.image.title"] = "Sonarr",
             ["org.opencontainers.image.version"] = "CANARYghp_0123456789abcdefghijklmnopqrstuv",
@@ -150,7 +150,7 @@ public sealed class ContractsTests
         Assert.False(LabelPolicy.Allows(key, value));
 
     [Theory]
-    [InlineData("com.docker.compose.project.working_dir", "/volume1/docker/sk8board")]
+    [InlineData("com.docker.compose.project.working_dir", "/path/to/docker/sk8board")]
     [InlineData("org.opencontainers.image.title", "Home Assistant")]
     [InlineData("org.opencontainers.image.version", "2026.12.1")]
     [InlineData("com.docker.compose.project.working_dir", "/mnt/disk-1/appdata")]

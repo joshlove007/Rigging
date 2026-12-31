@@ -55,3 +55,10 @@ public static class DnsStates
 }
 
 public sealed record DnsChange(string State, string Name, string Type, string Target, string? Message = null);
+
+/// <summary>What DuckDNS's own answers say, so the control plane can tell DuckDNS's refusal from the agent's.</summary>
+public static class DuckDnsAnswers
+{
+    /// <summary>DuckDNS answered "KO": a wrong token, or a name that isn't the account's.</summary>
+    public const string Refused = "DuckDNS refused. Check the token, and that the name is one of yours.";
+}

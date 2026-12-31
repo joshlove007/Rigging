@@ -18,19 +18,10 @@ internal sealed class AccountLinker(RiggingDb db, SignInSettings settings)
     /// included) can't start a link in someone's browser.
     /// </summary>
     public static string Intent(IDataProtectionProvider protection, string sessionId) =>
-        protection.CreateProtector(IntentPurpose).ToTimeLimitedDataProtector().Protect(sessionId, TimeSpan.FromHours(1));
+        SessionIntents.Make(protection, IntentPurpose, sessionId, TimeSpan.FromHours(1));
 
-    public static bool IntentMatches(IDataProtectionProvider protection, string intent, string? sessionId)
-    {
-        try
-        {
-            return sessionId is not null && protection.CreateProtector(IntentPurpose).ToTimeLimitedDataProtector().Unprotect(intent) == sessionId;
-        }
-        catch (System.Security.Cryptography.CryptographicException)
-        {
-            return false;
-        }
-    }
+    public static bool IntentMatches(IDataProtectionProvider protection, string intent, string? sessionId) =>
+        SessionIntents.Matches(protection, IntentPurpose, intent, sessionId);
 
     /// <summary><see cref="Linked"/>, or why not: <c>off</c>, <c>expired</c>, <c>group</c>, <c>mfa</c> or <c>refused</c>.</summary>
     public async Task<string> LinkAsync(

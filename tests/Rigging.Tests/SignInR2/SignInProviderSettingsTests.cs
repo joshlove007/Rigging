@@ -95,7 +95,7 @@ public sealed class SignInProviderSettingsTests : IAsyncLifetime
     {
         await Store.SetAutoAsync("ship", "admin test", null, Ct);
         using var signedIn = _fixture.CookielessClient();
-        var admin = new Admin { UserName = "josh", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "s" };
+        var admin = new Admin { UserName = "alex", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "s" };
         var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
         await using (var scope = _fixture.App.Services.CreateAsyncScope())
         {

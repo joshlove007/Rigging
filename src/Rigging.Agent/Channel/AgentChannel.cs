@@ -401,7 +401,7 @@ internal sealed class AgentChannel(
                 return ChannelMessages.ReadBody<StoreRecoveryArgs>(args) is { } recovery
                     && (recovery.ReceiverKey?.Length ?? 0) <= 256 && (recovery.SealedRecoveryKey?.Length ?? 0) <= 512
                     ? Ok(await ChangedAsync(Task.FromResult(Store.Recovery(recovery)), r =>
-                        $"store.recovery {(recovery.Saved ? "saved" : recovery.SealedRecoveryKey is not null ? "unlock" : "shown")}: {(r.Ok ? "done" : r.Message)}"))
+                        $"store.recovery {(recovery.Saved ? "saved" : recovery.SealedRecoveryKey is not null ? "unlock" : recovery.Replace ? "replaced" : "shown")}: {(r.Ok ? "done" : r.Message)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

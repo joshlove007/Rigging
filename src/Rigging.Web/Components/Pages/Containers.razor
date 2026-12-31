@@ -8,7 +8,7 @@
 @inject Rigging.Web.Status.StatusService Status
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -100,7 +100,7 @@ else
                                     </div>
                                 </td>
                                 <td data-label="Status">
-                                    <Pill Text="@state" Tone="tone" Title="@app.Status.Health.Text" />
+                                    <StatusBadge Label="@state" Status="tone" Title="@app.Status.Health.Text" />
                                     @if (_doing.TryGetValue(key, out var doing))
                                     {
                                         <div class="rg-small rg-muted rg-waiting"><MudProgressCircular Size="Size.Small" Indeterminate="true" /> @doing</div>
@@ -324,7 +324,7 @@ else
                 }
             }
 
-            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            if (!await Confirm.AskAsync(title, message, yes))
             {
                 return;
             }

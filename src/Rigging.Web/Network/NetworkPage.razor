@@ -9,7 +9,7 @@
 @inject NetworkService Network
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -61,7 +61,7 @@ else
             <h2 id="router" class="rg-panel-title">@(router.Name ?? "Router")</h2>
             <dl class="rg-facts">
                 <dt>Internet</dt>
-                <dd><Pill Text="@(router.WanStatus == "ok" ? "Connected" : router.WanStatus ?? "Unknown")" Tone="@(router.WanStatus == "ok" ? Tone.Good : Tone.Warn)" /></dd>
+                <dd><StatusBadge Label="@(router.WanStatus == "ok" ? "Connected" : router.WanStatus ?? "Unknown")" Status="@(router.WanStatus == "ok" ? Tone.Good : Tone.Warn)" /></dd>
                 <dt>Public IP</dt>
                 <dd><code>@(router.PublicIp ?? "–")</code></dd>
                 <dt>Provider</dt>
@@ -135,7 +135,7 @@ else
                                 <tr @key="item.Id">
                                     <td data-label="Name"><span class="rg-strong">@f.Name</span> @if (!f.Enabled)
                                     {
-                                        <Pill Text="Off" />
+                                        <StatusBadge Status="Tone.Neutral" Label="Off" />
                                     }</td>
                                     <td data-label="Public port"><code>@f.ExternalPort</code> @ProtocolName(f.Protocol)</td>
                                     <td data-label="Goes to"><code>@f.ForwardIp:@f.ForwardPort</code> <span class="rg-muted">@NameOf(f.ForwardIp)</span></td>
@@ -144,10 +144,10 @@ else
                                         @switch (item.Owner)
                                         {
                                             case ForwardOwner.Rigging:
-                                                <Pill Text="Rigging" Tone="Tone.Good" />
+                                                <StatusBadge Label="Rigging" Status="Tone.Good" />
                                                 break;
                                             case ForwardOwner.RiggingChangedElsewhere:
-                                                <Pill Text="Changed outside Rigging" Tone="Tone.Warn" />
+                                                <StatusBadge Label="Changed outside Rigging" Status="Tone.Warn" />
                                                 break;
                                             default:
                                                 <span class="rg-muted">You, outside Rigging</span>
@@ -204,7 +204,7 @@ else
                                 <td data-label="Name"><span class="rg-strong">@device.Name</span></td>
                                 <td data-label="Model">@device.Model @device.Version</td>
                                 <td data-label="Address"><code>@(device.Ip ?? "–")</code></td>
-                                <td data-label="State"><Pill Text="@(device.Online ? "Online" : "Offline")" Tone="@(device.Online ? Tone.Good : Tone.Warn)" /></td>
+                                <td data-label="State"><StatusBadge Label="@(device.Online ? "Online" : "Offline")" Status="@(device.Online ? Tone.Good : Tone.Warn)" /></td>
                             </tr>
                         }
                     </tbody>
@@ -434,7 +434,7 @@ else
     }
 
     private async Task<bool> ConfirmAsync(string title, string message, string yes) =>
-        await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") == true;
+        await Confirm.AskAsync(title, message, yes);
 
     private async Task ChangeAsync(Func<RouterChoice, Actor, Task<ForwardChange>> change)
     {

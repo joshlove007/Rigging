@@ -15,8 +15,9 @@
     {
         @* First the one-time enrollment code an admin gave this person, so nobody else can set up an authenticator here. *@
         <p class="rg-signin-intro">
-            Every Rigging admin signs in with a code from an authenticator app. To set yours up, enter the enrollment code
-            you were given (an admin gets it with <code>admin approve</code> or <code>admin reset-totp</code>).
+            Every Rigging admin signs in with a code from an authenticator app. To set yours up, enter your enrollment code:
+            the one <code>admin create</code> printed, or the one an admin gave you (from <code>admin approve</code> or
+            <code>admin reset-totp</code>).
         </p>
         <form method="post" @formname="signin-enroll" @onsubmit="CheckEnrollmentAsync" class="rg-signin-form">
             <AntiforgeryToken />
@@ -108,7 +109,7 @@
                 _error = SignInMessages.TooMany;
                 break;
             default:
-                _error = SignInMessages.Failed;
+                _error = SignInMessages.WrongEnrollmentCode;
                 break;
         }
     }
@@ -136,7 +137,7 @@
                 _error = SignInMessages.TooMany;
                 break;
             default:
-                _error = SignInMessages.Failed;
+                _error = SignInMessages.WrongSetupCode;
                 break;
         }
     }

@@ -6,15 +6,15 @@ namespace Rigging.Web.Dock;
 /// The app side of the Dock protocol in the browser: <c>wwwroot/js/dock.js</c>, written for Rigging from the spec, served
 /// from Rigging's own origin. It speaks only to the hosts in <c>Rigging:FrameAncestors</c> (manual pairing, protocol
 /// §10.8), and only when the page is framed. <c>/dock/theme.css</c> holds the host-chosen light and dark colours and,
-/// once docked, hides Rigging's header so the host's top bar is the only one (protocol §2.8). The side menu stays unless
-/// <see cref="Settings.DockSettings"/> moves it into the host's bar.
+/// once docked, hides Rigging's header so the host's top bar is the only one (protocol §2.8). The menu moves into the
+/// host's bar as sections unless <see cref="Settings.DockSettings"/> keeps Rigging's own side menu.
 /// </summary>
 internal static class DockScript
 {
     public const string ThemeCssPath = "/dock/theme.css";
 
     /// <summary>What dock.js implements; the manifest offers exactly these.</summary>
-    public static readonly IReadOnlyList<string> Capabilities = ["theme", "navigate", "sections"];
+    public static readonly IReadOnlyList<string> Capabilities = ["theme", "navigate", "sections", "search", "shortcuts"];
 
     private static readonly string ThemeCss =
         $$"""
