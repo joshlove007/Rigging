@@ -88,8 +88,10 @@ A new certificate from Rigging never silently takes a name away from one an admi
 ## After a restore or a move to a new host
 
 Keys aren't in backups, so HomePort comes back without the key. `GET` reports `needs-certificate` for that `id`, and
-Rigging starts a new request by itself, within its Let's Encrypt count. Until then HomePort serves a self-signed
-certificate, so an admin can still get in.
+Rigging starts a new request by itself, as its first step, within its Let's Encrypt count. Until then HomePort
+serves a self-signed certificate. HomePort sends HSTS, so browsers won't accept that certificate on the public name: it
+is for reaching HomePort on its LAN address (an IP or a local name that never got HSTS), which is the documented way in
+for an admin after a restore.
 
 ## Rules carried over from the folder draft
 
@@ -125,8 +127,15 @@ same set of names, to 5 per 7 days at the time of writing (check before building
 
 - counts its own issues per exact name set, including reissues after a restore, and refuses before the limit, with a
   clear message;
-- renews at about two thirds of the lifetime, or as ACME Renewal Info suggests, not on every retry;
-- lets an admin point a second key-upload target at an existing certificate instead of issuing a new one.
+- renews when ACME Renewal Info suggests (those renewals are exempt from the rate limits), or at about two thirds of the
+  lifetime where it isn't offered, never on every retry, and backs off after Let's Encrypt's failed-validation limit;
+- lets an admin point a second key-upload target at an existing certificate instead of issuing a new one, only when
+  both targets sit behind the same agent, because the key never leaves that agent. Targets behind different agents
+  each get their own certificate;
+- checks a pending request's time left before it finalizes an order, and starts a fresh request when fewer than 24
+  hours remain;
+- never lets `newKey` shrink a certificate's names: a request with `newKey` for an existing `id` must list at least the
+  names that certificate covers today, unless an admin removes names in Rigging.
 
 ## Open before building
 
