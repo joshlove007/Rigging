@@ -44,7 +44,7 @@ public sealed record EdgeRoute(
 /// <param name="PortNote">Why it isn't port 443.</param>
 /// <param name="OtherProxies">What on this host looks like a reverse proxy already.</param>
 /// <param name="CanFront">A reverse proxy connection on this host can send a name on to Caddy.</param>
-/// <param name="Problem">Why it can't be set up here.</param>
+/// <param name="Problem">Why it can't be set up here, or why the last change to it didn't work.</param>
 public sealed record EdgeStatus(
     string State, string? Message, int HttpsPort, int? HttpPort, int? BackPort, string? PortNote,
     IReadOnlyList<string> OtherProxies, bool CanFront, IReadOnlyList<EdgeRoute> Routes, string? Problem = null,

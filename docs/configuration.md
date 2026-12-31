@@ -931,6 +931,8 @@ container or DSM rule is changed.
 - **No sign-in.** Caddy lets everyone through to each app's own sign-in, and removes identity headers a visitor sends.
 - The agent has to find its state folder on the host, which it reads from its own container's mounts.
 - The Arcane key needs `projects:delete` as well to update or remove it.
+- A DSM rule that sends a name to Caddy is removed first. While DSM can't remove it, the route and Caddy stay, and the
+  page says why.
 
 ## Arcane
 

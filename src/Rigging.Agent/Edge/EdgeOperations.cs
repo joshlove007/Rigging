@@ -118,7 +118,7 @@ internal sealed partial class EdgeOperations(
             : await PortsAsync(containers, ct);
         problem ??= state is EdgeStates.None or EdgeStates.Failed
             ? await CannotDeployAsync(record, own.Count, ct) ?? portProblem
-            : null;
+            : job is { State: JobStates.Failed } ? job.Message : null;
         var routes = (record?.Routes ?? []).Select(r => new EdgeRoute(
             r.Name, Address(r), r.Front, r.NotAfter, r.Problem, Issuing(r.Name))).ToList();
         var others = containers
@@ -406,7 +406,8 @@ internal sealed partial class EdgeOperations(
     }
 
     /// <summary>Starts removing Caddy, its routes and their certificates.</summary>
-    public async Task<EdgeStatus> RemoveAsync(Func<string, int, CancellationToken, Task> unfront, CancellationToken ct)
+    public async Task<EdgeStatus> RemoveAsync(
+        Func<string, int, CancellationToken, Task<(bool Gone, string? Note)>> frontOff, CancellationToken ct)
     {
         if (Load() is not { } record)
         {
@@ -421,6 +422,27 @@ internal sealed partial class EdgeOperations(
 
         var started = jobs.Start("remove Caddy", JobKey, DeployLimit, async limit =>
         {
+            // DSM's rules first, while everything is still here to try again from if one can't be removed.
+            var notes = new List<string>();
+            if (Load() is { BackPort: { } back } now)
+            {
+                foreach (var route in now.Routes.Where(r => r.Front))
+                {
+                    var (gone, note) = await frontOff(route.Name, back, limit);
+                    if (!gone)
+                    {
+                        throw new AgentRefusal($"Caddy is still here, because DSM may still send {route.Name} to it. {note}");
+                    }
+
+                    if (note is not null)
+                    {
+                        notes.Add(note);
+                    }
+
+                    await SetFrontAsync(route.Name, false, limit);
+                }
+            }
+
             using var http = new HttpClient(arcaneHandler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(5) };
             var client = new ArcaneClient(http, new Uri(settings.Url!), settings.Environment, settings.ReadApiKey()!);
             if (await ProjectAsync(client, limit) is { } existing && existing.Id == Load()?.ProjectId)
@@ -429,15 +451,6 @@ internal sealed partial class EdgeOperations(
             }
 
             await GoneAsync(limit);
-            var routes = Load()?.Routes ?? [];
-            if (Load()?.BackPort is { } back)
-            {
-                foreach (var route in routes.Where(r => r.Front))
-                {
-                    await unfront(route.Name, back, limit);
-                }
-            }
-
             await _lock.WaitAsync(limit);
             try
             {
@@ -451,7 +464,7 @@ internal sealed partial class EdgeOperations(
                 _lock.Release();
             }
 
-            return "Caddy is removed.";
+            return string.Join(' ', ["Caddy is removed.", .. notes]);
         });
         if (started.Id is null)
         {
@@ -466,12 +479,14 @@ internal sealed partial class EdgeOperations(
 
     public bool IsSetUp => Peek() is { Deployed: true };
 
-    /// <summary>Stops serving a name to the proxy in front, when its rule there wasn't made.</summary>
-    public async Task NoFrontAsync(string name, CancellationToken ct)
+    public bool Removing => _removing && _change is { } id && jobs.Get(id).State == JobStates.Running;
+
+    /// <summary>Notes whether the proxy in front sends a name, and serves it on the back port or not.</summary>
+    public async Task SetFrontAsync(string name, bool front, CancellationToken ct)
     {
         await ChangeRecordAsync(r => r is null ? null : r with
         {
-            Routes = [.. r.Routes.Select(x => x.Name == name ? x with { Front = false } : x)],
+            Routes = [.. r.Routes.Select(x => x.Name == name ? x with { Front = front } : x)],
         }, ct);
         await ApplyCurrentAsync(ct);
     }
@@ -506,10 +521,17 @@ internal sealed partial class EdgeOperations(
         var destination = args.DestinationHost.Trim().Trim('[', ']').ToLowerInvariant();
         var literal = IPAddress.TryParse(destination, out _);
         if (name.Length > 253 || !NameShape().IsMatch(name) || IPAddress.TryParse(name, out _)
+            // An IPv6 zone id takes nearly anything, braces included, which Caddy would read as a placeholder.
+            || destination.Contains('%', StringComparison.Ordinal)
             || !(literal || DestinationShape().IsMatch(destination)) || destination == name
             || args.DestinationScheme is not ("http" or "https") || args.DestinationPort is < 1 or > 65535)
         {
             return new(false, "Give a full host name, and a destination of http or https with a host and port.");
+        }
+
+        if (Removing)
+        {
+            return new(false, "Caddy is being removed.");
         }
 
         if (Load() is not { Deployed: true } current)
@@ -574,26 +596,25 @@ internal sealed partial class EdgeOperations(
             EdgeNames.ConnectionId, name, existing is null);
     }
 
-    /// <returns>The reply, and the route that was removed when there was one.</returns>
-    public async Task<(ProxyChange Change, EdgeRouteRecord? Removed)> DeleteRouteAsync(string name, CancellationToken ct)
+    public async Task<ProxyChange> DeleteRouteAsync(string name, CancellationToken ct)
     {
         await _lock.WaitAsync(ct);
         try
         {
             if (Load() is not { } record || record.Routes.Find(r => r.Name == name) is not { } route)
             {
-                return (new(true, "Already gone.", EdgeNames.ConnectionId, name), null);
+                return new(true, "Already gone.", EdgeNames.ConnectionId, name);
             }
 
             record = record with { Routes = [.. record.Routes.Where(r => r.Name != name)] };
             await ApplyAsync(record, CancellationToken.None);
             Save(record);
             DeleteCertificate(route.CertificateFile);
-            return (new(true, $"Removed Caddy's route for {name}.", EdgeNames.ConnectionId, name), route);
+            return new(true, $"Removed Caddy's route for {name}.", EdgeNames.ConnectionId, name);
         }
         catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
         {
-            return (new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder."), null);
+            return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
         }
         finally
         {

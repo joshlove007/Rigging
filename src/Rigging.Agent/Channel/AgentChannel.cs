@@ -395,7 +395,7 @@ internal sealed class AgentChannel(
             case AgentOps.EdgeDeploy when Edge is not null:
                 return Ok(await ChangedAsync(Edge.DeployAsync(ct), r => $"edge.deploy: {r.State}. {r.Problem ?? r.Message}"));
             case AgentOps.EdgeRemove when Edge is not null && Proxy is not null:
-                return Ok(await ChangedAsync(Edge.RemoveAsync(Proxy.UnfrontAsync, ct), r => $"edge.remove: {r.State}. {r.Problem ?? r.Message}"));
+                return Ok(await ChangedAsync(Edge.RemoveAsync(Proxy.FrontOffAsync, ct), r => $"edge.remove: {r.State}. {r.Problem ?? r.Message}"));
             case AgentOps.ProxyRules when Proxy is not null:
                 return Ok(await Proxy.RulesAsync(ct));
             case AgentOps.ProxySave when Proxy is not null:
