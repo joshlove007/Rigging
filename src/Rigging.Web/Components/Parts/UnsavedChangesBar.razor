@@ -59,7 +59,7 @@
         }
 
         var leave = await Dialogs.ShowMessageBoxAsync("Discard unsaved changes?", "You changed this page without saving.",
-            yesText: "Discard", cancelText: "Keep editing");
+            yesText: "Discard", cancelText: "Keep editing", options: ConfirmDialogs.Options);
         if (leave != true)
         {
             context.PreventNavigation();

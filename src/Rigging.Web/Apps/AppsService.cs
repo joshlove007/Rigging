@@ -59,14 +59,15 @@ public sealed record AppList(IReadOnlyList<AppDetails> Apps, IReadOnlyList<strin
 /// The apps on every host and start, stop, restart and redeploy through each host's Arcane, audited.
 /// </summary>
 public sealed partial class AppsService(
-    IServiceScopeFactory scopes, AgentConnections agents, StatusService status, InventoryRefresh inventory, TimeProvider time,
-    ILogger<AppsService> log)
+    IServiceScopeFactory scopes, AgentConnections agents, StatusService status, InventoryRefresh inventory,
+    BackupCoverage backups, TimeProvider time, ILogger<AppsService> log)
 {
     /// <summary>What the Arcane API key needs for everything Rigging does. A missing one is named when it's used.</summary>
     public static readonly IReadOnlyList<string> ArcanePermissions =
     [
         "projects:list", "projects:read", "projects:create", "projects:deploy",
         "containers:start", "containers:stop", "containers:restart", "containers:redeploy",
+        "projects:down", "projects:backup", "volumes:read", "volumes:backup",
     ];
 
     private static readonly IReadOnlyList<AppAction> AllActions =
@@ -119,18 +120,58 @@ public sealed partial class AppsService(
         var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}{(discardWritable ? ", discarding its writable layer" : "")}";
         await AuditAsync(actor, $"app.{verb}", $"{what} {Tag(hostId, appId)}");
 
+        var result = await FollowAsync(hostId, AgentOps.ArcaneAction, args, TimeSpan.FromMinutes(20), progress, ct);
+
+        await AuditAsync(actor, $"app.{verb}.result", $"{what}: {result.State}. {result.Message} {Tag(hostId, appId)}");
+        await inventory.RefreshNowAsync(hostId, CancellationToken.None);
+        status.MarkStale();
+        return result;
+    }
+
+    /// <summary>Asks Arcane to back the app up now, follows it until it's done and reads the coverage again.</summary>
+    public async Task<JobResult> BackUpAsync(
+        string hostId, string appId, Actor actor, Action<JobResult>? progress, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var report = await status.GetAsync(ct);
+        if (report.Apps.FirstOrDefault(a => a.Status.HostId == hostId && a.Status.AppId == appId) is not { } row)
+        {
+            return new(null, JobStates.Failed, "There's no such app.");
+        }
+
+        var args = row.Status.Kind == AppKind.Compose
+            ? new BackupNowArgs(Project: appId["compose:".Length..])
+            : new BackupNowArgs(Container: appId["container:".Length..]);
+        var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}";
+        await AuditAsync(actor, "app.backup", $"{what} {Tag(hostId, appId)}");
+
+        var result = await FollowAsync(hostId, AgentOps.ArcaneBackup, args, TimeSpan.FromHours(2), progress, ct);
+
+        await AuditAsync(actor, "app.backup.result", $"{what}: {result.State}. {result.Message} {Tag(hostId, appId)}");
+        await backups.CheckNowAsync(hostId, CancellationToken.None);
+        status.MarkStale();
+        return result;
+    }
+
+    // Starts a job on the agent and asks after it until it ends or the time is up.
+    private async Task<JobResult> FollowAsync(
+        string hostId, string op, object args, TimeSpan limit, Action<JobResult>? progress, CancellationToken ct)
+    {
         JobResult result;
         try
         {
-            result = await agents.AskAsync<JobResult>(hostId, AgentOps.ArcaneAction, args, ct);
+            result = await agents.AskAsync<JobResult>(hostId, op, args, ct);
         }
         catch (AgentCallException e)
         {
-            result = new(null, JobStates.Failed, AgentMessages.Describe(e.Code));
+            result = new(null, JobStates.Failed,
+                op == AgentOps.ArcaneBackup && e.Code == ChannelErrors.OpNotAllowed
+                    ? "This host's agent is too old to back up apps. Update the agent first."
+                    : AgentMessages.Describe(e.Code));
         }
 
         progress?.Invoke(result);
-        var deadline = time.GetUtcNow() + TimeSpan.FromMinutes(20);
+        var deadline = time.GetUtcNow() + limit;
         while (result is { State: JobStates.Running, Id: { } id } && time.GetUtcNow() < deadline)
         {
             await Task.Delay(PollEvery, ct);
@@ -145,9 +186,6 @@ public sealed partial class AppsService(
             }
         }
 
-        await AuditAsync(actor, $"app.{verb}.result", $"{what}: {result.State}. {result.Message} {Tag(hostId, appId)}");
-        await inventory.RefreshNowAsync(hostId, CancellationToken.None);
-        status.MarkStale();
         return result;
     }
 

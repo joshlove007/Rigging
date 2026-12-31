@@ -386,7 +386,7 @@ internal sealed partial class ComposePolicy
                 case "network_mode":
                     if (Text(value, key) is { } mode)
                     {
-                        if (mode.Resolved is "bridge" or "none"
+                        if (mode.Resolved is "none"
                             || (mode.Resolved.StartsWith("service:", StringComparison.Ordinal) && _services.Contains(mode.Resolved[8..])))
                         {
                             result[key] = mode.Value;
@@ -395,7 +395,9 @@ internal sealed partial class ComposePolicy
                         {
                             Refuse(mode.Resolved == "host"
                                 ? "`network_mode: host` gives it this computer's whole network, including services only meant for this computer."
-                                : $"`network_mode: {Short(mode.Raw)}` joins something outside this file.");
+                                : mode.Resolved is "bridge"
+                                        ? "`network_mode: bridge` puts it on Docker's shared network, with other apps' containers. Leave it out and it gets a network of its own."
+                                        : $"`network_mode: {Short(mode.Raw)}` joins something outside this file.");
                         }
                     }
 

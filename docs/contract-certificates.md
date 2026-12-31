@@ -1,9 +1,9 @@
 # Contract C26: certificates for HomePort, through HomePort's API
 
 Status: **Agreed.** Registered as C26 in OwnWaters `docs/contracts.md`. Version 1. HomePort's final text is
-[HomePort `docs/admin-api.md` at 8c1787fe](https://github.com/joshlove007/HomePort/blob/8c1787fe9339d765e33d526f1d49f8375bbc74ad/docs/admin-api.md#certificates), from [HomePort #302](https://github.com/joshlove007/HomePort/pull/302); where this page and that file
-differ, that file wins. Rigging's side (the HomePort certificate adapter and the agent's `cert.issue`) is built; HomePort's
-API isn't live yet. Josh chose an API over a shared folder (2026-12-30): people set up
+[HomePort `docs/admin-api.md` at b63dac57](https://github.com/joshlove007/HomePort/blob/b63dac57/docs/admin-api.md#certificates), from [HomePort #305](https://github.com/joshlove007/HomePort/pull/305); where this page and that file
+differ, that file wins. Rigging's side (the HomePort certificate adapter and the agent's `cert.issue`) and HomePort's
+API are both built. HomePort keeps the certificates but doesn't answer on HTTPS with them yet. Josh chose an API over a shared folder (2026-12-30): people set up
 their hosts in many ways, and Rigging needs an adapter per reverse proxy anyway, so HomePort is one more adapter that
 works on any host.
 
@@ -14,7 +14,7 @@ Related: [Rigging #93](https://github.com/joshlove007/Rigging/issues/93) stage 2
 
 **HomePort's private key never leaves HomePort.** HomePort creates the key and sends Rigging a certificate signing
 request (CSR). Rigging gets the certificate from Let's Encrypt and sends back the chain, which is public. HomePort checks
-it and switches to it without a restart.
+it and keeps it; once HomePort has its own HTTPS, it switches to it without a restart.
 
 - **Issuer:** Rigging, using DNS-01. The first version is one wildcard set, for example `*.example.com` and
   `example.com`. HTTP-01 through the gate needs its own design.
@@ -35,7 +35,7 @@ it and switches to it without a restart.
 
 ## API (HomePort)
 
-The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at 8c1787fe](https://github.com/joshlove007/HomePort/blob/8c1787fe9339d765e33d526f1d49f8375bbc74ad/docs/admin-api.md#certificates). This is the outline. Paths are written in full.
+The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63dac57](https://github.com/joshlove007/HomePort/blob/b63dac57/docs/admin-api.md#certificates). This is the outline. Paths are written in full.
 
 0. `GET /api/admin/v1/gate/capabilities` (scope `gate:read`, `certificates:read` or `certificates:write`) says whether
    the API is there: `families.certificates` with `"features": ["requests"]` and `"kinds": ["public"]`. `public` is a
@@ -68,11 +68,15 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at 8c178
    returns the result of the checks.
    - HomePort checks that:
      - the leaf's public key is that open request's key (the `PUT` is bound to the request id);
-     - the leaf's names are exactly the requested `names`, compared as a set ignoring order and case;
+     - the leaf's names are exactly the requested `names`, compared as a set ignoring order and case. That covers
+       everything the certificate is for: an IP or email address beside the names is `certificates.names-mismatch`;
      - the certificate is valid now;
-     - the chain leads to a publicly trusted root, or to a CA an admin added in HomePort. Self-signed and Let's Encrypt
-       staging chains are refused.
-   - If all checks pass, HomePort switches to it without a restart and keeps the previous certificate as the fallback.
+     - no certificate is in the chain twice, and nothing unrelated is in it;
+     - it leads to an authority HomePort trusts: `public`, one that the system HomePort runs on trusts. Self-signed and
+       Let's Encrypt staging chains are refused.
+   - A root at the end of the chain is accepted, but HomePort leaves it out of what it stores and compares.
+   - If all checks pass, HomePort stores it and keeps the previous certificate as the fallback. It switches without a
+     restart once it has its own HTTPS.
    - If any check fails, nothing changes, and the answer gives a code and a plain sentence.
    - Repeating a `PUT` that already succeeded, with the same chain, returns the same success.
    - The answer carries the certificate's `ETag` header.
@@ -81,7 +85,7 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at 8c178
    - A request is closed after its first success. While its certificate is the current one, a `PUT` with the same
      leaf (the same DER, so the same `fingerprint`) and a different chain is checked exactly like the first `PUT`:
      leaf first, each certificate issued by the next, no unrelated or duplicate certificates, a trusted root, valid
-     now. If it passes, HomePort stores that chain as sent and answers `200`. The last valid chain wins, not the
+     now. If it passes, HomePort stores that chain as sent (without a root at the end) and answers `200`. The last valid chain wins, not the
      longest. The key, the leaf and `previous` stay as they are, the certificate's `ETag` changes, and no install or
      renew alert is sent (the change is in the audit log). If it fails, nothing changes, and the answer gives the
      `422` code.
@@ -100,12 +104,17 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at 8c178
    - for an `id` that never had a certificate, `names`, `fingerprint` and the other certificate fields are `null`, and
      the names asked for are in `pending`. `pending` is `null` when the request lost its key. Rigging reads the names
      from `pending` when `names` is `null`, and treats a lost key like `needs-certificate`: it starts with a new `POST`;
-   - `inUse` is `false` while HomePort doesn't listen on HTTPS itself. That isn't a failed handover;
-   - the last refusal, as a code and a plain sentence, never what was sent.
+   - `inUse` is `false` while HomePort doesn't listen on HTTPS itself, which today is always. That isn't a failed
+     handover, and Rigging bases no renewal or cleanup on it;
+   - `lastRefusal`, about the request still waiting only: why its latest chain was refused, as a code and a plain
+     sentence, never what was sent. It's `null` again once that request is answered, replaced or gone.
 4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key. When there's
    none left (an Admin deleted it first, say), it answers `404 certificates.no-previous`, which Rigging treats as done.
-5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. It refuses for the last one
-   while HTTPS is on.
+5. `DELETE /api/admin/v1/certificates/{id}` destroys the certificate and all its keys. The last certificate can't be
+   deleted while HomePort's HTTPS is on: `409 certificates.last-one`, which comes with HTTPS.
+   HomePort has also announced a stricter rule for then, by message; it isn't in `admin-api.md` yet: the last valid
+   certificate covering HomePort's own public name (exact SAN or one-label wildcard) can't be removed, and if none is
+   valid, the last one with a usable key stays. Rigging doesn't send this `DELETE`, only the one for `previous`.
 
 Both `DELETE`s need `If-Match` with the certificate's `ETag`. Without it, or with `If-Match: *`, the answer is
 `428 precondition-required`. A stale one is `412 precondition-failed` with the current `ETag`. The `ETag` covers the
@@ -124,14 +133,19 @@ normal renewal of the same `id` and names is marked routine, so admins can quiet
 
 ## Which certificate wins
 
-When two certificates cover the same name, HomePort uses, in order:
+As in HomePort's [`docs/certificates.md`](https://github.com/joshlove007/HomePort/blob/b63dac57/docs/certificates.md#which-certificate-a-name-uses).
+When several cover a name, the first rule that tells them apart decides:
 
-1. the certificate an admin chose for that name;
-2. one an admin loaded by hand, while it's valid;
-3. an exact name over a wildcard;
-4. the one that expires last.
+1. **One that's valid now goes before one that isn't**, even before one an Admin chose. An expired certificate is only
+   used when nothing valid covers the name. The choice is kept, so it wins again by itself once its certificate is valid.
+2. The one an Admin **chose for that name**.
+3. The one an Admin set to **use first**.
+4. One an Admin **added by hand**.
+5. One with the **exact name** before a wildcard.
+6. The one that **lasts longest**.
 
-A new certificate from Rigging never silently takes a name away from one an admin loaded by hand.
+A wildcard covers one label: `*.example.com` covers `app.example.com`, but not `example.com` or `a.b.example.com`.
+Rigging never chooses which certificate an address uses.
 
 ## After a restore or a move to a new host
 
@@ -191,5 +205,6 @@ same set of names, to 5 per 7 days at the time of writing (check before building
 
 ## Open
 
-- HomePort builds the API; Rigging's adapter is tested against a fake HomePort that follows HomePort's text until then.
+- HomePort's own HTTPS. Rigging's adapter is tested against a fake HomePort that follows HomePort's text; it hasn't
+  run against a live one yet.
 - HTTP-01 per app through the gate: its own design.

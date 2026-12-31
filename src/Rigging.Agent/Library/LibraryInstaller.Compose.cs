@@ -13,8 +13,6 @@ namespace Rigging.Agent.Library;
 /// </summary>
 internal sealed partial class LibraryInstaller
 {
-    // The JSON form of a file within ComposeArgs.MaxText, with escapes.
-    private const int MaxDocument = 200_000;
     private const int MaxSealed = 500_000;
 
     /// <summary>The folders allowed in Settings, Containers.</summary>
@@ -104,7 +102,7 @@ internal sealed partial class LibraryInstaller
         {
             return Unseal is not null
                 && JsonSerializer.Deserialize<ComposeSource>(Unseal(args.Sealed)) is { Document: not null, Env: not null } source
-                && source.Document.Length <= MaxDocument && source.Env.Length <= ComposeArgs.MaxText
+                && source.Document.Length <= ComposeArgs.MaxDocument && source.Env.Length <= ComposeArgs.MaxText
                     ? source
                     : null;
         }
@@ -131,7 +129,8 @@ internal sealed partial class LibraryInstaller
     private static string PlanOf(string project, RenderedCompose rendered) =>
         LibraryRules.Hash($"{project}\n{ComposeWriter.Write(rendered.Model)}\n{string.Join(',', rendered.Env.Keys.Order(StringComparer.Ordinal))}");
 
-    // Each named volume gets a new name, so a deploy can never pick up what another app left behind.
+    // Each named volume and network gets a new name: Compose takes over one that already has the name it would use, so a
+    // deploy could otherwise pick up what another app left behind, or join its network.
     private static (string Compose, string? Env) Written(string project, RenderedCompose rendered)
     {
         var model = (JsonObject)rendered.Model.DeepClone();
@@ -141,8 +140,28 @@ internal sealed partial class LibraryInstaller
             model["volumes"]![volume]!["name"] = $"{project}_{volume}_{suffix}";
         }
 
+        if (model["networks"] is not JsonObject networks)
+        {
+            model["networks"] = networks = [];
+        }
+
+        // The network a service gets without asking is one too.
+        if (!networks.ContainsKey("default") && model["services"]!.AsObject().Any(s => UsesDefault(s.Value!.AsObject())))
+        {
+            networks["default"] = new JsonObject();
+        }
+
+        foreach (var (name, network) in networks)
+        {
+            network!["name"] = $"{project}_{name}_{suffix}";
+        }
+
         return (ComposeWriter.Write(model), rendered.Env.Count == 0 ? null : DotEnv.Write(rendered.Env));
     }
+
+    private static bool UsesDefault(JsonObject service) =>
+        service["network_mode"] is null
+        && (service["networks"] is not JsonObject { Count: > 0 } joined || joined.ContainsKey("default"));
 
     private async Task<string> DeployOwnAsync(ArcaneSettings settings, string project, string compose, string? env, CancellationToken ct)
     {

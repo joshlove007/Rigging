@@ -25,6 +25,9 @@ internal sealed class AgentState(string directory)
 
     public string LockPath => Path.Combine(Directory, "pair.lock");
 
+    /// <summary>The hash of the last one-command pairing code Rigging answered.</summary>
+    public string CodePath => Path.Combine(Directory, "pair-code");
+
     public static AgentState Resolve(string? argument) =>
         new(argument ?? (Environment.GetEnvironmentVariable("RIGGING_STATE") is { Length: > 0 } env ? env : "/state"));
 
@@ -287,7 +290,7 @@ internal sealed class AgentState(string directory)
         List<(string Path, bool Folder)> entries =
         [
             (Directory, true), (PairingPath, false), (SigningKeyPath, false), (SealingKeyPath, false), (journal, true),
-            (PairingJournalPath, false), (LockPath, false), (settings, true), (plans, true), (secrets, true), (backup, true),
+            (PairingJournalPath, false), (LockPath, false), (CodePath, false), (settings, true), (plans, true), (secrets, true), (backup, true),
             (Path.Combine(Directory, Secrets.SecretStore.KeyFileName), false),
             (Path.Combine(Directory, Stacks.ProjectRegistry.FileName), false),
         ];

@@ -58,6 +58,16 @@ public sealed record AppStatus(
     [JsonPropertyOrder(-1)]
     public string? HostName { get; init; }
 
+    /// <summary>
+    /// Every container stopped the way a stop leaves it, and nothing on the web leads here: it isn't listed as a problem.
+    /// </summary>
+    [JsonIgnore]
+    public bool StoppedOnPurpose { get; init; }
+
+    /// <summary>An admin said not to list it while it's down (<see cref="QuietApps"/>).</summary>
+    [JsonIgnore]
+    public bool Quiet { get; init; }
+
     /// <summary>The index entry when exactly one was recognised; it only ever suggests a name, icon and address.</summary>
     [JsonIgnore]
     public KnownApp? Known => Recognized.Count == 1 ? Recognized[0] : null;
@@ -149,10 +159,16 @@ public sealed record HealthStatus(
     string Text,
     IReadOnlyList<string>? Finished = null);
 
-/// <summary>Backups aren't known in v0; it says "unknown", never "not set up".</summary>
-public enum BackupState { Unknown }
+/// <summary>
+/// What Arcane has backed up of the app's volumes and folders. <see cref="Unknown"/>: it couldn't be checked.
+/// <see cref="NothingToBackUp"/>: the app keeps no data. <see cref="Partly"/>: some of it has no backup.
+/// <see cref="None"/>: none of it has one.
+/// </summary>
+public enum BackupState { Unknown, NothingToBackUp, BackedUp, Partly, None }
 
-public sealed record BackupStatus(BackupState State, string Text);
+/// <param name="LastBackup">The oldest of the newest backups of its volumes and folders that have one.</param>
+/// <param name="Failed">The newest backup of something in it failed.</param>
+public sealed record BackupStatus(BackupState State, string Text, DateTimeOffset? LastBackup = null, bool Failed = false);
 
 /// <summary><see cref="NotInspected"/>: Docker couldn't inspect the container, so its exposure isn't known at all.</summary>
 /// <summary>
