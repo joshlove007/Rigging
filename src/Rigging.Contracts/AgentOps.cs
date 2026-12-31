@@ -15,6 +15,9 @@ public static class AgentOps
     public const string InventoryWritable = "inventory.writable";
 
     public const string CertStatus = "cert.status";
+
+    /// <summary>Gets a certificate for a signing request through ACME DNS-01 (contract C26). The key never comes near it.</summary>
+    public const string CertIssue = "cert.issue";
     public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
     public const string DnsDelete = "dns.delete";
@@ -82,7 +85,7 @@ public static class AgentOps
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
     };
 
