@@ -101,11 +101,11 @@ public sealed partial class HostingSettingsTests
         // Saved again in another form, it's the same site.
         Assert.Equal(HostingOutcome.Unchanged, (await hosting.AddFrameAncestorAsync("https://homeport.example.com:443/", Admin, session, Ct)).Outcome);
 
-        // Compose's entry can't be removed here; the UI's can, without a fresh confirmation, since that narrows trust.
-        var compose = await hosting.RemoveFrameAncestorAsync("https://compose.example.com", Admin, Ct);
+        // Compose's entry can't be removed here; the UI's can, on the group's confirm.
+        var compose = await hosting.RemoveFrameAncestorAsync("https://compose.example.com", Admin, session, Ct);
         Assert.Equal(HostingOutcome.Refused, compose.Outcome);
         Assert.Contains("Compose", compose.Message, StringComparison.Ordinal);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
         Assert.EndsWith("frame-ancestors https://compose.example.com", await CspAsync(client));
 
         var audit = await AuditAsync(app);
@@ -219,6 +219,34 @@ public sealed partial class HostingSettingsTests
         Assert.True(await SearchAsync(SearchCoverage.Everything));
         Assert.True(await SearchAsync(SearchCoverage.PagesOnly));
         Assert.False(await SearchAsync(SearchCoverage.Everything));
+
+        // Taking away follows the group, which doesn't ask here.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, false, Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
+    }
+
+    [Fact]
+    public async Task Taking_a_framing_site_or_its_full_app_away_asks_as_the_group_is_set()
+    {
+        const string site = "https://homeport.example.com";
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var (session, code) = await SessionWithCodeAsync(app);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, site, session)).Outcome);
+        // Past the window: nothing has confirmed for the group since.
+        await WithDbAsync(app, db => db.AdminSessions.Where(s => s.Id == session)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfirmedAt, (DateTimeOffset?)null), Ct));
+
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetFullAppAsync(site, false, Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.RemoveFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.RemoveFrameAncestorAsync(site, Admin, null, Ct)).Outcome);
+        Assert.True(hosting.IsFullApp(site));
+
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, false, Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
+        Assert.Equal("'none'", hosting.FrameAncestors);
     }
 
     private static async Task<bool> SearchChoiceAsync(
@@ -453,7 +481,7 @@ public sealed partial class HostingSettingsTests
             await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct),
             await hosting.SetAgentAddressAsync("", Admin, session, Ct),
             await AddSiteAsync(app, hosting, "https://homeport.example.com", session),
-            await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, Ct),
+            await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct),
             await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct),
             await hosting.RemoveTrustedProxyAsync("172.18.0.2", Admin, Ct),
         ];

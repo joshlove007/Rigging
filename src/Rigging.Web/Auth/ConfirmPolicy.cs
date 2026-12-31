@@ -45,7 +45,7 @@ public sealed class ConfirmPolicy : IEquatable<ConfirmPolicy>
         new(ConfirmGroup.Adopt, "adopt", "Adopt all", "Adopt every app on a host at once."),
         new(ConfirmGroup.Installs, "installs", "Sensitive installs", "Install a tunnel or remote-access app (a way in from the internet), or SHIP Directory."),
         new(ConfirmGroup.HostAlerts, "host-alerts", "Host alerts", "Change or remove where a host's own alerts go."),
-        new(ConfirmGroup.Address, "address", "Address and proxy settings", "Rigging's public and agent addresses, and trusted proxies."),
+        new(ConfirmGroup.Address, "address", "Address and proxy settings", "Rigging's public and agent addresses, trusted proxies, and taking away what a framing site may do."),
         new(ConfirmGroup.DynamicDns, "dynamic-dns", "Dynamic DNS", "Keep another DNS record on your public address."),
     ];
 

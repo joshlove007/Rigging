@@ -417,14 +417,14 @@ public sealed partial class HostingSettings : IDisposable
             "settings.hosting.frame-ancestor.added", $"{origin} may show Rigging in a frame", ct);
     }
 
-    public Task<HostingResult> RemoveFrameAncestorAsync(string? value, Actor actor, CancellationToken ct)
+    public Task<HostingResult> RemoveFrameAncestorAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
     {
         if (CheckFrameAncestor(value, out var origin) is not null)
         {
             return Task.FromResult(new HostingResult(HostingOutcome.Unchanged));
         }
 
-        return ChangeListAsync(FrameAncestorsKey, origin, add: false, actor, null,
+        return ChangeListAsync(FrameAncestorsKey, origin, add: false, actor, sessionId,
             "settings.hosting.frame-ancestor.removed", $"{origin} may no longer show Rigging in a frame", ct);
     }
 
@@ -489,7 +489,11 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Unchanged);
             }
 
-            if (on && !await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(origin), ct))
+            // On always asks; off follows its group.
+            var confirmed = on
+                ? await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(origin), ct)
+                : await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct);
+            if (!confirmed)
             {
                 return new(HostingOutcome.NeedsStepUp);
             }
@@ -732,10 +736,15 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Refused, $"Rigging keeps up to {MaxEntries} here. Remove one first.");
             }
 
-            // Who may frame Rigging always asks, whatever the setting says; a proxy follows its group.
-            if (add && !(key == FrameAncestorsKey
-                    ? await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(value), ct)
-                    : await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct)))
+            // Letting a site frame Rigging always asks, whatever the setting says. Taking one away follows its group, as adding
+            // a proxy does; removing a proxy doesn't ask.
+            var confirmed = (key == FrameAncestorsKey, add) switch
+            {
+                (true, true) => await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(value), ct),
+                (false, false) => true,
+                _ => await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct),
+            };
+            if (!confirmed)
             {
                 return new(HostingOutcome.NeedsStepUp);
             }

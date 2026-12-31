@@ -31,8 +31,8 @@ connection, is set in the web UI.
   asks you to [confirm it's you](#confirm-its-you) and raises a security alert. It can't be localhost, and hosts already paired keep theirs.
 
 Each change is audited (`settings.hosting.*`) and counts from the next request. Adding a site or a proxy, and changing
-the address, widen who Rigging trusts, so they ask you to [confirm it's you](#confirm-its-you) first. Removing an entry
-doesn't. Before the address changes, the page
+the address, widen who Rigging trusts, so they ask you to [confirm it's you](#confirm-its-you) first. Removing a
+framing site asks too, as its group is set; removing a proxy doesn't. Before the address changes, the page
 lists what depends on it, such as the redirect URI to register at each sign-in provider. The page itself never shows
 inside a frame.
 
@@ -301,7 +301,7 @@ the setting:
 | Adopt all | Adopt every app on a host at once |
 | Sensitive installs | A tunnel or remote-access app (also from your own compose file), and SHIP Directory |
 | Host alerts | Save or remove where a host's own alerts go |
-| Address and proxy settings | Public and agent addresses, trusted proxies |
+| Address and proxy settings | Public and agent addresses, adding a trusted proxy, removing a framing site, turning **Everything works inside** off |
 | Dynamic DNS | Keep another record on your public address |
 
 - Making any choice weaker (Off, more hours, Every time to Follow, Follow to Don't ask) asks right then, even inside the
@@ -556,8 +556,8 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   as long as **Everything works inside** is on for that site (Dock section 12.2, full-app framing). It's on for every
   site unless you turn it off on **Settings > Address and framing**, and Compose's sites take it from
   `Rigging:FrameAncestorsLimited`. Turning it on asks you to confirm it's you, is audited and raises an alert; turning
-  it off doesn't ask. With it off, those five pages show a link that opens them in a new tab there, while the rest of
-  Rigging still works inside. Rigging tells the site its choice (`fullApp` in `dock:hello`).
+  it off, or removing the site, asks as the Address and proxy settings group is set. With it off, those five pages show a
+  link that opens them in a new tab there, while the rest of Rigging still works inside. Rigging tells the site its choice (`fullApp` in `dock:hello`).
 - Pages send the docking list (the sites under **Settings > Address and framing**, plus `Rigging:FrameAncestors`) as
   `frame-ancestors`, and the five pages above only the sites with everything working inside. It's never a wildcard,
   so the clickjacking guard still stops any site that isn't on the list. Every

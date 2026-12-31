@@ -64,9 +64,9 @@ public sealed partial class HostingSettingsTests
         Assert.True(hosting.IsFullApp(Home));
         alerts.Raised.Clear();
 
-        // Off: no confirmation, no alert, audited, and the list of sites itself is untouched.
-        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Unchanged, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
+        // Off: the group's confirm, no alert, audited, and the list of sites itself is untouched.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, fresh, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Unchanged, (await hosting.SetFullAppAsync(Home, false, Admin, fresh, Ct)).Outcome);
         Assert.False(hosting.IsFullApp(Home));
         Assert.Equal($"{Home} {Other}", hosting.FrameAncestors);
         Assert.Equal(Other, hosting.FullAppAncestors);
@@ -101,7 +101,7 @@ public sealed partial class HostingSettingsTests
         var hosting = first.Services.GetRequiredService<HostingSettings>();
         var session = await FreshSessionAsync(first);
         Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(first, hosting, Home, session)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, session, Ct)).Outcome);
         await first.DisposeAsync();
 
         await using var second = factory.WithWebHostBuilder(_ => { });
@@ -110,8 +110,9 @@ public sealed partial class HostingSettingsTests
         Assert.Equal("'none'", again.FullAppAncestors);
 
         // Removed and added again, the site starts from the default.
-        Assert.Equal(HostingOutcome.Saved, (await again.RemoveFrameAncestorAsync(Home, Admin, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(second, again, Home, await FreshSessionAsync(second))).Outcome);
+        var back = await FreshSessionAsync(second);
+        Assert.Equal(HostingOutcome.Saved, (await again.RemoveFrameAncestorAsync(Home, Admin, back, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(second, again, Home, back)).Outcome);
         Assert.True(again.IsFullApp(Home));
     }
 

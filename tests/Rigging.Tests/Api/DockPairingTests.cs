@@ -161,7 +161,7 @@ public sealed partial class DockPairingTests
         Assert.DoesNotMatch("id=\"rg-full-app\"[^>]*checked", html);
 
         // Removing the site unpairs it.
-        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync(Host, new("admin", null), Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync(Host, new("admin", null), AdminSessions.HashToken(token), Ct)).Outcome);
         Assert.Null(hosting.ApprovalFor(Host));
         Assert.Contains(await AuditActionsAsync(app), a => a == "dock.unpaired");
     }

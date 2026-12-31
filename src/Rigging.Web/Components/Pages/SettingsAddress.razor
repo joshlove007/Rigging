@@ -285,11 +285,11 @@
     }
 
     private Task RemoveAncestorAsync(string value) =>
-        RunAsync(async (actor, _) => (await Hosting.RemoveFrameAncestorAsync(value, actor, _cts.Token), "Site removed"));
+        RunAsync(async (actor, session) => (await Hosting.RemoveFrameAncestorAsync(value, actor, session, _cts.Token), "Site removed"), sensitive: true);
 
     private Task SetFullAppAsync(string value, bool on) =>
         RunAsync(async (actor, session) => (await Hosting.SetFullAppAsync(value, on, actor, session, _cts.Token),
-            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}"), framing: on ? Framing(value) : null);
+            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}"), sensitive: !on, framing: on ? Framing(value) : null);
 
     private Task AddProxyAsync(string? value)
     {
