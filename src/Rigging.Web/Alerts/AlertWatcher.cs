@@ -59,7 +59,8 @@ internal sealed partial class AlertWatcher(
         [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
         [Health.HealthWatch.ProblemAction] = (AlertEvent.ContainerProblem, "Containers need attention"),
 
-        // Its detail is Rigging's own sentence too, and it goes with the same switch as expiry warnings.
+        // Its detail is Rigging's own sentence too, or HomePort's words about a certificate it holds back (one line, at most
+        // 500 characters). It goes with the same switch as expiry warnings.
         [Certificates.HomePortCertificates.FailedAction] = (AlertEvent.ExpiryWarning, "A certificate couldn't be renewed"),
     };
 

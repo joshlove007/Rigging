@@ -29,8 +29,14 @@ internal sealed class FakeHomePort : HttpMessageHandler
     /// <summary>HomePort's own public name while its HTTPS is on, else null: what the last-one rule guards.</summary>
     public string? HttpsName { get; set; }
 
+    /// <summary>The name it's being moved to, guarded as well: <see cref="HttpsName"/> is named first.</summary>
+    public string? MovingTo { get; set; }
+
     /// <summary>Whether its problems carry the optional <c>detail</c>.</summary>
     public bool SendsDetail { get; set; } = true;
+
+    /// <summary>How its last-one problem writes the optional <c>name</c>; null leaves it out.</summary>
+    public Func<string, string>? SentName { get; set; }
 
     /// <summary>The ETag each successful PUT answered with.</summary>
     public List<string> PutTags { get; } = [];
@@ -179,11 +185,12 @@ internal sealed class FakeHomePort : HttpMessageHandler
         }
 
         // The previous one goes with this chain, and may be the last for HomePort's name: the request then stays open.
-        if (HttpsName is { } own && cert.PreviousFingerprint is not null && Covers(cert.PreviousNames, own)
-            && !Covers(cert.Names, own) && !Covers(req.Names, own)
-            && !Certs.Values.Any(c => c != cert && (Covers(c.Names, own) || Covers(c.PreviousNames, own))))
+        var lost = HttpsName is null || cert.PreviousFingerprint is null ? null : new[] { HttpsName, MovingTo }.OfType<string>().FirstOrDefault(own =>
+            Covers(cert.PreviousNames, own) && !Covers(cert.Names, own) && !Covers(req.Names, own)
+            && !Certs.Values.Any(c => c != cert && (Covers(c.Names, own) || Covers(c.PreviousNames, own))));
+        if (lost is not null)
         {
-            return LastOne(own);
+            return LastOne(lost);
         }
 
         req.ClosedWith = chain;
@@ -208,6 +215,11 @@ internal sealed class FakeHomePort : HttpMessageHandler
         if (SendsDetail)
         {
             body["detail"] = $"This is the last valid certificate for {own}, its own address. Add another one for {own} first, or turn HTTPS off.";
+        }
+
+        if (SentName is { } written)
+        {
+            body["name"] = written(own);
         }
 
         return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/problem+json") };
@@ -250,7 +262,7 @@ internal sealed class FakeHomePort : HttpMessageHandler
         ["names"] = c.Names is null ? null : new JsonArray([.. c.Names.Select(n => (JsonNode)n)]),
         ["issuer"] = c.Fingerprint is null ? null : "Example CA R1",
         ["notBefore"] = c.NotBefore?.ToString("O"), ["notAfter"] = c.NotAfter?.ToString("O"),
-        ["fingerprint"] = c.Fingerprint, ["state"] = c.State, ["inUse"] = false, ["usedFor"] = new JsonArray(),
+        ["fingerprint"] = c.Fingerprint, ["state"] = c.State, ["inUse"] = HttpsName is { } own && (Covers(c.Names, own) || Covers(c.PreviousNames, own)), ["usedFor"] = new JsonArray(),
         ["previous"] = c.PreviousFingerprint is null ? null : new JsonObject
         {
             ["fingerprint"] = c.PreviousFingerprint,

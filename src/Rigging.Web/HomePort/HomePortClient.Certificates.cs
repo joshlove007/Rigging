@@ -3,6 +3,8 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Rigging.Contracts;
+using Rigging.Web.Wiring;
 
 namespace Rigging.Web.HomePort;
 
@@ -14,7 +16,7 @@ namespace Rigging.Web.HomePort;
 /// </summary>
 internal sealed record HomePortAnswer(
     HttpStatusCode? Status, string? Code, JsonElement? Root, string? ETag, TimeSpan? RetryAfter, string? Problem, bool Replayed = false,
-    string? Detail = null)
+    string? Detail = null, string? Name = null)
 {
     public bool Ok => Status is { } s && (int)s is >= 200 and < 300 && Problem is null;
 
@@ -78,8 +80,8 @@ public sealed partial class HomePortClient
                 && flags.Any(f => string.Equals(f, "true", StringComparison.OrdinalIgnoreCase));
             if (!response.IsSuccessStatusCode)
             {
-                var (code, bodyTag, detail) = await ProblemAsync(response, timeout.Token, ct);
-                return new HomePortAnswer(status, code, null, etag ?? bodyTag, retryAfter, null, Detail: detail);
+                var (code, bodyTag, detail, name) = await ProblemAsync(response, timeout.Token, ct);
+                return new HomePortAnswer(status, code, null, etag ?? bodyTag, retryAfter, null, Detail: detail, Name: name);
             }
 
             if (status == HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0)
@@ -125,14 +127,14 @@ public sealed partial class HomePortClient
 
     /// <summary>
     /// The problem's <c>code</c>, as <see cref="ProblemCodeAsync"/> reads it, with the <c>etag</c> a 412 carries or the
-    /// words a 409 does.
+    /// words and <c>name</c> a 409 does.
     /// </summary>
-    private static async Task<(string? Code, string? ETag, string? Detail)> ProblemAsync(
+    private static async Task<(string? Code, string? ETag, string? Detail, string? Name)> ProblemAsync(
         HttpResponseMessage response, CancellationToken ct, CancellationToken callerToken)
     {
         if (response.StatusCode is not (HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict))
         {
-            return (await ProblemCodeAsync(response, ct, callerToken), null, null);
+            return (await ProblemCodeAsync(response, ct, callerToken), null, null, null);
         }
 
         // The body is read once for both.
@@ -144,7 +146,7 @@ public sealed partial class HomePortClient
         catch (Exception e) when (e is HttpRequestException or IOException)
         {
             // Too large or cut off: it's still this status, with nothing more to go by.
-            return (null, null, null);
+            return (null, null, null, null);
         }
 
         code = await ProblemCodeAsync(response, ct, callerToken);
@@ -153,7 +155,7 @@ public sealed partial class HomePortClient
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
-                return (code, null, null);
+                return (code, null, null, null);
             }
 
             string? Text(string name) => document.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
@@ -164,15 +166,22 @@ public sealed partial class HomePortClient
             {
                 // A quoted string HomePort made, checked for shape.
                 var tag = Text("etag");
-                return (code, tag is { Length: > 0 and <= 200 } && tag.All(c => c is > ' ' and < (char)127) ? tag : null, null);
+                return (code, tag is { Length: > 0 and <= 200 } && tag.All(c => c is > ' ' and < (char)127) ? tag : null, null, null);
             }
 
-            return (code, null, Line(Text("detail")) ?? Line(Text("title")));
+            return (code, null, Line(Text("detail")) ?? Line(Text("title")), PublicName(Text("name")));
         }
         catch (Exception e) when (e is JsonException or HttpRequestException or IOException or InvalidOperationException)
         {
-            return (code, null, null);
+            return (code, null, null, null);
         }
+    }
+
+    // The address a last-one rule protects: a plain DNS name (punycode), or nothing.
+    private static string? PublicName(string? text)
+    {
+        var name = SigningRequests.Normalize(text ?? "");
+        return WirePipeline.IsHostName(name) ? name : null;
     }
 
     // Another machine's words, shown to people: one plain line, not too long.

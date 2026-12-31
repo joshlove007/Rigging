@@ -100,13 +100,21 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63da
    - **`409 certificates.last-one`** (HomePort #323): while HomePort's HTTPS is on, the chain would push out a
      `previous` certificate that's the last valid one covering HomePort's own public name, and neither the current one
      nor the new one covers it. Nothing changes and **the request stays open**, so this isn't a refused chain.
-     Rigging keeps the chain, shows HomePort's `detail` (the `title` when there's none) and alerts. It asks Let's
-     Encrypt for nothing while it waits. It sends the same chain again once a certificate for that name that wasn't
-     there before is in HomePort under any id (an exact DNS name or a one-label wildcard, never the common name), or
-     when an admin presses Renew now. A request that expired meanwhile is only replaced once the chain could be taken.
-     HomePort doesn't say the name in a field, and `detail` is never parsed, so Rigging takes the name to be the
-     address it reaches HomePort at when the kept certificate covers that, and otherwise waits for any of the names
-     the kept certificate covers and the new one doesn't.
+     Rigging keeps the chain, shows HomePort's `detail` (the `title` when there's none) and alerts, and the row stays a
+     problem until a certificate goes in, whatever later tries run into. It asks Let's Encrypt for nothing while it
+     waits.
+     - The `409` also carries `name`: "the address the rule protects, as a plain DNS name" (punycode). While HomePort
+       is being moved to another name it can be the old or the new one; if both would lose their last certificate, it's
+       the old one, and the next answer names the other. Rigging then holds the same chain for the new name. A
+       certificate covering both settles it in one step.
+     - Rigging sends the chain again once a certificate for that name that wasn't there before is in HomePort under any
+       id (an exact DNS name or a one-label wildcard, never the common name), or when an admin presses Renew now.
+     - Without `name` (an older HomePort), Rigging takes the address it reaches HomePort at, if the kept certificate
+       covers that and the new one doesn't. That's enough to send the chain again, not to order another: if the request
+       expired meanwhile, Renew now does that. Otherwise Rigging can't know the name, says so, and waits for Renew now.
+       `detail` is never parsed.
+     - An expired request is replaced by itself only once a certificate for the `name` HomePort gave is there. Renew now
+       also replaces it when no certificate is in use, so HomePort's HTTPS may be off.
 3. `GET /api/admin/v1/certificates` returns per `id`:
    - `owner`, `names`, `issuer`, `notBefore`, `notAfter`, `fingerprint` (SHA-256 of the leaf's DER, 64 lowercase hex
      digits) and `inUse`;
