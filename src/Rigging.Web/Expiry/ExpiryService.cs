@@ -277,7 +277,7 @@ public sealed partial class ExpiryService(
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in found)
         {
-            if (!keys.Add(item.Key))
+            if (!keys.Add(item.Key) || (item.OnlyWithDate && !dates.ContainsKey(item.Key)))
             {
                 continue;
             }
