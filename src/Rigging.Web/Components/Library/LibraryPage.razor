@@ -64,6 +64,11 @@ else
                 {
                     <p class="rg-small"><strong>After installing:</strong> @recipe.FirstRun</p>
                 }
+                @* With the install's result once there is one, so it's said once. *@
+                @if (form.Result?.State != LibraryStates.Running)
+                {
+                    @Warning(recipe)
+                }
                 <div class="rg-form-grid">
                     <MudTextField T="string" @bind-Value="form.Project" Immediate="true" Label="Project name" Variant="Variant.Outlined"
                                   Margin="Margin.Dense" Disabled="_busy" autocomplete="off" />
@@ -95,6 +100,7 @@ else
                             Running. <a href="@Links.App(_hostId!, $"compose:{form.Installed}")">Open its page</a> to rig it to the web
                             (it can take a minute to appear).
                         </MudAlert>
+                        @Warning(recipe)
                     }
                     else
                     {
@@ -188,6 +194,14 @@ else
             // Then the port is only a guess, and the host still refuses a name that's taken.
         }
     }
+
+    private static RenderFragment? Warning(Recipe recipe) => recipe.Warning is null ? null : @<MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+        @recipe.Warning
+        @if (recipe.WarningFix is not null)
+        {
+            <pre class="rg-code-block"><code>@recipe.WarningFix</code></pre>
+        }
+    </MudAlert>;
 
     private static bool Valid(Form form) => LibraryRules.IsProjectName(form.Project) && form.Port is >= 1 and <= 65535;
 

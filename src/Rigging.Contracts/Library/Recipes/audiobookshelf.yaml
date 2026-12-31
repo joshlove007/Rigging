@@ -14,6 +14,9 @@ services:
       - no-new-privileges:true
     labels:
       com.getarcaneapp.arcane.updater: "false"
+networks:
+  default:
+    name: "{{project}}_default_${RIGGING_NETWORK_SUFFIX}"
 volumes:
   audiobookshelf-config:
   audiobookshelf-metadata:

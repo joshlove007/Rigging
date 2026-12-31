@@ -49,6 +49,9 @@ services:
       - no-new-privileges:true
     labels:
       com.getarcaneapp.arcane.updater: "false"
+networks:
+  default:
+    name: "{{project}}_default_${RIGGING_NETWORK_SUFFIX}"
 volumes:
   library:
     name: "{{project}}_library_${RIGGING_VOLUME_SUFFIX}"

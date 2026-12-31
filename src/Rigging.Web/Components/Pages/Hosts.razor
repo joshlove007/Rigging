@@ -193,7 +193,7 @@ else
                     <dt>Docker</dt>
                     <dd>@(facts?.DockerVersion ?? "unknown")@(facts?.DiskFreeBytes is { } free ? $" · {Format.Bytes(free)} free" : "")</dd>
                     <dt>Address</dt>
-                    <dd>@(addresses.Count > 0 ? string.Join(", ", addresses) + (wiring.FromDetection ? " (found)" : "") : "not set yet")</dd>
+                    <dd>@(addresses.Count > 0 ? string.Join(", ", addresses) + (wiring.FromDetection ? " (found)" : "") : NoAddress(wiring))</dd>
                     <dt>Running</dt>
                     <dd class="@(broken > 0 ? "rg-text-bad" : "")">
                         @Format.Count(apps.Count, "app"), @Format.Count(containers, "container")@(broken > 0 ? $", {broken} stopped or unhealthy" : "")
@@ -289,6 +289,10 @@ else
     // A loopback address only works from Docker Desktop on this computer, and there only over http.
     private bool NeedsAddress => _code is not null && PairingCommands.IsLoopback(new Uri(_code.Url))
         && (_kind == HostKind.Linux || PairingCommands.DockerDesktop("image", _code.Url, "code", windows: true) is null);
+
+    private static string NoAddress(HostWiring wiring) => wiring.Conflicts is [var first, ..]
+        ? $"not used: {first.Address} is also {(first.Typed ? "typed for" : "found on")} {first.Hosts}"
+        : "not set yet";
 
     private string? AddressProblem => string.IsNullOrWhiteSpace(_agentAddress) || TypedAddress is not null ? null
         : "Enter an http or https address other computers can reach, not localhost or 127.0.0.1.";

@@ -21,13 +21,32 @@ public sealed partial class RecipeTests
         Assert.All(images, m => Assert.Matches(@"^[^\s@]+:[^\s@:/]+@sha256:[0-9a-f]{64}$", m.Groups[1].Value));
         Assert.True(Recipe.IsBuiltIn("app", compose));
 
-        // Only the recipes may name their volumes and carry the label the agent adds to a pasted file itself.
+        // Its network never takes Compose's own name, which something else on the host could have.
+        Assert.Contains("\nnetworks:\n  default:\n    name: \"app_default_${RIGGING_NETWORK_SUFFIX}\"\n", compose, StringComparison.Ordinal);
+
+        // Only the recipes may name their volumes and network and carry the label the agent adds to a pasted file itself.
         var (document, problem) = ComposeYaml.ToDocument(OwnLines().Replace(compose, ""));
         Assert.Null(problem);
         var verdict = ComposePolicy.Check("app", document!, "RIGGING_ENV_DB_PASSWORD=x\n", [], [], _ => FolderState.Unseen);
         Assert.DoesNotContain(verdict.Findings, f => f.Refused);
         Assert.Equal(recipe.DefaultPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
             Assert.Single(verdict.Services.SelectMany(s => s.Ports)).Split(':')[0]);
+    }
+
+    [Fact]
+    public void Vaultwarden_says_sign_ups_are_on_and_how_to_turn_them_off()
+    {
+        var recipe = Recipe.All.Single(r => r.Id == "vaultwarden");
+        Assert.StartsWith("It installs with sign-ups on:", recipe.Warning, StringComparison.Ordinal);
+
+        // The lines it gives really are settings of the service when added under it.
+        var compose = recipe.Compose("app", recipe.DefaultPort)
+            .Replace("    restart: unless-stopped\n", $"    restart: unless-stopped\n{recipe.WarningFix}\n", StringComparison.Ordinal);
+        var (document, problem) = ComposeYaml.ToDocument(compose);
+        Assert.Null(problem);
+        using var read = System.Text.Json.JsonDocument.Parse(document!);
+        Assert.Equal("false", read.RootElement.GetProperty("services").GetProperty("vaultwarden").GetProperty("environment")
+            .GetProperty("SIGNUPS_ALLOWED").GetString());
     }
 
     // Installed under the name of an app that was removed, a recipe mustn't mount another app's old data.
@@ -54,6 +73,6 @@ public sealed partial class RecipeTests
     [GeneratedRegex(@"^\s+image: (.+)$", RegexOptions.Multiline)]
     private static partial Regex Image();
 
-    [GeneratedRegex(@"^(    name: ""[^""]*\$\{RIGGING_VOLUME_SUFFIX\}""|    labels:|      com\.getarcaneapp\.arcane\.updater: ""false"")\n", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^(    name: ""[^""]*\$\{RIGGING_(VOLUME|NETWORK)_SUFFIX\}""|    labels:|      com\.getarcaneapp\.arcane\.updater: ""false"")\n", RegexOptions.Multiline)]
     private static partial Regex OwnLines();
 }

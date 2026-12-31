@@ -25,6 +25,19 @@ public sealed record HostWiring(bool RunsEdge, string? EdgeContainer, IReadOnlyL
     public bool FromDetection { get; init; }
 
     public IReadOnlyList<string> Typed => FromDetection ? [] : Addresses;
+
+    /// <summary>The found addresses that aren't used with nothing typed, because another host has them too.</summary>
+    public IReadOnlyList<AddressConflict> Conflicts { get; init; } = [];
+}
+
+/// <summary>Why a found address isn't used.</summary>
+/// <param name="Hosts">The other hosts' names.</param>
+/// <param name="Typed">Whether it's typed for them, rather than only found on them.</param>
+public sealed record AddressConflict(string Address, string Hosts, bool Typed)
+{
+    public string Reason => Typed
+        ? $"Rigging found {Address} but doesn't use it here: it's typed as the address of {Hosts}. If that's wrong, correct it on that host's page."
+        : $"Rigging found {Address} on {Hosts} too and can't tell which is right, so it doesn't use it here. Type it on the page of the host that's really reached there.";
 }
 
 /// <summary>
@@ -54,19 +67,34 @@ public static partial class HostWirings
             .Where(s => s.Key.StartsWith("host:"))
             .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.Ordinal, ct);
 
-        var removed = await db.Hosts.AsNoTracking().Where(h => h.Removed).Select(h => h.Id).ToListAsync(ct);
+        var hosts = await db.Hosts.AsNoTracking().Select(h => new { h.Id, h.Name, h.Removed }).ToListAsync(ct);
+        var removed = hosts.Where(h => h.Removed).Select(h => h.Id);
+        var names = hosts.ToDictionary(h => h.Id, h => h.Name, StringComparer.Ordinal);
         var hostIds = settings.Keys.Select(HostIdOf).OfType<string>().Distinct(StringComparer.Ordinal)
             .Except(removed, StringComparer.Ordinal);
         var wirings = hostIds.ToDictionary(id => id, id => Read(settings, id), StringComparer.Ordinal);
 
         // A found address is only used when it can't be another host's: not typed for one, and not found on two.
-        var taken = wirings.Values.SelectMany(w => w.Addresses).ToHashSet(StringComparer.Ordinal);
-        var shared = wirings.Values.SelectMany(w => w.Detected).GroupBy(a => a, StringComparer.Ordinal)
-            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
-        foreach (var (id, wiring) in wirings.Where(w => w.Value.Addresses.Count == 0 && w.Value.Detected.Count > 0).ToList())
+        var typed = wirings.SelectMany(w => w.Value.Addresses.Select(a => (Id: w.Key, Address: a))).ToLookup(x => x.Address, x => x.Id, StringComparer.Ordinal);
+        var found = wirings.SelectMany(w => w.Value.Detected.Select(a => (Id: w.Key, Address: a))).ToLookup(x => x.Address, x => x.Id, StringComparer.Ordinal);
+        foreach (var (id, wiring) in wirings.Where(w => w.Value.Detected.Count > 0).ToList())
         {
-            var usable = wiring.Detected.Where(a => !taken.Contains(a) && !shared.Contains(a)).ToList();
-            wirings[id] = wiring with { Addresses = usable, FromDetection = usable.Count > 0 };
+            var conflicts = new List<AddressConflict>();
+            foreach (var address in wiring.Detected)
+            {
+                var typedFor = typed[address].Where(other => other != id).ToList();
+                var others = typedFor.Count > 0 ? typedFor : found[address].Where(other => other != id).ToList();
+                if (others.Count > 0)
+                {
+                    var named = others.Select(other => names.GetValueOrDefault(other) ?? "another host").Order(StringComparer.Ordinal);
+                    conflicts.Add(new(address, string.Join(", ", named), typedFor.Count > 0));
+                }
+            }
+
+            var usable = wiring.Addresses.Count > 0 ? [] : wiring.Detected.Except(conflicts.Select(c => c.Address), StringComparer.Ordinal).ToList();
+            wirings[id] = usable.Count > 0
+                ? wiring with { Addresses = usable, FromDetection = true, Conflicts = conflicts }
+                : wiring with { Conflicts = conflicts };
         }
 
         return wirings;

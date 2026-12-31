@@ -66,6 +66,9 @@ public static class TunnelRules
                   - no-new-privileges:true
                 labels:
                   com.getarcaneapp.arcane.updater: "false"
+            networks:
+              default:
+                name: "{{project}}_default_${RIGGING_NETWORK_SUFFIX}"
 
             """.ReplaceLineEndings("\n")
         : throw new ArgumentException("Not a project name.", nameof(project));
