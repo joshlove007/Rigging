@@ -1,7 +1,7 @@
 namespace Rigging.Agent.Docker;
 
-/// <summary>A change to one container: the only ones the agent can make.</summary>
-internal enum ContainerWrite { Start, Stop, Restart }
+/// <summary>A change to one container or network: the only ones the agent can make.</summary>
+internal enum ContainerWrite { Start, Stop, Restart, Remove, RemoveNetwork }
 
 /// <summary>How Docker answered a change.</summary>
 internal enum WriteOutcome
@@ -27,6 +27,6 @@ internal sealed record WriteAnswer(WriteOutcome Outcome, string? Detail = null);
 /// <summary>What changes containers. <see cref="DockerWriteClient"/> is the only real one; tests swap in their own.</summary>
 internal interface IContainerWrites
 {
-    /// <param name="id">The full 64-character container id.</param>
+    /// <param name="id">The full 64-character id of the container, or of the network for <see cref="ContainerWrite.RemoveNetwork"/>.</param>
     Task<WriteAnswer> WriteAsync(ContainerWrite write, string id, CancellationToken ct);
 }

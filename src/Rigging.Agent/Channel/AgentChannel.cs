@@ -482,7 +482,7 @@ internal sealed class AgentChannel(
                 return ReadStack(args) is { } release
                     ? Ok(await ChangedAsync(Stacks.ReleaseAsync(release), r => $"stack.release {release.Project}{(release.Plan is null ? " (plan)" : "")}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
-            case AgentOps.StackStart or AgentOps.StackStop or AgentOps.StackRestart when Stacks is { CanWrite: true }:
+            case AgentOps.StackStart or AgentOps.StackStop or AgentOps.StackRestart or AgentOps.StackRemove when Stacks is { CanWrite: true }:
                 return ReadStack(args) is { } act
                     ? Ok(await ChangedAsync(Stacks.LifecycleAsync(op, act, ct),
                         r => $"{op} {act.Project}{(act.Service is null ? "" : $" {act.Service}")}{(act.Plan is null ? " (plan)" : "")}: {ReadCommands.TerminalSafe(r.Message)}"))

@@ -7,8 +7,8 @@ namespace Rigging.Agent.Docker;
 
 /// <summary>
 /// The agent's container write client (docs/design-host-control.md A.1), separate from the GET-only
-/// <see cref="DockerClient"/>. It knows only the paths below, as constants, and sends no body. It starts, stops and
-/// restarts a container by its full id, and probes which write calls the Docker path lets through, on a random name
+/// <see cref="DockerClient"/>. It knows only the paths below, as constants, and sends no body and no query. It starts,
+/// stops, restarts and deletes a container, or deletes a network, by its full id, and probes which write calls the Docker path lets through, on a random name
 /// that can't exist: the socket proxy's 403 means blocked, Docker's own 404 means allowed. Before the probe sends a
 /// write, Docker is asked whether anything has that name, so it changes nothing.
 /// </summary>
@@ -78,14 +78,16 @@ internal sealed class DockerWriteClient : IContainerWrites, IDisposable
         ArgumentNullException.ThrowIfNull(id);
         if (id.Length != 64 || !id.All(char.IsAsciiHexDigitLower))
         {
-            throw new ArgumentException("Not a full container id.", nameof(id));
+            throw new ArgumentException("Not a full id.", nameof(id));
         }
 
-        var path = write switch
+        var (method, path) = write switch
         {
-            ContainerWrite.Start => StartPath,
-            ContainerWrite.Stop => StopPath,
-            ContainerWrite.Restart => RestartPath,
+            ContainerWrite.Start => (HttpMethod.Post, StartPath),
+            ContainerWrite.Stop => (HttpMethod.Post, StopPath),
+            ContainerWrite.Restart => (HttpMethod.Post, RestartPath),
+            ContainerWrite.Remove => (HttpMethod.Delete, RemoveContainerPath),
+            ContainerWrite.RemoveNetwork => (HttpMethod.Delete, RemoveNetworkPath),
             _ => throw new ArgumentOutOfRangeException(nameof(write)),
         };
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -97,15 +99,22 @@ internal sealed class DockerWriteClient : IContainerWrites, IDisposable
                 return new(WriteOutcome.Failed, "Docker didn't answer /_ping.");
             }
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, Relative(path, id));
+            using var request = new HttpRequestMessage(method, Relative(path, id));
             using var response = await _http.SendAsync(request, limit.Token);
+            if (response.StatusCode is HttpStatusCode.NoContent or HttpStatusCode.OK)
+            {
+                return new(WriteOutcome.Done);
+            }
+
+            var body = await response.Content.ReadAsStringAsync(limit.Token);
             return response.StatusCode switch
             {
-                HttpStatusCode.NoContent or HttpStatusCode.OK => new(WriteOutcome.Done),
                 HttpStatusCode.NotModified => new(WriteOutcome.Already),
                 HttpStatusCode.NotFound => new(WriteOutcome.Gone),
-                HttpStatusCode.Forbidden or HttpStatusCode.MethodNotAllowed => new(WriteOutcome.Blocked),
-                var status => new(WriteOutcome.Failed, $"{(int)status} {await response.Content.ReadAsStringAsync(limit.Token)}"),
+                // Docker itself answers 403 for some refusals (a network still in use), with a JSON message.
+                HttpStatusCode.Forbidden when !body.TrimStart().StartsWith('{') => new(WriteOutcome.Blocked),
+                HttpStatusCode.MethodNotAllowed => new(WriteOutcome.Blocked),
+                var status => new(WriteOutcome.Failed, $"{(int)status} {body}"),
             };
         }
         catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested))

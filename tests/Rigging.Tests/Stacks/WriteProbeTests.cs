@@ -53,13 +53,17 @@ public sealed class WriteProbeTests
             Assert.Equal(WriteOutcome.Gone, (await client.WriteAsync(write, id, TestContext.Current.CancellationToken)).Outcome);
         }
 
-        Assert.Equal([$"POST /v1.45/containers/{id}/start", $"POST /v1.45/containers/{id}/stop", $"POST /v1.45/containers/{id}/restart"], proxy.Writes);
+        Assert.Equal(
+        [
+            $"POST /v1.45/containers/{id}/start", $"POST /v1.45/containers/{id}/stop", $"POST /v1.45/containers/{id}/restart",
+            $"DELETE /v1.45/containers/{id}", $"DELETE /v1.45/networks/{id}",
+        ], proxy.Writes);
         foreach (var bad in new[] { "sonarr", id + "/exec", id[..12], new string('A', 64) })
         {
             await Assert.ThrowsAsync<ArgumentException>(() => client.WriteAsync(ContainerWrite.Stop, bad, TestContext.Current.CancellationToken));
         }
 
-        Assert.Equal(3, proxy.Writes.Count);
+        Assert.Equal(5, proxy.Writes.Count);
     }
 
     [Fact]

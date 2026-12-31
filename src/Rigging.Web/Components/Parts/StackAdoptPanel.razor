@@ -3,11 +3,12 @@
 @using Rigging.Web.Auth
 @implements IDisposable
 @inject StacksService Stacks
+@inject StepUp StepUp
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
-@* Adopt, Start, Restart, Stop and Un-adopt for one compose project (docs/design-host-control.md A.5, A.8): the agent's
+@* Adopt, Start, Restart, Stop, Remove and Un-adopt for one compose project (docs/design-host-control.md A.5, A.8): the agent's
    plan in plain words first, then one click does it. Adopting changes nothing in Docker. *@
 
 <section class="rg-panel" aria-labelledby="adopt">
@@ -57,6 +58,11 @@
             <p>Not adopted. Adopting lets this host's agent change it later; it changes nothing now.</p>
         }
 
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => _stepUp = null" />
+        }
+
         @if (_running)
         {
             <p class="rg-small" role="status">Working on it…</p>
@@ -71,8 +77,8 @@
                         <li>@step</li>
                     }
                 </ul>
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="RunAsync">@Now(plan.Op)</MudButton>
-                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null">Cancel</MudButton>
+                <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="RunAsync">@Now(plan.Op)</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => (_plan, _stepUp) = (null, null)">Cancel</MudButton>
             </MudAlert>
         }
         else
@@ -89,6 +95,11 @@
                                Disabled="_busy" OnClick="() => PlanAsync(AgentOps.StackRestart)">Restart</MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
                                Disabled="_busy" OnClick="() => PlanAsync(AgentOps.StackStop)">Stop</MudButton>
+                }
+                @if (CanAct)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.DeleteOutline"
+                               Disabled="_busy" OnClick="() => PlanAsync(AgentOps.StackRemove)">Remove</MudButton>
                 }
                 @if (Drifted)
                 {
@@ -130,6 +141,7 @@
     private StackPlan? _plan;
     private string? _problem, _loaded;
     private bool _busy, _running, _writesOn;
+    private StepUpNeed? _stepUp;
 
     private IReadOnlyList<string> Changes => _project?.Changes ?? [];
 
@@ -143,6 +155,7 @@
         AgentOps.StackStart => "Start now",
         AgentOps.StackStop => "Stop now",
         AgentOps.StackRestart => "Restart now",
+        AgentOps.StackRemove => "Remove now",
         AgentOps.StackRelease => "Un-adopt now",
         _ => "Adopt now",
     };
@@ -152,7 +165,7 @@
     {
         if (_loaded != $"{HostId}/{Project}")
         {
-            (_loaded, _project, _plan, _problem) = ($"{HostId}/{Project}", null, null, null);
+            (_loaded, _project, _plan, _problem, _stepUp) = ($"{HostId}/{Project}", null, null, null, null);
             await LoadAsync();
         }
     }
@@ -184,7 +197,8 @@
 
     private async Task PlanAsync(string op)
     {
-        _busy = true;
+        // A second factor asked for one plan is never used for another.
+        (_busy, _stepUp) = (true, null);
         try
         {
             var reply = op is AgentOps.StackAdopt or AgentOps.StackRelease
@@ -225,13 +239,20 @@
                 return;
             }
 
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
             _running = true;
             StateHasChanged();
             var (hostId, project) = (HostId, Project);
             // Not the page's token: leaving the page mustn't stop the change being followed and audited.
             var reply = approved.Op is AgentOps.StackAdopt or AgentOps.StackRelease
                 ? await Stacks.RunAsync(hostId, project, adopt: approved.Op == AgentOps.StackAdopt, approved.Hash, actor, CancellationToken.None)
-                : await Stacks.RunActionAsync(hostId, approved.Op, project, approved.Hash, actor, CancellationToken.None);
+                : await Stacks.RunActionAsync(hostId, approved.Op, project, approved.Hash, actor, session, CancellationToken.None);
+            if (!reply.Ok && reply.Message == StacksService.ConfirmFirst)
+            {
+                _stepUp = await StepUp.HowAsync(session, "/" + Navigation.ToBaseRelativePath(Navigation.Uri), _cts.Token);
+                return;
+            }
+
             Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
             // A moved basis or an expired plan comes back with the new one, to look at again.
             _plan = !reply.Ok && $"{hostId}/{project}" == _loaded ? reply.Plan : null;
@@ -244,6 +265,29 @@
         {
             (_busy, _running) = (false, false);
         }
+    }
+
+    private async Task ConfirmStepUpAsync(string? code)
+    {
+        _busy = true;
+        bool confirmed;
+        try
+        {
+            confirmed = await StepUp.ConfirmCodeAsync((await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value, code, Client.Address, _cts.Token);
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        if (!confirmed)
+        {
+            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+            return;
+        }
+
+        _stepUp = null;
+        await RunAsync();
     }
 
     public void Dispose() => _cts.Cancel();

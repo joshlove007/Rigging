@@ -6,7 +6,8 @@ using Rigging.Agent.Channel;
 namespace Rigging.Agent.Stacks;
 
 /// <summary>One line of the journal. Never holds a secret value: names, ids, states and fixed words only.</summary>
-/// <param name="Kind">"start" and "end" of an approved plan, "step-start" and "step-end" of one Docker write, or "refused".</param>
+/// <param name="Kind">"start" and "end" of an approved plan, "step-start" and "step-end" of one Docker write,
+/// "kept-volume" for an unnamed volume a remove leaves behind (its container, then path and name), or "refused".</param>
 internal sealed record JournalLine(
     DateTimeOffset At,
     string Kind,
