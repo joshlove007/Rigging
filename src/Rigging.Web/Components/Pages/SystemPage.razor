@@ -28,7 +28,7 @@
 </section>
 
 <section class="rg-panel mb-4" aria-labelledby="server">
-    <h2 id="server" class="rg-panel-title">Rigging server <span class="rg-muted rg-small">version @RiggingVersion.Current</span></h2>
+    <h2 id="server" class="rg-panel-title">Rigging server <span class="rg-muted rg-small">version @RiggingVersion.Current@(RiggingVersion.Library is { } library ? $", OwnWaters library {library}" : "")</span></h2>
     <div class="rg-table-scroll">
         <table class="rg-table rg-table-cards">
             <thead><tr><th>Setting</th><th>Value in effect</th><th>From</th><th>Change it</th></tr></thead>
