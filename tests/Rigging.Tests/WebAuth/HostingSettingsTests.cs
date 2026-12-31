@@ -12,6 +12,8 @@ using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.Hosting;
+using Rigging.Web.Search;
+using Rigging.Web.Settings;
 using static Rigging.Tests.Api.ApiSupport;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
@@ -207,6 +209,25 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetFullAppAsync(site, true, Admin, session, Ct)).Outcome);
         await ConfirmFramingAsync(app, session, site);
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, true, Admin, session, Ct)).Outcome);
+
+        // Letting the portal's search find more gives it more, so it asks too. Narrowing it doesn't.
+        Task<bool> SearchAsync(SearchCoverage coverage) => SearchChoiceAsync(app, stepUp, session, coverage);
+        Assert.True(await SearchAsync(SearchCoverage.PagesOnly));
+        await ConfirmFramingAsync(app, session, site);
+        Assert.False(await SearchAsync(SearchCoverage.Everything));
+        await ConfirmNewAsync(app, session, ConfirmScope.HostSearch);
+        Assert.True(await SearchAsync(SearchCoverage.Everything));
+        Assert.True(await SearchAsync(SearchCoverage.PagesOnly));
+        Assert.False(await SearchAsync(SearchCoverage.Everything));
+    }
+
+    private static async Task<bool> SearchChoiceAsync(
+        WebApplicationFactory<Program> app, StepUp stepUp, string session, SearchCoverage coverage)
+    {
+        var saved = false;
+        await WithDbAsync(app, async db =>
+            saved = await DockSettings.ChooseSearchCoverageAsync(db, stepUp, session, coverage, Admin.Name, Admin.Address, Ct));
+        return saved;
     }
 
     [Fact]

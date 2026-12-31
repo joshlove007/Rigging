@@ -1,9 +1,13 @@
+@using Rigging.Web.Components.Parts
 @using Rigging.Web.Search
 @using Rigging.Web.Settings
 @inject MudBlazor.ISnackbar Snackbar
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject IConfirmGate Confirm
+@inject IConfirmCheck Check
+@implements IDisposable
 
 <section class="rg-panel" aria-labelledby="docked">
     <h2 id="docked" class="rg-panel-title">When docked in HomePort</h2>
@@ -14,7 +18,7 @@
 
     <MudSwitch T="bool" Value="@(_search == SearchCoverage.Everything)" ValueChanged="SaveSearchAsync" Color="Color.Primary"
                Disabled="_busy" Class="mt-3" Label="Let HomePort's search (Ctrl+K) find apps, containers and hosts" />
-    <p class="rg-small rg-muted">Off, it finds Rigging's pages only. It searches as you, while you're signed in to Rigging, shows names only and keeps nothing you type.</p>
+    <p class="rg-small rg-muted">Off, it finds Rigging's pages only, and turning it back on asks you to confirm it's you. It searches as you, while you're signed in to Rigging, shows names only and keeps nothing you type.</p>
 </section>
 
 @code {
@@ -24,6 +28,13 @@
     private bool _inHost;
     private SearchCoverage _search = SearchCoverage.Everything;
     private bool _busy = true;
+    private readonly CancellationTokenSource _cts = new();
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -63,9 +74,19 @@
                 return;
             }
 
+            if (everything && !await Confirm.RequireNewAsync(ConfirmScope.HostSearch, _cts.Token))
+            {
+                return;
+            }
+
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
             await using var scope = Scopes.CreateAsyncScope();
-            await DockSettings.SetSearchCoverageAsync(
-                scope.ServiceProvider.GetRequiredService<RiggingDb>(), coverage, actor.Name, actor.Address, CancellationToken.None);
+            if (!await DockSettings.ChooseSearchCoverageAsync(
+                    scope.ServiceProvider.GetRequiredService<RiggingDb>(), Check, session, coverage, actor.Name, actor.Address, CancellationToken.None))
+            {
+                return;
+            }
+
             _search = coverage;
             Snackbar.Add("HomePort search setting saved", MudBlazor.Severity.Normal);
         }

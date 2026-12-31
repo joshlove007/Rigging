@@ -306,8 +306,9 @@ the setting:
 
 - Making any choice weaker (Off, more hours, Every time to Follow, Follow to Don't ask) asks right then, even inside the
   hours, is audited (`settings.confirm.weakened`) and raises a security alert. Only a signed-in admin can change it.
-- Changing who may frame Rigging always asks, with a confirm made for that change, whatever is set: pairing a home
-  portal, adding a framing site, and turning **Everything works inside** on (Dock protocol section 12.2).
+- Giving a home portal more always asks, with a confirm made for that change, whatever is set: pairing it, adding a
+  framing site, turning **Everything works inside** on, and turning **Settings > Portals > Let HomePort's search find
+  apps, containers and hosts** back on (Dock protocol section 12.2).
 - Shown inside another site (docked in HomePort), every one of these still asks when your last confirm is more than 5
   minutes old, whatever is set.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the

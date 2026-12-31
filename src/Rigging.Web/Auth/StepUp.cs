@@ -77,24 +77,25 @@ internal sealed class ConfirmWindow(string id, string sessionId, ConfirmScope sc
 }
 
 /// <summary>
-/// What a confirm is for: a group of changes, the setting itself, or letting one site frame Rigging
-/// (<paramref name="Framing"/>, its origin).
+/// What a confirm is for: a group of changes, the setting itself, or one change that gives a home portal more
+/// (<paramref name="Change"/>).
 /// </summary>
-public readonly record struct ConfirmScope(ConfirmGroup? Group, string? Framing = null)
+public readonly record struct ConfirmScope(ConfirmGroup? Group, string? Change = null)
 {
     public static readonly ConfirmScope Setting = new((ConfirmGroup?)null);
+
+    public static readonly ConfirmScope HostSearch = new(null, "letting a home portal's search find apps, containers and hosts");
 
     public static ConfirmScope ForFraming(string origin)
     {
         ArgumentException.ThrowIfNullOrEmpty(origin);
-        return new(null, origin);
+        return new(null, $"letting {origin} frame Rigging");
     }
 
     public static implicit operator ConfirmScope(ConfirmGroup group) => new(group);
 
-    public override string ToString() => Group is { } group ? ConfirmPolicy.Info(group).Label
-        : Framing is { } origin ? $"letting {origin} frame Rigging"
-        : "the Confirm it's you setting";
+    public override string ToString() =>
+        Group is { } group ? ConfirmPolicy.Info(group).Label : Change ?? "the Confirm it's you setting";
 }
 
 /// <summary>
