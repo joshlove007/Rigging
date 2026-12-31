@@ -157,9 +157,12 @@ the same as `unknown`: HomePort uses its own result.
 minute. The list isn't paged: it's the whole snapshot.
 
 - Every answer, `200` and `304`, has a `Rigging-Generated-At` header with the same value as `generatedAt`.
-- The `ETag` covers the items but **not** `generatedAt`, `observedAt` or `caller`, so it changes only when something
-  HomePort shows changes.
-- *Amendment.* A request without `If-None-Match` always gets a full `200` with `caller`. HomePort's test call before
+- The `ETag` covers the items and (*Amendment*) `instanceId`, but **not** `generatedAt`, `observedAt` or `caller`, so
+  it changes only when something HomePort shows changes, or when it's a different Rigging (a reinstall with the same
+  apps still gets a `200`).
+- *Amendment.* `caller` describes a token. A request from a signed-in admin's browser session has no token, so its
+  answer leaves `caller` out (and a `304` to it has no token headers).
+- *Amendment.* A request with a token and without `If-None-Match` always gets a full `200` with `caller`. HomePort's test call before
   storing a token never sends `If-None-Match`, so it always sees `caller`. A `304` has no body, so it also carries
   `Rigging-Token-Id` and `Rigging-Token-Expires` headers for the calling token.
 - Rigging answers `304 Not Modified` to a matching `If-None-Match`. A `304` means the list is still true as of
@@ -212,7 +215,9 @@ combined with any other scope, and never with a write scope (a token asking for 
     handover**, and doesn't hand over a token until its own status answer reports it;
   - Rigging refuses the token: `422 integrations.token-refused`; Rigging can't be reached: `503
     integrations.unreachable`; no Rigging address confirmed yet: `409 integrations.no-address`.
-  After any `422` or `503` HomePort keeps the old token, and Rigging revokes the unused new one and tries again later.
+  After any `422`, `503` or `409` HomePort keeps the old token, and Rigging revokes the unused new one and tries again
+  later. *Amendment:* when the `PUT` got no answer at all (a timeout or a dropped connection), Rigging reads the `GET`
+  first and revokes the new token only if `tokenId` doesn't name it.
 - **Expiry.** Each token expires 120 days after it's made (HomePort accepts at most 180), so the 90-day rotation always
   has time to spare.
 - **Rotation.** Every 90 days Rigging makes the new token **live first** and sends the `PUT`. It revokes the old one
@@ -220,15 +225,24 @@ combined with any other scope, and never with a write scope (a token asking for 
 - **After a `412`** (the `ETag` was stale), Rigging reads the `GET` again:
   - `none` with `"removedByAdmin": true`: it stops and doesn't send the token again (see below);
   - `tokenId` already names the new token: the lost answer was a `200`, so it's done (and the old one is revoked);
-  - anything else: one more try with the fresh `ETag`, then it waits for the next attempt.
+  - anything else: one more try with the fresh `ETag`. If that fails too, Rigging revokes the unused new token
+    (*Amendment*) and waits for the next attempt.
 - **Unpair.** Rigging revokes its token and sends `DELETE /api/admin/v1/integrations/rigging/credential`. Rigging's
   own `DELETE` leaves `removedByAdmin` false.
-- **Removed by an Admin** (*Amendment*, Suite's sign-off condition). If the `GET` ever answers `"state": "none"` with
-  `"removedByAdmin": true`, Rigging revokes its side and **keeps its own record** that an Admin removed it. While that
-  record stands, Rigging doesn't hand over a token by itself, not even after a HomePort restore (which may have lost
-  HomePort's own `removedByAdmin`). It hands one over again only after an Admin reconnects the two apps, in either
-  one; reconnecting clears the record. This replaces the earlier rule that Rigging may re-send by itself after a
-  restore.
+- **Removed by an Admin** (*Amendment*, Suite's sign-off condition, with two fields HomePort adds to its `GET`:
+  `removedAt`, when an Admin removed the token, and `connectedAt`, when an Admin last connected the two in HomePort,
+  both by HomePort's clock).
+  - If the `GET` ever answers `"state": "none"` with `"removedByAdmin": true`, Rigging revokes its side and **keeps its
+    own record** of the removal, holding HomePort's `removedAt`.
+  - While that record stands, Rigging doesn't hand over a token by itself, not even after a HomePort restore.
+  - **Reconnecting in HomePort** clears it: a later `GET` whose `connectedAt` is newer than the recorded `removedAt`.
+    A restore from a backup made before the Remove brings back an older `connectedAt`, so the record stands.
+  - **Reconnecting in Rigging** clears it too, and allows one handover even though HomePort still says
+    `removedByAdmin: true`, because an Admin just asked for it. HomePort sets `removedByAdmin` back to false when it
+    stores that token.
+  - Rigging compares only HomePort's two timestamps with each other, never with its own clock, so a clock difference
+    between the two apps doesn't matter.
+  - This replaces the earlier rule that Rigging may re-send by itself after a restore.
 - **None without `removedByAdmin`**, and no record of an Admin's removal, means Rigging may hand over a new token by
   itself: after a restore of HomePort, or (*Amendment*) when an Admin changed the Rigging address in HomePort, which
   deletes the stored token so it never goes to a new place.
