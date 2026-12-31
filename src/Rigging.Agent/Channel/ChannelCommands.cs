@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
@@ -113,6 +114,9 @@ internal static class ChannelCommands
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var alertTransport = new AlertTransport(TimeProvider.System);
+            using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
+            var alertLoop = alerts.RunAsync(stop.Token);
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();
@@ -130,8 +134,10 @@ internal static class ChannelCommands
                 Jobs = jobs,
                 Router = router,
                 Store = new StoreOperations(secrets, pairing.HostId, state.SealingKeyPath),
+                Alerts = alerts,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
+            await alertLoop;
         }
 
         return 0;

@@ -229,6 +229,14 @@ internal sealed class ConnectionOperations(
 
     private Dictionary<string, string> Open(ConnectionArgs args)
     {
+        // The agent's own entries (its alert target, the registry's HMAC key) can't be named from here. The store
+        // refuses them too; this says so before anything is decrypted.
+        if (Secrets.SecretStore.IsReserved(args.Id ?? "") || (args.SealedSecrets?.Keys.Any(Secrets.SecretStore.IsReserved) ?? false)
+            || (args.ClearSecrets?.Any(Secrets.SecretStore.IsReserved) ?? false))
+        {
+            throw new AgentRefusal($"Names starting with {Secrets.SecretStore.ReservedPrefix} are kept for the agent itself.");
+        }
+
         var secrets = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (field, box) in args.SealedSecrets ?? new Dictionary<string, string>())
         {

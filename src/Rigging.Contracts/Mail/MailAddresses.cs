@@ -1,6 +1,6 @@
 using System.Net.Mail;
 
-namespace Rigging.Web.Mail;
+namespace Rigging.Contracts.Mail;
 
 /// <summary>Which addresses Rigging sends to or from (from HomePort).</summary>
 internal static class MailAddresses

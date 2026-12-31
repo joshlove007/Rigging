@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
-using Rigging.Web.Mail;
+using Rigging.Contracts.Mail;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
 namespace Rigging.Tests.WebAuth;

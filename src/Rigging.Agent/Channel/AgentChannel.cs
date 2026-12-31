@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Acme;
@@ -78,6 +79,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The secret store's recovery key, and its metadata in the inventory.</summary>
     internal StoreOperations? Store { get; init; }
+
+    /// <summary>The agent's own alert target (FEAT-008).</summary>
+    internal AgentAlerts? Alerts { get; init; }
 
     public Uri SocketUri
     {
@@ -428,6 +432,29 @@ internal sealed class AgentChannel(
                     ? Ok(await ChangedAsync(Task.FromResult(Store.Recovery(recovery)), r =>
                         $"store.recovery {(recovery.Saved ? "saved" : recovery.SealedRecoveryKey is not null ? "unlock" : recovery.Replace ? "replaced" : "shown")}: {(r.Ok ? "done" : r.Message)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AlertsGet when Alerts is not null:
+                return Ok(Alerts.View());
+            case AgentOps.AlertsSave when Alerts is not null:
+                return ChannelMessages.ReadBody<AgentAlertSaveArgs>(args) is
+                {
+                    Channel.Length: > 0 and <= 20, Values: not null and { Count: <= 20 },
+                } alert
+                    && alert.Values.All(v => v.Key.Length <= 40 && (v.Value?.Length ?? 0) <= 500)
+                    && (alert.SealedSecrets?.All(v => v.Key.Length <= 40 && (v.Value?.Length ?? 0) <= 4096) ?? true)
+                    && (alert.SealedSecrets?.Count ?? 0) <= 5
+                    ? Ok(await ChangedAsync(Task.FromResult(Alerts.Save(alert)),
+                        r => $"alerts.save {ReadCommands.TerminalSafe(alert.Channel)}: {(r.Ok ? "saved, pending" : r.Message)}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AlertsTest when Alerts is not null:
+                return Ok(await ChangedAsync(Alerts.TestAsync(ct), r => $"alerts.test: {r.Message}"));
+            case AgentOps.AlertsConfirm when Alerts is not null:
+                return ChannelMessages.ReadBody<AgentAlertConfirmArgs>(args) is { Code.Length: > 0 and <= 32 } confirm
+                    ? Ok(await ChangedAsync(Task.FromResult(Alerts.Confirm(confirm.Code)), r => $"alerts.confirm: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AlertsRemove when Alerts is not null:
+                return Ok(await ChangedAsync(Task.FromResult(Alerts.Remove()), r => $"alerts.remove: {r.Message}"));
+            case AgentOps.AlertsCancel when Alerts is not null:
+                return Ok(await ChangedAsync(Task.FromResult(Alerts.Cancel()), r => $"alerts.cancel: {r.Message}"));
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);
         }

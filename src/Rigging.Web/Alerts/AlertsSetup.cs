@@ -28,5 +28,6 @@ public static class AlertsSetup
         services.AddSingleton<AlertWatcher>();
         services.AddHostedService(sp => sp.GetRequiredService<AlertWatcher>());
         services.AddSingleton<AlertsAdmin>();
+        services.AddSingleton<AgentAlertsAdmin>();
     }
 }

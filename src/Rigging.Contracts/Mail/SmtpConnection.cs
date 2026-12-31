@@ -6,15 +6,24 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
-namespace Rigging.Web.Mail;
+namespace Rigging.Contracts.Mail;
 
 /// <summary>One plain-text email to one recipient.</summary>
 internal sealed record OutgoingMail(string To, string Subject, string Body);
 
 /// <summary>Where and how to send: the saved <see cref="MailSettings"/> with the password resolved.</summary>
+/// <param name="Addresses">
+/// When set, the only addresses dialled, already checked by the caller (the agent's alerts resolve the name themselves
+/// and keep only allowed addresses). <see cref="Host"/> is still the name TLS checks the certificate against.
+/// </param>
 internal sealed record SmtpTarget(
     string Host, int Port, string Security, string? Username, string? Password, string FromAddress, string FromName,
-    Func<X509Certificate2, X509Chain?, SslPolicyErrors, bool>? CheckCertificate = null);
+    Func<X509Certificate2, X509Chain?, SslPolicyErrors, bool>? CheckCertificate = null,
+    IReadOnlyList<IPAddress>? Addresses = null)
+{
+    // A record would print the password; never let it reach a log line.
+    public override string ToString() => $"SmtpTarget {{ {Host}:{Port} }}";
+}
 
 /// <summary>
 /// One SMTP conversation (RFC 5321) that delivers one email: connect, TLS (implicit, or STARTTLS, RFC 3207), sign in
@@ -64,7 +73,14 @@ internal sealed class SmtpConnection : IAsyncDisposable
             throw new MailException(MailFailure.Unencrypted);
         }
 
-        await _tcp.ConnectAsync(target.Host, target.Port, cancellationToken);
+        if (target.Addresses is { } addresses)
+        {
+            await _tcp.ConnectAsync([.. addresses], target.Port, cancellationToken);
+        }
+        else
+        {
+            await _tcp.ConnectAsync(target.Host, target.Port, cancellationToken);
+        }
         _stream = _tcp.GetStream();
         if (target.Security == MailSettings.SecurityTls)
         {
