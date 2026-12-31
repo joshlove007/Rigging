@@ -51,8 +51,9 @@ internal static class SetupChecks
         var homePortToken = await HomePortSettings.HasTokenAsync(db, ct);
         var homePort = statuses.HomePort;
         var https = publicUrl.Base?.Scheme == Uri.UriSchemeHttps;
-        var proxies = TrustedProxies.Entries(config).Length;
-        var ancestors = SecurityHeaders.FrameAncestors(config);
+        var hosting = services.GetRequiredService<HostingSettings>();
+        var proxies = hosting.TrustedProxyEntries.Count;
+        var ancestors = hosting.FrameAncestors;
         var frameAncestors = ancestors == "'none'" ? 0 : ancestors.Split(' ').Length;
 
         var homePortDiagnosis = new HomePortDiagnosis(

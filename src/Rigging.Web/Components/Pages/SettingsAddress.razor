@@ -1,0 +1,341 @@
+@page "/settings/address"
+@attribute [SettingsNav("Address and framing", Group = SettingsGroups.Access, Order = 20, Icon = Icons.Material.Outlined.Public, TopLevelOnly = true)]
+@using Rigging.Web.Auth
+@using Rigging.Web.Hosting
+@using Rigging.Web.Engine
+@implements IDisposable
+@inject HostingSettings Hosting
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject CircuitClient Client
+
+<PageTitle>Address and framing · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Address and framing</MudText>
+<MudText Typo="Typo.body1" Class="rg-muted mb-6">
+    Where people and agents reach Rigging, which sites may show it inside them, and which proxies it believes. What the
+    server's settings (Compose) say always applies too. Adding something here asks you to confirm it's you.
+</MudText>
+
+<Rigging.Web.Components.Tokens.TopLevelOnly>
+    <ChildContent>
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="CancelStepUp" />
+        }
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings" aria-labelledby="address-public">
+            <header class="rg-card-head">
+                <MudText Typo="Typo.h6" HtmlTag="h2" id="address-public">Public address</MudText>
+                <StatusBadge Status="@(Hosting.PublicAddress is null ? Tone.Warn : Tone.Good)"
+                             Label="@(Hosting.PublicAddress is null ? "Not set" : Hosting.PublicAddressSaved ? "Set here" : "From Compose")" />
+            </header>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                The address people and agents use, like https://rigging.example.com. Sign-in callbacks, pairing commands and
+                Rigging's links come from it.
+                @if (Hosting.ComposePublicAddress is { } compose)
+                {
+                    <text> The server's settings say @compose.AbsoluteUri; leave this empty to use that.</text>
+                }
+            </MudText>
+            <MudTextField T="string" Value="_address" ValueChanged="AddressTyped" Label="Public address" Placeholder="https://rigging.example.com"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off"
+                          Error="@(_addressError is not null)" ErrorText="@_addressError" />
+            @if (_effects is { } effects)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mt-2">
+                    <p><strong>Before you change it:</strong></p>
+                    <ul>
+                        @foreach (var effect in effects)
+                        {
+                            <li>@effect</li>
+                        }
+                    </ul>
+                </MudAlert>
+            }
+            <div class="d-flex gap-2 mt-3 flex-wrap">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !AddressChanged)" OnClick="SaveAddressAsync">
+                    @(_effects is null ? "Check and change" : "Change it")
+                </MudButton>
+                @if (Hosting.PreviousPublicAddress is { } previous && previous.AbsoluteUri != Hosting.PublicAddress?.AbsoluteUri)
+                {
+                    <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="UndoAddressAsync">Undo: go back to @previous.AbsoluteUri</MudButton>
+                }
+            </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="address-framers">
+            <MudText Typo="Typo.h6" HtmlTag="h2" id="address-framers">Sites that may show Rigging inside them</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Your HomePort, so Rigging opens as one of its tabs. Only https sites, each by its own address. With
+                <strong>Everything works inside</strong>, your account, API tokens, sign-in settings, users and alerts work
+                inside that site too; without it they open in their own tab there. Sign-in and these settings never show
+                inside a frame.
+            </MudText>
+            @EntryList(Hosting.FrameAncestorEntries, "No site may show Rigging inside it.", RemoveAncestorAsync, fullApp: true)
+            @if (_homePortSuggestion is { } suggestion && Hosting.FrameAncestorEntries.All(e => e.Value != suggestion))
+            {
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mb-3" Disabled="_busy" OnClick="() => AddAncestorAsync(suggestion)">
+                    Let your HomePort (@suggestion) show Rigging
+                </MudButton>
+            }
+            <div class="d-flex gap-2 align-start">
+                <MudTextField T="string" @bind-Value="_ancestor" Label="Add a site" Placeholder="https://homeport.example.com"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off"
+                              Error="@(_ancestorError is not null)" ErrorText="@_ancestorError" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-1" Disabled="@(_busy || string.IsNullOrWhiteSpace(_ancestor))"
+                           OnClick="() => AddAncestorAsync(_ancestor)">Add</MudButton>
+            </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="address-proxies">
+            <MudText Typo="Typo.h6" HtmlTag="h2" id="address-proxies">Trusted proxies</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Reverse proxies in front of Rigging, whose forwarded client address Rigging believes. List only your own
+                proxies: anyone listed here can claim to be any client. A range may be /@HostingSettings.MinIPv4Prefix or
+                narrower.
+            </MudText>
+            @EntryList(Hosting.TrustedProxyEntries, "None: Rigging uses the address that connects.", RemoveProxyAsync)
+            <div class="d-flex gap-2 align-start">
+                <MudTextField T="string" @bind-Value="_proxy" Label="Add a proxy" Placeholder="172.18.0.2 or 172.18.0.0/16"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off"
+                              Error="@(_proxyError is not null)" ErrorText="@_proxyError" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-1" Disabled="@(_busy || string.IsNullOrWhiteSpace(_proxy))"
+                           OnClick="() => AddProxyAsync(_proxy)">Add</MudButton>
+            </div>
+        </MudPaper>
+    </ChildContent>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
+
+@code {
+    public const string Path = "/settings/address";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private string _address = "";
+    private string? _addressError;
+    private IReadOnlyList<string>? _effects;
+    private string? _ancestor;
+    private string? _ancestorError;
+    private string? _proxy;
+    private string? _proxyError;
+    private string? _homePortSuggestion;
+    private bool _busy;
+    private StepUpNeed? _stepUp;
+    private Func<Task>? _afterStepUp;
+
+    private bool AddressChanged => _address.Trim() != SavedAddressText;
+
+    private string SavedAddressText => Hosting.PublicAddressSaved ? Hosting.PublicAddress!.AbsoluteUri : "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _address = SavedAddressText;
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
+        if (await Rigging.Web.Settings.HomePortSettings.GetUrlTextAsync(db, _cts.Token) is { } homePort &&
+            Uri.TryCreate(homePort, UriKind.Absolute, out var url) &&
+            HostingSettings.CheckFrameAncestor(url.GetLeftPart(UriPartial.Authority), out var origin) is null)
+        {
+            _homePortSuggestion = origin;
+        }
+    }
+
+    // A new address needs its effects read again before it's saved.
+    private void AddressTyped(string? value) => (_address, _effects, _addressError) = (value ?? "", null, null);
+
+    private RenderFragment EntryList(IReadOnlyList<HostingEntry> entries, string empty, Func<string, Task> remove, bool fullApp = false) => __builder =>
+    {
+        if (entries.Count == 0)
+        {
+            <p class="rg-muted mb-3">@empty</p>
+            return;
+        }
+
+        <ul class="rg-list mb-3">
+            @foreach (var entry in entries)
+            {
+                <li class="rg-list-row">
+                    <span class="rg-grow"><code>@entry.Value</code></span>
+                    @if (fullApp)
+                    {
+                        @* Compose's sites show their choice read-only, part of the Compose floor. *@
+                        <MudSwitch T="bool" Value="entry.FullApp" ValueChanged="on => SetFullAppAsync(entry.Value, on)" Color="Color.Primary"
+                                   Disabled="@(_busy || entry.FromCompose)" Label="Everything works inside"
+                                   title="@(entry.FromCompose ? $"Set in the server's settings ({HostingSettings.LimitedAncestorsSetting})." : null)" />
+                    }
+                    @if (entry.FromCompose)
+                    {
+                        <span class="rg-muted rg-small" title="Set in the server's settings. Change it there.">From Compose</span>
+                    }
+                    else
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="() => remove(entry.Value)">Remove</MudButton>
+                    }
+                </li>
+            }
+        </ul>
+    };
+
+    private async Task SaveAddressAsync()
+    {
+        // Copy what's typed now and take the saved value afterwards only if nothing was typed meanwhile (HomePort's
+        // copy-then-take), so a save never overwrites what's being typed.
+        var typed = _address.Trim();
+        if (typed.Length > 0 && PublicUrl.TryParse(typed, out _) is { } problem)
+        {
+            _addressError = $"The address {problem}";
+            return;
+        }
+
+        var to = typed.Length > 0 ? new Uri(typed) : Hosting.ComposePublicAddress;
+        if (_effects is null && to is not null)
+        {
+            _effects = await Hosting.PublicAddressEffectsAsync(to, _cts.Token);
+            return;
+        }
+
+        await RunAsync(async (actor, session) =>
+        {
+            var result = await Hosting.SetPublicAddressAsync(typed, actor, session, _cts.Token);
+            if (result.Ok && _address.Trim() == typed)
+            {
+                (_address, _effects) = (SavedAddressText, null);
+            }
+
+            return (result, "Public address changed", SaveAddressAsync);
+        });
+    }
+
+    private Task UndoAddressAsync()
+    {
+        var previous = Hosting.PreviousPublicAddress!.AbsoluteUri;
+        var back = previous == Hosting.ComposePublicAddress?.AbsoluteUri ? "" : previous;
+        return RunAsync(async (actor, session) =>
+        {
+            var result = await Hosting.SetPublicAddressAsync(back, actor, session, _cts.Token);
+            if (result.Ok)
+            {
+                (_address, _effects) = (SavedAddressText, null);
+            }
+
+            return (result, $"Public address back to {previous}", UndoAddressAsync);
+        });
+    }
+
+    private Task AddAncestorAsync(string? value)
+    {
+        var typed = value?.Trim();
+        return RunAsync(async (actor, session) =>
+        {
+            var result = await Hosting.AddFrameAncestorAsync(typed, actor, session, _cts.Token);
+            _ancestorError = result.Outcome == HostingOutcome.Refused ? result.Message : null;
+            if (result.Ok && _ancestor?.Trim() == typed)
+            {
+                _ancestor = null;
+            }
+
+            return (result, "Site added", () => AddAncestorAsync(typed));
+        });
+    }
+
+    private Task RemoveAncestorAsync(string value) =>
+        RunAsync(async (actor, _) => (await Hosting.RemoveFrameAncestorAsync(value, actor, _cts.Token), "Site removed", null));
+
+    private Task SetFullAppAsync(string value, bool on) =>
+        RunAsync(async (actor, session) => (await Hosting.SetFullAppAsync(value, on, actor, session, _cts.Token),
+            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}",
+            () => SetFullAppAsync(value, on)));
+
+    private Task AddProxyAsync(string? value)
+    {
+        var typed = value?.Trim();
+        return RunAsync(async (actor, session) =>
+        {
+            var result = await Hosting.AddTrustedProxyAsync(typed, actor, session, _cts.Token);
+            _proxyError = result.Outcome == HostingOutcome.Refused ? result.Message : null;
+            if (result.Ok && _proxy?.Trim() == typed)
+            {
+                _proxy = null;
+            }
+
+            return (result, "Proxy added", () => AddProxyAsync(typed));
+        });
+    }
+
+    private Task RemoveProxyAsync(string value) =>
+        RunAsync(async (actor, _) => (await Hosting.RemoveTrustedProxyAsync(value, actor, _cts.Token), "Proxy removed", null));
+
+    // Runs a change as the signed-in admin. When it needs a fresh confirmation, asks for one and runs it again after.
+    private async Task RunAsync(Func<Actor, string?, Task<(HostingResult Result, string Saved, Func<Task>? Again)>> change)
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Path), forceLoad: true);
+                return;
+            }
+
+            var session = await SessionIdAsync();
+            var (result, saved, again) = await change(actor, session);
+            switch (result.Outcome)
+            {
+                case HostingOutcome.Saved:
+                    (_stepUp, _afterStepUp) = (null, null);
+                    Snackbar.Add(saved, Severity.Normal);
+                    break;
+                case HostingOutcome.NeedsStepUp:
+                    _stepUp = await StepUp.HowAsync(session, Path, _cts.Token);
+                    _afterStepUp = again;
+                    break;
+                case HostingOutcome.Refused when result.Message is { } message:
+                    Snackbar.Add(message, Severity.Error);
+                    break;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    private async Task ConfirmAsync(string? code)
+    {
+        _busy = true;
+        bool confirmed;
+        try
+        {
+            confirmed = await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token);
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        if (!confirmed)
+        {
+            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+            return;
+        }
+
+        var again = _afterStepUp;
+        (_stepUp, _afterStepUp) = (null, null);
+        if (again is not null)
+        {
+            await again();
+        }
+    }
+
+    private void CancelStepUp() => (_stepUp, _afterStepUp) = (null, null);
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}
