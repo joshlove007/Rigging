@@ -44,6 +44,10 @@ internal sealed class DockerContainer
     public string? Image { get; init; }
 
     public DockerState? State { get; init; }
+
+    /// <summary>How often Docker restarted it under its restart policy since it was made.</summary>
+    public int? RestartCount { get; init; }
+
     public DockerConfig? Config { get; init; }
     public DockerHostConfig? HostConfig { get; init; }
     public DockerNetworkSettings? NetworkSettings { get; init; }
@@ -63,6 +67,15 @@ internal sealed class DockerState
 {
     public string? Status { get; init; }
     public long? ExitCode { get; init; }
+
+    [System.Text.Json.Serialization.JsonPropertyName("OOMKilled")]
+    public bool? OomKilled { get; init; }
+
+    public string? StartedAt { get; init; }
+    public string? FinishedAt { get; init; }
+
+    /// <summary>Why the last start failed, empty otherwise. Only whether there is one is reported.</summary>
+    public string? Error { get; init; }
     public DockerHealth? Health { get; init; }
 }
 
