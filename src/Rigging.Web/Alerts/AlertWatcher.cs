@@ -15,7 +15,8 @@ namespace Rigging.Web.Alerts;
 /// and never one it already delivered (HomePort's checkpoint, adapted); on its very first run it starts from the end of
 /// the log rather than alerting on history.
 /// </summary>
-internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSender sender, AlertSettingsStore store, TimeProvider time, ILogger<AlertWatcher> logger)
+internal sealed partial class AlertWatcher(
+    IServiceScopeFactory scopes, AlertSender sender, AlertSettingsStore store, AlertOutbox outbox, TimeProvider time, ILogger<AlertWatcher> logger)
     : BackgroundService
 {
     public const string CheckpointKey = "alerts.checkpoint";
@@ -376,6 +377,9 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
             row.Value = JsonSerializer.Serialize(state);
             row.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
+
+            // The checkpoint now covers these entries, so their "sent" markers aren't needed to keep them from going twice.
+            await outbox.PruneSentAsync(state.After, ct);
         }
         finally
         {
