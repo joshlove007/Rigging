@@ -43,9 +43,10 @@
                 {
                     <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@problem</MudAlert>
                 }
-                else if (status.State is EdgeStates.Failed or EdgeStates.Stopped && status.Message is { } message)
+                else if (status.State is EdgeStates.Failed or EdgeStates.Stopped or EdgeStates.None && status.Message is { } message)
                 {
-                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@message</MudAlert>
+                    @* Not set up and with something to say: what removing it left to do. *@
+                    <MudAlert Severity="@(status.State == EdgeStates.None ? Severity.Info : Severity.Warning)" Dense="true" Class="mb-2">@message</MudAlert>
                 }
                 <div class="rg-actions">
                     @switch (status.State)
