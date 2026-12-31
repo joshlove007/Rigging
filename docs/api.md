@@ -168,15 +168,17 @@ minute. The list isn't paged: it's the whole snapshot.
   and HomePort gets a `200`. So one offline host never stops the `304`s for the others, and a `304` is never stale.
 
 **Which Rigging is this?** (*Amendment, needs HomePort review and Suite sign-off.*) Each Rigging install has an
-`instanceId`: a random id made on first start, kept in Rigging's database so it survives restarts and restores, and
-not secret. It's in the status answer and in **`GET /api/v1/instance`**, the one call that needs no token:
+`instanceId`: **128 random bits from a cryptographically secure random generator**, made once on first start. It's
+never derived from anything secret or guessable: no machine id, host name, key or time goes into it. It's kept in
+Rigging's database, so it survives restarts and restores, and it isn't secret. It's in the status answer and in
+**`GET /api/v1/instance`**, the one call that needs no token:
 
 ```json
-{ "instanceId": "inst_q4m8w2z7c1", "name": "Rigging", "version": "1.4.0" }
+{ "instanceId": "inst_q4m8w2z7c1" }
 ```
 
-It returns those three fields and nothing else, and is limited to 30 calls a minute per address (over that,
-`429 status.throttled` with `Retry-After`).
+It returns `instanceId` and nothing else: no name, version, host names, host count or settings. It's rate-limited to
+30 calls a minute per address; over that is `429 status.throttled` with `Retry-After`.
 
 *Recommended for HomePort:* when an Admin changes the Rigging address, HomePort first calls `GET /api/v1/instance` at
 the new address, without a token, and compares `instanceId` with the one it stored when the two were connected. Only
