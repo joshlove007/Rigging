@@ -42,7 +42,7 @@ internal sealed class OutboxSecrets
 internal sealed class AlertOutbox(IServiceScopeFactory scopes, IDataProtectionProvider protection)
 {
     public const string Prefix = "alerts.outbox.";
-    private const string Purpose = "Rigging.Alerts.Outbox";
+    internal const string Purpose = "Rigging.Alerts.Outbox";
 
     private IDataProtector Protector => protection.CreateProtector(Purpose);
 
@@ -111,7 +111,18 @@ internal sealed class AlertOutbox(IServiceScopeFactory scopes, IDataProtectionPr
             {
                 if (JsonSerializer.Deserialize<OutboxItem>(Protector.Unprotect(row.ProtectedValue ?? "")) is { } item)
                 {
-                    items.Add(item);
+                    // Stored before rows were keyed by audit entry (alerts.outbox.<guid>): moved to its key first, so
+                    // marking it sent finds it. If that key is already there, this copy is a duplicate and goes.
+                    if (row.Key != Key(item.Alert) && !await MoveAsync(db, row, Key(item.Alert), ct))
+                    {
+                        continue;
+                    }
+
+                    if (!except.Contains(Key(item.Alert)))
+                    {
+                        items.Add(item);
+                    }
+
                     continue;
                 }
             }
@@ -124,6 +135,25 @@ internal sealed class AlertOutbox(IServiceScopeFactory scopes, IDataProtectionPr
         }
 
         return items;
+    }
+
+    /// <summary>
+    /// Renames <paramref name="row"/> to <paramref name="key"/> in one transaction. False when a row with that key
+    /// already exists (stored, or sent and kept as a marker): the old row is then deleted and must not be sent.
+    /// </summary>
+    private static async Task<bool> MoveAsync(RiggingDb db, Setting row, string key, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var exists = await db.Settings.AnyAsync(s => s.Key == key, ct);
+        await db.Settings.Where(s => s.Key == row.Key).ExecuteDeleteAsync(ct);
+        if (!exists)
+        {
+            db.Settings.Add(new Setting { Key = key, ProtectedValue = row.ProtectedValue, UpdatedAt = row.UpdatedAt });
+            await db.SaveChangesAsync(ct);
+        }
+
+        await transaction.CommitAsync(ct);
+        return !exists;
     }
 
     public async Task<int> CountAsync(CancellationToken ct)

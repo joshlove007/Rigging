@@ -366,7 +366,7 @@ internal sealed partial class AlertSender(
         // A stored alert carries the secret from when it was queued. If that has been replaced since (a leaked one
         // rotated) and the destination is the same, it's tried once more with the current one before it's given up.
         if (!result.Delivered && !recheck && channel != AlertChannel.Email
-            && Rotated(channel, config, await store.ReadAsync(ct)) is { } current)
+            && Rotated(channel, config, await CurrentOrNullAsync(ct)) is { } current)
         {
             result = await channels.SendAsync(channel, alert, current, to, ct);
         }
@@ -388,18 +388,38 @@ internal sealed partial class AlertSender(
     /// <paramref name="config"/> with today's secret for <paramref name="channel"/>, when the destination (webhook address,
     /// or ntfy server and topic) is unchanged and only the secret differs; else null.
     /// </summary>
-    internal static AlertConfig? Rotated(AlertChannel channel, AlertConfig config, AlertConfig current)
+    internal static AlertConfig? Rotated(AlertChannel channel, AlertConfig config, AlertConfig? current)
     {
+        if (current is null)
+        {
+            return null;
+        }
+
         var (then, now) = (config.Secrets, current.Secrets);
         return channel switch
         {
-            AlertChannel.Webhook when then.WebhookUrl == now.WebhookUrl && now.WebhookSecret is { Length: > 0 } && now.WebhookSecret != then.WebhookSecret =>
+            // Only while the channel is still on: one switched off (say, because its server can't be trusted any
+            // more) never gets the new secret.
+            AlertChannel.Webhook when current.Settings.Webhook.Enabled && then.WebhookUrl == now.WebhookUrl && now.WebhookSecret is { Length: > 0 } && now.WebhookSecret != then.WebhookSecret =>
                 new AlertConfig(config.Settings, new AlertSecrets(then.WebhookUrl, now.WebhookSecret, then.NtfyTopic, then.NtfyToken)),
-            AlertChannel.Ntfy when then.NtfyTopic == now.NtfyTopic
+            AlertChannel.Ntfy when current.Settings.Ntfy.Enabled && then.NtfyTopic == now.NtfyTopic
                 && string.Equals(config.Settings.Ntfy.Server, current.Settings.Ntfy.Server, StringComparison.OrdinalIgnoreCase) && now.NtfyToken != then.NtfyToken =>
                 new AlertConfig(config.Settings, new AlertSecrets(then.WebhookUrl, then.WebhookSecret, then.NtfyTopic, now.NtfyToken)),
             _ => null,
         };
+    }
+
+    /// <summary>Today's alert settings, or null when they can't be read: the failure must still be audited.</summary>
+    private async Task<AlertConfig?> CurrentOrNullAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await store.ReadAsync(ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Who a channel sends to: for email, the stored or chosen admins' addresses (none: one try that says so); else once.</summary>

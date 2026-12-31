@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -629,6 +630,61 @@ public sealed class AlertsTests
     }
 
     [Fact]
+    public async Task Rows_stored_before_the_audit_key_are_sent_once_and_never_again()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var store = app.Services.GetRequiredService<AlertSettingsStore>();
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        var protector = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector(AlertOutbox.Purpose);
+        var pending = new Alert(AlertEvent.Credential, "Connection saved", "x", DateTimeOffset.UtcNow, "k") { AuditId = 900001 };
+        var twin = pending with { Id = Guid.NewGuid() };
+        var alreadySent = new Alert(AlertEvent.Credential, "Connection saved", "y", DateTimeOffset.UtcNow, "k2") { AuditId = 900002 };
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var config = await store.ReadAsync(Ct);
+            // The old form: alerts.outbox.<guid>, even though the alert has an audit id.
+            foreach (var alert in new[] { pending, twin, alreadySent })
+            {
+                db.Settings.Add(new Setting
+                {
+                    Key = AlertOutbox.Prefix + alert.Id.ToString("N"),
+                    ProtectedValue = protector.Protect(System.Text.Json.JsonSerializer.Serialize(await AlertSender.SnapshotAsync(db, alert, config, Ct))),
+                    UpdatedAt = alert.Time,
+                });
+            }
+
+            // This one was sent under the new key already: its old copy must never go out.
+            db.Settings.Add(new Setting { Key = AlertOutbox.Key(alreadySent), Value = AlertOutbox.Sent, UpdatedAt = alreadySent.Time });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        int Sent(Alert alert) => hooks.Requests.Count(r => Encoding.UTF8.GetString(r.Body).Contains(alert.Id.ToString(), StringComparison.Ordinal));
+
+        await sender.SweepAsync(Ct);
+        await WaitUntilAsync(() => Sent(pending) + Sent(twin) == 1);
+        await WaitUntilAsync(async () => await app.Services.GetRequiredService<AlertOutbox>().CountAsync(Ct) == 0);
+        for (var i = 0; i < 3; i++)
+        {
+            await sender.SweepAsync(Ct);
+        }
+
+        await Task.Delay(300, Ct);
+        Assert.Equal(1, Sent(pending) + Sent(twin));
+        Assert.Equal(0, Sent(alreadySent));
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var keys = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Settings.AsNoTracking()
+                .Where(s => s.Key.StartsWith(AlertOutbox.Prefix)).Select(s => s.Key).ToListAsync(Ct);
+            Assert.DoesNotContain(AlertOutbox.Prefix + pending.Id.ToString("N"), keys);
+            Assert.DoesNotContain(AlertOutbox.Prefix + twin.Id.ToString("N"), keys);
+            Assert.DoesNotContain(AlertOutbox.Prefix + alreadySent.Id.ToString("N"), keys);
+        }
+    }
+
+    [Fact]
     public void A_new_secret_is_only_used_for_the_same_destination()
     {
         var settings = new AlertSettings { Webhook = new() { Enabled = true }, Ntfy = new() { Enabled = true, Server = "https://ntfy.example.com" } };
@@ -643,6 +699,12 @@ public sealed class AlertsTests
             new AlertConfig(settings, new AlertSecrets(WebhookUrl, "old-secret-0123456789", Topic, "tk_new")))!.Secrets.NtfyToken);
         Assert.Null(AlertSender.Rotated(AlertChannel.Ntfy, then,
             new AlertConfig(settings with { Ntfy = settings.Ntfy with { Server = "https://ntfy.other.example.com" } }, new AlertSecrets(WebhookUrl, "x", Topic, "tk_new"))));
+
+        // Switched off since, or unreadable: no new secret goes anywhere.
+        var off = settings with { Webhook = settings.Webhook with { Enabled = false }, Ntfy = settings.Ntfy with { Enabled = false } };
+        Assert.Null(AlertSender.Rotated(AlertChannel.Webhook, then, new AlertConfig(off, new AlertSecrets(WebhookUrl, "new-secret-0123456789", Topic, "tk_old"))));
+        Assert.Null(AlertSender.Rotated(AlertChannel.Ntfy, then, new AlertConfig(off, new AlertSecrets(WebhookUrl, "old-secret-0123456789", Topic, "tk_new"))));
+        Assert.Null(AlertSender.Rotated(AlertChannel.Webhook, then, null));
     }
 
     [Fact]
