@@ -867,10 +867,11 @@ metadata hash of exactly what it wrote; a record changed by hand since is left a
 Optional. Add a **Synology DSM** connection under **Connections** on the host whose agent can reach the NAS: DSM's
 https address (such as `https://192.168.1.10:5001`), an account and its password, and, for a self-signed certificate, the
 certificate's SHA-256 fingerprint. DSM only lets administrators edit the reverse proxy, so make a dedicated account in
-the administrators group, without 2-step verification. That is an administrator protected by its password alone, so
-make one only for Rigging, with a long password used nowhere else, give it no access to any shared folder, and deny it
-every application except DSM (Control Panel > User & Group). The agent on that host keeps the password. Rigging reads
-the rules (Control Panel > Login Portal >
+the administrators group, without 2-step verification. That is an administrator protected by its password alone:
+anyone who has the password controls the NAS. Make one only for Rigging, with a long password used nowhere else. To
+close file sharing to it, give it no access to any shared folder and deny it every application except DSM (Control
+Panel > User & Group). It stays an administrator and can undo these from DSM, so they don't replace a strong password.
+The agent on that host keeps the password. Rigging reads the rules (Control Panel > Login Portal >
 Advanced > Reverse Proxy), adds HTTPS rules when asked, and changes or removes only the rules it made and that nobody
 has edited since. DSM picks the certificate by name from its certificate list, so a wildcard certificate is easiest.
 DSM's WebAPI for this isn't published by Synology and may change between DSM versions.
