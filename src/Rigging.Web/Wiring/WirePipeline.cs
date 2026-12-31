@@ -82,7 +82,11 @@ public sealed record RigOptions(
 public sealed record WireSuggestion(
     string AppName, string HostName, string? Upstream, string UpstreamNote, string TabName, string? Category, string Image,
     IReadOnlyList<HomePortGroup> Groups, string? DnsTarget, WiringRecord? Existing,
-    UpstreamGap Gap = UpstreamGap.None, string? HomePortProblem = null);
+    UpstreamGap Gap = UpstreamGap.None, string? HomePortProblem = null)
+{
+    /// <summary>The services of a compose project with several, so a person can say which one people open.</summary>
+    public IReadOnlyList<RigService> Services { get; init; } = [];
+}
 
 /// <summary>
 /// One button: picks the upstream, creates the DNS record if the name doesn't resolve, adds the HomePort gate app and
@@ -241,7 +245,8 @@ public sealed partial class WirePipeline(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<RiggingDb>();
         var connection = await PortalAsync(db, portal, ct);
-        var choice = await UpstreamAsync(db, row, connection, ct);
+        var picker = await PickerAsync(db, row.Status.HostId, connection, ct);
+        var choice = picker.Pick(row.Containers, row.Status.Known?.HttpPort);
         var name = row.Status.Known?.Name ?? row.Status.Name;
         var label = row.Status.Known?.Suggest ?? row.Status.Name;
         var hostName = WiringDefaults.Host(label, connection.Url, publicUrl.Base);
@@ -261,7 +266,10 @@ public sealed partial class WirePipeline(
         return new(name, hostName, choice.Upstream, choice.Note, name, row.Status.Known?.Category,
             StatusChips.IconUrl(row.Status)?.AbsoluteUri ?? WiringDefaults.FallbackImage, groups,
             await DnsTargetAsync(db, connection, hostName, ct),
-            await WiringStore.GetAsync(db, WiringStore.Key(hostId, appId), ct), choice.Gap, homePortProblem);
+            await WiringStore.GetAsync(db, WiringStore.Key(hostId, appId), ct), choice.Gap, homePortProblem)
+        {
+            Services = picker.Services(row.Containers),
+        };
     }
 
     private WireRun Begin(WireRun run, bool unwire, Func<Running, CancellationToken, Task> work)
@@ -427,11 +435,11 @@ public sealed partial class WirePipeline(
                 return;
             }
 
-            Set(run, WireSteps.Upstream, StepState.Ok, $"Using {upstream}, as entered.");
+            Set(run, WireSteps.Upstream, StepState.Ok, $"Using {upstream}, as chosen.");
         }
         else
         {
-            var choice = await UpstreamAsync(db, row, connection, ct);
+            var choice = (await PickerAsync(db, row.Status.HostId, connection, ct)).Pick(row.Containers, row.Status.Known?.HttpPort);
             if (choice.Upstream is null)
             {
                 Stop(choice.Note);
@@ -1280,10 +1288,18 @@ public sealed partial class WirePipeline(
 
     private static string Origin(Uri uri) => $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}".ToLowerInvariant();
 
-    private async Task<UpstreamChoice> UpstreamAsync(
-        RiggingDb db, AppRow row, HomePortConnection connection, CancellationToken ct)
+    // What a pick on one host needs, gathered once for the app and each of its services.
+    private sealed record Picker(IReadOnlyList<ContainerInfo> Host, HostWiring Wiring, IReadOnlyList<string> Inferred)
     {
-        var hostId = row.Status.HostId;
+        public UpstreamChoice Pick(IReadOnlyList<ContainerInfo> app, int? httpPort) =>
+            UpstreamPicker.Pick(app, Host, Wiring, Inferred, httpPort);
+
+        public IReadOnlyList<RigService> Services(IReadOnlyList<ContainerInfo> app) =>
+            UpstreamPicker.Services(app, Host, Wiring, Inferred);
+    }
+
+    private async Task<Picker> PickerAsync(RiggingDb db, string hostId, HomePortConnection connection, CancellationToken ct)
+    {
         var wiring = await HostWirings.GetAsync(db, hostId, ct);
         var host = (await status.GetAsync(ct)).Apps.Where(a => a.Status.HostId == hostId)
             .SelectMany(a => a.Containers).ToList();
@@ -1315,8 +1331,7 @@ public sealed partial class WirePipeline(
             known.Add(new(url, c => LastSegment(c.Image.Reference) == "homeport"));
         }
 
-        return UpstreamPicker.Pick(row.Containers, host, wiring,
-            UpstreamPicker.InferAddresses(host, known), row.Status.Known?.HttpPort);
+        return new(host, wiring, UpstreamPicker.InferAddresses(host, known));
 
         static string LastSegment(string image)
         {

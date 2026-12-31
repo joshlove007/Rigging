@@ -13,6 +13,11 @@ public enum UpstreamGap { None, LoopbackOnly, NoLanAddress, NoPort }
 /// <summary>The upstream Rigging would use, or null, and a sentence saying why.</summary>
 public sealed record UpstreamChoice(string? Upstream, string Note, UpstreamGap Gap = UpstreamGap.None);
 
+/// <summary>One service of a compose project, as something Rig could open.</summary>
+/// <param name="Choice">Where it would be reached on its own; no upstream when it can't be opened.</param>
+/// <param name="Web">It has the port a web page usually has, or its image says it's a web app.</param>
+public sealed record RigService(string Name, UpstreamChoice Choice, bool Web);
+
 /// <summary>A URL Rigging knows, and which container on a host would serve it.</summary>
 internal sealed record KnownService(Uri Url, Func<ContainerInfo, bool> IsServedBy);
 
@@ -96,6 +101,38 @@ public static class UpstreamPicker
 
         return new(null, "The app publishes no port and shares no network with HomePort. Publish its port, or add it to HomePort's network.",
             UpstreamGap.NoPort);
+    }
+
+    /// <summary>
+    /// The services of a compose project with several, each picked as if it were the app: the ones that can be opened
+    /// first, web-looking before the rest. Empty for anything with one service.
+    /// </summary>
+    public static IReadOnlyList<RigService> Services(
+        IReadOnlyList<ContainerInfo> app, IReadOnlyList<ContainerInfo> host, HostWiring wiring,
+        IReadOnlyList<string> inferredAddresses, KnownAppIndex? index = null)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        index ??= KnownAppIndex.Default;
+        var services = app.Where(c => c.Compose is not null).GroupBy(c => c.Compose!.Service, StringComparer.Ordinal).ToList();
+        if (services.Count < 2)
+        {
+            return [];
+        }
+
+        return [.. services
+            .Select(g =>
+            {
+                List<ContainerInfo> containers = [.. g];
+                var known = containers.Select(c => index.Match(c.Image.Reference)?.HttpPort).FirstOrDefault(p => p is not null);
+                var web = known is not null || containers.Any(c =>
+                    c.Ports.Where(p => p.Protocol == "tcp").Select(p => p.ContainerPort)
+                        .Concat(c.ExposedPorts.Where(p => p.Protocol == "tcp").Select(p => p.Port))
+                        .Any(WebPorts.Contains));
+                return new RigService(g.Key, Pick(containers, host, wiring, inferredAddresses, known, index), web);
+            })
+            .OrderBy(s => s.Choice.Upstream is null)
+            .ThenBy(s => !s.Web)
+            .ThenBy(s => s.Name, StringComparer.Ordinal)];
     }
 
     /// <summary>
