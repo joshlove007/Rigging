@@ -1787,6 +1787,7 @@ a.rg-list-row:hover {
   .rg-palette-cancel:hover {
     background: var(--mud-palette-action-default-hover);
   }
+}
 
 @keyframes rg-palette-pop {
   from {
@@ -1825,6 +1826,7 @@ html[data-rg-apple] .rg-key-ctrl {
 
 html[data-rg-apple] .rg-key-cmd {
   display: inline;
+}
 
 /* The unsaved-changes bar (Components/Parts/UnsavedChangesBar.razor): sticks to the bottom of the window while the form
    has changes. Ported from HomePort's wwwroot/css/admin-pages.css at ae4644a4. */
