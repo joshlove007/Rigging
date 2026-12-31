@@ -6,6 +6,7 @@
 @inject CircuitClient Client
 @inject IJSRuntime JS
 @inject Rigging.Web.Framing.FramedSubmits Guard
+@inject NavigationManager Navigation
 
 <MudDialog>
     <DialogContent>
@@ -14,8 +15,7 @@
             <p class="mb-2">You're about to choose <strong>@Name</strong>.</p>
             <p class="rg-muted rg-small mb-2 rg-wrap">@Words</p>
             <p class="mb-3">
-                Rigging is inside another site's page, and this browser can't show whether that site is covering it, so
-                each change asks again.
+                Rigging is inside another site's page, and this browser can't show whether that site is covering it@(_need?.Way == StepUpWay.Provider ? "." : ", so each change asks again.")
             </p>
         }
         @if (_need is null)
@@ -35,6 +35,12 @@
                                OnClick="@(() => Guard.RunAsync("step-up", ConfirmAsync))">Confirm</MudButton>
                 </div>
             </div>
+        }
+        else if (_need.Way == StepUpWay.Provider && Scope.InFrame)
+        {
+            <p class="mb-3">Your @_need.ProviderName sign-in can't be confirmed from here. Open Rigging in its own tab to make
+               this change.</p>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@OwnPage" Target="_blank" rel="noopener">Open in Rigging</MudButton>
         }
         else if (_need.Way == StepUpWay.Provider)
         {
@@ -56,7 +62,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="() => Dialog.Cancel()">Cancel</MudButton>
-        @if (_need?.Way == StepUpWay.Provider)
+        @if (_window is not null)
         {
             <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="Check">Check again</MudButton>
         }
@@ -80,6 +86,9 @@
     [Parameter]
     public string? Words { get; set; }
 
+    // This page on its own, without what a link may ask it to do.
+    private string OwnPage => Navigation.Uri.Split('?', '#')[0];
+
     private string What => Name is not null ? "this" : Scope.Group is { } group ? $"a change in {ConfirmPolicy.Info(group).Label}" : Scope.ToString();
 
     private readonly CancellationTokenSource _cts = new();
@@ -93,7 +102,7 @@
     protected override async Task OnInitializedAsync()
     {
         var need = await StepUp.HowAsync(SessionId, _cts.Token);
-        if (need.Way == StepUpWay.Provider)
+        if (need.Way == StepUpWay.Provider && !Scope.InFrame)
         {
             _window = StepUp.OpenWindow(SessionId, Scope);
             _window.Answered += Answered;
