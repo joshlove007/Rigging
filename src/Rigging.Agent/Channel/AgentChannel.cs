@@ -261,6 +261,12 @@ internal sealed class AgentChannel(
                 return get is { IdOrName.Length: > 0 and <= 256 }
                     ? Ok(await operations.InventoryGetAsync(get.IdOrName, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.InventoryWritable:
+                return ChannelMessages.ReadBody<WritableArgs>(args) is { } writable
+                    && (writable.Project is null) != (writable.Container is null)
+                    && (writable.Project ?? writable.Container)!.Length is > 0 and <= 256
+                    ? Ok(await WritableLayers.ForAppAsync(operations, writable, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.CertStatus:
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
@@ -369,7 +375,7 @@ internal sealed class AgentChannel(
                 return Ok(await Apps.ProjectsAsync(ct));
             case AgentOps.ArcaneAction when Apps is not null:
                 return ChannelMessages.ReadBody<AppActionArgs>(args) is { } action && Apps.Request(action) is { } started
-                    ? Ok(await ChangedAsync(Task.FromResult(started), r => $"arcane.action {action.Action} {action.Project ?? action.Container}: {r.State}"))
+                    ? Ok(await ChangedAsync(Task.FromResult(started), r => $"arcane.action {action.Action} {action.Project ?? action.Container}{(action.DiscardWritable ? " (writable layer discarded)" : "")}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result

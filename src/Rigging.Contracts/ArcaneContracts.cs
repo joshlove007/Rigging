@@ -23,7 +23,11 @@ public enum AppAction { Start, Stop, Restart, Redeploy }
 /// <c>arcane.action</c> on one app: a compose project, or a standalone container by name. The agent finds its
 /// containers itself.
 /// </summary>
-public sealed record AppActionArgs(AppAction Action, string? Project = null, string? Container = null);
+/// <param name="DiscardWritable">
+/// Redeploy even though a container keeps data in its writable layer, which a recreate loses. Without it the agent
+/// refuses such a redeploy, and one it can't check.
+/// </param>
+public sealed record AppActionArgs(AppAction Action, string? Project = null, string? Container = null, bool DiscardWritable = false);
 
 /// <summary><c>arcane.app</c>: what Arcane knows about one app.</summary>
 public sealed record ArcaneAppArgs(string? Project = null, string? Container = null);

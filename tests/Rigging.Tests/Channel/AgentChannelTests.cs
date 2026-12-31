@@ -734,6 +734,12 @@ public sealed class AgentChannelTests
             return Task.FromResult<ContainerInfo?>(null);
         }
 
+        public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult<WritableLayer?>(null);
+        }
+
         public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct)
         {
             Calls++;

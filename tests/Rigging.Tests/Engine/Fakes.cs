@@ -418,6 +418,24 @@ internal sealed class FakeDocker : IAgentOperations
     public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
         Task.FromResult(Containers().FirstOrDefault(c => c.Name == idOrName || c.Id == idOrName));
 
+    /// <summary>What a container keeps in its writable layer, by name; any other has nothing there.</summary>
+    public Dictionary<string, WritableLayer> Writable { get; } = [];
+
+    /// <summary>Names whose writable layer Docker can't report.</summary>
+    public HashSet<string> WritableFails { get; } = [];
+
+    public async Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct)
+    {
+        if (await InventoryGetAsync(idOrName, ct) is not { } container)
+        {
+            return null;
+        }
+
+        return WritableFails.Contains(container.Name)
+            ? throw new HttpRequestException("Docker answered 500.")
+            : Writable.GetValueOrDefault(container.Name) ?? new WritableLayer(container.Name, 0, 0, [], 0);
+    }
+
     public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>
         Task.FromResult(new CertificateStatus(host, port, false, null, [], null, false, "fake"));
 

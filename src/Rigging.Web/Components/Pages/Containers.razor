@@ -295,14 +295,21 @@ else
 
     private async Task ActAsync(AppDetails app, AppAction action)
     {
+        var discard = false;
         if (action != AppAction.Start)
         {
             var (title, message, yes) = action switch
             {
                 AppAction.Stop => ($"Stop {app.Name}?", "Its containers stop until you start them again.", "Stop"),
                 AppAction.Restart => ($"Restart {app.Name}?", "It's unavailable for a moment.", "Restart"),
-                _ => ($"Redeploy {app.Name}?", "Pulls newer images and recreates the containers. It's unavailable while that runs.", "Redeploy"),
+                _ => ($"Redeploy {app.Name}?", "", ""),
             };
+            if (action == AppAction.Redeploy)
+            {
+                // A recreate loses the writable layer, so the confirmation says what's in it first.
+                (message, yes, discard) = AppsService.RedeployPrompt(await Apps.WritableAsync(app.HostId, app.AppId, CancellationToken.None));
+            }
+
             if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
             {
                 return;
@@ -327,7 +334,7 @@ else
         try
         {
             // Not the page's token: leaving the page mustn't stop the action being followed and audited.
-            var result = await Apps.RunAsync(app.HostId, app.AppId, action, actor, null, CancellationToken.None);
+            var result = await Apps.RunAsync(app.HostId, app.AppId, action, actor, null, CancellationToken.None, discard);
             Snackbar.Add($"{app.Name}: {result.Message ?? (result.State == JobStates.Succeeded ? "done." : "Arcane didn't say how it went.")}",
                 result.State == JobStates.Succeeded ? Severity.Success : result.State == JobStates.Failed ? Severity.Error : Severity.Warning);
         }

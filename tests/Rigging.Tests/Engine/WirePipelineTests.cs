@@ -147,6 +147,51 @@ public sealed class WirePipelineTests
     }
 
     [Fact]
+    public async Task A_redeploy_that_would_lose_writable_layer_data_is_refused_until_asked_to_go_ahead()
+    {
+        await using var h = await StartAsync(new FakeHomePort());
+        var apps = h.Get<AppsService>();
+        bool Redeployed() => h.Arcane.Requests.Any(r => r.Line.EndsWith("?action=redeploy", StringComparison.Ordinal));
+
+        Assert.Equal(("Redeploy", false), Prompt(await apps.WritableAsync(h.HostId, "compose:who", h.Ct)));
+
+        h.Docker.Writable["who"] = new WritableLayer("who", 12_800_000, 3, ["/data/app.db", "/data/b", "/srv/c"], 4);
+        var kept = await apps.WritableAsync(h.HostId, "compose:who", h.Ct);
+        Assert.Equal("who keeps 3 files in its writable layer (12.2 MB), such as /data/app.db, /data/b, /srv/c", kept.Describe());
+        Assert.Equal(("Redeploy anyway", true), Prompt(kept));
+        Assert.StartsWith("Rigging holds this back: who keeps 3 files", AppsService.RedeployPrompt(kept).Message, StringComparison.Ordinal);
+
+        // The agent refuses by itself, whoever asks; a restart keeps the container, so it isn't held back.
+        var refused = await apps.RunAsync(h.HostId, "compose:who", AppAction.Redeploy, EngineHarness.Admin, null, h.Ct);
+        Assert.Equal(JobStates.Failed, refused.State);
+        Assert.Contains("Move it to a volume first, or choose Redeploy anyway.", refused.Message, StringComparison.Ordinal);
+        Assert.False(Redeployed());
+        Assert.Equal(JobStates.Succeeded,
+            (await apps.RunAsync(h.HostId, "compose:who", AppAction.Restart, EngineHarness.Admin, null, h.Ct)).State);
+
+        var anyway = await apps.RunAsync(h.HostId, "compose:who", AppAction.Redeploy, EngineHarness.Admin, null, h.Ct,
+            discardWritable: true);
+        Assert.Equal(JobStates.Succeeded, anyway.State);
+        Assert.True(Redeployed());
+        Assert.Contains("discarding its writable layer",
+            (await apps.GetExtrasAsync(h.HostId, "compose:who", h.Ct))!.History.First(e => e.Action == "app.redeploy").Details,
+            StringComparison.Ordinal);
+
+        // A layer Docker can't report is refused the same way.
+        h.Docker.Writable.Clear();
+        h.Docker.WritableFails.Add("who");
+        var unknown = await apps.WritableAsync(h.HostId, "compose:who", h.Ct);
+        Assert.Equal("Docker couldn't say what who keeps in the writable layer.", unknown.Problem);
+        Assert.Equal(("Redeploy anyway", true), Prompt(unknown));
+        var unchecked_ = await apps.RunAsync(h.HostId, "compose:who", AppAction.Redeploy, EngineHarness.Admin, null, h.Ct);
+        Assert.Equal(JobStates.Failed, unchecked_.State);
+        Assert.StartsWith("Docker couldn't say what who keeps", unchecked_.Message, StringComparison.Ordinal);
+
+        static (string Yes, bool Discard) Prompt(WritableReport layers) =>
+            AppsService.RedeployPrompt(layers) is var (_, yes, discard) ? (yes, discard) : default;
+    }
+
+    [Fact]
     public async Task Rigging_with_a_DSM_rule_and_no_tab_sends_it_where_DSM_sends_the_portal_and_unwire_removes_it()
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");

@@ -107,17 +107,17 @@ else
                 @if (stopped)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
-                               Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
+                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
                 }
                 @if (active)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
-                               Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
+                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
-                               Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
+                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
                 }
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
-                           Disabled="_doing is not null" OnClick="() => ActAsync(AppAction.Redeploy)"
+                           Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Redeploy)"
                            title="Pulls newer images and recreates the containers">Redeploy</MudButton>
             </div>
             @if (_details.ArcaneProject is { } project)
@@ -130,6 +130,13 @@ else
             <div class="rg-waiting">
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" />
                 <span>@Doing(doing) @(_job?.Message)</span>
+            </div>
+        }
+        else if (_checking)
+        {
+            <div class="rg-waiting">
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                <span>Checking what the containers keep outside their volumes…</span>
             </div>
         }
         else if (_job is { } job)
@@ -593,6 +600,9 @@ else
     private AppDetails? _details;
     private string? _detailsFor;
     private AppAction? _doing;
+
+    // Looking at the writable layers before a redeploy is confirmed.
+    private bool _checking;
     private JobResult? _job;
 
     [CascadingParameter]
@@ -748,14 +758,30 @@ else
     private async Task ActAsync(AppAction action)
     {
         var (hostId, appId, name) = (HostId, AppId, _row!.Status.Name);
+        var discard = false;
         if (action != AppAction.Start)
         {
             var (title, message, yes) = action switch
             {
                 AppAction.Stop => ($"Stop {name}?", "Its containers stop until you start them again.", "Stop"),
                 AppAction.Restart => ($"Restart {name}?", "It's unavailable for a moment.", "Restart"),
-                _ => ($"Redeploy {name}?", "Pulls newer images and recreates the containers. It's unavailable while that runs.", "Redeploy"),
+                _ => ($"Redeploy {name}?", "", ""),
             };
+            if (action == AppAction.Redeploy)
+            {
+                // A recreate loses the writable layer, so the confirmation says what's in it first.
+                (_checking, _job) = (true, null);
+                StateHasChanged();
+                try
+                {
+                    (message, yes, discard) = AppsService.RedeployPrompt(await Apps.WritableAsync(hostId, appId, CancellationToken.None));
+                }
+                finally
+                {
+                    _checking = false;
+                }
+            }
+
             if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
             {
                 return;
@@ -781,7 +807,7 @@ else
                     _job = progress;
                     StateHasChanged();
                 }
-            }), CancellationToken.None);
+            }), CancellationToken.None, discard);
         }
         catch (Exception)
         {

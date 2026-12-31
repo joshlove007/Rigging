@@ -1,3 +1,4 @@
+using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
 using Rigging.Contracts;
 
@@ -6,7 +7,8 @@ namespace Rigging.Agent.Library;
 /// <summary>
 /// <c>arcane.projects</c> and <c>arcane.action</c>: start, stop, restart and redeploy the apps on this host through
 /// Arcane. Stop, start and restart act on the app's containers (a compose <c>down</c> would remove them); redeploy uses
-/// the app's Arcane project when there is one.
+/// the app's Arcane project when there is one. A redeploy can recreate the containers, so it's refused while one keeps
+/// data in its writable layer, unless the request says to discard it.
 /// </summary>
 internal sealed class AppActions(
     Func<ArcaneSettings> arcane, Func<IAgentOperations> docker, HttpMessageHandler handler, AgentJobs jobs, TextWriter log)
@@ -141,12 +143,7 @@ internal sealed class AppActions(
 
     private async Task<string> RunAsync(ArcaneSettings settings, AppActionArgs args, CancellationToken ct)
     {
-        var containers = (await docker().InventoryListAsync(ct)).Containers
-            .Where(c => args.Project is { } project
-                ? c.Compose?.Project == project
-                : c.Compose is null && c.Name.TrimStart('/') == args.Container)
-            .OrderBy(c => c.Name, StringComparer.Ordinal)
-            .ToList();
+        var containers = WritableLayers.Of(await docker().InventoryListAsync(ct), args.Project, args.Container);
         if (containers.Count == 0)
         {
             throw new AgentRefusal("This host has no containers for that app.");
@@ -162,6 +159,22 @@ internal sealed class AppActions(
         switch (args.Action)
         {
             case AppAction.Redeploy:
+                if (!args.DiscardWritable)
+                {
+                    var layers = await WritableLayers.CheckAsync(docker(), containers, ct);
+                    if (layers.Kept.Count > 0)
+                    {
+                        throw new AgentRefusal($"{layers.Describe()}. A redeploy can recreate the containers, which loses that. "
+                            + "Move it to a volume first, or choose Redeploy anyway.");
+                    }
+
+                    if (layers.Problem is { } unknown)
+                    {
+                        throw new AgentRefusal($"{unknown} A redeploy can recreate the containers, which would lose anything "
+                            + "kept there. Choose Redeploy anyway to go ahead.");
+                    }
+                }
+
                 if (args.Project is { } name && (await client.ListProjectsAsync(ct)).FirstOrDefault(p => p.Is(name)) is { } found)
                 {
                     await client.RedeployAsync(found.Id, log, ct);

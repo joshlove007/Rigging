@@ -100,6 +100,21 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         return ContainerIdOrName().IsMatch(name) ? InspectAsync(name, new Lookups(docker), ct) : Task.FromResult<ContainerInfo?>(null);
     }
 
+    /// <summary>The layer's size and <c>docker diff</c>, both plain GETs, summed up without the noise.</summary>
+    public async Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(idOrName);
+        var name = idOrName.TrimStart('/');
+        if (!ContainerIdOrName().IsMatch(name))
+            return null;
+        var escaped = Uri.EscapeDataString(name);
+        var container = await docker.GetJsonAsync($"/containers/{escaped}/json?size=true", DockerJson.Default.DockerContainer, ct);
+        if (container is null)
+            return null;
+        var changes = await docker.GetJsonAsync($"/containers/{escaped}/changes", DockerJson.Default.IReadOnlyListDockerChange, ct) ?? [];
+        return WritableLayers.Summarize(container.Name.TrimStart('/'), container.SizeRw, changes.Select(c => (c.Path, c.Kind)));
+    }
+
     public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>
         CertificateProbe.ProbeAsync(host, port, ct);
 

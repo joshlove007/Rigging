@@ -86,8 +86,10 @@ public sealed class AppsService(
     }
 
     /// <summary>Runs the action and follows it until it succeeds or fails.</summary>
+    /// <param name="discardWritable">Redeploy even though a container keeps data in its writable layer.</param>
     public async Task<JobResult> RunAsync(
-        string hostId, string appId, AppAction action, Actor actor, Action<JobResult>? progress, CancellationToken ct)
+        string hostId, string appId, AppAction action, Actor actor, Action<JobResult>? progress, CancellationToken ct,
+        bool discardWritable = false)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var report = await status.GetAsync(ct);
@@ -96,11 +98,12 @@ public sealed class AppsService(
             return new(null, JobStates.Failed, "There's no such app.");
         }
 
+        discardWritable &= action == AppAction.Redeploy;
         var args = row.Status.Kind == AppKind.Compose
-            ? new AppActionArgs(action, Project: appId["compose:".Length..])
-            : new AppActionArgs(action, Container: appId["container:".Length..]);
+            ? new AppActionArgs(action, Project: appId["compose:".Length..], DiscardWritable: discardWritable)
+            : new AppActionArgs(action, Container: appId["container:".Length..], DiscardWritable: discardWritable);
         var verb = action.ToString().ToLowerInvariant();
-        var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}";
+        var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}{(discardWritable ? ", discarding its writable layer" : "")}";
         await AuditAsync(actor, $"app.{verb}", $"{what} {Tag(hostId, appId)}");
 
         JobResult result;
@@ -133,6 +136,48 @@ public sealed class AppsService(
         await inventory.RefreshNowAsync(hostId, CancellationToken.None);
         status.MarkStale();
         return result;
+    }
+
+    /// <summary>What the app's containers keep in their writable layers, which a redeploy can lose.</summary>
+    public async Task<WritableReport> WritableAsync(string hostId, string appId, CancellationToken ct)
+    {
+        var report = await status.GetAsync(ct);
+        if (report.Apps.FirstOrDefault(a => a.Status.HostId == hostId && a.Status.AppId == appId) is not { } row)
+        {
+            return new([], "There's no such app.");
+        }
+
+        var args = row.Status.Kind == AppKind.Compose
+            ? new WritableArgs(Project: appId["compose:".Length..])
+            : new WritableArgs(Container: appId["container:".Length..]);
+        try
+        {
+            // Docker sums the layer's size on the spot, which can take a while for a big one.
+            return await agents.AskAsync<WritableReport>(hostId, AgentOps.InventoryWritable, args, ct, TimeSpan.FromSeconds(90));
+        }
+        catch (AgentCallException e)
+        {
+            return new([], e.Code == ChannelErrors.OpNotAllowed
+                ? "This host's agent can't check that yet; update it."
+                : AgentMessages.Describe(e.Code));
+        }
+    }
+
+    /// <summary>The confirmation for a redeploy: whether anything would be lost, and the button that goes ahead.</summary>
+    /// <param name="Discard">The button redeploys anyway, discarding what the writable layers keep.</param>
+    public static (string Message, string Yes, bool Discard) RedeployPrompt(WritableReport layers)
+    {
+        ArgumentNullException.ThrowIfNull(layers);
+        const string Plain = "Pulls newer images and recreates the containers. It's unavailable while that runs.";
+        if (layers.Kept.Count > 0)
+        {
+            return ($"Rigging holds this back: {layers.Describe()}. A redeploy can recreate the containers, which loses that. "
+                + "Move it to a volume first, or redeploy anyway.", "Redeploy anyway", true);
+        }
+
+        return layers.Problem is { } problem
+            ? ($"{Plain} Rigging couldn't check what the containers keep outside their volumes: {problem}", "Redeploy anyway", true)
+            : ($"{Plain} The containers keep nothing outside their volumes that this would lose.", "Redeploy", false);
     }
 
     /// <summary>Arcane links, the masked compose file and what has been done to the app.</summary>

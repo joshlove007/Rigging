@@ -10,6 +10,10 @@ public static class AgentOps
     public const string HostFacts = "host.facts";
     public const string InventoryList = "inventory.list";
     public const string InventoryGet = "inventory.get";
+
+    /// <summary>What an app's containers keep in their writable layers: lost when they're recreated or removed.</summary>
+    public const string InventoryWritable = "inventory.writable";
+
     public const string CertStatus = "cert.status";
     public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
@@ -61,7 +65,7 @@ public static class AgentOps
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
+        HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp,
     };
 
@@ -87,6 +91,9 @@ public interface IAgentOperations
 
     /// <summary>One container by id or name, or null when there's no such container.</summary>
     Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct);
+
+    /// <summary>One container's writable layer by id or name, or null when there's no such container.</summary>
+    Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
 }
