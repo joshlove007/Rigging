@@ -2,8 +2,9 @@ namespace Rigging.Contracts;
 
 /// <summary>
 /// The agent's named operations (docs/design.md §4.3). There's nothing else: no shell, no Docker passthrough, and the
-/// agent's Docker client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
-/// and only Rigging's own records) and Arcane (bundled recipes and lifecycle actions).
+/// agent's inventory client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
+/// and only Rigging's own records), Arcane (bundled recipes and lifecycle actions) and, where an admin turned it on,
+/// the agent's own start, stop and restart of adopted projects (docs/design-host-control.md).
 /// </summary>
 public static class AgentOps
 {
@@ -120,6 +121,15 @@ public static class AgentOps
     /// <summary>Forgets an adopted project. No Docker writes.</summary>
     public const string StackRelease = "stack.release";
 
+    /// <summary>Starts an adopted project's stopped containers, by a plan.</summary>
+    public const string StackStart = "stack.start";
+
+    /// <summary>Stops an adopted project's containers, by a plan.</summary>
+    public const string StackStop = "stack.stop";
+
+    /// <summary>Restarts an adopted project's containers, by a plan.</summary>
+    public const string StackRestart = "stack.restart";
+
     /// <summary>Changes the agent's container settings: allowed folders and protected images.</summary>
     public const string StackSettings = "stack.settings";
 
@@ -141,6 +151,7 @@ public static class AgentOps
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
+        StackStart, StackStop, StackRestart,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

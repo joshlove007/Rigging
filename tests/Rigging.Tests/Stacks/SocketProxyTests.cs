@@ -35,4 +35,26 @@ public sealed class SocketProxyTests
         var calls = await writes.ProbeAsync(ct);
         Assert.All(calls, c => Assert.Equal(ProbeStates.Allowed, c.State));
     }
+
+    [Fact]
+    public async Task The_agents_write_client_stops_starts_and_restarts_through_the_proxy()
+    {
+        Assert.SkipUnless(Enabled, Why);
+        var ct = TestContext.Current.CancellationToken;
+        var name = Environment.GetEnvironmentVariable("RIGGING_PROXY_CONTAINER")!;
+        using var operations = AgentOperations.FromEnvironment();
+        using var writes = DockerWriteClient.FromEnvironment();
+        var id = (await operations.InventoryGetAsync(name, ct))!.Id;
+
+        foreach (var (write, after) in new[]
+        {
+            (ContainerWrite.Stop, ContainerState.Exited),
+            (ContainerWrite.Start, ContainerState.Running),
+            (ContainerWrite.Restart, ContainerState.Running),
+        })
+        {
+            Assert.Equal(WriteOutcome.Done, (await writes.WriteAsync(write, id, ct)).Outcome);
+            Assert.Equal(after, (await operations.InventoryGetAsync(id, ct))!.State);
+        }
+    }
 }

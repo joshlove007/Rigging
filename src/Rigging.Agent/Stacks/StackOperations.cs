@@ -9,13 +9,13 @@ using Rigging.Contracts;
 namespace Rigging.Agent.Stacks;
 
 /// <summary>
-/// <c>stack.status</c>, <c>stack.adopt</c>, <c>stack.release</c> and <c>stack.settings</c> (docs/design-host-control.md,
-/// stage 1). Adopting records an existing compose project in the agent's registry and keeps an encrypted copy of its
+/// <c>stack.status</c>, <c>stack.adopt</c>, <c>stack.release</c> and <c>stack.settings</c> (docs/design-host-control.md;
+/// start, stop and restart are in the other half of this class). Adopting records an existing compose project in the agent's registry and keeps an encrypted copy of its
 /// compose files and <c>.env</c>; releasing forgets both. Neither changes anything in Docker. Each is a plan: asked
 /// without a hash, the agent says what it would do and the hash of that; asked with the hash, it does it only if
 /// everything the plan was made from is still the same (<see cref="StackCodes.BasisMoved"/> otherwise).
 /// </summary>
-internal sealed class StackOperations(
+internal sealed partial class StackOperations(
     IAgentOperations operations,
     Func<CancellationToken, Task<ArcaneProjects>> arcane,
     ProjectRegistry registry,
@@ -60,15 +60,22 @@ internal sealed class StackOperations(
         foreach (var name in names)
         {
             var entry = entries.FirstOrDefault(e => e.Project == name);
-            var candidate = entry is null ? Consider(name, inventory, projects, state) : null;
+            var candidate = Consider(name, inventory, projects, state);
+            // For an adopted project, what would stop a change: what moved since, or why it no longer qualifies.
+            IReadOnlyList<string>? changes = entry is null ? null
+                : candidate.Entry is null ? candidate.Problems : Changes(entry, candidate.Entry);
+            if (entry is { Executor: StackExecutors.NeedsALook })
+            {
+                changes = ["Arcane listed it, so Rigging stopped changing it", .. changes!];
+            }
             list.Add(new StackProject(name, entry is not null, entry?.Executor, entry?.Source, entry?.AdoptedAt,
-                entry?.Services.Select(s => s.Name).ToList() ?? candidate!.Services, candidate?.Problems ?? []));
+                entry?.Services.Select(s => s.Name).ToList() ?? candidate.Services, entry is null ? candidate.Problems : [], changes));
         }
 
         var calls = await ProbeAsync(ct);
         return new StackStatus(list, calls, calls.All(c => c.State == ProbeStates.Allowed), Docker.DockerWriteClient.ProxyLines,
             state.Folders, ProtectedImages.Defaults, state.Protected, HostControlSettings.PendingOf(state), alerts.IsWorking,
-            time.GetUtcNow(), problem);
+            time.GetUtcNow(), problem, state.WritesOn);
     }
 
     public Task<StackReply> SettingsAsync(StackSettingsArgs args) => Task.FromResult(settings.Apply(args));
@@ -80,11 +87,7 @@ internal sealed class StackOperations(
             return new(false, damaged, StackCodes.RegistryDamaged);
         }
 
-        if (registry.Find(args.Project) is not null)
-        {
-            return new(true, $"{args.Project} is already adopted.");
-        }
-
+        var existing = registry.Find(args.Project);
         var inventory = await operations.InventoryListAsync(ct);
         var candidate = Consider(args.Project, inventory, await ArcaneNamesAsync(ct), settings.Current());
         if (candidate.Entry is null)
@@ -96,12 +99,28 @@ internal sealed class StackOperations(
         }
 
         var entry = candidate.Entry;
-        var plan = Plan(AgentOps.StackAdopt, entry,
-        [
-            $"Records {entry.Project} ({Count(entry.Services.Count, "service")}: {string.Join(", ", entry.Services.Select(s => s.Name))}) as adopted, run by this agent.",
-            $"Keeps an encrypted copy of {Count(candidate.Snapshot!.Files.Count, "file")} ({string.Join(", ", candidate.Snapshot.Files.Keys.Select(Path.GetFileName))}) for un-adopting and spotting changes.",
-            "Nothing in Docker changes: no container is restarted, relabelled or recreated.",
-        ]);
+        // An adopted project can be adopted again to accept what changed since (docs/design-host-control.md A.5, drift).
+        var changes = existing is null ? [] : Changes(existing, entry);
+        if (existing is { Executor: StackExecutors.Agent } && changes.Count == 0)
+        {
+            return new(true, $"{args.Project} is already adopted.");
+        }
+
+        var copy = $"Keeps an encrypted copy of {Count(candidate.Snapshot!.Files.Count, "file")} ({string.Join(", ", candidate.Snapshot.Files.Keys.Select(Path.GetFileName))}) for un-adopting and spotting changes.";
+        var plan = Plan(AgentOps.StackAdopt, entry, existing is null
+            ?
+            [
+                $"Records {entry.Project} ({Count(entry.Services.Count, "service")}: {string.Join(", ", entry.Services.Select(s => s.Name))}) as adopted, run by this agent.",
+                copy,
+                "Nothing in Docker changes: no container is restarted, relabelled or recreated.",
+            ]
+            :
+            [
+                $"Accepts {entry.Project} as it is now, run by this agent.",
+                .. changes.Select(c => $"Changed: {c}."),
+                copy,
+                "Nothing in Docker changes: no container is restarted, relabelled or recreated.",
+            ]);
         if (args.Plan is null)
         {
             return new(true, "Here's the plan.", Plan: plan);
@@ -114,32 +133,22 @@ internal sealed class StackOperations(
 
         try
         {
-            var added = false;
             registry.Change(entries =>
+                [.. entries.Where(e => e.Project != entry.Project), entry with { AdoptedAt = time.GetUtcNow() }]);
+            store.ChangeReserved(new Dictionary<string, SecretPut?>
             {
-                if (entries.Any(e => e.Project == entry.Project))
-                {
-                    return entries;
-                }
-
-                added = true;
-                return [.. entries, entry with { AdoptedAt = time.GetUtcNow() }];
+                [SnapshotPrefix + entry.Project] = new(SecretKinds.ComposeSnapshot, JsonSerializer.Serialize(candidate.Snapshot, Json), [Use]),
             });
-            if (added)
-            {
-                store.ChangeReserved(new Dictionary<string, SecretPut?>
-                {
-                    [SnapshotPrefix + entry.Project] = new(SecretKinds.ComposeSnapshot, JsonSerializer.Serialize(candidate.Snapshot, Json), [Use]),
-                });
-            }
         }
         catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
         {
             return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
         }
 
-        alerts.Send(new AgentAlert("project adopted", $"Rigging adopted {entry.Project} on this host, plan {plan.Hash[..8]}. Nothing in Docker changed.", Urgent: false));
-        return new(true, $"Adopted {entry.Project}. Nothing in Docker changed.", Plan: plan);
+        alerts.Send(existing is null
+            ? new AgentAlert("project adopted", $"Rigging adopted {entry.Project} on this host, plan {plan.Hash[..8]}. Nothing in Docker changed.", Urgent: false)
+            : new AgentAlert("project changes accepted", $"Rigging accepted the changes to {entry.Project} on this host, plan {plan.Hash[..8]}: {string.Join("; ", changes)}."));
+        return new(true, existing is null ? $"Adopted {entry.Project}. Nothing in Docker changed." : $"Accepted {entry.Project} as it is now.", Plan: plan);
     }
 
     public Task<StackReply> ReleaseAsync(StackArgs args)
@@ -186,7 +195,7 @@ internal sealed class StackOperations(
 
     private Candidate Consider(string project, InventorySnapshot inventory, (IReadOnlySet<string>? Names, string? Problem) arcaneProjects, HostControlSettings.State state)
     {
-        var containers = inventory.Containers.Where(c => c.Compose?.Project == project).OrderBy(c => c.Name, StringComparer.Ordinal).ToList();
+        var containers = ProjectContainers(inventory, project);
         var services = containers.Select(c => c.Compose!.Service).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         var problems = new List<string>();
         if (containers.Count == 0)

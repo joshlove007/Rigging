@@ -482,6 +482,11 @@ internal sealed class AgentChannel(
                 return ReadStack(args) is { } release
                     ? Ok(await ChangedAsync(Stacks.ReleaseAsync(release), r => $"stack.release {release.Project}{(release.Plan is null ? " (plan)" : "")}: {r.Message}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StackStart or AgentOps.StackStop or AgentOps.StackRestart when Stacks is { CanWrite: true }:
+                return ReadStack(args) is { } act
+                    ? Ok(await ChangedAsync(Stacks.LifecycleAsync(op, act, ct),
+                        r => $"{op} {act.Project}{(act.Service is null ? "" : $" {act.Service}")}{(act.Plan is null ? " (plan)" : "")}: {ReadCommands.TerminalSafe(r.Message)}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.StackSettings when Stacks is not null:
                 return ChannelMessages.ReadBody<StackSettingsArgs>(args) is { Kind.Length: > 0 and <= 40, Value: not null and { Length: <= 400 } } change
                     ? Ok(await ChangedAsync(Stacks.SettingsAsync(change), r => $"stack.settings {ReadCommands.TerminalSafe(change.Kind)} {ReadCommands.TerminalSafe(change.Value)}{(change.Cancel ? " cancel" : "")}: {r.Message}"))
@@ -491,11 +496,13 @@ internal sealed class AgentChannel(
         }
     }
 
-    // A compose project name as Docker allows it, and a plan hash when there is one.
+    // A compose project name as Docker allows it, a service name likewise, and a plan hash when there is one.
     private static StackArgs? ReadStack(JsonElement args) =>
         ChannelMessages.ReadBody<StackArgs>(args) is { Project: { Length: > 0 and <= 100 } project } stack
         && project.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_') && char.IsAsciiLetterOrDigit(project[0])
         && (stack.Plan is null || (stack.Plan.Length == 64 && stack.Plan.All(char.IsAsciiHexDigitLower)))
+        && (stack.Service is null || (stack.Service.Length is > 0 and <= 100 && stack.Service.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
+        && (stack.By?.Length ?? 0) <= 100
             ? stack
             : null;
 

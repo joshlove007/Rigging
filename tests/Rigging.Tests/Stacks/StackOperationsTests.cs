@@ -9,7 +9,7 @@ using Rigging.Tests.Channel;
 
 namespace Rigging.Tests.Stacks;
 
-public sealed class StackOperationsTests : IDisposable
+public sealed partial class StackOperationsTests : IDisposable
 {
     private const string Folder = "/path/to/docker";
     private const string ComposePath = Folder + "/immich/compose.yaml";
@@ -485,7 +485,8 @@ public sealed class StackOperationsTests : IDisposable
         public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct) =>
             Task.FromResult(new InventorySnapshot(DateTimeOffset.UnixEpoch, [.. containers()]));
 
-        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
+            Task.FromResult(containers().FirstOrDefault(c => c.Id == idOrName));
 
         public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct) => throw new NotSupportedException();
 
