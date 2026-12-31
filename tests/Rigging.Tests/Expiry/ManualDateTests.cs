@@ -112,8 +112,16 @@ public sealed class ManualDateTests
         await service.RefreshAsync(Ct);
 
         // A check is under way and one agent doesn't answer.
-        slow.Before = () => stuck.Task;
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        slow.Before = () =>
+        {
+            reading.TrySetResult();
+            return stuck.Task;
+        };
         var running = service.RefreshAsync(Ct);
+
+        // The check must have reached the source before the save, or the count below races it.
+        await reading.Task.WaitAsync(TimeSpan.FromSeconds(10), Ct);
         var saved = await service.SetDateAsync("fake:unifi", new DateOnly(2027, 6, 1), ExpiryDateKind.Expires, Alex, Ct)
             .WaitAsync(TimeSpan.FromSeconds(10), Ct);
 

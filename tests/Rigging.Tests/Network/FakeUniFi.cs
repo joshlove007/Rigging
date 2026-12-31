@@ -18,6 +18,9 @@ internal sealed class FakeUniFi : HttpMessageHandler
 
     public List<string> Requests { get; } = [];
 
+    /// <summary>The router's WAN address, as it reports it.</summary>
+    public string WanIp { get; set; } = "203.0.113.7";
+
     /// <summary>Writes happen, but the console answers with a server error.</summary>
     public bool LoseAnswers { get; set; }
 
@@ -68,7 +71,7 @@ internal sealed class FakeUniFi : HttpMessageHandler
         switch (string.Join('/', rest.Take(2)))
         {
             case "stat/health":
-                return Data("""{ "subsystem": "wan", "status": "ok", "wan_ip": "203.0.113.7" }""");
+                return Data($$"""{ "subsystem": "wan", "status": "ok", "wan_ip": "{{WanIp}}" }""");
             case "stat/device":
                 return Data("""{ "name": "Gateway", "type": "udm", "model": "UCG", "state": 1, "uptime": 7200 }""");
             case "stat/sta":

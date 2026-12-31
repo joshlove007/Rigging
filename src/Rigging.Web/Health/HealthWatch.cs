@@ -19,9 +19,10 @@ public sealed record HealthProblem(string HostId, string Container, HealthProble
 /// Health over time (FEAT-009). Each stored inventory is compared with what the earlier ones said about the same
 /// containers (by name, so a recreated container keeps its history), kept per host in the settings table so a restart
 /// of Rigging doesn't forget it. It finds crash loops (3 restarts in 15 minutes, or restarting on two refreshes in a
-/// row), the out-of-memory killer, health checks failing for 10 minutes, and containers stopped though their restart
-/// policy says they should run (on two refreshes in a row). A problem starting is audited (<see cref="ProblemAction"/>)
-/// and alerts unless switched off; one ending is audited too, and doesn't alert. Low memory on a host only counts after
+/// row), the out-of-memory killer, health checks failing for 10 minutes, and containers that failed and stayed stopped
+/// under an <c>on-failure</c> policy (on two refreshes in a row). The problems that start on a host at one refresh are
+/// audited together (<see cref="ProblemAction"/>) and alert unless switched off; one ending is audited too, and doesn't
+/// alert. Low memory on a host only counts after
 /// two low readings in a row (<see cref="MemoryConfirmed"/>).
 /// </summary>
 public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) : IDisposable
@@ -38,6 +39,9 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     /// <summary>The same problem on the same container is audited, and alerted, at most once in this long.</summary>
     public static readonly TimeSpan RaiseEvery = TimeSpan.FromHours(1);
 
+    /// <summary>Restart counts kept per container, however often it's refreshed by hand.</summary>
+    public const int MaxSamples = 30;
+
     private readonly ConcurrentDictionary<string, IReadOnlyList<HealthProblem>> _problems = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, int> _lowMemory = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _one = new(1, 1);
@@ -46,10 +50,11 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     internal sealed record HostTrack(Dictionary<string, Track> Containers);
 
     /// <param name="Restarts">Restart counts seen in the last <see cref="RestartWindow"/>, oldest first.</param>
+    /// <param name="Id">The container they were seen on: a new one under the same name starts again.</param>
     internal sealed record Track(
         List<Sample> Restarts, int RestartingRuns = 0, DateTimeOffset? UnhealthySince = null, int StoppedRuns = 0,
         DateTimeOffset? LastFinished = null, List<HealthProblemKind>? Problems = null,
-        Dictionary<HealthProblemKind, DateTimeOffset>? Raised = null)
+        Dictionary<HealthProblemKind, DateTimeOffset>? Raised = null, string? Id = null)
     {
         public List<HealthProblemKind> Problems { get; init; } = Problems ?? [];
 
@@ -94,10 +99,17 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             var key = KeyPrefix + hostId;
             var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == key, ct);
             var before = Read(row?.Value);
-            var hostName = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId).Select(h => h.Name).FirstOrDefaultAsync(ct) ?? hostId;
+            var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId).Select(h => new { h.Name, h.Removed }).FirstOrDefaultAsync(ct);
+            if (host is { Removed: true })
+            {
+                return;
+            }
+
+            var hostName = host?.Name ?? hostId;
             var now = time.GetUtcNow();
             var after = new Dictionary<string, Track>(StringComparer.Ordinal);
             var found = new List<HealthProblem>();
+            var started = new List<HealthProblem>();
             foreach (var container in snapshot.Containers)
             {
                 var (track, problems) = Step(before.Containers.GetValueOrDefault(container.Name), container, now);
@@ -110,8 +122,7 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
                         && !(track.Raised.TryGetValue(problem.Kind, out var raised) && now - raised < RaiseEvery && raised <= now))
                     {
                         track.Raised[problem.Kind] = now;
-                        AgentAudit.Add(db, time, Actor, ProblemAction,
-                            $"{hostName}: {container.Name} {Words(problem.Kind)}. {problem.Detail}", null);
+                        started.Add(found[^1]);
                     }
                 }
 
@@ -119,6 +130,12 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
                 {
                     AgentAudit.Add(db, time, Actor, ClearedAction, $"{hostName}: {container.Name} no longer {Gone(gone)}.", null);
                 }
+            }
+
+            // One entry, so one alert, per host and refresh: a full disk can take every container down at once.
+            if (started.Count > 0)
+            {
+                AgentAudit.Add(db, time, Actor, ProblemAction, Started(hostName, started), null);
             }
 
             // A container that's gone takes its problems with it, quietly: removing it was someone's choice.
@@ -139,6 +156,20 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
         }
     }
 
+    /// <summary>The audit sentence for what started on a host. The count comes first, as the alert cuts long lists.</summary>
+    private static string Started(string hostName, List<HealthProblem> started)
+    {
+        if (started is [var only])
+        {
+            return $"{hostName}: {only.Container} {Words(only.Kind)}. {only.Detail}";
+        }
+
+        var containers = started.GroupBy(p => p.Container, StringComparer.Ordinal)
+            .Select(g => $"{g.Key} {string.Join(" and ", g.Select(p => Words(p.Kind)))}").ToList();
+        var count = containers.Count == 1 ? "" : string.Create(CultureInfo.InvariantCulture, $"{containers.Count} containers need attention: ");
+        return $"{hostName}: {count}{string.Join(", ", containers)}.";
+    }
+
     private static string Gone(HealthProblemKind kind) => kind switch
     {
         HealthProblemKind.CrashLoop => "keeps restarting",
@@ -152,20 +183,33 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     {
         var problems = new List<(HealthProblemKind, string)>();
         var runtime = container.Runtime;
-        var restarts = (before?.Restarts ?? []).Where(s => now - s.At <= RestartWindow && s.At <= now).ToList();
+        // A different container under the same name (compose recreates them) starts again, though what was already
+        // alerted for the name stays quiet.
+        var same = before is { Id: { } id } && id != container.Id ? null : before;
+        var restarts = (same?.Restarts ?? []).Where(s => now - s.At <= RestartWindow && s.At <= now).ToList();
         if (runtime is not null)
         {
-            // A lower count means the container was recreated: its history starts again.
+            // Docker sets the count back to 0 when someone starts the container by hand.
             if (restarts.Count > 0 && runtime.RestartCount < restarts[^1].Count)
             {
                 restarts.Clear();
             }
 
+            // Only the latest reading of an unchanged count matters: it stays in the window longest.
+            if (restarts.Count > 0 && runtime.RestartCount == restarts[^1].Count)
+            {
+                restarts.RemoveAt(restarts.Count - 1);
+            }
+
             restarts.Add(new(now, runtime.RestartCount));
+            if (restarts.Count > MaxSamples)
+            {
+                restarts.RemoveRange(0, restarts.Count - MaxSamples);
+            }
         }
 
         var inWindow = restarts.Count > 0 ? restarts[^1].Count - restarts[0].Count : 0;
-        var restartingRuns = container.State == ContainerState.Restarting ? (before?.RestartingRuns ?? 0) + 1 : 0;
+        var restartingRuns = container.State == ContainerState.Restarting ? (same?.RestartingRuns ?? 0) + 1 : 0;
         if (inWindow >= RestartsForLoop || restartingRuns >= 2)
         {
             problems.Add((HealthProblemKind.CrashLoop, inWindow >= RestartsForLoop
@@ -180,26 +224,28 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
                 $"The system stopped it at {stop.UtcDateTime:yyyy-MM-dd HH:mm} UTC because it ran out of memory. Give it a higher memory limit, or the host more memory.")));
         }
 
-        DateTimeOffset? unhealthySince = container.Health == HealthState.Unhealthy ? before?.UnhealthySince ?? now : null;
+        DateTimeOffset? unhealthySince = container.Health == HealthState.Unhealthy ? same?.UnhealthySince ?? now : null;
         if (unhealthySince is { } since && now - since >= UnhealthyFor)
         {
             problems.Add((HealthProblemKind.Unhealthy, string.Create(CultureInfo.InvariantCulture,
                 $"Its health check has failed for {(int)(now - since).TotalMinutes} minutes.")));
         }
 
+        // Docker restarts an "always" container after anything but a deliberate stop, so a stopped one was someone's
+        // choice. So is exit 137 or 143 (killed or terminated, what a stop leaves) under on-failure.
         var shouldRun = container.State is ContainerState.Exited or ContainerState.Dead
-            && (container.RestartPolicy == "always"
-                || (container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal) && container.ExitCode is { } code && code != 0));
-        var stoppedRuns = shouldRun ? (before?.StoppedRuns ?? 0) + 1 : 0;
+            && container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal)
+            && container.ExitCode is { } code && code is not (0 or 137 or 143);
+        var stoppedRuns = shouldRun ? (same?.StoppedRuns ?? 0) + 1 : 0;
         if (stoppedRuns >= 2)
         {
             problems.Add((HealthProblemKind.Stopped, string.Create(CultureInfo.InvariantCulture,
                 $"It stopped (exit code {container.ExitCode ?? 0}) and Docker didn't start it again, though its restart policy is {container.RestartPolicy}.")));
         }
 
-        var track = new Track(restarts, restartingRuns, unhealthySince, stoppedRuns, finished ?? before?.LastFinished,
+        var track = new Track(restarts, restartingRuns, unhealthySince, stoppedRuns, finished ?? same?.LastFinished,
             [.. problems.Select(p => p.Item1)],
-            (before?.Raised ?? []).Where(r => now - r.Value < RaiseEvery).ToDictionary(r => r.Key, r => r.Value));
+            (before?.Raised ?? []).Where(r => now - r.Value < RaiseEvery).ToDictionary(r => r.Key, r => r.Value), container.Id);
         return (track, problems);
     }
 

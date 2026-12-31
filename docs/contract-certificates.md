@@ -192,5 +192,4 @@ same set of names, to 5 per 7 days at the time of writing (check before building
 ## Open
 
 - HomePort builds the API; Rigging's adapter is tested against a fake HomePort that follows HomePort's text until then.
-- The real ACME client and the DNS-01 solvers in the agent (Rigging #133).
 - HTTP-01 per app through the gate: its own design.

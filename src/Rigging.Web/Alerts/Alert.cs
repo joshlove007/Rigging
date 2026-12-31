@@ -30,6 +30,9 @@ internal enum AlertEvent
     /// <summary>A container keeps restarting, ran out of memory, is unhealthy or stopped though it should run (FEAT-009).</summary>
     ContainerProblem,
 
+    /// <summary>The public IP changed and dynamic DNS moved records, or held a move (tier 0: it changes where names point).</summary>
+    PublicAddressChanged,
+
     Test,
 }
 
@@ -55,7 +58,8 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
     public bool Tier0 => IsTier0(Event);
 
     public static bool IsTier0(AlertEvent kind) => kind is AlertEvent.AdminChange or AlertEvent.SignInChange
-        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged or AlertEvent.Missed;
+        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged or AlertEvent.Missed
+        or AlertEvent.PublicAddressChanged;
 
     public static string Key(AlertEvent kind) => kind switch
     {
@@ -68,6 +72,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.BackupFailed => "backup-failed",
         AlertEvent.ExpiryWarning => "expiry-warning",
         AlertEvent.ContainerProblem => "container-problem",
+        AlertEvent.PublicAddressChanged => "public-address-changed",
         _ => "test",
     };
 
@@ -82,6 +87,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.BackupFailed => "Backups failing",
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
         AlertEvent.ContainerProblem => "Containers crashing, out of memory, unhealthy or stopped",
+        AlertEvent.PublicAddressChanged => "Public IP changed",
         _ => "Test",
     };
 }

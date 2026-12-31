@@ -19,8 +19,8 @@ wiring plans (design §5) come in v1.
 1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
-   `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `library.deploy`,
+   `cert.status`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
+   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
@@ -166,6 +166,29 @@ Rigging wrote, so it never overwrites or deletes someone else's.
 For a DuckDNS name the admin added, the agent sets its address (an app being rigged only fills in an empty one) or its
 TXT record, and never clears its addresses.
 
+### Certificate challenge records (approved by Josh on 2026-12-31)
+
+Getting a certificate from Let's Encrypt (contract C26) needs a DNS-01 challenge: a TXT value at
+`_acme-challenge.<name>`. This is the one exception to "no underscore names", and it's kept narrow:
+
+- **Only inside an order.** The records are written only by the agent's ACME client while it issues a certificate,
+  never by an operation of their own, and each one is removed as soon as the order ends, whether it worked or not.
+  The control plane audits the operation that issues; the agent's log says each record it set and removed.
+- **Only `_acme-challenge.<name>`, only TXT.** `<name>` must be the zone's own name or a plain host name inside one of
+  the agent's zones: no wildcard, no other underscore label. Every other write path still refuses underscore names and
+  TXT records, and the Azure client checks the name again before any TXT write.
+- **Only Rigging's value.** A challenge set someone else made keeps its own values; Rigging adds its value and takes
+  only that value away again. A set it made goes when its last value does.
+- **DuckDNS** keeps one TXT value per name, shared by every name under it. So a certificate for a DuckDNS name and its
+  wildcard (or two names under it) can't be issued in one order. The agent refuses with `dns.duckdns-one-txt` rather
+  than overwrite a value an order is still using.
+- **Checked before validation.** The agent asks the zone's authoritative name servers directly, without recursion,
+  until each one has the value, and only then asks the CA to validate.
+
+The ACME account key is an ES256 key kept in the agent's secret store, one per CA directory. The certificate's private
+key never reaches the agent's ACME client: it only sees the CSR. Requests go only to the directory's https addresses,
+and no contact address is sent. Let's Encrypt's production directory is the default; staging is a setting.
+
 ## Library installs and app actions (optional)
 
 An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, and start, stop, restart or
@@ -278,6 +301,22 @@ other's keys.
 
 - Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
+- `dns.follow` (dynamic DNS) rewrites one A record from one IPv4 address to another. The agent refuses it unless both
+  addresses are public unicast IPv4 (not local, private, CGNAT, multicast, reserved, documentation or 6to4 relay),
+  the record holds exactly the first address (checked with the record's ETag, never a CNAME), and the record is either
+  Rigging's own (its mark checks out) or on the agent's own follow list. The apex and wildcards are allowed. The TTL
+  and any other metadata on the record set are kept, and a record that isn't Rigging's stays without Rigging's mark.
+  DuckDNS names move only when they are names the agent manages.
+- `dns.keep` asks for a record Rigging didn't make to go on that follow list, or takes it off. The agent stores the
+  list in its state directory (`dns-follow.json`) and only takes a single-address A record on a public IPv4 address in
+  one of its Azure zones. The web side asks for a step-up and audits the tick, but that is not what stops a compromised
+  control plane, which could send `dns.keep` itself. What stops it is on the agent: a new keep is refused unless the
+  host's own alerts (`AgentAlerts`) have a working target, it is alerted there at once, and it only takes effect 15
+  minutes later on the agent's clock (the time asked is stored, so restarting the agent doesn't shorten the wait), with
+  a second alert when it does. Until then, unticking it (or pressing Cancel on the card) drops it at once. Removing a
+  name is always immediate. So adding a name is never silent, and the admin has 15 minutes to stop it before
+  `dns.follow` may touch the record. Reading the list (`dns.follow.list`) is read-only. The control plane asks for moves
+  only after reading the same new address twice, at most once an hour, and every move is a tier-0 alert.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
   the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the

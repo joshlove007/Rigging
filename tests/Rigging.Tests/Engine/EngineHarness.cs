@@ -45,10 +45,22 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public StringWriter AgentLog { get; } = new();
 
+    /// <summary>The agent's DNS records, for what only runs inside an operation (ACME challenges).</summary>
+    public DnsRecords Dns { get; private set; } = null!;
+
     public string HostId { get; private set; } = "";
 
     /// <summary>The agent's state folder.</summary>
     public string StateDirectory { get; private set; } = "";
+
+    /// <summary>The agent's DNS operations, for tests that change its dynamic DNS wait.</summary>
+    internal Rigging.Agent.Dns.DnsRecords AgentDns { get; private set; } = null!;
+
+    /// <summary>Whether the agent counts its own alerts as working (on by default here).</summary>
+    public bool AgentAlertsWorking { get; set; } = true;
+
+    /// <summary>What the agent sent to its own alert target.</summary>
+    internal System.Collections.Concurrent.ConcurrentQueue<Rigging.Agent.Alerts.AgentAlert> AgentAlerts { get; } = new();
 
     public Dictionary<string, string> AgentEnvironment { get; } = new(StringComparer.Ordinal);
 
@@ -83,7 +95,12 @@ internal sealed class EngineHarness : IAsyncDisposable
         var jobs = new AgentJobs(log, TimeProvider.System);
         var store = new ConnectionStore(state.Directory, settings);
         var duck = new DuckDns(h.DuckDns, h.DuckDns.ResolveAsync);
-        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store, Duck = duck };
+        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System)
+        {
+            Connections = store, Duck = duck, AlertsWorking = () => h.AgentAlertsWorking, Alert = h.AgentAlerts.Enqueue, KeepDelay = TimeSpan.Zero,
+        };
+        h.AgentDns = dns;
+        h.Dns = dns;
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
         var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
         var connectionOps = new ConnectionOperations(store, settings,

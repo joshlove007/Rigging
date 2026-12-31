@@ -114,6 +114,59 @@ internal static partial class DnsNames
             : throw new AgentRefusal("A name uses letters, digits and hyphens only (no wildcard or underscore names).");
     }
 
+    /// <summary>
+    /// The relative name for <c>dns.follow</c>: like <see cref="Relative"/>, but the zone itself is <c>@</c> and a
+    /// wildcard (<c>*</c> or <c>*.label</c>) is allowed, since following only ever rewrites an existing A record.
+    /// </summary>
+    /// <exception cref="AgentRefusal">Outside the zone, or not a valid name.</exception>
+    public static string FollowName(string? name, string zone)
+    {
+        var value = (name ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        if (value == zone || value == "@")
+        {
+            return "@";
+        }
+
+        if (value == "*." + zone || value == "*")
+        {
+            return "*";
+        }
+
+        if (value.StartsWith("*.", StringComparison.Ordinal))
+        {
+            var under = Relative(value[2..], zone);
+            return "*." + under;
+        }
+
+        return Relative(value, zone);
+    }
+
+    /// <summary>The one underscore label Rigging writes: DNS-01's, only while issuing a certificate (C26).</summary>
+    public const string AcmeLabel = "_acme-challenge";
+
+    /// <summary>
+    /// The DNS-01 challenge record's name relative to the zone for <paramref name="name"/> (the apex or a plain host name
+    /// in the zone, never a wildcard or an underscore name): <c>_acme-challenge</c> or <c>_acme-challenge.app</c>. The
+    /// only path to an underscore name; <see cref="Relative"/> still refuses them everywhere else. Approved by Josh on
+    /// 2026-12-31 (docs/security-model.md).
+    /// </summary>
+    /// <exception cref="AgentRefusal">Outside the zone, or not a plain name.</exception>
+    public static string AcmeChallenge(string? name, string zone)
+    {
+        var value = (name ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        if (value == zone)
+        {
+            return AcmeLabel;
+        }
+
+        if (!value.EndsWith("." + zone, StringComparison.Ordinal))
+        {
+            throw new AgentRefusal($"That name is outside the zone {zone}.");
+        }
+
+        return $"{AcmeLabel}.{Relative(value, zone)}";
+    }
+
     /// <summary>The record type and value for a target.</summary>
     /// <exception cref="AgentRefusal">Neither an IPv4 address nor a host name.</exception>
     public static (string Type, string Target) Target(string? target)

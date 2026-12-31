@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Agent.Acme;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
@@ -19,6 +20,21 @@ namespace Rigging.Agent.Channel;
 /// <summary>The <c>pair</c> and <c>run</c> commands.</summary>
 internal static class ChannelCommands
 {
+    /// <summary>Set to <c>staging</c> for Let's Encrypt's staging directory, to try certificates out; production otherwise.</summary>
+    internal const string AcmeDirectorySetting = "RIGGING_ACME_DIRECTORY";
+
+    /// <summary>
+    /// The agent's <c>cert.issue</c>, as <c>run</c> builds it: the ACME client with its account key in the secret store,
+    /// the agent's own DNS for the challenges, and the directory <see cref="AcmeDirectorySetting"/> picks. Dispose the
+    /// handler with the agent.
+    /// </summary>
+    internal static (CertIssueOperation Operation, HttpMessageHandler Handler) CertIssueFor(
+        SecretStore secrets, DnsRecords dns, Func<string, string?> environment, TextWriter log)
+    {
+        var (acme, handler) = AcmeClient.Live(secrets, log);
+        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.For(environment(AcmeDirectorySetting))), handler);
+    }
+
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
     public static async Task<int> PairAsync(string[] args, CancellationToken ct)
     {
@@ -102,7 +118,11 @@ internal static class ChannelCommands
             {
                 Connections = connections,
                 Duck = duck,
+                // The challenge records it sets and removes for an ACME order go to the agent's log.
+                Log = Console.Out,
             };
+            var (certs, acmeHandler) = CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable, Console.Out);
+            using var acmeHttp = acmeHandler;
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();
@@ -119,6 +139,8 @@ internal static class ChannelCommands
             using var alertTransport = new AlertTransport(TimeProvider.System);
             using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
             var alertLoop = alerts.RunAsync(stop.Token);
+            dns.AlertsWorking = () => alerts.IsWorking;
+            dns.Alert = alerts.Send;
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
                 new HostControlSettings(secrets, alerts, TimeProvider.System), secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
@@ -129,6 +151,7 @@ internal static class ChannelCommands
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
+                Certs = certs,
                 Images = images,
                 Settings = settingsOps,
                 Connections = connectionOps,

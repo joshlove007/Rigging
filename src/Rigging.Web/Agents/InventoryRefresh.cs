@@ -127,6 +127,8 @@ public sealed partial class InventoryRefresh(
             {
                 try
                 {
+                    // Under the lock, so a host removed meanwhile doesn't get its history written back.
+                    using var hostLock = await locks.AcquireAsync(hostId, ct);
                     await health.ObserveAsync(hostId, facts, snapshot, ct);
                 }
                 catch (Exception e) when (e is not OperationCanceledException)

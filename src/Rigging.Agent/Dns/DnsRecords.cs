@@ -303,6 +303,272 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         }
     }
 
+    /// <summary>
+    /// Dynamic DNS: moves one A record from <see cref="DnsFollowArgs.From"/> to <see cref="DnsFollowArgs.To"/>, whoever
+    /// made it, the zone apex and wildcards included. Only while it holds exactly <c>From</c> (checked against the
+    /// record's ETag, so a change made meanwhile wins), never a CNAME or a record with several addresses. A DuckDNS name
+    /// moves only while it resolves to exactly <c>From</c>.
+    /// </summary>
+    private string FollowPath => Path.Combine(stateDirectory, "dns-follow.json");
+
+    private readonly Lock _followLock = new();
+
+    /// <summary>How long a new keep waits, on this agent's clock, before dns.follow may move the record.</summary>
+    public static readonly TimeSpan DefaultKeepDelay = TimeSpan.FromMinutes(15);
+
+    internal TimeSpan KeepDelay { get; set; } = DefaultKeepDelay;
+
+    /// <summary>Whether this host's own alerts work (<see cref="Alerts.AgentAlerts.IsWorking"/>); a keep needs them.</summary>
+    internal Func<bool>? AlertsWorking { get; set; }
+
+    /// <summary>Sends an alert to this host's own target (<see cref="Alerts.AgentAlerts.Send"/>).</summary>
+    internal Action<Alerts.AgentAlert>? Alert { get; set; }
+
+    /// <param name="Names">Records that follow the public IP now.</param>
+    /// <param name="Pending">Records asked for, with when they were (this agent's clock).</param>
+    internal sealed record FollowState(List<string> Names, List<DnsKeepPending> Pending);
+
+    // The records Rigging didn't make that an admin chose to keep on the public IP, stored by the agent so the control
+    // plane alone can't widen what dns.follow may rewrite: a new one waits KeepDelay, and this host's own alerts say so
+    // when it's asked for and when it takes effect. Call under _followLock.
+    private FollowState ReadFollow()
+    {
+        try
+        {
+            return File.Exists(FollowPath)
+                ? JsonSerializer.Deserialize<FollowState>(File.ReadAllText(FollowPath)) ?? new([], [])
+                : new([], []);
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return new([], []);
+        }
+    }
+
+    private void WriteFollow(FollowState state)
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var temp = FollowPath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(state));
+        File.Move(temp, FollowPath, overwrite: true);
+    }
+
+    // The list as it is now: keeps whose wait is over take effect (and are alerted) first.
+    private FollowState Follow()
+    {
+        lock (_followLock)
+        {
+            var state = ReadFollow();
+            var now = time.GetUtcNow();
+            var due = state.Pending.Where(p => p.RequestedAt + KeepDelay <= now).ToList();
+            if (due.Count == 0)
+            {
+                return state;
+            }
+
+            state = new([.. state.Names.Union(due.Select(d => d.Name), StringComparer.Ordinal)], [.. state.Pending.Except(due)]);
+            WriteFollow(state);
+            foreach (var d in due)
+            {
+                Alert?.Invoke(new(
+                    "Dynamic DNS: a record now follows the public IP",
+                    $"{d.Name} now follows this network's public IP: Rigging moves it when the address changes. Untick it on Rigging's DNS settings page to stop."));
+            }
+
+            return state;
+        }
+    }
+
+    private HashSet<string> FollowList() => new(Follow().Names, StringComparer.Ordinal);
+
+    /// <summary><c>dns.follow.list</c>: the records on this agent's dynamic DNS list, and the ones still waiting.</summary>
+    public DnsFollowList FollowView()
+    {
+        var state = Follow();
+        return new(state.Names, [.. state.Pending.Select(p => p with { At = p.RequestedAt + KeepDelay })]);
+    }
+
+    /// <summary>
+    /// <c>dns.keep</c>: asks for an A record Rigging didn't make to go on this agent's dynamic DNS list, or takes it off
+    /// (and cancels a waiting one) at once. Only a single-address A record on a public IPv4 address in one of the agent's
+    /// Azure zones can be asked for, the apex and wildcards included, and only while this host's own alerts work: the
+    /// request is alerted there, waits <see cref="KeepDelay"/>, and is alerted again when it takes effect.
+    /// </summary>
+    public async Task<DnsChange> KeepAsync(DnsKeepArgs args, CancellationToken ct)
+    {
+        DnsChange Result(string state, string name, string message) => new(state, name, "A", "", message);
+        var (dns, problem) = Pick(args.Zone, args.Name);
+        if (dns is null)
+        {
+            return Result(DnsStates.Refused, args.Name, problem);
+        }
+
+        string fqdn;
+        try
+        {
+            var name = DnsNames.FollowName(args.Name, dns.Zone);
+            fqdn = name == "@" ? dns.Zone : $"{name}.{dns.Zone}";
+            if (args.Keep)
+            {
+                if (AlertsWorking?.Invoke() != true)
+                {
+                    return Result(DnsStates.Refused, fqdn,
+                        "Set up this host's own alerts first (on the host's page), so it can tell you when a record is added to its dynamic DNS list.");
+                }
+
+                using var azure = Client(dns);
+                if (await azure.GetAsync("A", name, ct) is not { Target: { } target } || !IPAddress.TryParse(target, out var at) || !IsPublicV4(at))
+                {
+                    return Result(DnsStates.Refused, fqdn, $"{fqdn} isn't an A record on one public IPv4 address.");
+                }
+            }
+        }
+        catch (AgentRefusal refusal)
+        {
+            return Result(DnsStates.Refused, args.Name, refusal.Message);
+        }
+        catch (Exception e) when (IsAzureFailure(e, ct))
+        {
+            return Result(DnsStates.Refused, args.Name, Describe(e));
+        }
+
+        var now = time.GetUtcNow();
+        lock (_followLock)
+        {
+            var state = ReadFollow();
+            if (!args.Keep)
+            {
+                var gone = new FollowState([.. state.Names.Where(n => n != fqdn)], [.. state.Pending.Where(p => p.Name != fqdn)]);
+                if (gone.Names.Count == state.Names.Count && gone.Pending.Count == state.Pending.Count)
+                {
+                    return Result(DnsStates.Unchanged, fqdn, "Already so.");
+                }
+
+                WriteFollow(gone);
+                return Result(DnsStates.Applied, fqdn, $"{fqdn} no longer follows the public IP.");
+            }
+
+            if (state.Names.Contains(fqdn) || state.Pending.Any(p => p.Name == fqdn))
+            {
+                return Result(DnsStates.Unchanged, fqdn, "Already so.");
+            }
+
+            WriteFollow(state with { Pending = [.. state.Pending, new(fqdn, now)] });
+        }
+
+        var from = (now + KeepDelay).UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        Alert?.Invoke(new(
+            "Dynamic DNS: a record was asked to follow the public IP",
+            $"Rigging asked for {fqdn} to follow this network's public IP. It takes effect at {from} UTC. If you didn't ask for this, press Cancel next to it on Rigging's DNS settings page."));
+        return Result(DnsStates.Applied, fqdn, $"{fqdn} follows the public IP from {from} UTC.");
+    }
+
+    // Public unicast IPv4 only: never local, private, CGNAT, multicast, documentation, 6to4 relay or broadcast.
+    internal static bool IsPublicV4(IPAddress address) =>
+        address.AddressFamily == AddressFamily.InterNetwork && !Inventory.RegistryHttp.IsLocal(address)
+        && !IPNetwork.Parse("240.0.0.0/4").Contains(address)
+        && (AllowDocumentationAddresses || !Documentation.Any(n => n.Contains(address)));
+
+    private static readonly IPNetwork[] Documentation =
+    [
+        IPNetwork.Parse("192.0.2.0/24"), IPNetwork.Parse("198.51.100.0/24"), IPNetwork.Parse("203.0.113.0/24"),
+        IPNetwork.Parse("192.88.99.0/24"),
+    ];
+
+    /// <summary>For tests only: their example addresses are documentation ones.</summary>
+    internal static bool AllowDocumentationAddresses { get; set; }
+
+    public async Task<DnsChange> FollowAsync(DnsFollowArgs args, CancellationToken ct)
+    {
+        DnsChange Result(string state, string message) => new(state, args.Name, "A", args.To, message);
+        if (!IPAddress.TryParse(args.From, out var from) || !IsPublicV4(from)
+            || !IPAddress.TryParse(args.To, out var to) || !IsPublicV4(to))
+        {
+            return Result(DnsStates.Refused, "Dynamic DNS only moves a record between two public IPv4 addresses.");
+        }
+
+        if (PickDuck(args.Zone, null) is { } duck)
+        {
+            await _duck.WaitAsync(ct);
+            try
+            {
+                if (await Duck!.ResolveAsync(duck.Name, ct) is not { } current)
+                {
+                    return Result(DnsStates.Refused, $"{duck.Zone} couldn't be looked up, so its address was left alone.");
+                }
+
+                var v4 = current.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
+                if (v4.Count == 1 && v4[0].Equals(to))
+                {
+                    return Result(DnsStates.Unchanged, "Already in place.");
+                }
+
+                if (v4.Count != 1 || !v4[0].Equals(from))
+                {
+                    return Result(DnsStates.Refused, $"{duck.Zone} doesn't point at {from} any more, so it was left alone.");
+                }
+
+                using var writing = new CancellationTokenSource(WriteLimit);
+                var answer = await Duck!.AddressAsync(duck.Name, duck.Token, to, writing.Token);
+                if (answer.State != DnsStates.Refused)
+                {
+                    _duckSet[duck.Zone] = time.GetUtcNow();
+                }
+
+                return Result(answer.State, answer.State == DnsStates.Applied ? $"{duck.Zone} now points at {to}." : answer.Message);
+            }
+            finally
+            {
+                _duck.Release();
+            }
+        }
+
+        var (dns, problem) = Pick(args.Zone, args.Name);
+        if (dns is null)
+        {
+            return Result(DnsStates.Refused, problem);
+        }
+
+        var wrote = false;
+        try
+        {
+            var name = DnsNames.FollowName(args.Name, dns.Zone);
+            var fqdn = name == "@" ? dns.Zone : $"{name}.{dns.Zone}";
+            using var azure = Client(dns);
+            if (await azure.GetAsync("A", name, ct) is not { } current)
+            {
+                return Result(DnsStates.Refused, $"{fqdn} has no A record any more.") with { Name = fqdn };
+            }
+
+            if (current.Target == to.ToString())
+            {
+                return Result(DnsStates.Unchanged, "Already in place.") with { Name = fqdn };
+            }
+
+            if (current.Target != from.ToString())
+            {
+                return Result(DnsStates.Refused, $"{fqdn} doesn't point at {from} any more, so it was left alone.") with { Name = fqdn };
+            }
+
+            // Rigging's own stays Rigging's (with a new mark); anyone else's only moves when it's on this agent's list.
+            var ours = current.Tag is { } mark && Owns(dns.Zone, "A", name, current.Target, current.Ttl, mark);
+            if (!ours && !FollowList().Contains(fqdn))
+            {
+                return Result(DnsStates.Refused, $"{fqdn} isn't Rigging's and isn't on this host's dynamic DNS list, so it was left alone.") with { Name = fqdn };
+            }
+
+            var tag = ours ? Mark(dns.Zone, "A", name, to.ToString(), current.Ttl) : null;
+            using var writing = new CancellationTokenSource(WriteLimit);
+            wrote = true;
+            await azure.PutAsync("A", name, to.ToString(), current.Ttl, tag, current.ETag, writing.Token, current.Metadata);
+            return Result(DnsStates.Applied, $"{fqdn} now points at {to}.") with { Name = fqdn };
+        }
+        catch (Exception e) when (IsAzureFailure(e, CancellationToken.None))
+        {
+            return wrote && Lost(e) ? Result(DnsStates.Unknown, Unconfirmed) : Result(DnsStates.Refused, Describe(e));
+        }
+    }
+
     /// <summary>A DuckDNS name's TXT record, which certificate challenges use.</summary>
     public async Task<DnsChange> TextAsync(DnsTxtArgs args, CancellationToken ct)
     {

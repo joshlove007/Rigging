@@ -7,6 +7,7 @@ using Rigging.Contracts;
 using Rigging.Tests.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Alerts;
+using Rigging.Web.Data;
 using Rigging.Web.Health;
 
 namespace Rigging.Tests.Health;
@@ -87,8 +88,11 @@ public sealed class HealthWatchTests
     }
 
     [Theory]
-    [InlineData("always", 0L, true)]
+    [InlineData("always", 0L, false)]
+    [InlineData("always", 1L, false)]
     [InlineData("on-failure", 1L, true)]
+    [InlineData("on-failure", 137L, false)]
+    [InlineData("on-failure:3", 143L, false)]
     [InlineData("on-failure:3", 0L, false)]
     [InlineData("unless-stopped", 1L, false)]
     [InlineData("no", 1L, false)]
@@ -142,6 +146,61 @@ public sealed class HealthWatchTests
     }
 
     [Fact]
+    public void A_new_container_under_the_same_name_starts_again_even_with_a_higher_restart_count()
+    {
+        var (track, _) = HealthWatch.Step(null, Container(restarts: 0), T0);
+        (track, var problems) = HealthWatch.Step(track, Container(restarts: 5, id: "new"), T0.AddMinutes(5));
+        Assert.Empty(problems);
+        Assert.Single(track.Restarts);
+    }
+
+    [Fact]
+    public void Restart_samples_stay_bounded_however_often_it_is_refreshed()
+    {
+        HealthWatch.Track? track = null;
+        for (var i = 0; i < 100; i++)
+        {
+            (track, _) = HealthWatch.Step(track, Container(restarts: 1), T0.AddSeconds(i));
+        }
+
+        Assert.Single(track!.Restarts);
+        for (var i = 0; i < 100; i++)
+        {
+            (track, _) = HealthWatch.Step(track, Container(restarts: 2 + i), T0.AddSeconds(100 + i));
+        }
+
+        Assert.Equal(HealthWatch.MaxSamples, track.Restarts.Count);
+    }
+
+    [Fact]
+    public async Task Fifty_containers_failing_at_once_are_one_alert_and_removing_the_host_drops_its_history()
+    {
+        await using var factory = new RiggingFactory();
+        using var watch = new HealthWatch(factory.Services.GetRequiredService<IServiceScopeFactory>(), new Fixed(T0));
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, T0);
+        var down = Snapshot([.. Enumerable.Range(1, 50).Select(i => Container(ContainerState.Restarting, id: $"id{i}", name: $"app{i:00}"))]);
+
+        await watch.ObserveAsync("h1", facts, down, Ct);
+        await watch.ObserveAsync("h1", facts, down, Ct);
+
+        var entry = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().SingleAsync(a => a.Action == HealthWatch.ProblemAction, Ct));
+        var alert = AlertWatcher.Classify(entry)!;
+        Assert.StartsWith("h1: 50 containers need attention: app01 keeps restarting, app02 keeps restarting", alert.Text, StringComparison.Ordinal);
+        Assert.Contains("app50 keeps restarting", entry.Details, StringComparison.Ordinal);
+
+        await AgentTestHost.WithDbAsync(factory, async db =>
+        {
+            db.Hosts.Add(new AgentHost { Id = "h1", Name = "nas", AgentSigningKey = "k", Fingerprint = "f", PairedAt = T0 });
+            return await db.SaveChangesAsync(Ct);
+        });
+        Assert.True(await AgentTestHost.WithDbAsync(factory, db => factory.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, "h1", null, Ct)));
+
+        // A refresh that was already under way doesn't write it back.
+        await watch.ObserveAsync("h1", facts, down, Ct);
+        Assert.False(await AgentTestHost.WithDbAsync(factory, db => db.Settings.AnyAsync(s => s.Key == HealthWatch.KeyPrefix + "h1", Ct)));
+    }
+
+    [Fact]
     public async Task Low_memory_only_counts_after_two_low_readings_in_a_row()
     {
         await using var factory = new RiggingFactory();
@@ -170,8 +229,8 @@ public sealed class HealthWatchTests
 
     private static ContainerInfo Container(
         ContainerState state = ContainerState.Running, HealthState health = HealthState.None, string policy = "unless-stopped",
-        long? exit = null, int restarts = 0, bool oom = false, DateTimeOffset? finished = null) =>
-        new("id", "web", state, health, policy, T0.AddDays(-1), new ImageInfo("x", null), null, [], [], [], [],
+        long? exit = null, int restarts = 0, bool oom = false, DateTimeOffset? finished = null, string id = "id", string name = "web") =>
+        new(id, name, state, health, policy, T0.AddDays(-1), new ImageInfo("x", null), null, [], [], [], [],
             new Dictionary<string, string>(), new RiskFlags(false, false, false, false, false, []), exit,
             Runtime: new ContainerRuntime(restarts, oom, null, finished));
 }

@@ -138,6 +138,107 @@ public sealed class AgentChannelTests
     }
 
     [Fact]
+    public async Task Cert_issue_is_answered_once_the_ACME_client_is_wired_and_refused_before()
+    {
+        using var controlPlane = SigningKey.Create();
+        using var agentKey = SigningKey.Create();
+        Assert.True(PeerKey.TryImport(controlPlane.PublicKey, out var peer));
+        using (peer)
+        using (var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+        {
+            var pairing = new PairingInfo("host1", controlPlane.PublicKey, "http://localhost", "", DateTimeOffset.UtcNow);
+            var csr = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=example.com", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+            var san = new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+            san.AddDnsName("example.com");
+            csr.CertificateExtensions.Add(san.Build());
+            var args = JsonSerializer.SerializeToElement(
+                new CertIssueArgs(Convert.ToBase64String(csr.CreateSigningRequest()), ["example.com"], CertIssueArgs.Dns01, "example.com"), RiggingJson.Options);
+
+            async Task<ChannelResponse> AskAsync(AgentChannel channel) =>
+                ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(
+                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.CertIssue, args, DateTimeOffset.UtcNow),
+                    CancellationToken.None)).Body)!;
+
+            var before = await AskAsync(new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null));
+            Assert.Equal(ChannelErrors.OpNotAllowed, before.Error);
+
+            var issuer = new Rigging.Agent.Acme.CertIssueOperation(new OkIssuer(), (_, _) => new NoSolver(), Rigging.Agent.Acme.AcmeDirectories.LetsEncryptStaging);
+            var after = await AskAsync(new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null) { Certs = issuer });
+
+            Assert.True(after.Ok, after.Error);
+            Assert.True(ChannelMessages.ReadBody<CertIssueResult>(after.Result!.Value)!.Ok);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, "https://acme-v02.api.letsencrypt.org/directory")]
+    [InlineData("staging", "https://acme-staging-v02.api.letsencrypt.org/directory")]
+    public async Task The_run_command_wires_cert_issue_into_the_agent(string? setting, string directory)
+    {
+        // Built the way `run` builds it (ChannelCommands.CertIssueFor), not by hand.
+        var state = Directory.CreateTempSubdirectory("rigging-agent-").FullName;
+        try
+        {
+            string? Environment(string name) => name == Rigging.Agent.Channel.ChannelCommands.AcmeDirectorySetting ? setting : null;
+            var secrets = new Rigging.Agent.Secrets.SecretStore(state, TimeProvider.System);
+            var settings = new Rigging.Agent.Settings.AgentSettings(state, Environment, secrets);
+            using var dns = new Rigging.Agent.Dns.DnsRecords(settings, state, Rigging.Agent.Dns.DnsRecords.CreateHandler(), TimeProvider.System);
+            var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, Environment, TextWriter.Null);
+            using var acmeHttp = handler;
+            Assert.Equal(new Uri(directory), certs.Directory);
+
+            using var controlPlane = SigningKey.Create();
+            using var agentKey = SigningKey.Create();
+            Assert.True(PeerKey.TryImport(controlPlane.PublicKey, out var peer));
+            using (peer)
+            using (var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+            {
+                var pairing = new PairingInfo("host1", controlPlane.PublicKey, "http://localhost", "", DateTimeOffset.UtcNow);
+                var csr = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=example.com", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+                var san = new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+                san.AddDnsName("example.com");
+                csr.CertificateExtensions.Add(san.Build());
+                // Names the CSR doesn't list: the agent refuses with its own code before any network call.
+                var args = JsonSerializer.SerializeToElement(
+                    new CertIssueArgs(Convert.ToBase64String(csr.CreateSigningRequest()), ["other.example.com"]), RiggingJson.Options);
+                var channel = new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null) { Certs = certs };
+                var response = ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(
+                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.CertIssue, args, DateTimeOffset.UtcNow),
+                    CancellationToken.None)).Body)!;
+
+                Assert.True(response.Ok, response.Error);
+                Assert.Equal(CertIssueCodes.NamesMismatch, ChannelMessages.ReadBody<CertIssueResult>(response.Result!.Value)!.Code);
+            }
+        }
+        finally
+        {
+            Directory.Delete(state, recursive: true);
+        }
+
+        // And `run` hands that operation to its channel.
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Rigging.slnx")))
+        {
+            root = root.Parent;
+        }
+
+        var source = await File.ReadAllTextAsync(Path.Combine(root!.FullName, "src", "Rigging.Agent", "Channel", "ChannelCommands.cs"), CancellationToken.None);
+        Assert.Contains("CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable", source, StringComparison.Ordinal);
+        Assert.Contains("Certs = certs,", source, StringComparison.Ordinal);
+    }
+
+    private sealed class OkIssuer : Rigging.Agent.Acme.IAcmeIssuer
+    {
+        public Task<Rigging.Agent.Acme.AcmeResult> IssueAsync(Rigging.Agent.Acme.AcmeOrder order, Rigging.Agent.Acme.IDnsChallengeSolver dns, CancellationToken ct) =>
+            Task.FromResult(new Rigging.Agent.Acme.AcmeResult(true, "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n", DateTimeOffset.UtcNow.AddDays(90), null, null));
+    }
+
+    private sealed class NoSolver : Rigging.Agent.Acme.IDnsChallengeSolver
+    {
+        public Task<IAsyncDisposable> PresentAsync(string name, string txtValue, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
     public async Task The_agent_refuses_operations_outside_the_read_only_set()
     {
         using var controlPlane = SigningKey.Create();
