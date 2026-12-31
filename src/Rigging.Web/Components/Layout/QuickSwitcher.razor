@@ -1,0 +1,66 @@
+@* The quick switcher: Ctrl+K (Cmd+K on a Mac) or the header's Search pill opens it. Ported from HomePort
+   (src/HomePort.Web/Components/Portal/QuickSwitcher.razor at ae4644a4) with Rigging's pages in place of HomePort's
+   tabs. js/palette.js filters the pages and moves the selection; once two letters are typed it also asks
+   /palette/search for apps, containers and hosts and adds them at the end. The rows are links, so a mouse works without
+   any of that. Settings pages (data-rg-deeper) only show once something is typed, so the empty list is the main menu.
+   Rendered once, outside the live page (App.razor), so the script owns this markup. *@
+<div id="rg-palette" class="rg-palette" hidden>
+    <div class="rg-palette-scrim" data-rg-palette-close></div>
+    <div class="rg-palette-box" role="dialog" aria-modal="true" aria-labelledby="rg-palette-label"
+         data-rg-no-results="No results" data-rg-one-result="1 result" data-rg-many-results="{0} results">
+        <div class="rg-palette-field">
+            <label id="rg-palette-label" for="rg-palette-input" class="rg-visually-hidden">Go to</label>
+            @Svg(Icons.Material.Filled.Search)
+            <input id="rg-palette-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                   aria-controls="rg-palette-list" autocomplete="off" spellcheck="false" placeholder="Search pages, apps, containers and hosts" />
+            <button type="button" class="rg-palette-icon-button rg-palette-close" data-rg-palette-close aria-label="Close search" title="Close (Escape)">
+                @Svg(Icons.Material.Filled.Close)
+            </button>
+            @* Phones: the switcher fills the screen, and Cancel takes the close button's place. *@
+            <button type="button" class="rg-palette-cancel" data-rg-palette-close>Cancel</button>
+        </div>
+        <ul id="rg-palette-list" class="rg-palette-list" role="listbox" aria-label="Results">
+            @for (var i = 0; i < Entries.Count; i++)
+            {
+                var entry = Entries[i];
+                <li role="presentation">
+                    <a id="@($"rg-palette-option-{i}")" class="rg-palette-option" role="option" aria-selected="false" tabindex="-1"
+                       href="@entry.Href" data-rg-name="@entry.Label" data-rg-detail="@entry.Detail" data-rg-deeper="@(entry.Deeper ? "" : null)">
+                        <span class="rg-palette-glyph">@Svg(entry.Icon)</span>
+                        <span class="rg-palette-name">@entry.Label</span>
+                        @if (entry.Detail is { } detail)
+                        {
+                            <span class="rg-palette-detail">@detail</span>
+                        }
+                    </a>
+                </li>
+            }
+        </ul>
+        <p class="rg-palette-empty rg-muted" hidden>Nothing matches</p>
+        <span class="rg-visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-rg-palette-count></span>
+        <p class="rg-palette-hint" aria-hidden="true">
+            <span><kbd>↑</kbd><kbd>↓</kbd> to move</span>
+            <span><kbd>Enter</kbd> to open</span>
+            <span><kbd>Esc</kbd> to close</span>
+        </p>
+    </div>
+</div>
+<script type="module" src="@Assets["js/palette.js"]"></script>
+
+@code {
+    /// <summary>A page in the switcher. <see cref="Deeper"/> pages wait for a query.</summary>
+    public sealed record Entry(string Label, string? Detail, string Href, string Icon, bool Deeper);
+
+    /// <summary>The main menu, then Settings with its group, then a few pages outside the menus.</summary>
+    public static IReadOnlyList<Entry> Entries { get; } =
+    [
+        .. Nav.Main.Select(e => new Entry(e.Label, null, e.Href, e.Icon, false)),
+        .. Nav.Settings.Select(e => new Entry(e.Label, e.Group.Length == 0 ? "Settings" : $"Settings › {e.Group}", e.Href, e.Icon, true)),
+        new("Install an app", null, "/library", Icons.Material.Outlined.LibraryAdd, true),
+        new("Your account", null, "/account", Icons.Material.Outlined.AccountCircle, true),
+    ];
+
+    // MudBlazor's icons are SVG markup constants from the library, never text from anyone.
+    internal static RenderFragment Svg(string icon) => builder =>
+        builder.AddMarkupContent(0, $"""<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true" focusable="false">{icon}</svg>""");
+}

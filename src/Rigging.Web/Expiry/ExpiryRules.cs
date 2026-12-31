@@ -32,6 +32,20 @@ public static class ExpiryRules
     public static int CertificateSoonDaysFor(TimeSpan? lifetime) =>
         lifetime is { } life ? Math.Clamp((int)Math.Floor(life.TotalDays / 4), 1, CertificateSoonDays) : CertificateSoonDays;
 
+    /// <summary>
+    /// That first threshold exactly: a quarter of the life (40 hours for a 160-hour certificate, not a whole day rounded),
+    /// at most 21 days. Null when the lifetime isn't known.
+    /// </summary>
+    public static TimeSpan? CertificateSoonWithin(TimeSpan? lifetime) =>
+        lifetime is { } life ? TimeSpan.FromTicks(Math.Min(TimeSpan.FromDays(CertificateSoonDays).Ticks, life.Ticks / 4)) : null;
+
+    /// <summary>
+    /// When the live app status calls a certificate "expiring": a quarter of its life left, at most 14 days, so a healthy
+    /// short-lived certificate isn't always "expiring". Null when the lifetime isn't known (the status then uses 14 days).
+    /// </summary>
+    public static TimeSpan? CertificateExpiringWithin(TimeSpan? lifetime) =>
+        lifetime is { } life ? TimeSpan.FromTicks(Math.Min(TimeSpan.FromDays(UrgentDays).Ticks, life.Ticks / 4)) : null;
+
     /// <summary>From this many days left (or fewer) the status is <see cref="ExpiryStatus.Urgent"/>.</summary>
     public const int UrgentDays = 14;
 
@@ -39,8 +53,9 @@ public static class ExpiryRules
     public static int DaysLeft(DateTimeOffset expiresAt, DateTimeOffset now) => (int)Math.Floor((expiresAt - now).TotalDays);
 
     /// <summary>
-    /// The most severe threshold the item has reached, or null for none (or no date). A threshold longer than the
-    /// item's whole lifetime is skipped: it was reached the moment the item was made, which is no news.
+    /// The most severe threshold the item has reached, or null for none (or no date). A threshold of N days is reached
+    /// with N days (exactly) or less left, not N days rounded down. A threshold longer than the item's whole lifetime is
+    /// skipped: it was reached the moment the item was made, which is no news.
     /// </summary>
     public static int? Reached(ExpiryItem item, DateTimeOffset now)
     {
@@ -55,11 +70,12 @@ public static class ExpiryRules
             return 0;
         }
 
-        var days = DaysLeft(expiresAt, now);
+        var left = expiresAt - now;
         int? reached = null;
-        foreach (var threshold in ThresholdsOf(item).Where(t => t > 0 && Applies(item, t)))
+        foreach (var threshold in ThresholdsOf(item).Where(t => t > 0))
         {
-            if (days <= threshold)
+            var within = threshold == item.SoonDays && item.SoonWithin is { } exact ? exact : TimeSpan.FromDays(threshold);
+            if ((item.Lifetime is not { } lifetime || lifetime > within) && left <= within)
             {
                 reached = threshold;
             }
@@ -172,7 +188,4 @@ public static class ExpiryRules
             : uses.Count <= names ? $"Used by {string.Join(", ", uses)}."
             : $"Used by {string.Join(", ", uses.Take(names))} and {uses.Count - names} more.";
     }
-
-    private static bool Applies(ExpiryItem item, int threshold) =>
-        item.Lifetime is not { } lifetime || lifetime > TimeSpan.FromDays(threshold);
 }

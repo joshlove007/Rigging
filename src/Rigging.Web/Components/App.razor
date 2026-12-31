@@ -22,6 +22,11 @@
 <body>
     <Routes @rendermode="PageRenderMode" />
     @* The sign-in pages are plain HTML forms; only the live admin pages load Blazor's and MudBlazor's scripts. *@
+    @if (PageRenderMode is not null && HttpContext.User.Identity?.IsAuthenticated == true)
+    {
+        @* Outside the live page, so palette.js owns its markup. *@
+        <QuickSwitcher />
+    }
     @if (PageRenderMode is not null)
     {
         <script src="@Assets["_framework/blazor.web.js"]"></script>

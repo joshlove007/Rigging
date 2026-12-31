@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using Rigging.Contracts;
+using Rigging.Web.Expiry;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status.Catalog;
 
@@ -66,10 +67,17 @@ internal static class StatusColumns
             return new CertificateCheck(host, CertificateState.Invalid, days, cert.Issuer, $"The certificate for {host} isn't trusted");
         }
 
-        var inDays = days == 1 ? "1 day" : $"{days} days";
-        return days < ExpiringWithinDays
-            ? new CertificateCheck(host, CertificateState.Expiring, days, cert.Issuer, $"The certificate for {host} expires in {inDays}")
-            : new CertificateCheck(host, CertificateState.Valid, days, cert.Issuer, $"Valid, expires in {inDays}");
+        // "in 5 hours" on the last day, not "in 0 days": short-lived certificates get there.
+        var when = ExpiryRules.When(notAfter, now);
+        // A short-lived certificate (NotBefore known) is "expiring" from a quarter of its life left, as the expiry list
+        // warns; otherwise under 14 days.
+        var lifetime = cert.NotBefore is { } from && notAfter > from ? notAfter - from : (TimeSpan?)null;
+        var expiring = ExpiryRules.CertificateExpiringWithin(lifetime) is { } within
+            ? notAfter - now <= within
+            : days < ExpiringWithinDays;
+        return expiring
+            ? new CertificateCheck(host, CertificateState.Expiring, days, cert.Issuer, $"The certificate for {host} expires {when}")
+            : new CertificateCheck(host, CertificateState.Valid, days, cert.Issuer, $"Valid, expires {when}");
     }
 
     /// <summary>A certificate name covers a host when it's the same name, or a wildcard for exactly one more label.</summary>
