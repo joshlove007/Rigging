@@ -11,6 +11,7 @@ using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
+using Rigging.Agent.Secrets;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -67,6 +68,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The router ops.</summary>
     internal RouterOperations? Router { get; init; }
+
+    /// <summary>The secret store's recovery key, and its metadata in the inventory.</summary>
+    internal StoreOperations? Store { get; init; }
 
     public Uri SocketUri
     {
@@ -255,7 +259,8 @@ internal sealed class AgentChannel(
             case AgentOps.HostFacts:
                 return Ok(await operations.HostFactsAsync(ct));
             case AgentOps.InventoryList:
-                return Ok(await operations.InventoryListAsync(ct));
+                var snapshot = await operations.InventoryListAsync(ct);
+                return Ok(Store is null ? snapshot : snapshot with { Secrets = Store.Info() });
             case AgentOps.InventoryGet:
                 var get = ChannelMessages.ReadBody<InventoryGetArgs>(args);
                 return get is { IdOrName.Length: > 0 and <= 256 }
@@ -390,6 +395,13 @@ internal sealed class AgentChannel(
             case AgentOps.RouterForwardDelete when Router is not null:
                 return ChannelMessages.ReadBody<ForwardDeleteArgs>(args) is { Id.Length: > 0 and <= 64, Revision: not null } remove
                     ? Ok(await ChangedAsync(Router.DeleteAsync(remove, ct), c => $"router.forward.delete {remove.Id}: {c.State}. {c.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StoreRecovery when Store is not null:
+                // The answer's sealed key is never written to the log.
+                return ChannelMessages.ReadBody<StoreRecoveryArgs>(args) is { } recovery
+                    && (recovery.ReceiverKey?.Length ?? 0) <= 256 && (recovery.SealedRecoveryKey?.Length ?? 0) <= 512
+                    ? Ok(await ChangedAsync(Task.FromResult(Store.Recovery(recovery)), r =>
+                        $"store.recovery {(recovery.Saved ? "saved" : recovery.SealedRecoveryKey is not null ? "unlock" : "shown")}: {(r.Ok ? "done" : r.Message)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);

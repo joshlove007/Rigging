@@ -44,6 +44,9 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public string HostId { get; private set; } = "";
 
+    /// <summary>The agent's state folder.</summary>
+    public string StateDirectory { get; private set; } = "";
+
     public Dictionary<string, string> AgentEnvironment { get; } = new(StringComparer.Ordinal);
 
     public CancellationToken Ct => _stop.Token;
@@ -70,6 +73,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             h.App.CreateClient(), new Uri("http://localhost"), code.Code, state, TimeProvider.System, output, h.Ct));
         var pairing = state.ReadPairing()!;
         h.HostId = pairing.HostId;
+        h.StateDirectory = state.Directory;
         Assert.True(PeerKey.TryImport(pairing.ControlPlaneKey, out var controlPlane));
         var log = TextWriter.Synchronized(h.AgentLog);
         var settings = new AgentSettings(state.Directory, name => h.AgentEnvironment.GetValueOrDefault(name));
@@ -104,6 +108,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Apps = apps,
             Jobs = jobs,
             Router = router,
+            Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId, state.SealingKeyPath),
         };
         h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router]);
         var client = h.App.Server.CreateWebSocketClient();

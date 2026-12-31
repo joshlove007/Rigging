@@ -20,10 +20,14 @@ public sealed record HostFacts(
 /// The host's Docker networks, or null when they aren't known: an older agent that doesn't report them, or Docker
 /// failed to list them.
 /// </param>
+/// <param name="Secrets">
+/// The agent's secret store, metadata only; null from an older agent that doesn't have one.
+/// </param>
 public sealed record InventorySnapshot(
     DateTimeOffset At,
     IReadOnlyList<ContainerInfo> Containers,
-    IReadOnlyList<NetworkInfo>? Networks = null);
+    IReadOnlyList<NetworkInfo>? Networks = null,
+    SecretStoreInfo? Secrets = null);
 
 /// <summary>
 /// A Docker network on the host and the subnets of its IPAM config, IPv4 and IPv6, in CIDR form

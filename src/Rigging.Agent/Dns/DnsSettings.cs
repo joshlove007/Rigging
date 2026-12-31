@@ -5,7 +5,8 @@ namespace Rigging.Agent.Dns;
 
 /// <summary>
 /// The agent's one Azure DNS zone, from the UI or its environment (<see cref="Settings.AgentSettings"/>).
-/// <see cref="ClientSecret"/> is only set to try a secret before saving it.
+/// <see cref="ClientSecret"/> is the saved secret from the agent's secret store, or one being tried before it's saved;
+/// <see cref="ClientSecretFile"/> is one from the environment.
 /// </summary>
 internal sealed partial record DnsSettings(
     string TenantId, string SubscriptionId, string ResourceGroup, string Zone, string ClientId,

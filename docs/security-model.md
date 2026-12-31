@@ -22,7 +22,8 @@ wiring plans (design §5) come in v1.
    `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
-   `proxy.delete`, `router.forward.save` and `router.forward.delete`; it reads reverse proxy rules with `proxy.rules`.
+   `proxy.delete`, `router.forward.save`, `router.forward.delete` and `store.recovery`; it reads reverse proxy rules
+   with `proxy.rules`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
@@ -35,10 +36,11 @@ wiring plans (design §5) come in v1.
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
    Rigging shows them as text and never acts on them.
 5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.
-   Azure and Arcane secrets typed in the UI are encrypted to the agent's sealing key (X25519, AES-256-GCM, bound to the
-   host and setting), stored only in the agent's state folder, and never stored, logged or returned by Rigging. A saved
-   Arcane key is only sent to the address it was entered for. No secret appears in an API answer, a log line or an error
-   message.
+   Secrets for a host (Azure, Arcane, DuckDNS, UniFi, DSM) typed in the UI are encrypted to the agent's sealing key
+   (X25519, AES-256-GCM, bound to the host and setting), kept only in the agent's
+   [encrypted secret store](#the-agents-secret-store), and never stored, logged or returned by Rigging. A saved secret
+   is only sent to the address it was entered for. No secret appears in an API answer, a log line or an error message;
+   the agent reports what its store holds by name only.
 
 ## Pairing and the channel
 
@@ -65,8 +67,43 @@ which is acceptable because secrets on the channel are sealed to the agent's key
 - The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
   on that host**, so the agent is kept small, has no third-party packages, and only reads from Docker.
 - The agent's keys live in its state folder (`/state`), in files only its own user can read.
+- Its secrets are in its encrypted [secret store](#the-agents-secret-store) there too.
 - The host policy file (`policy.yaml`, design §5.4) isn't used yet. The read-only mount of the host's root
   (`/:/host:ro`) is also left out until a version needs it.
+
+## The agent's secret store
+
+Every secret an agent keeps is in one store in its state folder, never in scripts, Compose files or plain files.
+
+- **Encrypted at rest.** The secrets and their metadata are one AES-256-GCM payload in `secrets/store.json`, under a
+  random 256-bit data key. The file holds that key only wrapped (AES-256-GCM): once by the machine key in
+  `secret-store.key`, a separate owner-only file, and once by the recovery key. Each encrypted part is bound to the
+  store's id and to its place in the file, so parts can't be swapped around or between stores.
+- **Tampering is caught.** A file that was changed, or a key that doesn't fit, makes the store fail to open: the agent
+  reports it as locked or damaged, uses none of its secrets, and never writes over it. The payload's tag also covers
+  the wrapped recovery key, so a damaged copy of it shows up when the store opens, not on the day it's needed.
+- **Tight permissions.** The agent makes the state folder owner-only (700) and creates the store's folder and files
+  owner-only (700 and 600). Before it starts, `run` refuses any of them that's a link, owned by another user, or
+  writable by group or others.
+- **What Rigging sees.** With `inventory.list` the agent reports each secret's name, kind, when it was created and
+  changed, when it expires (read from the certificate itself for certificates) and which connection uses it. There's
+  no field for a value. Each secret is also bound to the address it was entered for, inside the store, so a save that
+  only half happened can't send it anywhere else.
+- **The recovery key** is made with the store: 52 random characters (260 bits). It waits, encrypted inside the store,
+  until an admin opens the host's page and clicks **Show recovery key**. The agent then seals it to an X25519 key the
+  control plane makes for that one answer, so a proxy reading the channel can't see it; Rigging shows it and never
+  stores, logs or audits it (the audit says only that it was shown). Once the admin clicks **I've saved it**, the agent
+  forgets it for good. With the recovery key and a backup of the state folder, **Unlock** on the host's page (which
+  seals the typed key to the agent's key, like any secret) or `rigging-agent store restore` gives the store a new
+  machine key on another machine.
+- **Moving older agents' secrets.** An agent from before the store moves the secrets from its old owner-only files
+  into it at start, after copying those files to `secrets-backup/`. The copy is deleted once the settings and
+  connections read back exactly as before; if they don't, the old files are put back and used as before.
+
+What it doesn't protect against: the agent must open its store without anyone typing a password, so anything that runs
+as the agent's user, or as root on the host, can read the machine key and every secret, as it could before. And by
+the machine key sits in the state folder, so a backup of the whole folder can open the store on its own. Leave
+`secret-store.key` out of backups kept elsewhere, and keep the recovery key.
 
 ## DNS writes (optional)
 
@@ -178,7 +215,8 @@ other's keys.
 
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). | Run anything else on a host, touch records Rigging didn't create, or read the Azure or Arcane secrets. |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
+| **A backup of an agent's state folder** | With `secret-store.key` in it, every secret that agent keeps. | Without that key file: read any secret, unless they also have the recovery key. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
 | **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |
