@@ -279,8 +279,8 @@ public sealed class TlsExpirySourceTests
 
         public static TlsServer Start(Func<string?, X509Certificate2> choose) => new(choose);
 
-        // IPv4 loopback on a free port, then IPv6 loopback on the same one (when the machine has IPv6); retried if
-        // something else took that port on IPv6 in between.
+        // IPv4 loopback on a free port, then IPv6 loopback on the same one. Retried if something else took that port
+        // on IPv6 in between; IPv4 only where ::1 doesn't exist (IPv6 off, or a container without it).
         private static List<TcpListener> Listen()
         {
             for (var attempt = 0; ; attempt++)
@@ -298,9 +298,18 @@ public sealed class TlsExpirySourceTests
                     v6.Start();
                     return [v4, v6];
                 }
-                catch (SocketException) when (attempt < 10)
+                catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse && attempt < 10)
                 {
                     v4.Stop();
+                }
+                catch (SocketException e) when (e.SocketErrorCode != SocketError.AddressAlreadyInUse)
+                {
+                    return [v4];
+                }
+                catch
+                {
+                    v4.Stop();
+                    throw;
                 }
             }
         }
