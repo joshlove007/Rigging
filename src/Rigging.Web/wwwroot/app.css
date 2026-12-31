@@ -510,6 +510,14 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   max-width: 720px;
 }
 
+.rg-host-control p {
+  margin-bottom: 12px;
+}
+
+.rg-host-control h3 {
+  margin: 16px 0 8px;
+}
+
 .rg-field-row {
   display: flex;
   gap: 12px;
@@ -765,6 +773,14 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 .rg-time {
   border-radius: 4px;
   white-space: nowrap;
+}
+
+.rg-host-control p {
+  margin-bottom: 12px;
+}
+
+.rg-host-control h3 {
+  margin: 16px 0 8px;
 }
 
 .rg-field-row {
@@ -1464,6 +1480,21 @@ code.rg-code {
   gap: 8px;
   align-items: center;
   margin-top: 8px;
+}
+
+.rg-token-copy-lines {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.rg-token-copy-lines .rg-token-field {
+  flex: none;
+  resize: vertical;
+  font-size: .8125rem;
+}
+
+.rg-token-copy-lines button {
+  align-self: flex-start;
 }
 
 .rg-token-field {

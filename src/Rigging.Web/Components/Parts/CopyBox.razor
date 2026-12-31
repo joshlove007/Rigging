@@ -1,11 +1,19 @@
-@* A read-only value, such as a recovery key, with a Copy button next to it. The value is copied from the field itself
-   (js/copy.js), so it also works on a plain-HTTP LAN address where the browser has no Clipboard API. *@
+@* A read-only value, such as a recovery key or a command of several lines, with a Copy button next to it. The value is
+   copied from the field itself (js/copy.js), so it also works on a plain-HTTP LAN address where the browser has no
+   Clipboard API. *@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 
-<div class="rg-token-copy">
-    <input @ref="_field" class="rg-token-field" readonly value="@Value" aria-label="@Label" autocomplete="off" spellcheck="false" />
+<div class="rg-token-copy @(Multiline ? "rg-token-copy-lines" : null)">
+    @if (Multiline)
+    {
+        <textarea @ref="_field" class="rg-token-field" readonly value="@Value" aria-label="@Label" autocomplete="off" spellcheck="false" wrap="off" rows="@Math.Clamp(Value.AsSpan().TrimEnd('\n').Count('\n') + 1, 2, 10)"></textarea>
+    }
+    else
+    {
+        <input @ref="_field" class="rg-token-field" readonly value="@Value" aria-label="@Label" autocomplete="off" spellcheck="false" />
+    }
     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy"
                OnClick="CopyAsync">Copy</MudButton>
 </div>
@@ -16,6 +24,10 @@
 
     [Parameter, EditorRequired]
     public string Value { get; set; } = "";
+
+    /// <summary>A value of several lines, shown as they are.</summary>
+    [Parameter]
+    public bool Multiline { get; set; }
 
     /// <summary>What the field is, for screen readers, such as "Recovery key".</summary>
     [Parameter, EditorRequired]

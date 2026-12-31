@@ -96,6 +96,21 @@
                               Placeholder="http://192.168.1.10:8080" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off"
                               Error="@(AddressProblem is not null)" ErrorText="@AddressProblem" />
             }
+            <div data-rg-submit="hosts.allow-changes">
+                <MudCheckBox T="bool" Value="_allowChanges" ValueChanged="@((bool on) => Guard.Run("hosts.allow-changes", () => _allowChanges = on))" Label="Let Rigging start and stop apps" Color="Color.Primary" />
+                <p class="rg-muted rg-small">
+                    Lets Rigging start, stop, restart and remove the containers of apps you adopt on this host. Without it, Rigging can
+                    only look. Nothing changes until you also turn it on under
+                    <a class="rg-link" href="/settings/containers">Settings › Container managers</a>. If Arcane runs the apps here,
+                    leave it off: Arcane already does this.
+                </p>
+            </div>
+            @if (!_allowChanges && _code.RePairsHostId is not null)
+            {
+                <MudAlert Severity="Severity.Info" Class="mb-2">
+                    If Rigging already starts and stops apps on @_codeHostName itself, tick the box, or it won't be able to any more.
+                </MudAlert>
+            }
             @if (Command is { } command)
             {
                 <div class="rg-command">
@@ -104,9 +119,10 @@
                                    OnClick="() => CopyAsync(command)" />
                 </div>
                 <MudText Typo="Typo.body2" Class="rg-muted mt-2">
-                    It starts the agent for good and shows its log (Ctrl+C leaves it running). A <code>rigging-agent</code>
-                    container already there is replaced, unless Docker Compose runs it: then nothing is changed and the
-                    command says how to pair that one. What was saved in
+                    It starts the agent for good and shows its log (Ctrl+C leaves it running). The agent reaches Docker only
+                    through a small proxy started beside it (<code>rigging-docker-proxy</code>), which lets through nothing
+                    else. A <code>rigging-agent</code> and its proxy already there are replaced, unless Docker Compose runs
+                    them: then nothing is changed and the command says how to pair the agent. What was saved in
                     <code>@(_kind == HostKind.Linux ? PairingCodes.StateFolder : PairingCommands.DesktopVolume)</code> stays.
                     @switch (_kind)
                     {
@@ -325,6 +341,9 @@ else
     private HostKind _kind;
     private string? _agentAddress;
 
+    // Whether the host's proxy lets start, stop, restart and remove through.
+    private bool _allowChanges;
+
     // A loopback address only works from Docker Desktop on this computer, and there only over http.
     private bool NeedsAddress => _code is not null && PairingCommands.IsLoopback(new Uri(_code.Url))
         && (_kind == HostKind.Linux || PairingCommands.DockerDesktop("image", _code.Url, "code", windows: true) is null);
@@ -350,8 +369,8 @@ else
 
             var image = AgentSettings.Value.AgentImage;
             return _kind == HostKind.Linux
-                ? PairingCommands.Linux(image, url, _code.Code)
-                : PairingCommands.DockerDesktop(image, url, _code.Code, _kind == HostKind.Windows);
+                ? PairingCommands.Linux(image, url, _code.Code, _allowChanges)
+                : PairingCommands.DockerDesktop(image, url, _code.Code, _kind == HostKind.Windows, _allowChanges);
         }
     }
 
@@ -528,6 +547,7 @@ else
         _adding = true;
         _code = null;
         _agentAddress = null;
+        _allowChanges = false;
         _paired = null;
         _newName = null;
         _nameError = null;

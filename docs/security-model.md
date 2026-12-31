@@ -9,8 +9,8 @@ wiring plans (design §5) come in v1.
 
 - **Control plane** (`joshlove007/rigging`): the web UI and the database. It runs as a non-root user, has **no Docker
   socket and no infrastructure credentials**, and only knows what agents tell it.
-- **Agent** (`joshlove007/rigging-agent`): one per host. It holds that host's Docker socket and answers the control
-  plane's questions. It never opens a port: it connects **out** to the control plane and keeps that connection open.
+- **Agent** (`joshlove007/rigging-agent`): one per host. It reaches that host's Docker through a socket proxy and answers
+  the control plane's questions. It never opens a port: it connects **out** to the control plane and keeps that connection open.
 - **HomePort** (optional): Rigging reads its gate routes and tabs with its token, to show where each app is
   published. A read-only token is enough for that.
 
@@ -78,9 +78,12 @@ which is acceptable because secrets on the channel are sealed to the agent's key
 
 ## Least privilege on the host
 
-- The agent runs as a non-root user (uid 1654). It gets the Docker socket's **group**, not root.
-- The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
-  on that host**, so the agent is kept small, has one third-party package (YamlDotNet, to read compose files), and only
+- The agent runs as a non-root user (uid 1654). On a host added by **Add host** or `agent.compose.yaml` it never gets
+  Docker's socket: a socket proxy with no network holds it and lets through only the calls its rules name. Those only
+  read, unless the admin ticked **Let Rigging start and stop apps** or added the two rules later. The rules are on the
+  host, where Rigging can't change them; a later change is a script shown in the UI, which a person reads and runs
+  there. A host added before this gave the agent the socket itself, through its group.
+- **Anything that can talk to Docker is root on that host**, and the proxy holds the socket, so the agent is kept small, has one third-party package (YamlDotNet, to read compose files), and only
   reads from Docker unless you turn its own changes on (rule 1 above).
 - The agent's keys live in its state folder (`/state`), in files only its own user can read.
 - Its secrets are in its encrypted [secret store](#the-agents-secret-store) there too.
@@ -184,7 +187,7 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
   removed.
 - The agent probes which write calls its Docker path lets through, on a random name. It first asks Docker that no
   container or network has it, and sends no write otherwise. The proxy's 403 means blocked, Docker's 404 means
-  allowed, and a change is alerted. The NAS keeps its GET-only proxy, so it shows "writes not available".
+  allowed, and a change is alerted. A proxy with only the read rules shows the one command that adds the other two.
 - **Turning changes on** (Settings > Containers, one switch per host) takes a step-up in the UI, and on the agent a
   working alert target, a warning delivered there and 15 minutes. Turning it off applies at once and stops a running
   plan before its next step.

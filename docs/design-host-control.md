@@ -63,9 +63,15 @@ which refuses any create whose bind mounts, or `local` volumes with bind options
 never list the agent's state folder.
 
 These lines are the one Rigging setting that lives in a compose file, on purpose: they're the outer fence, so they
-must sit where Rigging can't change them. Nothing is hidden, though: the agent reports what its proxy allows, the UI
-shows it next to the folders chosen in **Settings > Containers** (which must lie inside the proxy's list, or the
-agent warns), and it generates the exact lines to paste.
+must sit where Rigging can't change them. Nothing is hidden, though: the agent reports what its proxy allows, and
+**Settings > Container managers** shows one command to run on the host when it doesn't allow enough. The command is a
+short script, all of it in the paste (`allow-start-stop.sh`): it backs up the compose file, adds the two lines,
+restarts only the proxy, puts the file back if anything fails, and does nothing the second time.
+
+**New hosts** get the proxy from the start: the Add host command (and `deploy/agent.compose.yaml`) runs it beside the
+agent, which never gets Docker's socket. A checkbox, **Let Rigging start and stop apps** (off unless ticked), decides
+whether the two write lines are in it. Hosts added before that mount the socket into the agent, so only Rigging's own
+switch and the agent's guards hold writes there.
 
 **Never allowed:** exec, attach, logs, archive (copy in or out), commit, build, `containers/{id}/update`, kill,
 pause, export, image push, tag, delete or prune, container, volume or network prune, volume delete, swarm, services,
@@ -259,9 +265,10 @@ One rule: **each project has exactly one executor, recorded in the registry, and
 
 ### A.8 UI
 
-- **Settings > Containers > Rigging changes containers on this host**: one switch per host (step-up, cool-down,
-  needs a working alert target). Under it: which write calls the proxy allows, with the exact proxy lines to paste
-  (copy button) if they're missing, the protected list, the allowed folders, and **Turn off** (immediate).
+- **Settings > Container managers > Start and stop apps**, per host. Where Arcane runs the apps it says in one line that
+  their buttons already work, and folds the rest away. Elsewhere: the one command for the proxy when it blocks the
+  writes, one switch (step-up, cool-down, needs a working alert target; off is immediate), then the compose folders and
+  protected images once they matter, and the proxy's calls under **Technical details**.
 - **App page**: Start, Stop, Restart, Update, Remove, Adopt and Un-adopt, each one click, each showing its plan in
   plain words first ("Stops immich-server and immich-db. Volumes stay."). Who executes it (Arcane or Rigging) is shown
   once per app.

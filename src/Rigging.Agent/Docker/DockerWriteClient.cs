@@ -223,11 +223,7 @@ internal sealed class DockerWriteClient : IContainerWrites, IDisposable
         new($"{_apiPrefix}/{string.Format(CultureInfo.InvariantCulture, path, name).TrimStart('/')}", UriKind.Relative);
 
     /// <summary>The lines to add to the socket proxy's <c>command:</c> so the calls stage 2 needs get through.</summary>
-    public static IReadOnlyList<string> ProxyLines { get; } =
-    [
-        @"- '-allowPOST=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(start|stop|restart)'",
-        @"- '-allowDELETE=(/v[\d.]+)?/(containers|networks)/[a-zA-Z0-9][a-zA-Z0-9_.-]*'",
-    ];
+    public static IReadOnlyList<string> ProxyLines { get; } = [.. SocketProxyRules.Write.Select(rule => $"- '{rule}'")];
 
     public void Dispose() => _http.Dispose();
 }
