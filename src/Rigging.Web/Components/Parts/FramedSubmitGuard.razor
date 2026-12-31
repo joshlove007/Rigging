@@ -1,60 +1,13 @@
-@using Rigging.Web.Auth
 @using Rigging.Web.Framing
 @implements IDisposable
 @inject IJSRuntime JS
 @inject FramedSubmits Page
-@inject StepUp StepUp
-@inject CircuitClient Client
-@inject NavigationManager Navigation
+@inject IConfirmGate Confirm
 
 @* The live page's end of the Dock §12.2 guard: joins wwwroot/js/framed-guard.js to this circuit, and asks for a new
    second factor where the browser can't see what covers the frame. *@
-<MudDialog @bind-Visible="_open" Options="DialogOptions">
-    <TitleContent>
-        <MudText Typo="Typo.h6" HtmlTag="h2">Confirm it's you</MudText>
-    </TitleContent>
-    <DialogContent>
-        @if (_need is { } need)
-        {
-            <MudText Typo="Typo.body2" Class="mb-2">You're about to choose <strong>@_name</strong>.</MudText>
-            <MudText Typo="Typo.body2" Class="rg-muted mb-4 rg-wrap">@_words</MudText>
-            <MudText Typo="Typo.body2" Class="mb-2">
-                Rigging is inside another site's page, and this browser can't show whether that site is covering it, so
-                each change asks again.
-            </MudText>
-            @if (need.Way == StepUpWay.Code)
-            {
-                <MudTextField T="string" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined" Margin="Margin.Dense"
-                              InputMode="InputMode.numeric" autocomplete="one-time-code" MaxLength="6" Immediate="true" />
-                @if (_wrong)
-                {
-                    <MudAlert Severity="Severity.Error" Dense="true">That code didn't work. Wait for the next one, then try again.</MudAlert>
-                }
-            }
-            else
-            {
-                <MudText Typo="Typo.body2">
-                    This account has no code to give here. <a class="rg-link" href="@Navigation.Uri" target="_blank" rel="noopener">Open this page in its own tab</a>.
-                </MudText>
-            }
-        }
-    </DialogContent>
-    <DialogActions>
-        <MudButton Variant="Variant.Text" OnClick="() => Finish(false)">Cancel</MudButton>
-        @if (_need?.Way == StepUpWay.Code)
-        {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ConfirmAsync">Confirm</MudButton>
-        }
-    </DialogActions>
-</MudDialog>
 
 @code {
-    // Not closed by a click outside: the answer goes to the script either way.
-    private static readonly DialogOptions DialogOptions = new() { BackdropClick = false, CloseOnEscapeKey = false, DefaultFocus = DefaultFocus.Element };
-
-    [CascadingParameter]
-    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
-
     // Only there while prerendering.
     [CascadingParameter]
     private HttpContext? HttpContext { get; set; }
@@ -64,14 +17,7 @@
     public string? Destination { get; set; }
 
     private DotNetObjectReference<FramedSubmitGuard>? _self;
-    private TaskCompletionSource<bool>? _answer;
-    private bool _open;
-    private bool _wrong;
-    private StepUpNeed? _need;
-    private string? _action;
-    private string? _name;
-    private string? _words;
-    private string? _code;
+    private readonly CancellationTokenSource _cts = new();
 
     protected override void OnInitialized()
     {
@@ -124,50 +70,18 @@
     [JSInvokable]
     public async Task<bool> ConfirmForSubmitAsync(string action, string name, string words)
     {
-        if (_answer is not null)
+        if (!await Confirm.RequireForSubmitAsync(action, name, words, _cts.Token))
         {
             return false;
         }
 
-        var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
-        var need = await StepUp.HowAsync(session, "/" + Navigation.ToBaseRelativePath(Navigation.Uri), CancellationToken.None);
-        (_action, _name, _words, _code, _wrong, _need, _open) = (action, name, words, null, false, need, true);
-        _answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        StateHasChanged();
-        try
-        {
-            return await _answer.Task;
-        }
-        finally
-        {
-            _answer = null;
-        }
-    }
-
-    private async Task ConfirmAsync()
-    {
-        var code = _code;
-        _code = null;
-        var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
-        if (!await StepUp.ConfirmCodeAsync(session, code, Client.Address, CancellationToken.None))
-        {
-            _wrong = true;
-            return;
-        }
-
-        Page.ConfirmedAnew(_action!);
-        Finish(true);
-    }
-
-    private void Finish(bool confirmed)
-    {
-        _open = false;
-        _answer?.TrySetResult(confirmed);
+        Page.ConfirmedAnew(action);
+        return true;
     }
 
     public void Dispose()
     {
-        _answer?.TrySetResult(false);
+        _cts.Cancel();
         _self?.Dispose();
     }
 }

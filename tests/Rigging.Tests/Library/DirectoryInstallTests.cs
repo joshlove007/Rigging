@@ -121,18 +121,6 @@ public sealed class DirectoryInstallTests
     }
 
     [Fact]
-    public void The_choices_kept_for_one_return_are_for_that_session_only()
-    {
-        var drafts = new DirectoryDrafts(TimeProvider.System);
-        drafts.Save("one", new("h1", true, 389, 636));
-
-        Assert.Null(drafts.Take("two"));
-        Assert.Null(drafts.Take(null));
-        Assert.Equal(new DirectoryDraft("h1", true, 389, 636), drafts.Take("one"));
-        Assert.Null(drafts.Take("one"));
-    }
-
-    [Fact]
     public void Only_exactly_that_file_is_deployed()
     {
         var compose = Released.Compose(Realm, Person, 389, 636);
@@ -265,7 +253,7 @@ public sealed class DirectoryInstallTests
         Assert.Equal(LibraryStates.Refused, unconfirmed.State);
         Assert.Equal(asked, h.Arcane.Requests.Count);
 
-        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Installs, EngineHarness.Admin.Address, h.Ct));
         var injected = await library.InstallDirectoryAsync(
             h.HostId, "home.test\"\n", Person, 389, 636, EngineHarness.Admin, session, null, h.Ct);
         Assert.Equal(LibraryStates.Refused, injected.State);
@@ -290,7 +278,7 @@ public sealed class DirectoryInstallTests
         await using var h = await EngineHarness.StartAsync(s => s.AddSingleton(new DirectoryRecipe((string?)null)));
         await ConnectArcaneAsync(h);
         var (session, code) = await RecoveryKeyFlowTests.SessionAsync(h);
-        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Installs, EngineHarness.Admin.Address, h.Ct));
         var asked = h.Arcane.Requests.Count;
 
         var result = await h.Get<LibraryService>().InstallDirectoryAsync(

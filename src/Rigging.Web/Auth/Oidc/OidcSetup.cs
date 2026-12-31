@@ -47,16 +47,31 @@ internal static partial class OidcSetup
     public static void MapRiggingOidc(this IEndpointRouteBuilder app)
     {
         OidcBackChannelLogout.Map(app);
-        app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, string? stepup, StepUp stepUp, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
+        app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, string? confirm, StepUp stepUp, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
         {
             if (settings.Provider(provider) is not { Enabled: true } found)
             {
                 return Results.NotFound();
             }
 
+            // "Confirm it's you", in a small window opened for one confirm by this session (StepUp).
+            var window = confirm is null ? null : stepUp.Window(confirm, http.User.FindFirst(AdminClaims.SessionId)?.Value);
+            if (confirm is not null && window is null)
+            {
+                await ConfirmDonePage.WriteAsync(http, confirmed: false);
+                return Results.Empty;
+            }
+
             var sso = await SsoSwitch.ReadAsync(db, http.RequestAborted);
             if (sso.Off)
             {
+                if (window is not null)
+                {
+                    window.Answer(false);
+                    await ConfirmDonePage.WriteAsync(http, confirmed: false);
+                    return Results.Empty;
+                }
+
                 return Results.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Off);
             }
 
@@ -77,16 +92,10 @@ internal static partial class OidcSetup
 
                 properties.Items[OidcEvents.LinkItem] = session;
             }
-            else if (stepup is not null)
+            else if (window is not null)
             {
-                // Confirming it's them before a sensitive action, for this session only (StepUp).
-                var session = http.User.FindFirst(AdminClaims.SessionId)?.Value;
-                if (!stepUp.IntentMatches(stepup, session))
-                {
-                    return Results.Redirect(SignInPaths.LocalOrHome(returnUrl));
-                }
-
-                properties.Items[OidcEvents.StepUpItem] = session;
+                properties.Items[OidcEvents.StepUpItem] = window.SessionId;
+                properties.Items[OidcEvents.WindowItem] = window.Id;
             }
             try
             {
@@ -99,6 +108,13 @@ internal static partial class OidcSetup
                 LogUnreachable(loggers.CreateLogger(typeof(OidcSetup)), found.Id, e);
                 AuditLog.Add(db, http, "anonymous", "admin.signin.failed", $"{found.Id}: the provider couldn't be reached");
                 await db.SaveChangesAsync(http.RequestAborted);
+                if (window is not null)
+                {
+                    window.Answer(false);
+                    await ConfirmDonePage.WriteAsync(http, confirmed: false);
+                    return Results.Empty;
+                }
+
                 return Results.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
             }
         }).AllowAnonymous().RequireRateLimiting(ChallengePolicy);

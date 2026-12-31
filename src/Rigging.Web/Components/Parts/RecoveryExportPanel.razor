@@ -1,9 +1,9 @@
-@* The disaster recovery export on Settings > Backups (Recovery/RecoveryExportService.cs): a passphrase typed twice, a
-   fresh second factor, then the file is sent over this circuit. There's no address it can be fetched from. *@
+@* The disaster recovery export on Settings > Backups (Recovery/RecoveryExportService.cs): a passphrase typed twice,
+   "Confirm it's you", then the file is sent over this circuit. There's no address it can be fetched from. *@
 @using Rigging.Web.Recovery
 @implements IDisposable
 @inject RecoveryExportService Exports
-@inject StepUp StepUp
+@inject IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject CircuitClient Client
@@ -28,12 +28,6 @@
                       Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" MaxLength="RecoveryExportService.MaxPassphrase" />
         <MudTextField T="string" @bind-Value="_again" InputType="InputType.Password" Label="Passphrase again"
                       Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" Class="mt-4" MaxLength="RecoveryExportService.MaxPassphrase" />
-        @if (_stepUp is { } need)
-        {
-            <div class="mt-4">
-                <StepUpPrompt What="download the export" Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
-            </div>
-        }
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4" StartIcon="@Icons.Material.Outlined.Download"
                    Disabled="_busy" OnClick="@(() => Guard.RunAsync("recovery.export", DownloadAsync))">@(_busy ? "Gathering…" : "Download export")</MudButton>
     </div>
@@ -68,30 +62,10 @@
 
     private readonly CancellationTokenSource _cts = new();
     private string? _passphrase, _again, _refused;
-    private StepUpNeed? _stepUp;
     private (string FileName, int Apps, int ComposeFiles, IReadOnlyList<string> Missing)? _done;
     private bool _busy;
 
     private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
-
-    private async Task ConfirmAsync(string? code)
-    {
-        _busy = true;
-        try
-        {
-            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
-            {
-                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-                return;
-            }
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        await DownloadAsync();
-    }
 
     private async Task DownloadAsync()
     {
@@ -117,15 +91,12 @@
                 return;
             }
 
-            var session = await SessionIdAsync();
-            if (!StepUp.IsFresh(session))
+            if (!await Confirm.RequireAsync(ConfirmGroup.Recovery, _cts.Token))
             {
-                _stepUp = await StepUp.HowAsync(session, "/settings/backups", _cts.Token);
                 return;
             }
 
-            _stepUp = null;
-            var (export, refused) = await Exports.MakeAsync(session, passphrase, actor, _cts.Token);
+            var (export, refused) = await Exports.MakeAsync(await SessionIdAsync(), passphrase, actor, _cts.Token);
             if (export is null)
             {
                 _refused = refused;

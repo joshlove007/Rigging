@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 
 namespace Rigging.Web.Settings;
@@ -21,6 +22,24 @@ public static class DockSettings
         await db.Settings.AsNoTracking().AnyAsync(s => s.Key == SearchKey && s.Value == "pages", ct)
             ? Search.SearchCoverage.PagesOnly
             : Search.SearchCoverage.Everything;
+
+    /// <summary>
+    /// The admin's choice on Settings > Portals. Finding more gives a paired home portal more, so it always takes a confirm
+    /// made for it, whatever the setting says (Dock section 12.2); false when there is none, and nothing is saved.
+    /// </summary>
+    internal static async Task<bool> ChooseSearchCoverageAsync(
+        RiggingDb db, IConfirmCheck confirm, string? sessionId, Search.SearchCoverage coverage, string actor, string? address,
+        CancellationToken ct)
+    {
+        if (coverage != await SearchCoverageAsync(db, ct) && coverage == Search.SearchCoverage.Everything
+            && !await confirm.AllowsNewAsync(sessionId, ConfirmScope.HostSearch, ct))
+        {
+            return false;
+        }
+
+        await SetSearchCoverageAsync(db, coverage, actor, address, ct);
+        return true;
+    }
 
     public static Task SetSearchCoverageAsync(RiggingDb db, Search.SearchCoverage coverage, string actor, string? address, CancellationToken ct)
     {

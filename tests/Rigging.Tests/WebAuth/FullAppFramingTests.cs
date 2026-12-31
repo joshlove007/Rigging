@@ -59,14 +59,14 @@ public sealed partial class HostingSettingsTests
         await using var app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<ISecurityAlerts>(alerts)));
         var hosting = app.Services.GetRequiredService<HostingSettings>();
         var fresh = await FreshSessionAsync(app);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync(Home, Admin, fresh, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync(Other, Admin, fresh, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, Home, fresh)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, Other, fresh)).Outcome);
         Assert.True(hosting.IsFullApp(Home));
         alerts.Raised.Clear();
 
-        // Off: no confirmation, no alert, audited, and the list of sites itself is untouched.
-        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Unchanged, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
+        // Off: the group's confirm, no alert, audited, and the list of sites itself is untouched.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, fresh, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Unchanged, (await hosting.SetFullAppAsync(Home, false, Admin, fresh, Ct)).Outcome);
         Assert.False(hosting.IsFullApp(Home));
         Assert.Equal($"{Home} {Other}", hosting.FrameAncestors);
         Assert.Equal(Other, hosting.FullAppAncestors);
@@ -83,7 +83,7 @@ public sealed partial class HostingSettingsTests
         var (stale, code) = await SessionWithCodeAsync(app);
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetFullAppAsync(Home, true, Admin, stale, Ct)).Outcome);
         Assert.False(hosting.IsFullApp(Home));
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(stale, code, Admin.Address, Ct));
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(stale, code, ConfirmScope.ForFraming(Home), Admin.Address, Ct));
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, true, Admin, stale, Ct)).Outcome);
         Assert.True(hosting.IsFullApp(Home));
         Assert.Equal("settings.hosting.full-app.on", Assert.Single(alerts.Raised).Kind);
@@ -100,8 +100,8 @@ public sealed partial class HostingSettingsTests
         var first = factory.WithWebHostBuilder(_ => { });
         var hosting = first.Services.GetRequiredService<HostingSettings>();
         var session = await FreshSessionAsync(first);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync(Home, Admin, session, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(first, hosting, Home, session)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, session, Ct)).Outcome);
         await first.DisposeAsync();
 
         await using var second = factory.WithWebHostBuilder(_ => { });
@@ -110,8 +110,9 @@ public sealed partial class HostingSettingsTests
         Assert.Equal("'none'", again.FullAppAncestors);
 
         // Removed and added again, the site starts from the default.
-        Assert.Equal(HostingOutcome.Saved, (await again.RemoveFrameAncestorAsync(Home, Admin, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await again.AddFrameAncestorAsync(Home, Admin, await FreshSessionAsync(second), Ct)).Outcome);
+        var back = await FreshSessionAsync(second);
+        Assert.Equal(HostingOutcome.Saved, (await again.RemoveFrameAncestorAsync(Home, Admin, back, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(second, again, Home, back)).Outcome);
         Assert.True(again.IsFullApp(Home));
     }
 

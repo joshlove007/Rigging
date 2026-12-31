@@ -10,12 +10,12 @@ using Rigging.Web.Engine;
 namespace Rigging.Web.Library;
 
 /// <summary>
-/// Installs a Cloudflare Tunnel connector through a host's Arcane. It can open a way in from the internet, so it needs
-/// a fresh step-up, is audited, and alerts. The token is sealed to the host's agent and never kept, logged or audited
+/// Installs a Cloudflare Tunnel connector through a host's Arcane. It can open a way in from the internet, so it asks to
+/// confirm it's you, is audited, and alerts. The token is sealed to the host's agent and never kept, logged or audited
 /// here.
 /// </summary>
 internal sealed class TunnelService(
-    IServiceScopeFactory scopes, AgentConnections agents, LibraryService library, StepUp stepUp, TimeProvider time)
+    IServiceScopeFactory scopes, AgentConnections agents, LibraryService library, IConfirmCheck confirm, TimeProvider time)
 {
     public const string Action = "library.tunnel";
 
@@ -25,9 +25,9 @@ internal sealed class TunnelService(
     {
         ArgumentNullException.ThrowIfNull(actor);
         LibraryDeployResult Refused(string message) => new(true, LibraryStates.Refused, Message: message);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.Installs, ct))
         {
-            return Refused("Confirm it's you first: this needs your second factor.");
+            return Refused("Confirm it's you first.");
         }
 
         if (!LibraryRules.IsProjectName(project))

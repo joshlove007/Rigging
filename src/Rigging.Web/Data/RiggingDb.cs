@@ -140,6 +140,9 @@ public sealed class AdminSession
     public string? IdTokenProtected { get; set; }
     /// <summary>When the provider last confirmed this session's authorization.</summary>
     public DateTimeOffset? CheckedAt { get; set; }
+
+    /// <summary>When this session last confirmed it's the admin (<see cref="Auth.StepUp"/>); null when it hasn't.</summary>
+    public DateTimeOffset? ConfirmedAt { get; set; }
 }
 
 /// <summary>

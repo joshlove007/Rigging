@@ -7,7 +7,7 @@
 @implements IDisposable
 @inject LibraryService Library
 @inject TunnelService Tunnels
-@inject StepUp StepUp
+@inject Rigging.Web.Components.Parts.IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject CircuitClient Client
@@ -69,11 +69,6 @@ else
                           HelperText="Sent encrypted to the host, where Arcane keeps it with the app" />
         </div>
 
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt What="install the tunnel" Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
-        }
-
         <div data-rg-submit="library.tunnel">
             <p class="rg-small">Installs a Cloudflare Tunnel connector, the project <strong>@_project</strong>, with the token above.</p>
             <div class="rg-actions">
@@ -130,7 +125,6 @@ else
     private string? _hostId;
     private string? _project = "tunnel";
     private string? _token;
-    private StepUpNeed? _stepUp;
     private LibraryDeployResult? _result;
     private bool _busy;
 
@@ -156,25 +150,6 @@ else
 
     private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
 
-    private async Task ConfirmAsync(string? code)
-    {
-        _busy = true;
-        try
-        {
-            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
-            {
-                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-                return;
-            }
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        await InstallAsync();
-    }
-
     private async Task InstallAsync()
     {
         _busy = true;
@@ -186,14 +161,12 @@ else
                 return;
             }
 
-            var session = await SessionIdAsync();
-            if (!StepUp.IsFresh(session))
+            if (!await Confirm.RequireAsync(ConfirmGroup.Installs, _cts.Token))
             {
-                _stepUp = await StepUp.HowAsync(session, "/library/tunnel", _cts.Token);
                 return;
             }
 
-            _stepUp = null;
+            var session = await SessionIdAsync();
             _result = new LibraryDeployResult(true, LibraryStates.Deploying);
             StateHasChanged();
             // Not the page's token: leaving the page mustn't stop an install being followed and audited.

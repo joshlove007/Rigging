@@ -268,7 +268,6 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         ["DnsZonePage.razor"] = ["() => StartEdit(record)", "() => StartNew(name)", "CancelEdit", "LoadAsync"],
         // Showing a quieted item again hides nothing.
         ["Home.razor"] = ["() => ShowAgainAsync(row)", "CheckAgainAsync"],
-        ["HostDetail.razor"] = ["CancelStepUp"],
         // How long before a host counts as offline, and how often agents report.
         ["Hosts.razor"] = ["() => CopyAsync(command)", "@(() => SaveOfflineAsync(reset: false))", "@(() => SaveOfflineAsync(reset: true))", "@(() => SaveTimingAsync(reset: false))", "@(() => SaveTimingAsync(reset: true))", "StartAdding", "StopAdding"],
         ["ReverseProxy.razor"] = ["() => Add()", "() => Edit(item)", "() => _form = null", "LoadAsync"],
@@ -285,13 +284,14 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         // The page's RemoveAsync asks first.
         ["CaddyPanel.razor"] = ["() => OnRemove.InvokeAsync(edge)"],
         ["CopyBox.razor"] = ["CopyAsync"],
-        // The guard's own second factor: a typed code.
-        ["FramedSubmitGuard.razor"] = ["() => Finish(false)", "ConfirmAsync"],
+        // Asks the server whether the sign-in window confirmed; Cancel closes.
+        ["ConfirmItsYouDialog.razor"] = ["() => Dialog.Cancel()", "Check"],
+        // Picks on the screen only; Save is the submit.
+        ["ConfirmPolicyCard.razor"] = ["choice => _choices[group.Group] = choice"],
         ["HostControlPanel.razor"] = ["PickAsync", "LoadAsync"],
-        ["StepUpPrompt.razor"] = ["OnCancel"],
         ["UnsavedChangesBar.razor"] = ["OnDiscard"],
         // Asking for a plan changes nothing; the plan's own button is the submit.
-        ["StackAdoptPanel.razor"] = ["() => (_plan, _stepUp) = (null, null)", "() => PlanAsync(AgentOps.StackAdopt)", "() => PlanAsync(AgentOps.StackRelease)", "() => PlanAsync(AgentOps.StackRemove)", "() => PlanAsync(AgentOps.StackRestart)", "() => PlanAsync(AgentOps.StackStart)", "() => PlanAsync(AgentOps.StackStop)"],
+        ["StackAdoptPanel.razor"] = ["() => _plan = null", "() => PlanAsync(AgentOps.StackAdopt)", "() => PlanAsync(AgentOps.StackRelease)", "() => PlanAsync(AgentOps.StackRemove)", "() => PlanAsync(AgentOps.StackRestart)", "() => PlanAsync(AgentOps.StackStart)", "() => PlanAsync(AgentOps.StackStop)"],
         ["AzureSignInPanel.razor"] = ["CancelAsync", "StartAsync", "on => Choose(zone.Line, on)"],
         ["ConnectionsPanel.razor"] = ["() => Add(type)", "() => Edit(connection)", "() => TestAsync(connection)", "Cancel", "HostChanged", "TestEditAsync", "v => edit.Set(field.Key, v)"],
         ["DockedCard.razor"] = ["KeepSideMenuAsync"],

@@ -39,7 +39,7 @@ public sealed class RecoveryKeyFlowTests
         Assert.False((await keys.ReplaceAsync(h.HostId, EngineHarness.Admin, session, h.Ct)).Ok);
         Assert.False((await keys.UnlockAsync(h.HostId, "anything", EngineHarness.Admin, session, h.Ct)).Ok);
         Assert.True((await SnapshotAsync(h)).Secrets!.RecoveryKeyPending);
-        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Recovery, EngineHarness.Admin.Address, h.Ct));
         Assert.False((await keys.ShowAsync(h.HostId, EngineHarness.Admin, "another-session", h.Ct)).Ok);
 
         var shown = await keys.ShowAsync(h.HostId, EngineHarness.Admin, session, h.Ct);

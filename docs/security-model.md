@@ -118,14 +118,17 @@ Every secret an agent keeps is in one store in its state folder, never in script
   working at once, and shows it the same way. It changes the data key too, so the old recovery key can't open the
   store as it is now, even with a copy of its wrap from an older backup. That older backup itself still opens with the
   old key, with the secrets as they were then.
-- **A fresh second factor first.** Show, Unlock and Replace each need the admin to confirm it's them just now, not just
-  a live session. An admin with Rigging's authenticator enters a new code: it's checked like a sign-in code, with the
-  same limit on wrong codes, and a code works once. An admin whose second factor comes from their provider signs in
-  there again (`prompt=login`, `max_age=0`); Rigging takes the answer only if it's the same linked person, signed in
-  within the last minute, with the second factor the provider's rule asks for, and with everything a new sign-in
-  would need (SSO on, still granted by the group mapping, not deprovisioned). A confirmation lasts 5 minutes for that
-  session and lives in memory only. Each confirmation, and each failed one, is audited; codes and keys never are. The
-  agent doesn't check this itself: it's the control plane's rule, like sign-in.
+- **Confirm it's you first.** Show, Unlock and Replace are in the Recovery group of
+  [Confirm it's you](configuration.md#confirm-its-you): by default a second factor entered in the last 8 hours, at
+  sign-in or since. The setting, or the group, can ask every time. An admin with Rigging's authenticator enters a new
+  code: it's checked like a sign-in code, with the same limit on wrong codes, and a code works once; a recovery code
+  works too. An admin whose second factor comes from their provider signs in there again in a small window
+  (`prompt=login`, `max_age=0`, PKCE, a state and nonce for that one confirm). The server redeems the code and takes the
+  answer only if it's the same linked person, signed in since the confirm was asked for, with the second factor the
+  provider's rule asks for, and with everything a new sign-in would need (SSO on, still granted by the group mapping, not
+  deprovisioned). Nothing about the result passes through the browser. When a session last confirmed is kept with the
+  session, so it ends with it. Each confirmation, and each failed one, is audited; codes and keys never are. The agent
+  doesn't check this itself: it's the control plane's rule, like sign-in.
 - **Moving older agents' secrets.** An agent from before the store moves the secrets from its old owner-only files
   into it at start, after copying those files to `secrets-backup/`. The copy is deleted once the settings and
   connections read back exactly as before; if they don't, the old files are put back and used as before.

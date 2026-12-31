@@ -35,7 +35,7 @@ public sealed class ComposeStepUpTests
         Assert.Equal(LibraryStates.Refused, unconfirmed.State);
         Assert.Equal(asked, h.Arcane.Requests.Count);
 
-        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Installs, EngineHarness.Admin.Address, h.Ct));
         var installed = await library.DeployComposeAsync(
             h.HostId, "way", yaml, "", check.Plan!, EngineHarness.Admin, session, null, h.Ct);
         Assert.Equal(LibraryStates.Running, installed.State);
