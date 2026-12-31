@@ -141,15 +141,7 @@ public sealed class TokenPageTests(ApiFixture fixture) : IClassFixture<ApiFixtur
         Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task A_dock_host_cannot_navigate_the_frame_to_token_management()
-    {
-        using var client = Client(fixture.App);
-
-        var code = await client.GetStringAsync(new Uri("/js/dock.js", UriKind.Relative), Ct);
-
-        Assert.Contains("const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users', '/account'];", code, StringComparison.Ordinal);
-    }
+    // Where a host may send the frame is DockNavigateTests' job now (js/dock-paths.js).
 
     private WebApplicationFactory<Program> Framable() =>
         fixture.App.WithWebHostBuilder(b => b.UseSetting(SecurityHeaders.FrameAncestorsSetting, Host));
