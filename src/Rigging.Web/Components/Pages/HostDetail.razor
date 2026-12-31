@@ -155,8 +155,17 @@ else
                     }
                     else if (need.Way == StepUpWay.Provider)
                     {
-                        <p>Confirm it's you: sign in again with @need.ProviderName. You come back here afterwards; then click the button again.</p>
-                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" OnClick="@(() => Navigation.NavigateTo(need.StartUrl!, forceLoad: true))">Sign in again</MudButton>
+                        @* Providers won't show their sign-in page inside a frame, so docked it opens in a new tab. *@
+                        <Rigging.Web.Components.Tokens.TopLevelOnly>
+                            <ChildContent>
+                                <p>Confirm it's you: sign in again with @need.ProviderName. You come back here afterwards; then click the button again.</p>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Href="@need.StartUrl">Sign in again</MudButton>
+                            </ChildContent>
+                            <Otherwise>
+                                <p>Confirm it's you: sign in again with @need.ProviderName in the tab that opens, then come back here and click the button again.</p>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Href="@need.StartUrl" Target="_blank" rel="noopener">Sign in again</MudButton>
+                            </Otherwise>
+                        </Rigging.Web.Components.Tokens.TopLevelOnly>
                         <MudButton Variant="Variant.Text" Class="mt-2" OnClick="CancelStepUp">Cancel</MudButton>
                     }
                     else
@@ -683,7 +692,7 @@ else
                 return;
             }
 
-            var result = await RecoveryKeys.SavedAsync(id, actor, _cts.Token);
+            var result = await RecoveryKeys.SavedAsync(id, actor, _recoveryKey ?? "", _cts.Token);
             if (id != HostId)
             {
                 return;

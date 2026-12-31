@@ -319,6 +319,7 @@ public sealed class SecretStoreTests : IDisposable
         store.Put("connections/duck-1/token", new(SecretKinds.Token, Value, [Use]));
         var old = store.PendingRecoveryKey()!;
         store.ForgetRecoveryKey();
+        var oldEnvelope = Envelope(store);
 
         var replaced = store.ReplaceRecoveryKey();
 
@@ -328,7 +329,15 @@ public sealed class SecretStoreTests : IDisposable
         Assert.Null(store.Info().RecoveryKeySavedAt);
         Assert.Equal(Value, store.Get("connections/duck-1/token")!.Value);
 
+        // The data key changed too: the old key and an older copy of its wrap can't open the store as it is now.
+        Assert.NotEqual(oldEnvelope["machineKey"].GetString(), Envelope(store)["machineKey"].GetString());
+        var mixed = Envelope(store);
+        mixed["recoveryKey"] = oldEnvelope["recoveryKey"];
         File.Delete(store.KeyPath);
+        var live = File.ReadAllText(store.StorePath);
+        File.WriteAllText(store.StorePath, JsonSerializer.Serialize(mixed));
+        Assert.Throws<AgentRefusal>(() => store.Restore(old));
+        File.WriteAllText(store.StorePath, live);
         Assert.Throws<AgentRefusal>(() => store.ReplaceRecoveryKey());
         Assert.Throws<AgentRefusal>(() => store.Restore(old));
         Store().Restore(replaced);
@@ -351,6 +360,23 @@ public sealed class SecretStoreTests : IDisposable
         var key = SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), result.SealedKey!, StoreRecoveryArgs.SecretContext("h1"));
         Assert.NotEqual(old, key);
         Assert.Equal(SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!), key);
+    }
+
+    private static Dictionary<string, JsonElement> Envelope(SecretStore store) =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(store.StorePath))!;
+
+    [Fact]
+    public void Saying_a_key_was_saved_forgets_only_the_key_that_was_shown()
+    {
+        var store = Store();
+        store.Put("settings/a", new(SecretKinds.Other, "x", []));
+        var first = SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!);
+        var second = SecretStore.FormatRecoveryKey(store.ReplaceRecoveryKey());
+
+        Assert.False(store.ForgetRecoveryKey(StoreRecoveryArgs.KeyHash(first)));
+        Assert.True(store.Info().RecoveryKeyPending);
+        Assert.True(store.ForgetRecoveryKey(StoreRecoveryArgs.KeyHash(second)));
+        Assert.False(store.Info().RecoveryKeyPending);
     }
 
     private static void CopyFolder(string from, string to)

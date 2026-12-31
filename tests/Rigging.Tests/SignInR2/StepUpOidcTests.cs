@@ -71,10 +71,16 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
         };
         using (var old = await StepUpAsync(client, session, "guid-stepup-2"))
         {
-            Assert.True(old.IsSuccessStatusCode || old.StatusCode == HttpStatusCode.Redirect, old.StatusCode.ToString());
+            // Still signed in, so back to the page rather than to the sign-in page.
+            Assert.Equal("/hosts/h1", await NavigationTargetAsync(old));
         }
 
         Assert.False(stepUp.IsFresh(session));
+        await using var scope = fixture.App.Services.CreateAsyncScope();
+        var audit = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Audit
+            .Where(a => a.Actor == "admin guid-stepup-2").Select(a => a.Action + " " + a.Details).ToListAsync(Ct);
+        Assert.Contains("admin.stepup.failed ship: another person signed in", audit);
+        Assert.Contains("admin.stepup.failed ship: ID token refused (auth-time)", audit);
     }
 
     [Fact]

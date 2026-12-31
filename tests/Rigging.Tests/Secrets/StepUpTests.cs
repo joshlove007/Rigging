@@ -95,9 +95,13 @@ public sealed class StepUpTests
         });
         var stepUp = factory.Services.GetRequiredService<StepUp>();
 
-        async Task<bool> Confirm(string subject, bool mfa, SignInProvider? other = null) =>
-            await WebAuthSupport.WithDbAsync(factory, db => stepUp.ConfirmProviderAsync(db, session, other ?? provider, subject, mfa, null, Ct));
+        var generation = await WebAuthSupport.WithDbAsync(factory, async db => (await SsoSwitch.ReadAsync(db, Ct)).Generation);
 
+        async Task<bool> Confirm(string subject, bool mfa, SignInProvider? other = null, long? since = null) =>
+            await WebAuthSupport.WithDbAsync(factory, db => stepUp.ConfirmProviderAsync(
+                db, session, other ?? provider, subject, new GroupList([], false), mfa, DateTimeOffset.UtcNow, since ?? generation, null, Ct));
+
+        Assert.False(await Confirm("person-1", mfa: true, since: generation + 1));
         Assert.False(await Confirm("person-2", mfa: true));
         Assert.False(await Confirm("person-1", mfa: false));
         Assert.False(await Confirm("person-1", mfa: true, provider with { Id = "ship" }));
@@ -107,6 +111,7 @@ public sealed class StepUpTests
 
         var audit = await AuditAsync(factory);
         Assert.Contains("admin.stepup.failed entra: another person signed in", audit, StringComparison.Ordinal);
+        Assert.Contains("admin.stepup.failed entra: external sign-in was switched off and on", audit, StringComparison.Ordinal);
         Assert.Contains("admin.stepup.failed entra: no second factor", audit, StringComparison.Ordinal);
         Assert.Contains("admin.stepup with entra", audit, StringComparison.Ordinal);
     }

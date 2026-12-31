@@ -49,7 +49,7 @@ public sealed class RecoveryKeyFlowTests
         Assert.Equal(shown.Key, shownAgain.Key);
         Assert.DoesNotContain(shown.Key!, shown.ToString(), StringComparison.Ordinal);
 
-        Assert.True((await keys.SavedAsync(h.HostId, EngineHarness.Admin, h.Ct)).Ok);
+        Assert.True((await keys.SavedAsync(h.HostId, EngineHarness.Admin, shown.Key!, h.Ct)).Ok);
         var after = await SnapshotAsync(h);
         Assert.False(after.Secrets!.RecoveryKeyPending);
         Assert.NotNull(after.Secrets.RecoveryKeySavedAt);
@@ -61,7 +61,11 @@ public sealed class RecoveryKeyFlowTests
         Assert.NotNull(SecretStore.NormalizeRecoveryKey(replaced.Key));
         Assert.NotEqual(shown.Key, replaced.Key);
         Assert.True((await SnapshotAsync(h)).Secrets!.RecoveryKeyPending);
-        Assert.True((await keys.SavedAsync(h.HostId, EngineHarness.Admin, h.Ct)).Ok);
+        // Saving the key shown before the replace doesn't drop the new one unseen.
+        Assert.False((await keys.SavedAsync(h.HostId, EngineHarness.Admin, shown.Key!, h.Ct)).Ok);
+        Assert.True((await SnapshotAsync(h)).Secrets!.RecoveryKeyPending);
+        Assert.True((await keys.SavedAsync(h.HostId, EngineHarness.Admin, replaced.Key!, h.Ct)).Ok);
+        Assert.False((await SnapshotAsync(h)).Secrets!.RecoveryKeyPending);
 
         // The state folder restored without its key file: the store is locked until a key is entered on the page.
         File.Delete(Path.Combine(h.StateDirectory, SecretStore.KeyFileName));

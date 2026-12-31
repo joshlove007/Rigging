@@ -96,12 +96,15 @@ Every secret an agent keeps is in one store in its state folder, never in script
   forgets it for good. With the recovery key and a backup of the state folder, **Unlock** on the host's page (which
   seals the typed key to the agent's key, like any secret) or `rigging-agent store restore` gives the store a new
   machine key on another machine. **Replace recovery key** makes a new one in place of the old one, which stops
-  working at once, and shows it the same way.
+  working at once, and shows it the same way. It changes the data key too, so the old recovery key can't open the
+  store as it is now, even with a copy of its wrap from an older backup. That older backup itself still opens with the
+  old key, with the secrets as they were then.
 - **A fresh second factor first.** Show, Unlock and Replace each need the admin to confirm it's them just now, not just
   a live session. An admin with Rigging's authenticator enters a new code: it's checked like a sign-in code, with the
   same limit on wrong codes, and a code works once. An admin whose second factor comes from their provider signs in
   there again (`prompt=login`, `max_age=0`); Rigging takes the answer only if it's the same linked person, signed in
-  within the last minute, with the second factor the provider's rule asks for. A confirmation lasts 5 minutes for that
+  within the last minute, with the second factor the provider's rule asks for, and with everything a new sign-in
+  would need (SSO on, still granted by the group mapping, not deprovisioned). A confirmation lasts 5 minutes for that
   session and lives in memory only. Each confirmation, and each failed one, is audited; codes and keys never are. The
   agent doesn't check this itself: it's the control plane's rule, like sign-in.
 - **Moving older agents' secrets.** An agent from before the store moves the secrets from its old owner-only files

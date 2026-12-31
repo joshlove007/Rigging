@@ -56,8 +56,9 @@ internal sealed class StepUp(IServiceScopeFactory scopes, IDataProtectionProvide
 
         if (valid.Session.SecondFactor == SecondFactors.Provider && ProviderOf(valid.Session) is { Enabled: true } provider)
         {
-            var intent = protection.CreateProtector(IntentPurpose).ToTimeLimitedDataProtector().Protect(sessionId, IntentLifetime);
-            var start = $"/signin/oidc/{Uri.EscapeDataString(provider.Id)}?stepup={Uri.EscapeDataString(intent)}&returnUrl={Uri.EscapeDataString(SignInPaths.LocalOrHome(returnUrl))}";
+            var intent = SessionIntents.Make(protection, IntentPurpose, sessionId, IntentLifetime);
+            var start = OidcSetup.ChallengePath.Replace("{provider}", Uri.EscapeDataString(provider.Id), StringComparison.Ordinal)
+                + $"?stepup={Uri.EscapeDataString(intent)}&returnUrl={Uri.EscapeDataString(SignInPaths.LocalOrHome(returnUrl))}";
             return new(StepUpWay.Provider, provider.Name, start);
         }
 
@@ -133,25 +134,18 @@ internal sealed class StepUp(IServiceScopeFactory scopes, IDataProtectionProvide
     }
 
     /// <summary>Whether a step-up intent from <see cref="HowAsync"/> was made for this session.</summary>
-    internal bool IntentMatches(string intent, string? sessionId)
-    {
-        try
-        {
-            return sessionId is not null && protection.CreateProtector(IntentPurpose).ToTimeLimitedDataProtector().Unprotect(intent) == sessionId;
-        }
-        catch (CryptographicException)
-        {
-            return false;
-        }
-    }
+    internal bool IntentMatches(string intent, string? sessionId) => SessionIntents.Matches(protection, IntentPurpose, intent, sessionId);
 
     /// <summary>
-    /// After a provider sign-in made for a step-up: confirms the session when the answer is for its admin's own link at
-    /// that provider, and the provider's second-factor rule is met. The caller has checked the ID token, including that
-    /// the person signed in just now.
+    /// After a provider sign-in made for a step-up: confirms the session when the answer would also let this person sign
+    /// in now (SSO on and not switched since <paramref name="startedAt"/>, not deprovisioned or signed out there since,
+    /// still granted by the group mapping, access not taken away), is for the session admin's own link at that provider,
+    /// and meets the provider's second-factor rule. The caller has checked the ID token, including that the person signed
+    /// in just now.
     /// </summary>
     internal async Task<bool> ConfirmProviderAsync(
-        RiggingDb db, string sessionId, SignInProvider provider, string subject, bool mfaProven, string? address, CancellationToken ct)
+        RiggingDb db, string sessionId, SignInProvider provider, string subject, GroupList groups, bool mfaProven,
+        DateTimeOffset startedAt, long generation, string? address, CancellationToken ct)
     {
         if (await AdminSessions.ValidateAsync(db, sessionId, slide: false, ct) is not { } valid)
         {
@@ -159,12 +153,20 @@ internal sealed class StepUp(IServiceScopeFactory scopes, IDataProtectionProvide
         }
 
         var admin = valid.Admin;
-        var same = valid.Session.Method == SessionMethods.Oidc(provider.Id) && await db.AdminLinks.AnyAsync(
-            l => l.AdminId == admin.Id && l.Provider == provider.Id && l.Issuer == provider.Issuer && l.Subject == subject, ct);
-        var secondFactor = mfaProven || provider.TwoFactor == TwoFactorRule.TrustProvider;
-        var ok = same && secondFactor;
+        var link = valid.Session.Method == SessionMethods.Oidc(provider.Id)
+            ? await db.AdminLinks.AsNoTracking().FirstOrDefaultAsync(
+                l => l.AdminId == admin.Id && l.Provider == provider.Id && l.Issuer == provider.Issuer && l.Subject == subject, ct)
+            : null;
+        var granted = provider.GroupMappings.Count > 0 ? GroupMapping.Role(provider.GroupMappings, groups) is not null : link?.Grant == LinkGrants.Cli;
+        var problem = link is null ? "another person signed in"
+            : await ExternalSignIn.RefusalAsync(db, provider.Id, provider.Issuer!, subject, startedAt, generation, ct) is { } refusal ? refusal
+            : admin.DeauthorizedAt > startedAt ? "access taken away"
+            : !granted ? "no mapped role"
+            : !(mfaProven || provider.TwoFactor == TwoFactorRule.TrustProvider) ? "no second factor"
+            : null;
+        var ok = problem is null;
         AgentAudit.Add(db, time, $"admin {admin.UserName}", ok ? "admin.stepup" : "admin.stepup.failed",
-            ok ? $"with {provider.Id}" : !same ? $"{provider.Id}: another person signed in" : $"{provider.Id}: no second factor", address);
+            ok ? $"with {provider.Id}" : $"{provider.Id}: {problem}", address);
         await db.SaveChangesAsync(ct);
         if (ok)
         {
@@ -172,6 +174,14 @@ internal sealed class StepUp(IServiceScopeFactory scopes, IDataProtectionProvide
         }
 
         return ok;
+    }
+
+    /// <summary>Records a provider step-up whose answer was refused before it could be checked against the session.</summary>
+    internal async Task RefusedAsync(RiggingDb db, string sessionId, string reason, string? address, CancellationToken ct)
+    {
+        var who = await AdminSessions.ValidateAsync(db, sessionId, slide: false, ct) is { } valid ? $"admin {valid.Admin.UserName}" : "anonymous";
+        AgentAudit.Add(db, time, who, "admin.stepup.failed", reason, address);
+        await db.SaveChangesAsync(ct);
     }
 
     private void Confirm(string sessionId)

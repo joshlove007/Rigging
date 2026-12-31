@@ -70,19 +70,27 @@ public static class SecretKinds
 /// the agent unlocks its store with it; with <see cref="Replace"/> and a receiver key, the agent makes a new recovery
 /// key in place of the old one, which stops working, and seals the new one to the receiver key.
 /// </summary>
+/// <param name="SavedKey">
+/// With <see cref="Saved"/>: which key the admin saved (<see cref="KeyHash"/>), so the agent forgets only that one.
+/// </param>
 public sealed record StoreRecoveryArgs(
-    string? ReceiverKey = null, bool Saved = false, string? SealedRecoveryKey = null, bool Replace = false)
+    string? ReceiverKey = null, bool Saved = false, string? SealedRecoveryKey = null, bool Replace = false, string? SavedKey = null)
 {
     public static string SecretContext(string hostId) => $"{hostId}|store.recovery";
 
     public static string UnlockContext(string hostId) => $"{hostId}|store.unlock";
+
+    /// <summary>Says which recovery key was shown, as shown, without being the key: base64url SHA-256.</summary>
+    public static string KeyHash(string shownKey) =>
+        System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(shownKey)));
 
     // A record would print the sealed key; keep it out of log lines.
     public override string ToString() => $"StoreRecoveryArgs {{ Saved = {Saved}, Replace = {Replace} }}";
 }
 
 /// <param name="SealedKey">The recovery key sealed to the receiver key, when one was asked for.</param>
-public sealed record StoreRecoveryResult(bool Ok, string Message, string? SealedKey = null)
+/// <param name="Replaced">The key is a new one made for <see cref="StoreRecoveryArgs.Replace"/>; older agents leave it out.</param>
+public sealed record StoreRecoveryResult(bool Ok, string Message, string? SealedKey = null, bool Replaced = false)
 {
     // A record would print the sealed key; keep it out of log lines.
     public override string ToString() => $"StoreRecoveryResult {{ Ok = {Ok} }}";

@@ -60,38 +60,62 @@ internal sealed class RecoveryKeys(
             AgentAudit.Agent(host.Name, host.Id), actor.Address);
         await db.SaveChangesAsync(ct);
         using var receiver = X25519DiffieHellman.GenerateKey();
-        StoreRecoveryResult result;
         try
         {
-            result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery,
-                new StoreRecoveryArgs(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()), Replace: replace), ct);
-        }
-        catch (AgentCallException e)
-        {
-            return new(false, AgentMessages.Describe(e.Code));
-        }
-
-        if (!result.Ok || result.SealedKey is not { } box)
-        {
-            return new(false, result.Message);
-        }
-
-        try
-        {
-            var key = SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), box, StoreRecoveryArgs.SecretContext(hostId));
-            if (replace)
+            StoreRecoveryResult result;
+            try
             {
-                await inventory.RefreshNowAsync(hostId, ct);
+                result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery,
+                    new StoreRecoveryArgs(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()), Replace: replace), ct);
+            }
+            catch (AgentCallException e)
+            {
+                return new(false, AgentMessages.Describe(e.Code));
             }
 
-            return new(true, result.Message, key);
+            // An older agent doesn't know Replace and would hand over the key it already had as if it were new.
+            if (replace && result.Ok && !result.Replaced)
+            {
+                return new(false, "Update this host's agent to replace its recovery key.");
+            }
+
+            if (!result.Ok || result.SealedKey is not { } box)
+            {
+                return new(false, result.Message);
+            }
+
+            try
+            {
+                return new(true, result.Message, SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), box, StoreRecoveryArgs.SecretContext(hostId)));
+            }
+            catch (CryptographicException)
+            {
+                // A replaced key still waits on the agent, so Show recovery key gets it.
+                return new(false, replace
+                    ? "The new recovery key didn't arrive intact. Click Show recovery key to get it."
+                    : "The recovery key didn't arrive intact. Try again.");
+            }
         }
-        catch (CryptographicException)
+        finally
         {
-            // A replaced key still waits on the agent, so Show recovery key gets it.
-            return new(false, replace
-                ? "The new recovery key didn't arrive intact. Click Show recovery key to get it."
-                : "The recovery key didn't arrive intact. Try again.");
+            // Whatever came back, a replace may have changed the key, so the host's page must learn it's waiting. In
+            // the background: the new key is shown at once and can't be lost to a slow or failed refresh.
+            if (replace)
+            {
+                _ = RefreshQuietlyAsync(hostId);
+            }
+        }
+    }
+
+    private async Task RefreshQuietlyAsync(string hostId)
+    {
+        try
+        {
+            await inventory.RefreshNowAsync(hostId, CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            // The regular refresh picks it up instead.
         }
     }
 
@@ -155,7 +179,8 @@ internal sealed class RecoveryKeys(
     }
 
     /// <summary>The admin saved the key: the agent forgets it.</summary>
-    public async Task<ServiceResult> SavedAsync(string hostId, Actor actor, CancellationToken ct)
+    /// <param name="shownKey">The key the admin was shown, so the agent forgets only that one; never sent itself.</param>
+    public async Task<ServiceResult> SavedAsync(string hostId, Actor actor, string shownKey, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
         await using var scope = scopes.CreateAsyncScope();
@@ -170,7 +195,7 @@ internal sealed class RecoveryKeys(
         await db.SaveChangesAsync(ct);
         try
         {
-            var result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery, new StoreRecoveryArgs(Saved: true), ct);
+            var result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery, new StoreRecoveryArgs(Saved: true, SavedKey: StoreRecoveryArgs.KeyHash(shownKey)), ct);
             if (result.Ok)
             {
                 await inventory.RefreshNowAsync(hostId, ct);
