@@ -39,7 +39,7 @@ else
 
     @if (_routes.Routes.Count == 0)
     {
-        <EmptyState Icon="@Icons.Material.Outlined.AltRoute" Text="No web names yet. Rig an app, or connect HomePort or Synology DSM to see the ones you have.">
+        <EmptyState Icon="@Icons.Material.Outlined.AltRoute" Text="No web names yet. Rig an app, connect HomePort or Synology DSM to see the ones you have, or set up Caddy below.">
             <Action><MudButton Href="/apps" Variant="Variant.Filled" Color="Color.Primary">Choose an app</MudButton></Action>
         </EmptyState>
     }
@@ -67,11 +67,16 @@ else
         </section>
     }
 
+    @if (_edges.Count > 0)
+    {
+        <CaddyPanel Edges="_edges" Proxies="_proxies" Busy="_busy" OnSetUp="SetUpAsync" OnRemove="RemoveAsync" />
+    }
+
     @if (_proxies.Count > 0)
     {
         <section class="rg-panel mt-4" aria-labelledby="rules">
             <header class="rg-card-head">
-                <h2 id="rules" class="rg-panel-title">Synology DSM rules <span class="rg-count">@(_rules?.Rules.Count ?? 0)</span></h2>
+                <h2 id="rules" class="rg-panel-title">Proxy rules <span class="rg-count">@(_rules?.Rules.Count ?? 0)</span></h2>
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Add" Disabled="_busy" OnClick="() => Add()">Add rule</MudButton>
             </header>
             @foreach (var problem in _rules?.Problems ?? [])
@@ -95,6 +100,15 @@ else
                     <MudTextField T="string" @bind-Value="form.Target" Label="Host or IP" Placeholder="192.168.1.10" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
                     <MudNumericField T="int?" @bind-Value="form.Port" Label="Port" Min="1" Max="65535" HideSpinButtons="true" Variant="Variant.Outlined" Margin="Margin.Dense" />
                 </div>
+                @if (Caddy(form) is { } caddy)
+                {
+                    <p class="rg-muted rg-small">localhost means @caddy.HostName itself. Give the app's own port there.</p>
+                    @if (CanFront(caddy))
+                    {
+                        <MudCheckBox T="bool" @bind-Value="form.Front" Dense="true" Color="Color.Primary"
+                                     Label="@($"Also have DSM send this name to Caddy, so it needs no :{caddy.Status.HttpsPort}")" />
+                    }
+                }
                 <div class="rg-actions mb-3">
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !form.Complete)" OnClick="SaveAsync">@(_busy ? "Saving…" : "Save")</MudButton>
                     <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _form = null">Cancel</MudButton>
@@ -146,6 +160,7 @@ else
         public string Scheme { get; set; } = "http";
         public string? Target { get; set; }
         public int? Port { get; set; }
+        public bool Front { get; set; } = true;
         public bool Complete => Proxy is not null && !string.IsNullOrWhiteSpace(Source) && !string.IsNullOrWhiteSpace(Target) && Port is > 0 and <= 65535;
     }
 
@@ -156,6 +171,8 @@ else
     private RouteList? _routes;
     private ProxyRulesView? _rules;
     private IReadOnlyList<ConnectionInfo> _proxies = [];
+    private IReadOnlyList<HostEdge> _edges = [];
+    private bool _watching;
     private RuleForm? _form;
     private ProxyChange? _result;
     private string? _filter, _error;
@@ -168,6 +185,7 @@ else
         {
             await LoadAsync();
             StateHasChanged();
+            await WatchAsync();
         }
     }
 
@@ -177,11 +195,10 @@ else
         try
         {
             var connections = await Connections.ListConnectionsAsync(_cts.Token);
-            _proxies = [.. connections.Connections.Where(c => c.Provider == ProviderCatalog.SynologyProxy && c.HostId is not null)];
-            if (_proxies.Count > 0)
-            {
-                _rules = await Routes.ListRulesAsync(_cts.Token);
-            }
+            _proxies = [.. connections.Connections.Where(c =>
+                c.Provider is ProviderCatalog.SynologyProxy or ProviderCatalog.CaddyEdge && c.HostId is not null)];
+            _rules = _proxies.Count > 0 ? await Routes.ListRulesAsync(_cts.Token) : null;
+            _edges = await Routes.ListEdgesAsync(_cts.Token);
 
             _routes = await Routes.ListRoutesAsync(_cts.Token);
             _error = null;
@@ -199,6 +216,91 @@ else
             _loading = false;
         }
     }
+
+    // The host's Caddy, when that's what the form adds to.
+    private HostEdge? Caddy(RuleForm form) =>
+        _edges.FirstOrDefault(e => form.Proxy == $"{e.HostId}/{EdgeNames.ConnectionId}");
+
+    // DSM can send a name on when Caddy isn't on 443 itself.
+    private static bool CanFront(HostEdge edge) => edge.Status is { BackPort: not null, CanFront: true };
+
+    private Task SetUpAsync(HostEdge edge) => ChangeEdgeAsync(actor => Routes.DeployEdgeAsync(edge.HostId, actor, CancellationToken.None));
+
+    private async Task RemoveAsync(HostEdge edge)
+    {
+        if (!await Confirm.AskAsync($"Remove Caddy from {edge.HostName}?",
+                "Its names stop working, and their certificates are deleted. Your apps and DNS stay as they are.", "Remove", "Cancel"))
+        {
+            return;
+        }
+
+        await ChangeEdgeAsync(actor => Routes.RemoveEdgeAsync(edge.HostId, actor, CancellationToken.None));
+    }
+
+    private async Task ChangeEdgeAsync(Func<Rigging.Web.Engine.Actor, Task<EdgeStatus>> change)
+    {
+        _busy = true;
+        _result = null;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/proxy"), forceLoad: true);
+                return;
+            }
+
+            var status = await change(actor);
+            if ((status.Problem ?? (status.State == EdgeStates.Failed ? status.Message : null)) is { } refused)
+            {
+                _result = new(false, refused);
+            }
+
+            _edges = await Routes.ListEdgesAsync(_cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await WatchAsync();
+    }
+
+    // Setting up and removing run on the host; the page follows until they end.
+    private async Task WatchAsync()
+    {
+        if (_watching || !Changing())
+        {
+            return;
+        }
+
+        _watching = true;
+        try
+        {
+            while (Changing())
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), _cts.Token);
+                _edges = await Routes.ListEdgesAsync(_cts.Token);
+                StateHasChanged();
+            }
+
+            await LoadAsync();
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _watching = false;
+        }
+    }
+
+    private bool Changing() => _edges.Any(e => e.Status.State is EdgeStates.Deploying or EdgeStates.Removing);
 
     private IEnumerable<NameRoute> Shown()
     {
@@ -220,8 +322,11 @@ else
             description = description[..^" (Rigging)".Length];
         }
 
+        var routed = _edges.FirstOrDefault(e => e.HostId == item.HostId)?.Status.Routes
+            .FirstOrDefault(r => r.Name == rule.SourceHost);
         (_form, _result) = (new RuleForm
         {
+            Front = routed?.Front ?? true,
             Editing = true, Proxy = $"{item.HostId}/{rule.ConnectionId}", Source = rule.SourceHost, SourcePort = rule.SourcePort,
             Description = description, Scheme = rule.DestinationScheme.ToLowerInvariant(), Target = rule.DestinationHost, Port = rule.DestinationPort,
         }, null);
@@ -233,14 +338,17 @@ else
         var slash = form.Proxy!.IndexOf('/', StringComparison.Ordinal);
         var (hostId, connectionId) = (form.Proxy[..slash], form.Proxy[(slash + 1)..]);
         var args = new ProxySaveArgs(connectionId, form.Source!.Trim(), form.Scheme, form.Target!.Trim(), form.Port!.Value,
-            form.Description, form.SourcePort);
+            form.Description, form.SourcePort, Caddy(form) is { } caddy && CanFront(caddy) ? form.Front : null);
         return ChangeAsync(actor => Routes.SaveRuleAsync(hostId, args, actor, CancellationToken.None));
     }
 
     private async Task DeleteAsync(HostProxyRule item)
     {
         if (!await Confirm.AskAsync($"Remove the rule for {item.Rule.SourceHost}?",
-                "The name stops reaching its app through this proxy. DNS stays as it is.", "Remove", "Cancel"))
+                item.Rule.ConnectionId == EdgeNames.ConnectionId
+                    ? "Caddy stops serving the name and deletes its certificate. DNS stays as it is."
+                    : "The name stops reaching its app through this proxy. DNS stays as it is.",
+                "Remove", "Cancel"))
         {
             return;
         }

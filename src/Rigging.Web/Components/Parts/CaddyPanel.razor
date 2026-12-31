@@ -1,0 +1,117 @@
+@using Rigging.Web.Connections
+@using Rigging.Web.ReverseProxies
+
+@* Rigging's own Caddy on each host. Names and messages from agents are untrusted text: shown as text only. *@
+<section class="rg-panel mt-4" aria-labelledby="caddy">
+    <header class="rg-card-head">
+        <h2 id="caddy" class="rg-panel-title">Rigging's Caddy</h2>
+    </header>
+    <p class="rg-muted rg-small">
+        A reverse proxy Rigging sets up and runs for you, for a host without one. Each name gets its own certificate
+        through that host's DNS connection. It has no sign-in of its own: each app keeps its own.
+    </p>
+    <ul class="rg-list">
+        @foreach (var edge in Edges)
+        {
+            var status = edge.Status;
+            var others = Others(edge);
+            <li class="rg-route" @key="edge.HostId">
+                <div class="rg-route-head">
+                    <span class="rg-strong">@edge.HostName</span>
+                    <span class="rg-muted rg-small">@State(status)</span>
+                </div>
+                @if (status.State is EdgeStates.Deploying or EdgeStates.Removing)
+                {
+                    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+                }
+                else if (status.State is EdgeStates.Running or EdgeStates.Stopped)
+                {
+                    <p class="rg-small">
+                        Port @status.HttpsPort. @status.PortNote
+                        @Format.Count(status.Routes.Count, "name").
+                        @if (status.Routes.Any(r => r.Issuing))
+                        {
+                            <span>Getting certificates.</span>
+                        }
+                    </p>
+                }
+                else
+                {
+                    <p class="rg-small">
+                        @(status.HttpsPort == 443 ? "Takes port 443, so apps are at https://name." : status.PortNote)
+                        @if (others.Count > 0)
+                        {
+                            <span>This host already has @string.Join(", ", others). Add Caddy only if you want it too.</span>
+                        }
+                    </p>
+                }
+                @if (status.Problem is { } problem)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@problem</MudAlert>
+                }
+                else if (status.State is EdgeStates.Failed or EdgeStates.Stopped && status.Message is { } message)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@message</MudAlert>
+                }
+                <div class="rg-actions">
+                    @switch (status.State)
+                    {
+                        case EdgeStates.None:
+                            <MudButton Variant="@(others.Count == 0 ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" Size="Size.Small"
+                                       Disabled="@(Busy || status.Problem is not null)" OnClick="() => OnSetUp.InvokeAsync(edge)">Set up Caddy</MudButton>
+                            break;
+                        case EdgeStates.Failed:
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="() => OnSetUp.InvokeAsync(edge)">Try again</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)">Remove</MudButton>
+                            break;
+                        case EdgeStates.Stopped:
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="() => OnSetUp.InvokeAsync(edge)">Set up again</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)">Remove</MudButton>
+                            break;
+                        case EdgeStates.Running:
+                            @if (status.UpdateAvailable)
+                            {
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="() => OnSetUp.InvokeAsync(edge)">Update Caddy</MudButton>
+                            }
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)">Remove</MudButton>
+                            break;
+                    }
+                </div>
+            </li>
+        }
+    </ul>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<HostEdge> Edges { get; set; } = [];
+
+    /// <summary>The reverse proxy connections, to say what a host already has.</summary>
+    [Parameter]
+    public IReadOnlyList<ConnectionInfo> Proxies { get; set; } = [];
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public EventCallback<HostEdge> OnSetUp { get; set; }
+
+    [Parameter]
+    public EventCallback<HostEdge> OnRemove { get; set; }
+
+    private List<string> Others(HostEdge edge) =>
+    [
+        .. Proxies.Where(p => p.HostId == edge.HostId && p.Provider == ProviderCatalog.SynologyProxy).Select(_ => "DSM's reverse proxy"),
+        .. edge.Status.OtherProxies,
+    ];
+
+    private static string State(EdgeStatus status) => status.State switch
+    {
+        EdgeStates.Running => "Running",
+        EdgeStates.Deploying => "Setting up…",
+        EdgeStates.Removing => "Removing…",
+        EdgeStates.Stopped => "Stopped",
+        EdgeStates.Failed => "Didn't work",
+        _ => "Not set up",
+    };
+}

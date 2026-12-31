@@ -1,6 +1,8 @@
 using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
 using Rigging.Agent.Edge;
 using Rigging.Contracts;
+using Rigging.Tests.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Connections;
 using Rigging.Web.ReverseProxies;
@@ -273,6 +275,36 @@ public sealed class EdgeTests
 
         Assert.True(removed.Ok, removed.Message);
         Assert.Equal("made by hand", (string?)Assert.Single(h.Synology.Rules.Values)["description"]);
+    }
+
+    [Fact]
+    public async Task The_control_plane_sets_it_up_lists_it_as_a_proxy_and_audits_that()
+    {
+        await using var h = await StartAsync(synology: true);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        var routes = h.Get<RoutesService>();
+        Assert.Equal(EdgeStates.None, Assert.Single(await routes.ListEdgesAsync(h.Ct)).Status.State);
+
+        var started = await routes.DeployEdgeAsync(h.HostId, EngineHarness.Admin, h.Ct);
+        Assert.Null(started.Problem);
+        await SettledAsync(h);
+        var made = await routes.SaveRuleAsync(h.HostId,
+            new(EdgeNames.ConnectionId, "photos.example.com", "http", "localhost", 2283, "Photos", Front: true),
+            EngineHarness.Admin, h.Ct);
+
+        Assert.True(made.Ok, made.Message);
+        var rules = (await routes.ListRulesAsync(h.Ct)).Rules;
+        Assert.Equal([(EdgeNames.ConnectionId, 8443, 2283), ("dsm", 443, 8480)],
+            rules.Select(r => (r.Rule.ConnectionId == EdgeNames.ConnectionId ? EdgeNames.ConnectionId : "dsm",
+                r.Rule.SourcePort, r.Rule.DestinationPort)).OrderByDescending(r => r.SourcePort));
+        var connections = h.Get<ConnectionsService>();
+        var caddy = Assert.Single((await connections.ListConnectionsAsync(h.Ct)).Connections,
+            c => c.Provider == ProviderCatalog.CaddyEdge);
+        Assert.True(caddy is { Configured: true, Derived: true });
+        var check = await connections.CheckAsync(caddy, h.Ct);
+        Assert.True(check.Ok, check.Message);
+        var actions = await AgentTestHost.WithDbAsync(h.App, db => db.Audit.Select(a => a.Action).ToListAsync(h.Ct));
+        Assert.Contains("proxy.caddy.deploy", actions);
     }
 
     [Fact]
