@@ -1,0 +1,57 @@
+name: "{{project}}"
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:v4.0.1@sha256:f77527b0defb6cb2a031913d654664096258383d80888cae77c15661b9593907
+    restart: unless-stopped
+    environment:
+      DB_PASSWORD: ${RIGGING_ENV_DB_PASSWORD}
+    ports:
+      - "{{port}}:2283"
+    volumes:
+      - library:/data
+    depends_on:
+      - redis
+      - database
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      com.getarcaneapp.arcane.updater: "false"
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:v4.0.1@sha256:0d8d2f2fcb6da353f4b1ed033300f96748b4a22153bea0d7c47f95053637ccc5
+    restart: unless-stopped
+    volumes:
+      - model-cache:/cache
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      com.getarcaneapp.arcane.updater: "false"
+  redis:
+    image: docker.io/valkey/valkey:9@sha256:3add1a336a920ea54770a001ab6feb3da5fceea96a40373a3a2cd469b815f0b7
+    restart: unless-stopped
+    healthcheck:
+      test: redis-cli ping | grep -q PONG || exit 1
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      com.getarcaneapp.arcane.updater: "false"
+  database:
+    image: ghcr.io/immich-app/postgres:19-vectorchord1.5.0@sha256:a1c18549fff597b92a7b7dbe25aac3f0a284195b2ca49d89a5fb15a1a226e0c3
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${RIGGING_ENV_DB_PASSWORD}
+      POSTGRES_USER: postgres
+      POSTGRES_DB: immich
+      POSTGRES_INITDB_ARGS: --data-checksums
+    volumes:
+      - database:/var/lib/postgresql/data
+    shm_size: 128mb
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      com.getarcaneapp.arcane.updater: "false"
+volumes:
+  library:
+    name: "{{project}}_library_${RIGGING_VOLUME_SUFFIX}"
+  database:
+    name: "{{project}}_database_${RIGGING_VOLUME_SUFFIX}"
+  model-cache:

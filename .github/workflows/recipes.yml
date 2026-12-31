@@ -1,0 +1,70 @@
+name: Recipes
+
+# Starts every Library recipe for real, so a wrong path, setting or image is caught before someone installs it.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/Rigging.Contracts/Library/Recipes/**'
+      - '.github/workflows/recipes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    outputs:
+      recipes: ${{ steps.list.outputs.recipes }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: |
+          cd src/Rigging.Contracts/Library/Recipes
+          echo "recipes=$(ls *.yaml | sed 's/\.yaml$//' | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+
+  start:
+    name: ${{ matrix.recipe }}
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: ${{ fromJSON(needs.list.outputs.recipes) }}
+    env:
+      FILE: ${{ runner.temp }}/compose.yaml
+    steps:
+      - uses: actions/checkout@v7
+      - name: Write the compose file and its passwords as the agent would
+        env:
+          RECIPE: ${{ matrix.recipe }}
+        run: |
+          sed -e 's/{{project}}/recipe/g' -e 's/{{port}}/18080/g' "src/Rigging.Contracts/Library/Recipes/$RECIPE.yaml" > "$FILE"
+          : > "$RUNNER_TEMP/env"
+          for name in $(grep -oE '\$\{RIGGING_[A-Z0-9_]+\}' "$FILE" | tr -d '${}' | sort -u); do
+            echo "$name=$(openssl rand -hex 8)" >> "$RUNNER_TEMP/env"
+          done
+      - name: Start it
+        run: docker compose -f "$FILE" --env-file "$RUNNER_TEMP/env" up -d --quiet-pull
+      - name: It answers, and every container stays up
+        run: |
+          for i in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:18080/ || true)
+            [ "$code" != "000" ] && break
+            sleep 5
+          done
+          echo "HTTP $code"
+          if [ "$code" = "000" ] || [ "$code" -ge 500 ]; then exit 1; fi
+          compose() { docker compose -f "$FILE" --env-file "$RUNNER_TEMP/env" "$@"; }
+          restarts() { compose ps -a -q | xargs docker inspect -f '{{.Name}} {{.RestartCount}}'; }
+          sleep 15
+          before=$(restarts)
+          sleep 30
+          compose ps -a --format '{{.Service}} {{.State}}'
+          if compose ps -a --format '{{.State}}' | grep -qv '^running$'; then exit 1; fi
+          if [ "$before" != "$(restarts)" ]; then echo "A container keeps restarting"; exit 1; fi
+      - name: Logs
+        if: failure()
+        run: docker compose -f "$FILE" --env-file "$RUNNER_TEMP/env" logs --tail 100

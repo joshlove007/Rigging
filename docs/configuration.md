@@ -802,7 +802,9 @@ runs.
 | `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to use (`0` is Arcane's local one) |
 | `RIGGING_ARCANE_WEB_URL` | the address above | Where people open Arcane, for links |
 
-The *Library* installs Uptime Kuma or whoami as a new project as soon as you ask. Rigging can't remove what it
+The *Library* installs a built-in app (Vaultwarden, Immich, Forgejo, Actual Budget, Mealie, Audiobookshelf, Uptime
+Kuma or whoami) as a new project as soon as you ask, with every image pinned by digest. A password an app needs (Immich's
+database) is made on the host and kept in that project's `.env` in Arcane. Rigging can't remove what it
 installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying
 the same name again.
 
