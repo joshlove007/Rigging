@@ -13,6 +13,8 @@ public sealed class ContainerMappingTests
         ["arr_cache"] = Samples.Volume("volume-arr_cache.json"),
     };
 
+    private static readonly DateTimeOffset VolumeMade = new(2026, 11, 30, 18, 4, 10, TimeSpan.Zero);
+
     [Fact]
     public void Maps_a_running_compose_container()
     {
@@ -40,9 +42,9 @@ public sealed class ContainerMappingTests
 
         Assert.Equal(
         [
-            new MountInfo(MountKind.Volume, "/cache", null, "arr_cache", "local", null, true),
+            new MountInfo(MountKind.Volume, "/cache", null, "arr_cache", "local", null, true, VolumeMade),
             new MountInfo(MountKind.Bind, "/config", "/path/to/docker/sonarr", null, null, null, false),
-            new MountInfo(MountKind.Volume, "/data", ":/path/to/media", "arr_media", "local", "nfs", false),
+            new MountInfo(MountKind.Volume, "/data", ":/path/to/media", "arr_media", "local", "nfs", false, VolumeMade),
             new MountInfo(MountKind.Tmpfs, "/run", null, null, null, null, false),
         ], info.Mounts);
 

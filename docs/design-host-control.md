@@ -28,7 +28,7 @@ itself, from its own registry (A.3). There's no Docker pass-through and no free-
 | `stack.stop` | `project`, optional `service`, `plan` | Stops them (Docker's default timeout, or the service's `stop_grace_period`) | `POST /containers/{id}/stop` |
 | `stack.restart` | `project`, optional `service`, `plan` | Restarts them | `POST /containers/{id}/restart` |
 | `stack.apply` | `project`, `plan` (which carries the rendered config hash and every image digest) | Pulls missing digests, then recreates only services whose config changed: create, inspect, start (v1 §4.1). Also how updates (A.6) and isolation without Arcane (#108) recreate | Pull: `POST /images/create`. Create through the bundled Compose: `up --no-start --no-deps --pull never --no-build`, which needs `POST /containers/create`, `POST /containers/{id}/rename`, `POST /containers/{id}/stop`, `DELETE /containers/{id}`, `POST /networks/create`, `POST /volumes/create` and reads *(confirm the exact set, A.2)*. Start: as `stack.start` |
-| `stack.remove` | `project`, `plan` | Stops and deletes the containers and the networks the project made. **Keeps every volume** (`DELETE /containers/{id}` with `v=false`, so even anonymous volumes stay). Bind-mounted files are never touched | `POST .../stop`, `DELETE /containers/{id}`, `DELETE /networks/{id}` |
+| `stack.remove` | `project`, `plan` | Stops and deletes the containers and the networks the project made. **Keeps every volume** (`DELETE /containers/{id}` with no query, so Docker's defaults apply: `v=0`, so even anonymous volumes stay, and `force=0`). Bind-mounted files are never touched | `POST .../stop`, `DELETE /containers/{id}`, `DELETE /networks/{id}` |
 | `stack.adopt`, `stack.release` | `project`, `plan` | A.5. No Docker writes | Reads only |
 | `stack.rollback` | `project`, `plan` | `stack.apply` with the previous digests the registry kept (A.6) | As `stack.apply` |
 
@@ -41,14 +41,14 @@ class from today's GET-only `DockerClient`, and it knows only the paths in this 
 The agent keeps reading Docker through `wollomatic/socket-proxy`. Turning writes on means adding these rules to the
 proxy, on hosts where the agent is the executor. **On a host where Arcane does the writes, the proxy stays exactly as
 it is today** (GET only, as on the NAS now). The proxy anchors each regex itself (`^...$`) and matches the path
-*(confirm it ignores the query string, so it can't check that a pull names a digest)*. `{ref}` below is today's
+only: it ignores the query string, so it can't check that a pull names a digest. `{ref}` below is today's
 pattern `[a-zA-Z0-9][a-zA-Z0-9_.-]*`.
 
 | Method | Path regex | For |
 | --- | --- | --- |
 | POST | `(/v[\d.]+)?/containers/{ref}/(start\|stop\|restart)` | start, stop, restart, and the stop before a recreate or remove |
 | POST | `(/v[\d.]+)?/containers/create` | apply |
-| POST | `(/v[\d.]+)?/containers/{ref}/rename` | Compose's recreate *(confirm it's needed; if not, leave it out)* |
+| POST | `(/v[\d.]+)?/containers/{ref}/rename` | Compose's recreate |
 | DELETE | `(/v[\d.]+)?/containers/{ref}` | remove, and the old container after a recreate |
 | POST | `(/v[\d.]+)?/images/create` | pull by digest |
 | POST | `(/v[\d.]+)?/networks/create` | a Rigging-made project's own networks, and `rg-*` networks (#108) |
@@ -56,7 +56,7 @@ pattern `[a-zA-Z0-9][a-zA-Z0-9_.-]*`.
 | DELETE | `(/v[\d.]+)?/networks/{ref}` | remove, Unrig |
 | POST | `(/v[\d.]+)?/volumes/create` | a Rigging-made project's named volumes |
 | GET | `(/v[\d.]+)?/images/[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*/json` | replaces today's sha256-only rule: Compose inspects images by name |
-| GET | `(/v[\d.]+)?/networks/{ref}` and `(/v[\d.]+)?/volumes` | Compose's reads *(confirm)* |
+| GET | `(/v[\d.]+)?/networks/{ref}` | Compose's reads (it asks for volumes by name, which today's rules already allow) |
 
 Plus **`-allowbindmountfrom=<the allowed app folders>`** (proxy 1.8 and later, hardened in 1.13; the NAS runs 1.14),
 which refuses any create whose bind mounts, or `local` volumes with bind options, reach outside those folders. It must
@@ -73,6 +73,10 @@ secrets, configs, plugins, sessions.
 
 How narrow this really is, said plainly:
 
+- **The proxy ignores query strings.** It matches the path only. So with the `DELETE` rule, anything that can use the
+  proxy can send `DELETE /containers/{ref}?force=1&v=1`, which kills any running container and deletes its anonymous
+  volumes. The proxy can't prevent that. The agent never sends `force` or `v` (Docker's defaults refuse a running
+  container and keep its volumes), and that is all that stands there.
 - A path filter can't read bodies. `POST /containers/create` can ask for a privileged container, and
   `POST /images/create` can also import an image from a URL. The proxy stops exec, build and copy-in even if the agent
   has a bug. `allowbindmountfrom` covers only binds and `local` volumes with `bind` or `rbind` options: its README says
@@ -87,10 +91,13 @@ How narrow this really is, said plainly:
   guarantee "the agent binary can't change anything" (design §4.3) ends on hosts where writes are on. security-model.md
   says so when this is built.
 
-**Stage 1 settles the exact list** in CI (A.10): Compose's real calls, read from the proxy's DEBUG log, and the list
-above trimmed to only those. The agent reports which write calls its Docker path allows (a probe on a random
-container name that can't exist: the proxy's 403 means blocked, Docker's 404 means allowed), and the UI says "writes
-not available on this host" instead of failing halfway.
+**The list is settled in CI** (A.10). The *Socket proxy rules* job runs the pinned proxy at DEBUG with the rules in
+[tests/proxy-rules](../tests/proxy-rules): the agent's reads, its probe, and a Compose create, recreate, start, stop,
+restart and remove. It fails if a call they need is refused, if a rule above is used by nothing (the connect and
+disconnect rule for #108 isn't in it yet), or if a never-allowed call gets through (403, or 405 for a method with no
+rules at all). The agent reports which write calls its Docker path allows (a probe on a random container name that
+can't exist: the proxy's 403 means blocked, Docker's 404 means allowed), and the UI says "writes not available on this
+host" instead of failing halfway.
 
 ### A.3 What the agent may touch, enforced on the agent
 

@@ -12,12 +12,14 @@ public static class AppStatusEngine
 {
     /// <param name="dns">Resolved addresses per host name (empty: doesn't resolve; missing: not checked).</param>
     /// <param name="certificates">The agent's <c>cert.status</c> per host name (missing: not checked).</param>
+    /// <param name="backups">What Arcane has backed up, per host id (missing: unknown).</param>
     public static IReadOnlyList<AppStatus> Compute(
         IReadOnlyList<HostInventory> hosts,
         HomePortSnapshot? homePort,
         IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> dns,
         IReadOnlyDictionary<string, CertificateStatus> certificates,
-        StatusOptions options)
+        StatusOptions options,
+        IReadOnlyDictionary<string, HostBackups>? backups = null)
     {
         ArgumentNullException.ThrowIfNull(hosts);
         ArgumentNullException.ThrowIfNull(dns);
@@ -70,7 +72,7 @@ public static class AppStatusEngine
                 StatusColumns.Tab(homePort, address.Hosts, routes),
                 StatusColumns.SignIn(recognized),
                 health,
-                new BackupStatus(BackupState.Unknown, "Backups: unknown"),
+                BackupStatuses.Of(backups?.GetValueOrDefault(app.Host.HostId), app.App.Id, options.Now),
                 [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))])
             {
                 // Not while the gate's routes are unknown: one of them may lead here.

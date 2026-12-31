@@ -127,6 +127,10 @@ internal sealed class EngineHarness : IAsyncDisposable
             VerifyDelay = TimeSpan.Zero,
         };
         var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
+        var backups = new AppBackupOperations(store.Arcane, () => h.Docker, h.Arcane, jobs, log, TimeProvider.System)
+        {
+            PollEvery = TimeSpan.FromMilliseconds(5),
+        };
         var azureSetup = new AzureSetup(h.Azure, store, settings, new AzureDnsTest(dns),
             name => h.AgentEnvironment.GetValueOrDefault(name), TimeProvider.System, log)
         {
@@ -144,6 +148,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Proxy = proxy,
             Library = library,
             Apps = apps,
+            Backups = backups,
             Jobs = jobs,
             Router = router,
             Images = images,
