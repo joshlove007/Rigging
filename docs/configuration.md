@@ -419,7 +419,9 @@ changes it (Azure DNS has no dynamic DNS of its own). Switch it on, and pick whe
 **Also keep these records on my address** lists the A records in Rigging's zones that Rigging didn't make and that
 point at your public IP now, such as a `*` wildcard or the domain itself. Tick one and it moves along with Rigging's
 own records. Ticking asks you to confirm it's you (a two-factor code, or signing in again), and ticking and unticking
-are audited (`settings.dns.dynamic.keep`). A ticked record that someone points somewhere else is never overwritten: it
+are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (on the host's page): the host's agent
+alerts you through them straight away, shows the record as **Waiting** for 15 minutes (with **Cancel**), and alerts you
+again when it starts following. Unticking is immediate. A ticked record that someone points somewhere else is never overwritten: it
 shows **Problem** on the card and is audited once (`dns.public-address.kept-changed`).
 
 Rigging checks every 5 minutes, and at once when you save or press **Check now**. A new address has to be read twice in

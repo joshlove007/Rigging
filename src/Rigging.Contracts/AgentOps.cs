@@ -28,6 +28,9 @@ public static class AgentOps
 
     /// <summary>Adds a record Rigging didn't make to, or takes it off, the agent's own dynamic DNS list.</summary>
     public const string DnsKeep = "dns.keep";
+
+    /// <summary>Reads the agent's dynamic DNS list and the keeps still waiting.</summary>
+    public const string DnsFollowList = "dns.follow.list";
     public const string SettingsGet = "settings.get";
     public const string SettingsSet = "settings.set";
     public const string SettingsTest = "settings.test";
@@ -104,7 +107,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet,
+        AlertsGet, DnsFollowList,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>

@@ -110,6 +110,42 @@ public sealed class DynamicDnsTests
     }
 
     [Fact]
+    public async Task A_new_keep_needs_the_hosts_own_alerts_waits_15_minutes_and_is_alerted_twice()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        await AddAzureAsync(h);
+        Ready(h.Get<DynamicDnsWatcher>());
+        h.Azure.AddA("*", "203.0.113.7");
+        var dns = h.Get<DnsService>();
+
+        h.AgentAlertsWorking = false;
+        var refused = await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct);
+        Assert.Equal(DnsStates.Refused, refused.State);
+        Assert.StartsWith("Set up this host's own alerts first", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(h.AgentAlerts);
+
+        h.AgentAlertsWorking = true;
+        h.AgentDns.KeepDelay = TimeSpan.FromMinutes(15);
+        Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct)).State);
+        Assert.Contains("asked to follow", Assert.Single(h.AgentAlerts).Title, StringComparison.Ordinal);
+        var waiting = Assert.Single((await dns.FollowListAsync(h.HostId, h.Ct))!.Pending);
+        Assert.Equal("*.one.example.com", waiting.Name);
+        Assert.Equal(waiting.RequestedAt + TimeSpan.FromMinutes(15), waiting.At);
+        Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "203.0.113.8", EngineHarness.Admin, h.Ct)).State);
+
+        // Cancelled at once; asked again and the wait over, it takes effect and says so.
+        Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", false, EngineHarness.Admin, h.Ct)).State);
+        Assert.Empty((await dns.FollowListAsync(h.HostId, h.Ct))!.Pending);
+        Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct)).State);
+        h.AgentDns.KeepDelay = TimeSpan.Zero;
+        Assert.Equal(["*.one.example.com"], (await dns.FollowListAsync(h.HostId, h.Ct))!.Names);
+        Assert.Contains("now follows", h.AgentAlerts.Last().Title, StringComparison.Ordinal);
+        Assert.Equal(3, h.AgentAlerts.Count);
+        Assert.Equal(DnsStates.Applied, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "203.0.113.8", EngineHarness.Admin, h.Ct)).State);
+    }
+
+    [Fact]
     public async Task A_kept_record_changed_by_someone_else_is_left_alone_and_shown_as_a_problem()
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");

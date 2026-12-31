@@ -92,7 +92,8 @@ public sealed record DynamicDnsSettings
 public sealed record DynamicDnsCheck(DateTimeOffset At, bool Ok, string Message, string? Address = null);
 
 /// <summary>An A record that isn't Rigging's, offered on the card to keep on the public IP; <see cref="Problem"/> when a kept one moved elsewhere.</summary>
-public sealed record KeepCandidate(string Zone, string FullName, string? Value, bool Kept, string? Problem, string HostId = "");
+/// <param name="WaitsUntil">A keep the host's agent is still holding back (its clock), cancellable until then.</param>
+public sealed record KeepCandidate(string Zone, string FullName, string? Value, bool Kept, string? Problem, string HostId = "", DateTimeOffset? WaitsUntil = null);
 
 /// <summary>
 /// Watches this network's public IPv4 address. When a new one is read twice in a row, at least
@@ -413,6 +414,7 @@ internal sealed partial class DynamicDnsWatcher(
         foreach (var zone in (await dns.ZonesAsync(ct)).Where(z => !IsDuck(z.Zone)))
         {
             var view = await dns.ListAsync(zone.Host.Id, zone.Zone, ct);
+            var follow = await dns.FollowListAsync(zone.Host.Id, ct);
             foreach (var record in view.Records.Where(r => r.Type == "A" && r.Owner != DnsRecordOwner.Rigging))
             {
                 var kept = settings.Keep.Contains(record.FullName, StringComparer.Ordinal);
@@ -422,7 +424,8 @@ internal sealed partial class DynamicDnsWatcher(
                     var problem = kept && (value is null || !addresses.Contains(value)) || state.Problems.Contains(record.FullName)
                         ? "Changed outside Rigging: it points elsewhere now, so it's left alone."
                         : null;
-                    list.Add(new(zone.Zone, record.FullName, value, kept, problem, zone.Host.Id));
+                    var waits = follow?.Pending.FirstOrDefault(p => p.Name == record.FullName)?.At;
+                    list.Add(new(zone.Zone, record.FullName, value, kept, problem, zone.Host.Id, kept ? waits : null));
                 }
             }
         }

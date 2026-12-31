@@ -101,6 +101,19 @@ public sealed class DnsService(
     public Task<DnsChange> FollowAsync(string hostId, string zone, string name, string from, string to, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsFollow, new DnsFollowArgs(zone, name, from, to), name, $"{from} -> {to}", "dns.record.followed", actor, ct);
 
+    /// <summary>Dynamic DNS: the host agent's follow list and the keeps still waiting; null when it can't say.</summary>
+    public async Task<DnsFollowList?> FollowListAsync(string hostId, CancellationToken ct)
+    {
+        try
+        {
+            return await agents.AskAsync<DnsFollowList>(hostId, AgentOps.DnsFollowList, null, ct);
+        }
+        catch (AgentCallException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Dynamic DNS: puts a record Rigging didn't make on the host agent's follow list, or takes it off.</summary>
     public Task<DnsChange> KeepAsync(string hostId, string zone, string name, bool keep, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsKeep, new DnsKeepArgs(zone, name, keep), name, keep ? "follow the public IP" : "stop following",

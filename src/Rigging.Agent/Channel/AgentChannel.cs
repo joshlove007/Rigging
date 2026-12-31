@@ -298,6 +298,8 @@ internal sealed class AgentChannel(
                     ? Ok(await ChangedAsync(Certs.IssueAsync(issue, ct),
                         r => $"cert.issue {string.Join(' ', issue.Names.Select(ReadCommands.TerminalSafe))}: {(r.Ok ? "issued" : r.Code)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.DnsFollowList when Dns is not null:
+                return Ok(Dns.FollowView());
             case AgentOps.DnsList when Dns is not null:
                 return Ok(await Dns.ListAsync(ChannelMessages.ReadBody<DnsListArgs>(args) ?? new(), ct));
             case AgentOps.DnsUpsert when Dns is not null:

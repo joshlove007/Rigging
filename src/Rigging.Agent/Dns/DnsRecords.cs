@@ -313,28 +313,86 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
     private readonly Lock _followLock = new();
 
-    // The records Rigging didn't make that an admin chose to keep on the public IP (full names), stored by the agent so
-    // the control plane alone can't widen what dns.follow may rewrite.
-    private HashSet<string> FollowList()
+    /// <summary>How long a new keep waits, on this agent's clock, before dns.follow may move the record.</summary>
+    public static readonly TimeSpan DefaultKeepDelay = TimeSpan.FromMinutes(15);
+
+    internal TimeSpan KeepDelay { get; set; } = DefaultKeepDelay;
+
+    /// <summary>Whether this host's own alerts work (<see cref="Alerts.AgentAlerts.IsWorking"/>); a keep needs them.</summary>
+    internal Func<bool>? AlertsWorking { get; set; }
+
+    /// <summary>Sends an alert to this host's own target (<see cref="Alerts.AgentAlerts.Send"/>).</summary>
+    internal Action<Alerts.AgentAlert>? Alert { get; set; }
+
+    /// <param name="Names">Records that follow the public IP now.</param>
+    /// <param name="Pending">Records asked for, with when they were (this agent's clock).</param>
+    internal sealed record FollowState(List<string> Names, List<DnsKeepPending> Pending);
+
+    // The records Rigging didn't make that an admin chose to keep on the public IP, stored by the agent so the control
+    // plane alone can't widen what dns.follow may rewrite: a new one waits KeepDelay, and this host's own alerts say so
+    // when it's asked for and when it takes effect. Call under _followLock.
+    private FollowState ReadFollow()
     {
-        lock (_followLock)
+        try
         {
-            try
-            {
-                return File.Exists(FollowPath)
-                    ? new HashSet<string>(JsonSerializer.Deserialize<string[]>(File.ReadAllText(FollowPath)) ?? [], StringComparer.Ordinal)
-                    : new HashSet<string>(StringComparer.Ordinal);
-            }
-            catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-            {
-                return new HashSet<string>(StringComparer.Ordinal);
-            }
+            return File.Exists(FollowPath)
+                ? JsonSerializer.Deserialize<FollowState>(File.ReadAllText(FollowPath)) ?? new([], [])
+                : new([], []);
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return new([], []);
         }
     }
 
+    private void WriteFollow(FollowState state)
+    {
+        Directory.CreateDirectory(stateDirectory);
+        var temp = FollowPath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(state));
+        File.Move(temp, FollowPath, overwrite: true);
+    }
+
+    // The list as it is now: keeps whose wait is over take effect (and are alerted) first.
+    private FollowState Follow()
+    {
+        lock (_followLock)
+        {
+            var state = ReadFollow();
+            var now = time.GetUtcNow();
+            var due = state.Pending.Where(p => p.RequestedAt + KeepDelay <= now).ToList();
+            if (due.Count == 0)
+            {
+                return state;
+            }
+
+            state = new([.. state.Names.Union(due.Select(d => d.Name), StringComparer.Ordinal)], [.. state.Pending.Except(due)]);
+            WriteFollow(state);
+            foreach (var d in due)
+            {
+                Alert?.Invoke(new(
+                    "Dynamic DNS: a record now follows the public IP",
+                    $"{d.Name} now follows this network's public IP: Rigging moves it when the address changes. Untick it on Rigging's DNS settings page to stop."));
+            }
+
+            return state;
+        }
+    }
+
+    private HashSet<string> FollowList() => new(Follow().Names, StringComparer.Ordinal);
+
+    /// <summary><c>dns.follow.list</c>: the records on this agent's dynamic DNS list, and the ones still waiting.</summary>
+    public DnsFollowList FollowView()
+    {
+        var state = Follow();
+        return new(state.Names, [.. state.Pending.Select(p => p with { At = p.RequestedAt + KeepDelay })]);
+    }
+
     /// <summary>
-    /// Puts an A record Rigging didn't make on this agent's dynamic DNS list, or takes it off. Only a single-address A
-    /// record on a public IPv4 address in one of the agent's Azure zones can go on it; the apex and wildcards can.
+    /// <c>dns.keep</c>: asks for an A record Rigging didn't make to go on this agent's dynamic DNS list, or takes it off
+    /// (and cancels a waiting one) at once. Only a single-address A record on a public IPv4 address in one of the agent's
+    /// Azure zones can be asked for, the apex and wildcards included, and only while this host's own alerts work: the
+    /// request is alerted there, waits <see cref="KeepDelay"/>, and is alerted again when it takes effect.
     /// </summary>
     public async Task<DnsChange> KeepAsync(DnsKeepArgs args, CancellationToken ct)
     {
@@ -352,6 +410,12 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             fqdn = name == "@" ? dns.Zone : $"{name}.{dns.Zone}";
             if (args.Keep)
             {
+                if (AlertsWorking?.Invoke() != true)
+                {
+                    return Result(DnsStates.Refused, fqdn,
+                        "Set up this host's own alerts first (on the host's page), so it can tell you when a record is added to its dynamic DNS list.");
+                }
+
                 using var azure = Client(dns);
                 if (await azure.GetAsync("A", name, ct) is not { Target: { } target } || !IPAddress.TryParse(target, out var at) || !IsPublicV4(at))
                 {
@@ -368,22 +432,35 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             return Result(DnsStates.Refused, args.Name, Describe(e));
         }
 
+        var now = time.GetUtcNow();
         lock (_followLock)
         {
-            var list = FollowList();
-            var changed = args.Keep ? list.Add(fqdn) : list.Remove(fqdn);
-            if (!changed)
+            var state = ReadFollow();
+            if (!args.Keep)
+            {
+                var gone = new FollowState([.. state.Names.Where(n => n != fqdn)], [.. state.Pending.Where(p => p.Name != fqdn)]);
+                if (gone.Names.Count == state.Names.Count && gone.Pending.Count == state.Pending.Count)
+                {
+                    return Result(DnsStates.Unchanged, fqdn, "Already so.");
+                }
+
+                WriteFollow(gone);
+                return Result(DnsStates.Applied, fqdn, $"{fqdn} no longer follows the public IP.");
+            }
+
+            if (state.Names.Contains(fqdn) || state.Pending.Any(p => p.Name == fqdn))
             {
                 return Result(DnsStates.Unchanged, fqdn, "Already so.");
             }
 
-            Directory.CreateDirectory(stateDirectory);
-            var temp = FollowPath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(list.Order(StringComparer.Ordinal).ToArray()));
-            File.Move(temp, FollowPath, overwrite: true);
+            WriteFollow(state with { Pending = [.. state.Pending, new(fqdn, now)] });
         }
 
-        return Result(DnsStates.Applied, fqdn, args.Keep ? $"{fqdn} follows the public IP." : $"{fqdn} no longer follows the public IP.");
+        var from = (now + KeepDelay).UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+        Alert?.Invoke(new(
+            "Dynamic DNS: a record was asked to follow the public IP",
+            $"Rigging asked for {fqdn} to follow this network's public IP. It takes effect at {from} UTC. If you didn't ask for this, press Cancel next to it on Rigging's DNS settings page."));
+        return Result(DnsStates.Applied, fqdn, $"{fqdn} follows the public IP from {from} UTC.");
     }
 
     // Public unicast IPv4 only: never local, private, CGNAT, multicast, documentation, 6to4 relay or broadcast.

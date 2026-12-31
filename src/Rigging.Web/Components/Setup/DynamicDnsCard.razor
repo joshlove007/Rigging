@@ -67,13 +67,21 @@
         {
             <p class="rg-muted rg-small">
                 Records Rigging didn't make that point at your public IP now, such as a <code>*</code> wildcard or the
-                domain itself. Tick one and it moves with Rigging's own. Ticking asks you to confirm it's you.
+                domain itself. Tick one and it moves with Rigging's own. Ticking asks you to confirm it's you, needs the
+                host's own alerts set up, and takes effect 15 minutes later; the host alerts you when it's asked for and
+                when it starts.
             </p>
             @foreach (var c in _candidates)
             {
                 <div class="d-flex align-center gap-2">
                     <MudCheckBox T="bool" Value="c.Kept" Disabled="_keeping" Color="Color.Primary"
                                  ValueChanged="@(on => KeepAsync(c.FullName, on))" Label="@($"{c.FullName} ({c.Value ?? "several addresses"})")" />
+                    @if (c.WaitsUntil is { } until)
+                    {
+                        <StatusBadge Label="Waiting" Status="Tone.Warn" Title="For safety, the host's agent waits 15 minutes before a new record follows your public IP, and alerts you through its own alerts."
+                                     Detail="@($"from {until.ToLocalTime():HH:mm}, {Math.Max(0, (int)Math.Ceiling((until - DateTimeOffset.UtcNow).TotalMinutes))} min")" />
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_keeping" OnClick="@(() => KeepAsync(c.FullName, false))">Cancel</MudButton>
+                    }
                     @if (c.Problem is { } problem)
                     {
                         <StatusBadge Label="Problem" Status="Tone.Bad" Title="@problem" Detail="changed outside Rigging" />
@@ -172,7 +180,7 @@
             }
             else
             {
-                Snackbar.Add(on ? $"{name} follows your public IP now" : $"{name} no longer follows your public IP", Severity.Normal);
+                Snackbar.Add(on ? $"{name} follows your public IP in 15 minutes. The host alerts you now and then" : $"{name} no longer follows your public IP", Severity.Normal);
             }
 
             await LoadCandidatesAsync();

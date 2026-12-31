@@ -117,6 +117,8 @@ internal static class ChannelCommands
             using var alertTransport = new AlertTransport(TimeProvider.System);
             using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
             var alertLoop = alerts.RunAsync(stop.Token);
+            dns.AlertsWorking = () => alerts.IsWorking;
+            dns.Alert = alerts.Send;
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();
