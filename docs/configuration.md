@@ -401,9 +401,9 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 - In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
   HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
   and asks you to acknowledge that.
-- Docked, HomePort's top bar is the only one: Rigging hides its own and keeps its side menu. **Settings > Portals >
-  Show navigation in HomePort's top bar when docked** moves the menu (Overview, Apps, Containers, Hosts, DNS, Reverse
-  proxy, Network, Settings) into HomePort's bar instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Docked, HomePort's top bar is the only one: Rigging hides its own and its menu (Overview, Apps, Containers, Hosts,
+  DNS, Reverse proxy, Network, Settings) moves into HomePort's bar, so the frame shows one menu. **Settings > Portals >
+  Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
 - Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
