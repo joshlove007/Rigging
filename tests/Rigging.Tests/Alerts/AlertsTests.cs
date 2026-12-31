@@ -566,6 +566,86 @@ public sealed class AlertsTests
     }
 
     [Fact]
+    public async Task An_audit_entrys_tier_0_alert_is_stored_and_sent_once_even_if_the_watcher_reads_it_again()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        await watcher.ScanAsync(Ct);
+        await WaitUntilAsync(() => hooks.Requests.Count == 1);
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        var id = await AuditAsync(app, "host.paired");
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var entry = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Audit.AsNoTracking().SingleAsync(a => a.Id == id, Ct);
+            var alert = AlertWatcher.Classify(entry)! with { AuditId = id };
+
+            // Stored twice before the checkpoint moved (a crash in between): the key keeps it to one row.
+            await sender.QueueTier0Async(alert, Ct);
+            await sender.QueueTier0Async(alert with { Id = Guid.NewGuid() }, Ct);
+        }
+
+        await WaitUntilAsync(() => hooks.Requests.Count == 2);
+        await WaitUntilAsync(async () => await app.Services.GetRequiredService<AlertOutbox>().CountAsync(Ct) == 0);
+
+        // Sent, and then the restarted watcher reads the entry again: it finds the sent marker and doesn't send it twice.
+        await watcher.ScanAsync(Ct);
+        await Task.Delay(300, Ct);
+        Assert.Equal(2, hooks.Requests.Count);
+
+        // Once the checkpoint covers the entry, its marker goes.
+        await WaitUntilAsync(() => State(app).After >= id);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            Assert.False(await scope.ServiceProvider.GetRequiredService<RiggingDb>().Settings.AnyAsync(s => s.Key == AlertOutbox.Prefix + "audit-" + id, Ct));
+        }
+    }
+
+    [Fact]
+    public async Task A_stored_alert_whose_secret_was_rotated_is_tried_once_more_with_the_new_one()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var store = app.Services.GetRequiredService<AlertSettingsStore>();
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        const string rotated = "a-new-signing-secret-after-a-leak";
+        // The receiver only takes the new signature, as it would after the secret was rotated.
+        hooks.Accept = r => r.Headers[AlertPayload.SignatureHeader] == AlertPayload.Sign(r.Body, rotated);
+        var alert = new Alert(AlertEvent.Credential, "Connection saved", "x", DateTimeOffset.UtcNow, "k");
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            await app.Services.GetRequiredService<AlertOutbox>().AddAsync(
+                await AlertSender.SnapshotAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), alert, await store.ReadAsync(Ct), Ct), Ct);
+        }
+
+        await store.SaveAsync((await store.ReadAsync(Ct)).Settings, new AlertSecretsInput { WebhookSecret = rotated }, "admin example", null, Ct);
+        await sender.SweepAsync(Ct);
+        await WaitUntilAsync(() => sender.Recent().Any(d => d.AlertId == alert.Id));
+
+        Assert.Equal(2, hooks.Requests.Count(r => r.Body.Length > 0 && Encoding.UTF8.GetString(r.Body).Contains(alert.Id.ToString(), StringComparison.Ordinal)));
+        Assert.True(sender.Recent().Single(d => d.AlertId == alert.Id).Delivered);
+    }
+
+    [Fact]
+    public void A_new_secret_is_only_used_for_the_same_destination()
+    {
+        var settings = new AlertSettings { Webhook = new() { Enabled = true }, Ntfy = new() { Enabled = true, Server = "https://ntfy.example.com" } };
+        var then = new AlertConfig(settings, new AlertSecrets(WebhookUrl, "old-secret-0123456789", Topic, "tk_old"));
+
+        Assert.Equal("new-secret-0123456789", AlertSender.Rotated(AlertChannel.Webhook, then,
+            new AlertConfig(settings, new AlertSecrets(WebhookUrl, "new-secret-0123456789", Topic, "tk_old")))!.Secrets.WebhookSecret);
+        Assert.Null(AlertSender.Rotated(AlertChannel.Webhook, then,
+            new AlertConfig(settings, new AlertSecrets("https://other.example.com/hook", "new-secret-0123456789", Topic, "tk_old"))));
+        Assert.Null(AlertSender.Rotated(AlertChannel.Webhook, then, then));
+        Assert.Equal("tk_new", AlertSender.Rotated(AlertChannel.Ntfy, then,
+            new AlertConfig(settings, new AlertSecrets(WebhookUrl, "old-secret-0123456789", Topic, "tk_new")))!.Secrets.NtfyToken);
+        Assert.Null(AlertSender.Rotated(AlertChannel.Ntfy, then,
+            new AlertConfig(settings with { Ntfy = settings.Ntfy with { Server = "https://ntfy.other.example.com" } }, new AlertSecrets(WebhookUrl, "x", Topic, "tk_new"))));
+    }
+
+    [Fact]
     public async Task Moving_alerts_elsewhere_tells_the_old_channel()
     {
         await using var factory = new RiggingFactory();
@@ -709,6 +789,9 @@ public sealed class AlertsTests
 
         public HttpStatusCode Always { get; set; } = HttpStatusCode.OK;
 
+        /// <summary>When set, requests it refuses get 401.</summary>
+        public Func<Sent, bool>? Accept { get; set; }
+
         /// <summary>When set, requests wait for it (counted in <see cref="Waiting"/>).</summary>
         public TaskCompletionSource? Gate { get; set; }
 
@@ -740,7 +823,13 @@ public sealed class AlertsTests
             await hooks.PassAsync(cancellationToken);
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
             var headers = request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
-            hooks.Add(new Sent(request.RequestUri!, body, headers));
+            var sent = new Sent(request.RequestUri!, body, headers);
+            hooks.Add(sent);
+            if (hooks.Accept is { } accept && !accept(sent))
+            {
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            }
+
             return new HttpResponseMessage(hooks.Status.TryDequeue(out var status) ? status : hooks.Always);
         }
     }

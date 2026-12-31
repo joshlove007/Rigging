@@ -43,7 +43,7 @@ internal sealed partial class AlertSender(
     private readonly SemaphoreSlim _running = new(Parallel, Parallel);
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Dictionary<string, DateTimeOffset> _throttle = new(StringComparer.Ordinal);
-    private readonly HashSet<Guid> _loaded = [];
+    private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
     private readonly LinkedList<AlertDelivery> _recent = new();
     private readonly Lock _lock = new();
     private int _heldBack;
@@ -99,9 +99,11 @@ internal sealed partial class AlertSender(
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        outbox.Add(db, await SnapshotAsync(db, alert, config ?? await store.ReadAsync(ct), ct));
-        await db.SaveChangesAsync(ct);
-        Wake();
+        // False when this audit entry's alert is already stored (or sent): never twice.
+        if (await outbox.AddAsync(await SnapshotAsync(db, alert, config ?? await store.ReadAsync(ct), ct), ct))
+        {
+            Wake();
+        }
     }
 
     /// <summary>
@@ -232,7 +234,7 @@ internal sealed partial class AlertSender(
 
     internal async Task SweepAsync(CancellationToken ct)
     {
-        HashSet<Guid> loaded;
+        HashSet<string> loaded;
         lock (_lock)
         {
             loaded = [.. _loaded];
@@ -242,7 +244,7 @@ internal sealed partial class AlertSender(
         {
             lock (_lock)
             {
-                if (!_loaded.Add(item.Alert.Id))
+                if (!_loaded.Add(AlertOutbox.Key(item.Alert)))
                 {
                     continue;
                 }
@@ -253,7 +255,7 @@ internal sealed partial class AlertSender(
                 // Full: it stays stored and the next sweep tries again.
                 lock (_lock)
                 {
-                    _loaded.Remove(item.Alert.Id);
+                    _loaded.Remove(AlertOutbox.Key(item.Alert));
                 }
 
                 return;
@@ -301,10 +303,10 @@ internal sealed partial class AlertSender(
         {
             if (queued.Stored is not null)
             {
-                await outbox.RemoveAsync(alert.Id, CancellationToken.None);
+                await outbox.RemoveAsync(alert, CancellationToken.None);
                 lock (_lock)
                 {
-                    _loaded.Remove(alert.Id);
+                    _loaded.Remove(AlertOutbox.Key(alert));
                 }
             }
             else if (alert.AuditId is { } id && OnDone is { } done)
@@ -361,6 +363,14 @@ internal sealed partial class AlertSender(
             await Task.Delay(retry.Delays[attempt++], time, ct);
         }
 
+        // A stored alert carries the secret from when it was queued. If that has been replaced since (a leaked one
+        // rotated) and the destination is the same, it's tried once more with the current one before it's given up.
+        if (!result.Delivered && !recheck && channel != AlertChannel.Email
+            && Rotated(channel, config, await store.ReadAsync(ct)) is { } current)
+        {
+            result = await channels.SendAsync(channel, alert, current, to, ct);
+        }
+
         // Audited before it's listed, so the list never shows a failure the audit log doesn't have yet.
         if (!result.Delivered)
         {
@@ -372,6 +382,24 @@ internal sealed partial class AlertSender(
         }
 
         Record(new AlertDelivery(alert.Id, alert.Title, alert.Event, channel, time.GetUtcNow(), result.Delivered, result.Detail));
+    }
+
+    /// <summary>
+    /// <paramref name="config"/> with today's secret for <paramref name="channel"/>, when the destination (webhook address,
+    /// or ntfy server and topic) is unchanged and only the secret differs; else null.
+    /// </summary>
+    internal static AlertConfig? Rotated(AlertChannel channel, AlertConfig config, AlertConfig current)
+    {
+        var (then, now) = (config.Secrets, current.Secrets);
+        return channel switch
+        {
+            AlertChannel.Webhook when then.WebhookUrl == now.WebhookUrl && now.WebhookSecret is { Length: > 0 } && now.WebhookSecret != then.WebhookSecret =>
+                new AlertConfig(config.Settings, new AlertSecrets(then.WebhookUrl, now.WebhookSecret, then.NtfyTopic, then.NtfyToken)),
+            AlertChannel.Ntfy when then.NtfyTopic == now.NtfyTopic
+                && string.Equals(config.Settings.Ntfy.Server, current.Settings.Ntfy.Server, StringComparison.OrdinalIgnoreCase) && now.NtfyToken != then.NtfyToken =>
+                new AlertConfig(config.Settings, new AlertSecrets(then.WebhookUrl, then.WebhookSecret, then.NtfyTopic, now.NtfyToken)),
+            _ => null,
+        };
     }
 
     /// <summary>Who a channel sends to: for email, the stored or chosen admins' addresses (none: one try that says so); else once.</summary>
