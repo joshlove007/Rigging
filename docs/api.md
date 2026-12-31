@@ -6,7 +6,7 @@ no token can approve.
 ## Tokens
 
 Make a token in **Settings → Manage API tokens** (`/settings/tokens`, a page that never opens inside a frame, so a
-host showing Rigging can't cover it): a name ("Claude Code on josh-laptop"), a lifetime (7 days by default, at most
+host showing Rigging can't cover it): a name ("Claude Code on laptop"), a lifetime (7 days by default, at most
 90) and, optionally, the addresses it may be used from. The token, `rg_` plus 43 characters, is shown once. Rigging
 keeps only its SHA-256 and its first 8 characters, which the token page shows so you can tell tokens apart. A token:
 

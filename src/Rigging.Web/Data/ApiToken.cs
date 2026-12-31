@@ -9,7 +9,7 @@ public sealed class ApiToken
 {
     public int Id { get; set; }
 
-    /// <summary>What uses it, for example "Claude Code on josh-laptop".</summary>
+    /// <summary>What uses it, for example "Claude Code on laptop".</summary>
     public required string Name { get; set; }
 
     /// <summary>The first 8 characters of the token (<c>rg_</c> and 5 more), shown so people can tell tokens apart.</summary>

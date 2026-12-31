@@ -104,8 +104,8 @@ public sealed class CertificateProbeTests
     }
 
     [Theory]
-    [InlineData("photos.josh-nas.com", 443)]
-    [InlineData("192.168.0.113", 8443)]
+    [InlineData("photos.example.com", 443)]
+    [InlineData("192.168.1.10", 8443)]
     [InlineData("::1", 1)]
     [InlineData("localhost", 65535)]
     public void Accepts_names_and_addresses(string host, int port) => Assert.True(CertificateProbe.IsValidTarget(host, port));

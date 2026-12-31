@@ -26,13 +26,13 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
    command line:
 
    ```sh
-   docker exec -it rigging dotnet Rigging.Web.dll admin create josh
+   docker exec -it rigging dotnet Rigging.Web.dll admin create alex
    ```
 
    From a script, pipe it in instead (`read -rs PASSWORD` keeps it out of your shell history):
 
    ```sh
-   printf '%s\n' "$PASSWORD" | docker exec -i rigging dotnet Rigging.Web.dll admin create josh
+   printf '%s\n' "$PASSWORD" | docker exec -i rigging dotnet Rigging.Web.dll admin create alex
    ```
 
    It prints a one-time enrollment code like `K7QXM-2PD4R`. Keep it: you need it the first time you sign in. It works
@@ -90,7 +90,7 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
      In v0 a container-name route is confirmed when the container **publishes or exposes** the route's port over TCP
      (here, container port 8989, either mapped to a host port or only exposed by the container or its image). A route
      to the container's own address on a network HomePort's container shares (for example
-     `http://10.250.80.11:8080`) is matched the same way.
+     `http://10.20.80.11:8080`) is matched the same way.
    - **Edge container (optional):** HomePort's container name or id on this host. Leave it empty and Rigging finds
      HomePort's container by its image, which works when there's exactly one.
 

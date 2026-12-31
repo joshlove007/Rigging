@@ -51,7 +51,7 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public CancellationToken Ct => _stop.Token;
 
-    public static Actor Admin { get; } = new("admin josh", "192.168.1.5");
+    public static Actor Admin { get; } = new("admin alex", "192.168.1.5");
 
     public T Get<T>() where T : notnull => App.Services.GetRequiredService<T>();
 
