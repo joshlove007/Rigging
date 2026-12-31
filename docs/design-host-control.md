@@ -120,14 +120,26 @@ A compromised control plane can send any request. So the agent decides, from its
   (`ghcr.io/immich-app/immich-server` to anything else) is a widening change (A.4): agent-timed cool-down, tier-0
   alert, step-up.
 - **Each project gets only its own folders.** A Rigging-made project may bind only inside its own sub-folder,
-  `<allowed folder>/<project>/`, made and recorded when the project is created. An adopted project keeps exactly the
-  bind sources found at adoption, recorded in the registry; a later apply can't add others. And any folder that another
-  managed or protected project's containers mount, worked out from live `inspect` data at each create (not from a
-  list), is refused for every other project, at, inside or above it. So a new project can't bind
-  `/volume1/docker/vaultwarden` or HomePort's config.
-- **Volumes.** Refused, top-level or inline: any volume driver other than `local`; any `driver_opts` on a volume the
-  agent didn't create itself for this project (that's what stops NFS, CIFS and `type: ext4, device: /dev/...`); named
-  volumes that already exist and belong to another project; `volumes_from`; and `tmpfs` mounts over 1 GiB.
+  `<allowed folder>/<project>/`, which must **not exist yet**. An adopted project keeps exactly the bind sources found
+  at adoption, recorded in the registry; a later apply can't add others. And any folder that **any** container on the
+  host mounts (managed, protected or unmanaged, worked out from live `inspect` data at each create, not from a list) is
+  refused for every other project, at, inside or above it. So a new project can't bind
+  `/volume1/docker/vaultwarden`, HomePort's config, or `/volume1/docker/plex` used by an unmanaged Plex.
+- **Who makes that folder.** The agent mounts the allowed folders read-only, and a folder Docker makes from a short
+  bind is owned by root, so neither works. Instead the first step of a new project's apply is a one-shot **prepare
+  container** that the agent builds itself, never from a plan: the agent's own running image by digest, user 0 with
+  every capability dropped except `CHOWN`, no network, read-only root, binding only the one allowed folder. It runs the
+  agent binary's `prepare-folder`, which `mkdir`s `<project>` (failing if it exists: exclusive), sets mode 0750, then
+  `chown`s it to the uid and gid the recipe names for that service (default the agent's own, 1654). The folder is
+  recorded in the registry; the agent checks the result with its read-only mount before going on. Only this built-in
+  container may have `CHOWN`; any plan asking for a capability is still refused.
+- **Volumes.** A new project may use only volumes the agent creates for it in that plan (named `<project>_<name>`,
+  labelled `io.rigging.project`), recorded in the registry so later applies and rollbacks keep them. An adopted
+  project keeps exactly the volumes found at adoption, recorded like its binds. **Any other existing volume is
+  refused, whoever owns it**, `external: true` included: Vaultwarden's `vw-data` from a plain `docker run` carries no
+  compose label, so ownership can't be read from labels. Also refused, top-level or inline: any volume driver other
+  than `local`; any `driver_opts` on a volume the agent didn't create itself for this project (that's what stops NFS,
+  CIFS and `type: ext4, device: /dev/...`); `volumes_from`; and `tmpfs` mounts over 1 GiB.
 - **Policy checks** on the fully rendered config before create, as design §5.4: no privileged, host network, PID or
   IPC, devices, added capabilities, Docker socket, or mounts into the **protected folders** (the agent's state folder,
   the secrets root and the host plugin's folder, B.1, compared by file identity as design §5.4 does).
@@ -271,16 +283,21 @@ Below, `<root>` is the plugin's folder: `/var/lib/rigging-host` on Debian and Ub
   `<root>/etc/allow.yaml` on DSM; root-owned, 0644), runs one fixed action, and writes the result to `<root>/outbox/`.
   There's no shell, no command field and no script field in a request: each operation is a code path in the handler
   with typed inputs.
-- **The agent** gets three extra mounts: `facts` read-only, and in full mode `inbox` read-write and `outbox` read-only.
-  It gains no capability and no host path beyond those folders.
+- **The agent** gets three extra mounts: `facts` read-only, and in full mode `spool` read-write and `outbox`
+  read-only. It gains no capability and no host path beyond those folders.
 
 **The inbox protocol.** A root program reading files an unprivileged user wrote, done exactly so:
 
-1. `<root>/inbox` is owned by root, group 1654 (the agent's), mode 1730: the agent can add files but can't list,
-   rename or delete others', and can't replace the folder. `<root>/processing`, `done`, `rejected` and `state` are
-   root-only (0700), on the same filesystem.
+1. `<root>/spool` is root-owned (0755) and is the agent's only writable mount. It holds `staging/` (owned by 1654,
+   0700, never read by the handler) and `inbox/` (owned by root, group 1654, mode 1730: the agent can add files but
+   can't list, rename or delete others', and can't replace the folder). The agent writes a request in `staging/`,
+   `fsync`s it, then `rename(2)`s it into `inbox/<id>.json`. Both are in one mount, so the rename is atomic (across
+   two bind mounts it would fail with EXDEV), and a file appears in the inbox only once it's complete. The agent clears
+   leftovers in `staging/` when it starts. `<root>/processing`, `done`, `rejected` and `state` are root-only (0700), on
+   the same filesystem as the inbox.
 2. For **every** entry, whatever it is, the handler first `rename(2)`s it into `processing/` under a name it chooses.
-   Nothing is ever left in the inbox, so a bad file can't re-trigger the handler (B.5).
+   Nothing is ever left in the inbox, so a bad file can't re-trigger the handler (B.5). A name that isn't
+   `<id>.json` is rejected.
 3. It opens the moved file with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, then `fstat`s the open handle and requires a regular
    file owned by uid 1654 with `st_nlink == 1` (no hard links to root's files) and at most 64 KiB. It reads and parses
    the JSON from that handle only, never by path again.
@@ -350,7 +367,7 @@ read-only bind mount doesn't stop connecting to a Unix socket inside it, which i
 
 | Operation | Inputs | Privilege | Blast radius | Safeguards |
 | --- | --- | --- | --- | --- |
-| `host.firewall.apply` | Structured data from #108's `firewall.plan`: the Docker subnets, their bridges, the host's addresses. Never script text | Root, iptables (raw table) or nft | Wrong rules can cut the host off the LAN or open a path | The handler renders the rules itself from a fixed template that can only drop direct-routed traffic to Docker subnets; refuses subnets that overlap the LAN, a VPN or the gateway, or are outside the pool; swaps chains with no gap. **Confirmed from outside, or undone:** the admin's browser shows "Keep these rules" with a 2-minute countdown, like a display-settings change; that click reaches the host through the gate, so it proves clients still get in (the agent's own outbound link proves nothing, as the rules always let replies to the host through). No click: the handler puts back the last confirmed rule set. The undo deadline is kept in the handler's root `state/` and run by its own timer (B.5), not through the inbox, so it survives the handler restarting. **The boot task re-applies only the last confirmed rule set**; a pending one is dropped. 3 per day. This is the one #108 leaves as a manual root paste: with full mode it becomes one click |
+| `host.firewall.apply` | Structured data from #108's `firewall.plan`: the Docker subnets, their bridges, the host's addresses. Never script text | Root, iptables (raw table) or nft | Wrong rules can cut the host off the LAN or open a path | The handler renders the rules itself from a fixed template that can only drop direct-routed traffic to Docker subnets; refuses subnets that overlap the LAN, a VPN or the gateway, or are outside the pool; swaps chains with no gap. **Confirmed from outside, or undone:** the admin's browser shows "Keep these rules" with a 2-minute countdown, like a display-settings change; the agent's own outbound link proves nothing, as the rules always let replies to the host through. When the gate runs on that host (the NAS today), the click itself reaches the host through the gate and proves clients still get in. On any other host the confirm also needs a **probe from the control plane** to one of that host's published ports or its own address, which must answer; with no such target the one-click apply isn't offered there and #108's manual step stays. The confirmation records which proof was used. No click: the handler puts back the last confirmed rule set. The undo deadline is kept in the handler's root `state/` and run by its own timer (B.5), not through the inbox, so it survives the handler restarting. **The boot task re-applies only the last confirmed rule set**; a pending one is dropped. 3 per day. This is the one #108 leaves as a manual root paste: with full mode it becomes one click |
 | `host.updates.apply` | `security` or `all` (the installer decides which are allowed) | Root, apt | A bad update can break the host; a Docker update restarts every container | `apt-get upgrade` only (never `dist-upgrade` or new packages); refuses while Docker packages are in the set unless the plan lists them; once a day; plan says it can't be undone |
 | `host.reboot` | none | Root, `systemctl reboot` | The host and every app go down for minutes | Scheduled 1 minute out with a broadcast message; refused while an update runs; once per 6 hours; alert before and after |
 | `host.service.restart` | A unit from the installer's list | Root, `systemctl restart` | That service; `docker` restarts every container | Only listed units (never `ssh`, `sshd` or `rigging-host` itself); 3 per hour per unit |
@@ -411,7 +428,7 @@ can't read or change that target, so a compromised Rigging can't silence it.
 
 | Who is compromised | What they get | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | With writes on: adopt, stop, restart, update and remove unprotected compose projects (volumes kept). Roll an app to any published digest of its own repository, an old vulnerable one included, which can then damage that app's data (the A.6 backup is the remedy). Create a new project with any image passing the policy checks, using only its own new folder and volumes. With full mode: the enabled host operations | Touch protected or non-compose containers, run unpinned or built images, mount another project's folders or volumes, mount disks or network shares through volume options, delete volumes itself, raise the host plugin's ceiling, reset the handler's rate limits, silence the handler's alerts, or, without a 15-minute warning to the current alert target timed by the agent: turn writes or full mode on, change a service's repository, add a folder, unprotect a project, or move the alert target |
+| **Control plane** | With writes on: adopt, stop, restart, update and remove unprotected compose projects (volumes kept). Roll an app to any published digest of its own repository, an old vulnerable one included, which can then damage that app's data (the A.6 backup is the remedy). Create a new project with any image passing the policy checks, using only its own new folder and volumes. With full mode: the enabled host operations | Touch protected or non-compose containers, run unpinned or built images, mount a folder or volume that any other container uses (or an existing volume at all), mount disks or network shares through volume options, delete volumes itself, raise the host plugin's ceiling, reset the handler's rate limits, silence the handler's alerts, or, without a 15-minute warning to the current alert target timed by the agent: turn writes or full mode on, change a service's repository, add a folder, unprotect a project, or move the alert target |
 | **Agent** | Root on that host through `containers/create`, once writes are on (it already was through the socket in the threat model). Can rewrite its own registry and recompute its HMAC (A.3). With full mode: also the handler's operations directly | Exec, build or copy files into containers through the proxy; bind outside the allowed folders through the proxy (other volume types aren't covered by the proxy); raise the ceiling; reset the handler's rate limits or replay its requests; silence the handler's own alerts |
 | **Socket proxy config edited by someone on the host** | Whatever they allow | Nothing new: they already had host root |
 | **An admin's session** | Everything the UI does, except steps that need a fresh second factor | Turn on writes or full mode, remove a project, or update without a backup |
@@ -439,13 +456,14 @@ can't read or change that target, so a compromised Rigging can't silence it.
 - **CI, hostile control plane:** a test double sends writes for unadopted, protected and non-compose containers,
   tag-only and built images, an update to another repository, privileged and host-mount configs, `local` volumes with
   `type`/`device` options, NFS and CIFS volumes, other volume drivers, `volumes_from`, oversized `tmpfs`, a new project
-  binding another project's folder or reusing its volume, an attempt to overwrite the registry HMAC entry, a widening
+  binding another project's folder or an unmanaged container's folder, an existing project folder, an external volume
+  of an unmanaged container, a reused volume of another project, an attempt to overwrite the registry HMAC entry, a widening
   change applied before its 15 minutes, stale bases, replayed plans and bursts over the rate limit. Every one must
   refuse, journal and alert; nothing may change.
 - **CI, updates:** an image whose health fails rolls back to the previous digest; a `migrates` app doesn't.
 - **CI, host plugin:** the installer, collector, handler and uninstaller on the GitHub runner (Ubuntu, systemd, sudo)
   and in Debian VMs *(confirm runner support for nested VMs; otherwise containers with systemd)*: forged requests
-  (unknown op, symlinks, hard links to root files, wrong owner, oversize, a FIFO, a file the handler can't open,
+  (a request still being written in `staging/`, a name that isn't `<id>.json`, unknown op, symlinks, hard links to root files, wrong owner, oversize, a FIFO, a file the handler can't open,
   expired and replayed ids, unlisted unit or user), every refused file moved out of the inbox with the `.path` unit
   still active afterwards, rate limits surviving a restart, firewall undo after 2 minutes without "Keep these rules"
   (also across a handler restart), a reboot inside the window keeping only the last confirmed rules, and uninstall
