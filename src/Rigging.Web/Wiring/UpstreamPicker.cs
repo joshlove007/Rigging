@@ -7,8 +7,11 @@ using Rigging.Web.Status.Catalog;
 
 namespace Rigging.Web.Wiring;
 
+/// <summary>Why no upstream could be picked, so the page can offer the right fix.</summary>
+public enum UpstreamGap { None, LoopbackOnly, NoLanAddress, NoPort }
+
 /// <summary>The upstream Rigging would use, or null, and a sentence saying why.</summary>
-public sealed record UpstreamChoice(string? Upstream, string Note);
+public sealed record UpstreamChoice(string? Upstream, string Note, UpstreamGap Gap = UpstreamGap.None);
 
 /// <summary>A URL Rigging knows, and which container on a host would serve it.</summary>
 internal sealed record KnownService(Uri Url, Func<ContainerInfo, bool> IsServedBy);
@@ -78,17 +81,21 @@ public static class UpstreamPicker
 
         if (published.Count > 0 && published.All(x => x.Port.IsLoopback))
         {
-            var ports = string.Join(", ", published.Select(x => x.Port.HostPort).Distinct());
-            return new(null, $"Port {ports} is published on 127.0.0.1 only, so nothing outside this host can reach it. " +
-                "Publish it on the LAN, or put the app on a network HomePort is on.");
+            var ports = published.Select(x => x.Port.HostPort).Distinct().ToList();
+            var (subject, them) = ports.Count == 1
+                ? ($"Port {ports[0]} is", "it")
+                : ($"Ports {string.Join(", ", ports.Take(ports.Count - 1))} and {ports[^1]} are", "one");
+            return new(null, $"{subject} published on 127.0.0.1 only, so nothing outside this host can reach it. " +
+                $"Publish {them} on the LAN, or put the app on a network HomePort is on.", UpstreamGap.LoopbackOnly);
         }
 
         if (published.Count > 0 || app.Any(c => c.Risk.HostNetwork))
         {
-            return new(null, "Rigging doesn't know this host's LAN address. Set it on Hosts.");
+            return new(null, "Rigging doesn't know this host's LAN address. Set it on Hosts.", UpstreamGap.NoLanAddress);
         }
 
-        return new(null, "The app publishes no port and shares no network with HomePort. Publish its port, or add it to HomePort's network.");
+        return new(null, "The app publishes no port and shares no network with HomePort. Publish its port, or add it to HomePort's network.",
+            UpstreamGap.NoPort);
     }
 
     /// <summary>
