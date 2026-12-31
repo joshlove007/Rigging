@@ -87,6 +87,24 @@ public sealed class StoreExpirySourceTests
     }
 
     [Fact]
+    public void The_agent_s_own_entries_are_listed_only_with_a_date_set_by_hand()
+    {
+        var items = StoreExpirySource.Items([Open(
+            Secret("rigging/write-probe", SecretKinds.Other),
+            Secret("rigging/alerts/target", SecretKinds.Other),
+            Secret("certs/wildcard", SecretKinds.Certificate))]);
+
+        Assert.Equal(["store:h1:certs/wildcard"], ExpiryService.ApplyDates(items, new Dictionary<string, ManualDate>()).Select(i => i.Key));
+        var dated = ExpiryService.ApplyDates(items, new Dictionary<string, ManualDate>
+        {
+            ["store:h1:rigging/alerts/target"] = new(new DateOnly(2027, 3, 1), ExpiryDateKind.RotateBy, "rigging/alerts/target", "Secret", []),
+        });
+        Assert.Equal(["store:h1:rigging/alerts/target", "store:h1:certs/wildcard"], dated.Select(i => i.Key));
+        Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 3, 1)), dated[0].ExpiresAt);
+        Assert.Equal("/hosts/h1", dated[0].Action!.Href);
+    }
+
+    [Fact]
     public void Only_known_names_take_a_connection_s_key()
     {
         var items = StoreExpirySource.Items([Open(

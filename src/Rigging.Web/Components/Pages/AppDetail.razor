@@ -194,7 +194,7 @@ else
             <section class="rg-panel" aria-labelledby="containers">
                 <h2 id="containers" class="rg-panel-title">Containers <span class="rg-count">@row.Containers.Count</span></h2>
                 @{ var imageChecks = ImageChecks.For(app.HostId); }
-                <div class="rg-chips mb-3">
+                <div class="rg-chips align-center mb-3">
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_checkingImages" OnClick="CheckImagesAsync">
                         @(_checkingImages ? "Checking for updates…" : "Check for updates")
                     </MudButton>
@@ -597,7 +597,14 @@ else
                     else if (AppFacts.OpenPorts(row.Containers) is { Count: > 0 } ports)
                     {
                         <div>Port @string.Join(", ", ports) on @row.HostName</div>
-                        <div class="rg-small rg-muted">Add the host's IP address on its <a href="@Links.Host(app.HostId)">host page</a> to get a link.</div>
+                        if (_addresses.Count == 0)
+                        {
+                            <div class="rg-small rg-muted">Add the host's IP address on its <a href="@Links.Host(app.HostId)">host page</a> to get a link.</div>
+                        }
+                        else
+                        {
+                            <div class="rg-small rg-muted">Rigging doesn't see a web page on it, so there's no link.</div>
+                        }
                     }
                     else if (AppFacts.HostOnlyPorts(row.Containers) is { Count: > 0 } hostOnly)
                     {

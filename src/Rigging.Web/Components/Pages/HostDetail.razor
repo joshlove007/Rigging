@@ -125,9 +125,11 @@ else
 
     @if (_secrets is { } store)
     {
-        @* Secret names and what uses them are metadata only; connection names are untrusted text. *@
+        @* Secret names and what uses them are metadata only; connection names are untrusted text. The agent's write check
+           keeps an entry of its own, which is no secret of anyone's. *@
+        var listed = store.Items.Where(i => i.Name != "rigging/write-probe").ToList();
         <section class="rg-panel mt-4" aria-labelledby="secrets">
-            <h2 id="secrets" class="rg-panel-title">Secrets on this host <span class="rg-count">@store.Items.Count</span></h2>
+            <h2 id="secrets" class="rg-panel-title">Secrets on this host <span class="rg-count">@listed.Count</span></h2>
             <p class="rg-muted rg-small mb-2">
                 Kept encrypted in the agent's state folder. Rigging only knows their names, never their values.
             </p>
@@ -191,13 +193,13 @@ else
                 </p>
             }
 
-            @if (store.Items.Count > 0)
+            @if (listed.Count > 0)
             {
                 <div class="rg-table-scroll">
                     <table class="rg-table rg-table-cards">
                         <thead><tr><th>Secret</th><th>Kind</th><th>Used by</th><th>Changed</th><th>Expires</th></tr></thead>
                         <tbody>
-                            @foreach (var item in store.Items)
+                            @foreach (var item in listed)
                             {
                                 <tr>
                                     <td data-label="Secret">
