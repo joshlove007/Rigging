@@ -73,7 +73,8 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
 
         Assert.Equal(HttpStatusCode.Redirect, signedIn.StatusCode);
         Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
-        Assert.Contains("That didn&#x27;t work.", await replay.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        // Past the password, the code step says which part to check.
+        Assert.Contains(SignInMessages.WrongCode, WebUtility.HtmlDecode(await replay.Content.ReadAsStringAsync(Ct)), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -103,8 +104,11 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         var codePage = await client.GetStringAsync(new Uri(SignInPaths.Setup, UriKind.Relative), Ct);
         Assert.DoesNotContain("<svg", codePage, StringComparison.Ordinal);
         Assert.DoesNotContain("Finish and sign in", codePage, StringComparison.Ordinal);
+        Assert.Contains("admin create", codePage, StringComparison.Ordinal);
         using var badCode = await PostFormAsync(client, SignInPaths.Setup, "signin-enroll", new() { ["EnrollmentCode"] = "AAAAA-AAAAA" }, codePage);
-        Assert.DoesNotContain("<svg", await badCode.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        var badCodePage = await badCode.Content.ReadAsStringAsync(Ct);
+        Assert.DoesNotContain("<svg", badCodePage, StringComparison.Ordinal);
+        Assert.Contains(SignInMessages.WrongEnrollmentCode, WebUtility.HtmlDecode(badCodePage), StringComparison.Ordinal);
         using var accepted = await PostFormAsync(
             client, SignInPaths.Setup, "signin-enroll", new() { ["EnrollmentCode"] = enrollment.Replace("-", "", StringComparison.Ordinal).ToLowerInvariant() }, codePage);
         var page = await accepted.Content.ReadAsStringAsync(Ct);
@@ -114,7 +118,7 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
             .First(c => c != CodeNow(secret, -1) && c != CodeNow(secret) && c != CodeNow(secret, 1));
         using var wrong = await PostFormAsync(client, SignInPaths.Setup, "signin-setup", new() { ["Code"] = wrongCode }, page);
         var again = await wrong.Content.ReadAsStringAsync(Ct);
-        Assert.Contains("That didn&#x27;t work.", again, StringComparison.Ordinal);
+        Assert.Contains(SignInMessages.WrongSetupCode, WebUtility.HtmlDecode(again), StringComparison.Ordinal);
         // The same secret stays on the page after a wrong code.
         Assert.Equal(secret, Totp.FromBase32(SecretKey().Match(again).Groups[1].Value));
         using var done = await PostFormAsync(client, SignInPaths.Setup, "signin-setup", new() { ["Code"] = CodeNow(secret) }, again);
@@ -147,7 +151,7 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         using var stale = await PostFormAsync(client, SignInPaths.Setup, "signin-setup", new() { ["Code"] = CodeNow(oldSecret) }, oldTab);
 
         Assert.Equal(HttpStatusCode.OK, stale.StatusCode);
-        Assert.Contains("That didn&#x27;t work.", await stale.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Contains(SignInMessages.WrongSetupCode, WebUtility.HtmlDecode(await stale.Content.ReadAsStringAsync(Ct)), StringComparison.Ordinal);
         Assert.Null(await WithDbAsync(factory, db => db.Admins.Where(a => a.UserName == "staletab").Select(a => a.TotpSecretProtected).SingleAsync(Ct)));
     }
 

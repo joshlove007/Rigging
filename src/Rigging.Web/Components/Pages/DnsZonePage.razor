@@ -8,7 +8,7 @@
 @inject StatusService Status
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -369,9 +369,9 @@ else
     private async Task DeleteAsync(DnsRecordInfo record)
     {
         var (hostId, zone) = (_view!.HostId, _view.Zone!);
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
-            $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", yesText: "Delete", cancelText: "Cancel");
-        if (confirmed != true)
+        var confirmed = await Confirm.AskAsync(
+            $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", "Delete", "Cancel");
+        if (!confirmed)
         {
             return;
         }

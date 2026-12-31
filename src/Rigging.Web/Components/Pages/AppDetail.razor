@@ -10,7 +10,7 @@
 @inject TimeProvider Time
 @inject Rigging.Web.Expiry.ExpiryService Expiry
 @inject AppsService Apps
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -784,7 +784,7 @@ else
                 }
             }
 
-            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            if (!await Confirm.AskAsync(title, message, yes))
             {
                 return;
             }

@@ -358,20 +358,20 @@ public sealed partial class WirePipeline(
         var record = await WiringStore.GetAsync(db, key, ct);
         if (record is not null && record.Address != name)
         {
-            Stop($"This app is already wired at {record.Address}. Unwire it first.");
+            Stop($"This app is already rigged at {record.Address}. Unrig it first.");
             return;
         }
 
         if (run.NameTaken || await WiringStore.IsTakenAsync(db, key, name, ct))
         {
-            Stop($"Another app is wired, or being wired, at {name}. Choose another name.");
+            Stop($"Another app is rigged, or being rigged, at {name}. Choose another name.");
             return;
         }
 
         var portal = request.Portal is Portals.DefaultId ? null : request.Portal;
         if (record is not null && !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal) && record.Portal != portal)
         {
-            Stop("This app is wired in another portal. Unwire it first.");
+            Stop("This app is rigged in another portal. Unrig it first.");
             return;
         }
 
@@ -383,7 +383,7 @@ public sealed partial class WirePipeline(
                 : !old.ToGate && request.Gate))
         {
             // The old rule would be lost track of, or would send the name past a new gate.
-            Stop("This app has a reverse proxy rule from before. Unwire it first to change that.");
+            Stop("This app has a reverse proxy rule from before. Unrig it first to change that.");
             return;
         }
 
@@ -626,7 +626,7 @@ public sealed partial class WirePipeline(
         if (record?.Dns is { } made && made with { Zone = zone } != intent)
         {
             Set(run, WireSteps.Dns, StepState.Failed,
-                $"This wiring already made a {made.Type} record for {made.Name}. Unwire it before changing where it points.");
+                $"This rig already made a {made.Type} record for {made.Name}. Unrig it before changing where it points.");
             return record;
         }
 
@@ -649,7 +649,7 @@ public sealed partial class WirePipeline(
 
         if (change.State == DnsStates.Unknown)
         {
-            Set(run, WireSteps.Dns, StepState.Failed, $"{change.Message} The record may have been made; Unwire removes it.");
+            Set(run, WireSteps.Dns, StepState.Failed, $"{change.Message} The record may have been made; Unrig removes it.");
             return tracked;
         }
 
@@ -692,14 +692,14 @@ public sealed partial class WirePipeline(
         {
             if (record.Unwire is not null)
             {
-                Set(run, WireSteps.HomePort, StepState.Failed, "An unwire of this app is waiting in HomePort.", record.Unwire.ApprovalUrl);
+                Set(run, WireSteps.HomePort, StepState.Failed, "Unrigging this app is waiting for approval in HomePort.", record.Unwire.ApprovalUrl);
                 return false;
             }
 
             var polled = await wiring.PollAsync(url, token, record.Wire, ct);
             if (polled.Status == "applied")
             {
-                Set(run, WireSteps.HomePort, StepState.Ok, "Already wired in HomePort.");
+                Set(run, WireSteps.HomePort, StepState.Ok, "Already rigged in HomePort.");
                 return true;
             }
 
@@ -756,7 +756,7 @@ public sealed partial class WirePipeline(
             }
 
             Set(run, WireSteps.HomePort, StepState.Failed,
-                applied.Done == 0 && definite ? problem : $"{problem} Some of it may have been made: Unwire, then Wire again.");
+                applied.Done == 0 && definite ? problem : $"{problem} Some of it may have been made: Unrig, then Rig again.");
             return false;
         }
 
@@ -783,8 +783,8 @@ public sealed partial class WirePipeline(
         }
 
         Set(run, WireSteps.HomePort, StepState.Failed, outcome is null
-            ? "The plan is still waiting in HomePort. Run Wire again after approving it."
-            : $"The HomePort plan is {outcome}. Run Wire again for a new one.");
+            ? "The plan is still waiting in HomePort. Rig it again after approving it."
+            : $"The HomePort plan is {outcome}. Rig it again for a new one.");
         return false;
     }
 
@@ -826,7 +826,7 @@ public sealed partial class WirePipeline(
     {
         if (!wired)
         {
-            Set(run, WireSteps.Verify, StepState.Skipped, "The wiring didn't finish.");
+            Set(run, WireSteps.Verify, StepState.Skipped, "Rigging didn't finish.");
             return;
         }
 
@@ -842,7 +842,7 @@ public sealed partial class WirePipeline(
 
             if (await ResolveAsync(name, ct) is not { Length: > 0 })
             {
-                problem = $"{name} doesn't resolve yet. A new DNS record can take a few minutes; run Wire again to check.";
+                problem = $"{name} doesn't resolve yet. A new DNS record can take a few minutes; rig it again to check.";
                 continue;
             }
 
@@ -882,8 +882,8 @@ public sealed partial class WirePipeline(
         var key = WiringStore.Key(run.State.HostId, run.State.AppId);
         if (await WiringStore.GetAsync(db, key, ct) is not { } record)
         {
-            Set(run, WireSteps.HomePort, StepState.Skipped, "Rigging hasn't wired this app.");
-            Set(run, WireSteps.Dns, StepState.Skipped, "Rigging hasn't wired this app.");
+            Set(run, WireSteps.HomePort, StepState.Skipped, "Rigging didn't make anything for this app.");
+            Set(run, WireSteps.Dns, StepState.Skipped, "Rigging didn't make anything for this app.");
             return;
         }
 
@@ -1026,7 +1026,7 @@ public sealed partial class WirePipeline(
 
             if (drafted.Draft is not { } draft)
             {
-                Set(run, WireSteps.HomePort, StepState.Ok, "Nothing of this wiring is left in HomePort.");
+                Set(run, WireSteps.HomePort, StepState.Ok, "Nothing of this rig is left in HomePort.");
                 return true;
             }
 
@@ -1065,8 +1065,8 @@ public sealed partial class WirePipeline(
         // A settled plan that didn't apply leaves the app wired; a pending one is followed again next time.
         await SaveAsync(db, key, record with { Unwire = outcome is null ? plan : null }, isNew: false, actor, "wiring.unwire-dropped");
         return Fail(outcome is null
-            ? "The unwire plan is still waiting in HomePort."
-            : $"The unwire plan is {outcome}; the app is still wired.");
+            ? "The plan to unrig it is still waiting in HomePort."
+            : $"The plan to unrig it is {outcome}; the app is still rigged.");
     }
 
     /// <summary>
@@ -1095,7 +1095,7 @@ public sealed partial class WirePipeline(
         await SaveAsync(db, key, record with { Unwire = null }, isNew: false, actor, "wiring.unwire-dropped");
         Set(run, WireSteps.HomePort, StepState.Failed, left.Problem is { } problem
             ? $"{problem} Rigging can't confirm HomePort's part is gone, so it keeps the rest for now. Unrig again to retry."
-            : "HomePort says the removal applied but still lists this wiring's gate app or tab, so Rigging keeps the rest for now. Unrig again to retry.");
+            : "HomePort says the removal applied but still lists this rig's gate app or tab, so Rigging keeps the rest for now. Unrig again to retry.");
         return false;
     }
 

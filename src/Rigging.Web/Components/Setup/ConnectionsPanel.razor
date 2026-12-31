@@ -7,7 +7,7 @@
 @inject ConnectionsService Connections
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -533,12 +533,12 @@ else
 
     private async Task RemoveAsync(ConnectionInfo connection)
     {
-        var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove \"{connection.Name}\"?",
+        var confirmed = await Confirm.AskAsync($"Remove \"{connection.Name}\"?",
             IsFirst(connection.Key) && connection.HostId is not null
                 ? "Forgets what was saved here, secrets included. Settings in the agent's compose file still apply."
                 : "Rigging stops using it and forgets its secrets. Nothing it already made (records, routes, containers) is changed.",
-            yesText: "Remove", cancelText: "Cancel");
-        if (confirmed != true)
+            "Remove", "Cancel");
+        if (!confirmed)
         {
             return;
         }

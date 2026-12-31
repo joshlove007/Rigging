@@ -14,7 +14,7 @@
     @((MarkupString)style)
 }
 <MudPopoverProvider />
-<MudDialogProvider />
+<MudDialogProvider CloseOnEscapeKey="true" />
 <MudSnackbarProvider />
 
 <MudLayout>
@@ -44,6 +44,10 @@
                 </MudButton>
             </ActivatorContent>
             <ChildContent>
+                @if (_local)
+                {
+                    <div class="rg-menu-note">Local account</div>
+                }
                 <MudMenuItem Href="/account">Your account</MudMenuItem>
                 @* Plain form posts, so signing out works the same with or without the live connection. *@
                 <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
@@ -143,6 +147,7 @@
     private bool _systemKnown;
     private string _userName = string.Empty;
     private string? _picture;
+    private bool _local;
 
     private bool InSettings => Nav.InSettings(Navigation.ToBaseRelativePath(Navigation.Uri));
 
@@ -168,6 +173,7 @@
         _isDark = ThemeChoice.From(Theme) == ThemeChoice.Dark;
         var user = (await AuthenticationState).User;
         _userName = user.AdminName() ?? string.Empty;
+        _local = user.IsBreakGlass();
         var id = user.AdminId();
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();

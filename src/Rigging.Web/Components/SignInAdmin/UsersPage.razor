@@ -6,6 +6,7 @@
 @inject SignInSettings Settings
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 
@@ -190,7 +191,7 @@
     }
 
     private async Task<bool> ConfirmAsync(string title, string text, string yes) =>
-        await Dialogs.ShowMessageBoxAsync(title, text, yesText: yes, cancelText: "Cancel") == true;
+        await Confirm.AskAsync(title, text, yes);
 
     private async Task ChangeAsync(Row user, string command)
     {

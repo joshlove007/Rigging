@@ -4,7 +4,7 @@
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
 @inject ISnackbar Snackbar
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject Rigging.Web.Auth.CircuitClient Client
@@ -191,10 +191,10 @@
 
     private async Task RevokeAsync(ApiTokenSummary token)
     {
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             "Revoke this token?", $"Anything using \"{token.Name}\" ({token.Prefix}…) stops working straight away.",
-            yesText: "Revoke", cancelText: "Cancel");
-        if (confirmed != true)
+            "Revoke", "Cancel");
+        if (!confirmed)
         {
             return;
         }

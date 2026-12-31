@@ -13,7 +13,7 @@
 @inject StatusService Status
 @inject IDataProtectionProvider Protection
 @inject HomePortClient HomePort
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
@@ -511,11 +511,11 @@ else
     private async Task RemoveAsync()
     {
         var host = _host!;
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             $"Remove {host.Name}?",
             "Its agent's key stops working straight away and its inventory is deleted. Its containers keep running. To add the host again, pair it with a new code.",
-            yesText: "Remove", cancelText: "Cancel");
-        if (confirmed != true)
+            "Remove", "Cancel");
+        if (!confirmed)
         {
             return;
         }
@@ -602,11 +602,11 @@ else
 
     private async Task ReplaceRecoveryAsync()
     {
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             "Replace the recovery key?",
             "Rigging makes a new recovery key and shows it once. The current one stops working straight away, so only the new one can unlock this host's secrets.",
-            yesText: "Replace", cancelText: "Cancel");
-        if (confirmed == true)
+            "Replace", "Cancel");
+        if (confirmed)
         {
             await ConfirmedAsync(KeyAction.Replace);
         }
