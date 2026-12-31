@@ -401,8 +401,9 @@ may be imported with notices; GPL, AGPL and unlicensed ones are only read at run
   address.
 - **Dock app** inside HomePort: `/.well-known/dock-app.json` with sections Apps, Hosts, Plans and Settings
   (`requires: admin`), and capabilities `theme`, `navigate`, `sections`, `badge` ("3 apps not wired", "1 plan
-  waiting"), `search` (apps and hosts) and `shortcuts`. Pairing page per Dock §10. Passwords and approvals always open
-  at the top level, never inside the frame.
+  waiting"), `search` (apps and hosts) and `shortcuts`. Pairing page per Dock §10. Sign-in and pairing approvals always
+  open at the top level, never inside the frame; account, token and sign-in settings pages work docked, framable only
+  by the docking list (decided 2026-12-31).
 - **Sign-in to Rigging:** v0 has local admin accounts with TOTP, created with a CLI command (like HomePort's
   `create-admin`). A generic OIDC client (Entra, SHIP later) comes later (§13.3). Rigging never trusts identity headers from a
   proxy.

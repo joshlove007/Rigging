@@ -1,12 +1,14 @@
 @using Rigging.Web.Auth
 @implements IAsyncDisposable
 @inject IJSRuntime JS
+@inject Rigging.Web.Hosting.HostingSettings Hosting
 
 @* Shows ChildContent only once it's known that the page isn't inside a frame, and Otherwise until then or when it is.
    A host that frames Rigging could cover the page and steer clicks, so controls that make credentials stay at the top
    level. While prerendering, the browser's Sec-Fetch-Dest says; on the live connection the page itself is asked, which
-   also covers moving here inside the app (a Dock host's navigate). *@
-@if (Framed == false)
+   also covers moving here inside the app (a Dock host's navigate). With FullApp, the controls also show inside a site
+   where everything works inside (Dock §12.2, Settings › Address and framing), once the page knows it's that site. *@
+@if (Framed == false || FullAppHost == true)
 {
     @ChildContent
 }
@@ -21,6 +23,18 @@ else
 
     [Parameter]
     public RenderFragment? Otherwise { get; set; }
+
+    /// <summary>Also show the controls inside a site with full-app framing (Dock §12.2).</summary>
+    [Parameter]
+    public bool FullApp { get; set; }
+
+    /// <summary>
+    /// With <see cref="FullApp"/>: true once it's known the site around the page has full-app framing. On a full page
+    /// load that's the browser's job: the page's frame-ancestors lists only those sites (SecurityHeaders.FullAppPaths).
+    /// Moving here inside the app, the page asks the browser which site it's in.
+    /// </summary>
+    [PersistentState]
+    public bool? FullAppHost { get; set; }
 
     // Only there while prerendering.
     [CascadingParameter]
@@ -38,6 +52,13 @@ else
         {
             var destination = HttpContext.Request.Headers["Sec-Fetch-Dest"].ToString();
             Framed = FramedSignIn.IsFramed(HttpContext.Request) ? true : destination == "document" ? false : null;
+            var path = HttpContext.Request.Path;
+            // Every site around this page is one with full-app framing: the browser only shows it inside one of those.
+            if (FullApp && Framed == true && Hosting.FullAppAncestors != "'none'" &&
+                Rigging.Web.Hosting.SecurityHeaders.FullAppPaths.Any(p => path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase)))
+            {
+                FullAppHost = true;
+            }
         }
     }
 
@@ -59,9 +80,23 @@ else
             framed = true;
         }
 
-        if (Framed != framed)
+        // Already settled by the page load's frame-ancestors; otherwise asked now.
+        var fullAppHost = FullAppHost;
+        if (framed && FullApp && fullAppHost != true && _module is not null)
         {
-            Framed = framed;
+            try
+            {
+                fullAppHost = Hosting.IsFullApp(await _module.InvokeAsync<string?>("frameHost"));
+            }
+            catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+            {
+                fullAppHost = false;
+            }
+        }
+
+        if (Framed != framed || FullAppHost != fullAppHost)
+        {
+            (Framed, FullAppHost) = (framed, fullAppHost);
             StateHasChanged();
         }
     }

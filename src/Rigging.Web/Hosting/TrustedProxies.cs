@@ -36,15 +36,19 @@ internal static partial class TrustedProxies
             return app;
         }
 
-        var proxies = Networks(app.Configuration);
-        if (proxies.Count == 0 && app.Configuration[PublicUrl.Setting]?.Trim().StartsWith("https:", StringComparison.OrdinalIgnoreCase) == true)
+        // Networks checks the server's own entries, so a mistake there still stops the start.
+        _ = Networks(app.Configuration);
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        if (hosting.Proxies.Count == 0 && hosting.PublicAddress?.Scheme == Uri.UriSchemeHttps)
         {
             LogNoTrustedProxies(app.Logger);
         }
 
+        // Read per request: the list also takes the proxies saved on Settings › Address and framing, and a change there
+        // applies to the next request.
         app.Use((context, next) =>
         {
-            Resolve(context, proxies);
+            Resolve(context, hosting.Proxies);
             return next(context);
         });
         return app;
@@ -76,6 +80,35 @@ internal static partial class TrustedProxies
         ];
     }
 
+    /// <summary>
+    /// One entry, an address (a /32 or /128) or a CIDR range, as a network. Returns what's wrong (to follow the entry),
+    /// or null with <paramref name="network"/> set.
+    /// </summary>
+    internal static string? TryParseEntry(string entry, out IPNetwork network)
+    {
+        network = default;
+        if (entry.Contains('/', StringComparison.Ordinal) && IPNetwork.TryParse(entry, out var range))
+        {
+            // Peers are compared as plain IPv4, so an IPv4-mapped range must be written as IPv4 too.
+            if (range.BaseAddress.IsIPv4MappedToIPv6)
+            {
+                return "is an IPv4-mapped IPv6 range. Write it as IPv4, like 192.168.1.10/32.";
+            }
+
+            network = range;
+            return null;
+        }
+
+        if (IPAddress.TryParse(entry, out var address))
+        {
+            address = Plain(address);
+            network = new IPNetwork(address, address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128);
+            return null;
+        }
+
+        return "isn't an IP address or CIDR range like 172.16.0.0/12.";
+    }
+
     /// <summary>The trusted proxies as networks (a bare address is a /32 or /128); empty when none is trusted.</summary>
     /// <exception cref="InvalidOperationException">An entry isn't an address or CIDR range.</exception>
     internal static IReadOnlyList<IPNetwork> Networks(IConfiguration config)
@@ -83,26 +116,9 @@ internal static partial class TrustedProxies
         var networks = new List<IPNetwork>();
         foreach (var entry in Entries(config))
         {
-            if (entry.Contains('/', StringComparison.Ordinal) && IPNetwork.TryParse(entry, out var network))
-            {
-                // Peers are compared as plain IPv4, so an IPv4-mapped range must be written as IPv4 too.
-                if (network.BaseAddress.IsIPv4MappedToIPv6)
-                {
-                    throw new InvalidOperationException(
-                        $"'{entry}' in {Setting} is an IPv4-mapped IPv6 range. Write it as IPv4, like 192.168.1.10/32.");
-                }
-
-                networks.Add(network);
-            }
-            else if (IPAddress.TryParse(entry, out var address))
-            {
-                address = Plain(address);
-                networks.Add(new IPNetwork(address, address.AddressFamily == AddressFamily.InterNetwork ? 32 : 128));
-            }
-            else
-            {
-                throw new InvalidOperationException($"'{entry}' in {Setting} isn't an IP address or CIDR range like 172.16.0.0/12.");
-            }
+            networks.Add(TryParseEntry(entry, out var network) is { } problem
+                ? throw new InvalidOperationException($"'{entry}' in {Setting} {problem}")
+                : network);
         }
 
         return networks;

@@ -11,7 +11,7 @@
 <MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Sign-in page</MudText>
 
-<Rigging.Web.Components.Tokens.TopLevelOnly>
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
     <ChildContent>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudSelect T="string" @bind-Value="_layout" Label="Layout" Variant="Variant.Outlined"
@@ -93,10 +93,12 @@
     private readonly FormSnapshot _saved = new();
 
     // The fields the bar saves; a chosen photo counts as a change (its bytes don't need comparing).
-    private object Snapshot => new
+    private object Snapshot => Form(_upload is not null);
+
+    private object Form(bool photo) => new
     {
         _layout, _title, _text, _resetUrl, _resetText, _usernameUrl, _usernameText, _registerUrl, _registerText, _newTab, _dim,
-        Photo = _upload is not null,
+        Photo = photo,
     };
 
     protected override void OnInitialized() => Load();
@@ -137,6 +139,25 @@
 
     private async Task SaveAsync(bool removeBackground)
     {
+        // Copy the form before anything waits, save the copy, then take it as saved (HomePort's copy-then-take): what's
+        // typed while the save runs stays, and still counts as unsaved.
+        static string? Value(string? text) => text?.Trim() is { Length: > 0 } value ? value : null;
+        var form = new SignInPageSettings
+        {
+            Layout = _layout,
+            Title = Value(_title),
+            Text = Value(_text),
+            ResetUrl = Value(_resetUrl),
+            ResetText = Value(_resetText),
+            ForgotUsernameUrl = Value(_usernameUrl),
+            ForgotUsernameText = Value(_usernameText),
+            RegisterUrl = Value(_registerUrl),
+            RegisterText = Value(_registerText),
+            NewTab = _newTab,
+            Dim = _dim,
+        };
+        var upload = _upload;
+        var sent = Form(photo: false);
         _busy = true;
         try
         {
@@ -152,32 +173,19 @@
                 return;
             }
 
-            static string? Value(string? text) => text?.Trim() is { Length: > 0 } value ? value : null;
             // Remove applies at once and isn't part of the form: it removes the photo from what's stored and leaves any
             // unsaved edits for the bar.
-            var draft = removeBackground ? Store.Current : new SignInPageSettings
-            {
-                Layout = _layout,
-                Title = Value(_title),
-                Text = Value(_text),
-                ResetUrl = Value(_resetUrl),
-                ResetText = Value(_resetText),
-                ForgotUsernameUrl = Value(_usernameUrl),
-                ForgotUsernameText = Value(_usernameText),
-                RegisterUrl = Value(_registerUrl),
-                RegisterText = Value(_registerText),
-                NewTab = _newTab,
-                Dim = _dim,
-            };
-            _error = await Store.SaveAsync(draft, removeBackground ? null : _upload, removeBackground, actor, Client.Address);
+            var draft = removeBackground ? Store.Current : form;
+            _error = await Store.SaveAsync(draft, removeBackground ? null : upload, removeBackground, actor, Client.Address);
             if (_error is null && removeBackground)
             {
                 Snackbar.Add("Background photo removed", Severity.Normal);
             }
             else if (_error is null)
             {
-                // What was stored (trimmed, the photo applied), so the bar goes away.
-                Load();
+                // The photo is stored now; one chosen meanwhile stays to be saved.
+                _upload = ReferenceEquals(_upload, upload) ? null : _upload;
+                _saved.Take(sent);
                 Snackbar.Add("Sign-in page saved", Severity.Normal);
             }
         }

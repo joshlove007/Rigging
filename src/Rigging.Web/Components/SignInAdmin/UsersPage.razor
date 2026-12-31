@@ -14,8 +14,8 @@
 
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Users</MudText>
 
-@* Never inside a frame: this is where admins are added, approved and reset. *@
-<Rigging.Web.Components.Tokens.TopLevelOnly>
+@* Inside a frame only where everything works inside (Dock §12.2): SecurityHeaders.FullAppPaths and TopLevelOnly FullApp. *@
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
     <ChildContent>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudSimpleTable Dense="true">

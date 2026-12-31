@@ -168,7 +168,7 @@ internal sealed partial class SignInProviderStore(
             {
                 if (!publicUrl.IsConfigured)
                 {
-                    return $"Set {PublicUrl.Setting} on the server before turning a provider on: the provider sends people back to it.";
+                    return "Set Rigging's public address on Settings > Address and framing before turning a provider on: the provider sends people back to it.";
                 }
 
                 if (SignInSettings.Problem(next) is { } problem)
