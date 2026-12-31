@@ -456,8 +456,11 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
 - Two pages stay top-level only: sign-in, and **Address and framing**, since that page decides who may frame
   Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
-  there, then reload the tab in HomePort. HomePort still can't send the frame to sign-in, sign-out, tokens, sign-in
-  settings, users or your account on its own (Dock protocol section 8.1); you get there by clicking inside Rigging.
+  there, then reload the tab in HomePort. HomePort can send the frame to any page (its search, a link in HomePort),
+  except sign-in and its links, sign-out, **Address and framing**, the pairing page, and any link that acts or opens
+  a dialog by itself (such as `?do=`). The account, token, sign-in settings, users and alerts pages are only open to it
+  where everything works inside (Dock protocol sections 8.1 and 12.2). Either way the page checks who you are and asks
+  you to confirm it's you as usual.
 
 ## Web server and health check
 
