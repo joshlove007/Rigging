@@ -31,9 +31,8 @@ public enum ConfirmSaved
 
 /// <summary>
 /// The server's half of the "Confirm it's you" gate, asked by whatever makes a sensitive change. The other half, the
-/// dialog, is <see cref="Components.Parts.IConfirmGate"/>. The shared library replaces both later (OwnWaters C27). Docked
-/// in another site's frame, a change also asks when the last confirm is more than five minutes old; only the gate knows
-/// about frames, so a page that makes a sensitive change has to call it first, not rely on this alone.
+/// dialog, is <see cref="Components.Parts.IConfirmGate"/>. The shared library replaces both later (OwnWaters C27). In
+/// another site's frame the same rules apply, behind the frame guard (Framing/FramedSubmits.cs).
 /// </summary>
 internal interface IConfirmCheck
 {
@@ -86,6 +85,9 @@ public readonly record struct ConfirmScope(ConfirmGroup? Group, string? Change =
 
     public static readonly ConfirmScope HostSearch = new(null, "letting a home portal's search find apps, containers and hosts");
 
+    /// <summary>The frame guard's own ask, for one click on <paramref name="action"/>.</summary>
+    public static ConfirmScope ForSubmit(string action) => new(null, $"a change in a frame ({action})");
+
     public static ConfirmScope ForFraming(string origin)
     {
         ArgumentException.ThrowIfNullOrEmpty(origin);
@@ -111,9 +113,6 @@ internal sealed class StepUp(
     IServiceScopeFactory scopes, IDataProtectionProvider protection, SignInThrottle throttle, SignInSettings settings, TimeProvider time,
     string? policyFile = null) : IConfirmCheck, IDisposable
 {
-    /// <summary>Docked in another site's frame, a change needs a confirm this recent, whatever the setting (Dock §12.2).</summary>
-    public static readonly TimeSpan DockedLifetime = TimeSpan.FromMinutes(5);
-
     /// <summary>How long a confirm made for one change waits to be used, for a group that asks every time.</summary>
     public static readonly TimeSpan GrantLifetime = TimeSpan.FromMinutes(5);
 
@@ -156,16 +155,16 @@ internal sealed class StepUp(
         return policy.ChoiceFor(group) switch
         {
             ConfirmChoice.DontAsk => true,
-            ConfirmChoice.EveryTime => Take(valid.Session.Id, group),
+            ConfirmChoice.EveryTime => Take(valid.Session.Id, group) || Framing.FramedSubmit.TakeAnew(),
             _ => !policy.On || Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)),
         };
     }
 
     /// <summary>
     /// Whether to ask before a change of <paramref name="group"/>, without using anything up: every time where the group
-    /// says so, else by the setting, else (<paramref name="docked"/>) unless confirmed in the last five minutes.
+    /// says so, else by the setting. Framed or not, except that a click the frame guard already confirmed isn't asked twice.
     /// </summary>
-    public async Task<bool> NeedsAskingAsync(string? sessionId, ConfirmGroup group, bool docked, CancellationToken ct)
+    public async Task<bool> NeedsAskingAsync(string? sessionId, ConfirmGroup group, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -175,25 +174,19 @@ internal sealed class StepUp(
         }
 
         var policy = await PolicyAsync(db, ct);
-        var choice = policy.ChoiceFor(group);
-        if (choice == ConfirmChoice.EveryTime)
+        return policy.ChoiceFor(group) switch
         {
-            return true;
-        }
-
-        if (docked)
-        {
-            return !Within(valid.Session.ConfirmedAt, DockedLifetime);
-        }
-
-        return choice == ConfirmChoice.Follow && policy.On && !Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours));
+            ConfirmChoice.DontAsk => false,
+            ConfirmChoice.EveryTime => !Framing.FramedSubmit.Anew,
+            _ => policy.On && !Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)),
+        };
     }
 
     public async Task<bool> AllowsNewAsync(string? sessionId, ConfirmScope scope, CancellationToken ct)
     {
         await using var services = scopes.CreateAsyncScope();
         var db = services.ServiceProvider.GetRequiredService<RiggingDb>();
-        return await SessionAsync(db, sessionId, ct) is { } valid && Take(valid.Session.Id, scope);
+        return await SessionAsync(db, sessionId, ct) is { } valid && (Take(valid.Session.Id, scope) || Framing.FramedSubmit.TakeAnew());
     }
 
     /// <summary>
@@ -292,6 +285,7 @@ internal sealed class StepUp(
 
             attempt.Succeeded();
             await ConfirmAsync(db, valid.Session.Id, scope, ct);
+            Framing.FramedSubmit.CodeConfirmed();
             return true;
         }
         finally
@@ -394,6 +388,7 @@ internal sealed class StepUp(
     {
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(actor);
+        Framing.FramedSubmit.Demand();
         await _saving.WaitAsync(ct);
         try
         {
@@ -411,7 +406,7 @@ internal sealed class StepUp(
             }
 
             var weaker = current.IsWeakenedBy(next);
-            if (weaker && !Take(valid.Session.Id, ConfirmScope.Setting))
+            if (weaker && !(Take(valid.Session.Id, ConfirmScope.Setting) || Framing.FramedSubmit.TakeAnew()))
             {
                 return ConfirmSaved.NeedsConfirm;
             }

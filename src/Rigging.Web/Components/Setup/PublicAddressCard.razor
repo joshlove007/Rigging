@@ -5,6 +5,7 @@
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.DnsRecords.DynamicDnsWatcher PublicIp
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <section class="rg-panel" aria-labelledby="public-address">
     <header class="rg-card-head">
@@ -22,20 +23,22 @@
     {
         @if (_suggestion is not null)
         {
-            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
-                @(_fromRouter ? "Your router says your public IP is" : "Your web addresses resolve to") <strong>@_suggestion</strong>.
-                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestionAsync">Use it</MudButton>
-            </MudAlert>
+            <div data-rg-submit="public-address.use">
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                    @(_fromRouter ? "Your router says your public IP is" : "Your web addresses resolve to") <strong>@_suggestion</strong>.
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="@(() => Guard.RunAsync("public-address.use", UseSuggestionAsync))">Use it</MudButton>
+                </MudAlert>
+            </div>
         }
         else
         {
-            <div class="mb-2">
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="FindAsync">Find my public IP</MudButton>
-                <span class="rg-muted rg-small ml-2">Asks your router, or else an address service (api.ipify.org unless you chose one), once.</span>
+            <div class="mb-2" data-rg-submit="public-address.find">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("public-address.find", FindAsync))">Find my public IP</MudButton>
+                <span class="rg-muted rg-small ml-2">Saves what it finds as your expected address. Asks your router, or else an address service (api.ipify.org unless you chose one), once.</span>
             </div>
         }
     }
-    <UnsavedChangesBar Dirty="@(_text.Trim() != _saved)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
+    <UnsavedChangesBar What="your expected public addresses" Dirty="@(_text.Trim() != _saved)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
 </section>
 
 @code {

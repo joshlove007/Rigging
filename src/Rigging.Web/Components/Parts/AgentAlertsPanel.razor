@@ -9,6 +9,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 @* Each host agent's own alert target (FEAT-008). The agent sends these itself, so they still come if Rigging is
    compromised. Saving or removing a target may ask you to confirm it's you; moving a working one takes 15 minutes. *@
 
@@ -56,7 +57,7 @@
 
             @if (view.Pending is { } pending)
             {
-                <MudAlert Severity="Severity.Info" Class="mb-2">
+                <MudAlert Severity="Severity.Info" Class="mb-2" data-rg-submit="agent-alerts.cancel">
                     @if (pending.Target is { } next)
                     {
                         <p>
@@ -72,17 +73,20 @@
                     {
                         <p>Waiting: the alert target goes at @Local(pending.EffectiveAt) at the earliest. @WarningWords(pending.Warning)</p>
                     }
-                    <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="_busy" OnClick="CancelAsync">Cancel this change</MudButton>
+                    <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("agent-alerts.cancel", CancelAsync))">Cancel this change</MudButton>
                 </MudAlert>
             }
 
             @if (view.Active is not null || view.Pending?.Target is not null)
             {
-                <div class="d-flex gap-2 align-center flex-wrap mb-2">
-                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestAsync">Send test alert</MudButton>
-                    <MudTextField T="string" @bind-Value="_code" Label="Code from the test alert" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                  autocomplete="off" MaxLength="32" Immediate="true" />
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_code))" OnClick="ConfirmCodeAsync">Confirm</MudButton>
+                <div data-rg-submit="agent-alerts.test">
+                    <p class="rg-small rg-muted">Test this host's alert target, and confirm it with the code the test brings.</p>
+                    <div class="d-flex gap-2 align-center flex-wrap mb-2">
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("agent-alerts.test", TestAsync))">Send test alert</MudButton>
+                        <MudTextField T="string" @bind-Value="_code" Label="Code from the test alert" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      autocomplete="off" MaxLength="32" Immediate="true" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_code))" OnClick="@(() => Guard.RunAsync("agent-alerts.test", ConfirmCodeAsync))">Confirm</MudButton>
+                    </div>
                 </div>
             }
 
@@ -125,12 +129,15 @@
                     <MudSwitch @bind-Value="_lan" Color="Color.Primary" Label="Allow LAN addresses" />
                     break;
             }
-            <div class="d-flex gap-2 mt-2">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !view.CanReceiveSecrets)" OnClick="SaveAsync">Save</MudButton>
-                @if (view.Active is not null)
-                {
-                    <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="RemoveAsync">Remove the target</MudButton>
-                }
+            <div data-rg-submit="agent-alerts.save">
+                <p class="rg-small rg-muted mt-2">Changes where this host's agent sends its own alerts.</p>
+                <div class="d-flex gap-2 mt-2">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !view.CanReceiveSecrets)" OnClick="@(() => Guard.RunAsync("agent-alerts.save", SaveAsync))">Save</MudButton>
+                    @if (view.Active is not null)
+                    {
+                        <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="@(() => Guard.RunAsync("agent-alerts.save", RemoveAsync))">Remove the target</MudButton>
+                    }
+                </div>
             </div>
 
             @if (view.Recent.Count > 0)

@@ -8,6 +8,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <section class="rg-panel" aria-labelledby="dynamic-dns">
     <header class="rg-card-head">
@@ -42,9 +43,12 @@
     }
     @if (_saved.Enabled && !Dirty)
     {
-        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Class="mt-2" Disabled="_checking" OnClick="CheckNowAsync">
-            @(_checking ? "Checking..." : "Check now")
-        </MudButton>
+        <div class="mt-2" data-rg-submit="dyndns.check">
+            <p class="rg-small rg-muted mb-1">Looks up your public address now, and moves the kept DNS records if it changed.</p>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_checking" OnClick="@(() => Guard.RunAsync("dyndns.check", CheckNowAsync))">
+                @(_checking ? "Checking..." : "Check now")
+            </MudButton>
+        </div>
     }
     @if (_saved.Enabled && !Dirty)
     {
@@ -61,33 +65,35 @@
         }
         else
         {
-            <p class="rg-muted rg-small">
-                Records Rigging didn't make that point at your public IP now, such as a <code>*</code> wildcard or the
-                domain itself. Tick one and it moves with Rigging's own. Ticking may ask you to confirm it's you, needs
-                <a class="rg-link" href="@Links.AgentAlerts(_candidates[0].HostId)">the host's own alerts</a>
-                (@AgentAlertWords.Where), and takes effect 15 minutes later; the host alerts you when it's asked for and
-                when it starts.
-            </p>
-            @foreach (var c in _candidates)
-            {
-                <div class="d-flex align-center gap-2">
-                    <MudCheckBox T="bool" Value="c.Kept" Disabled="_keeping" Color="Color.Primary"
-                                 ValueChanged="@(on => KeepAsync(c.FullName, on))" Label="@($"{c.FullName} ({c.Value ?? "several addresses"})")" />
-                    @if (c.WaitsUntil is { } until)
-                    {
-                        <StatusBadge Label="Waiting" Status="Tone.Warn" Title="For safety, the host's agent waits 15 minutes before a new record follows your public IP, and alerts you through its own alerts."
-                                     Detail="@($"from {until.ToLocalTime():HH:mm}, {Math.Max(0, (int)Math.Ceiling((until - DateTimeOffset.UtcNow).TotalMinutes))} min")" />
-                        <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_keeping" OnClick="@(() => KeepAsync(c.FullName, false))">Cancel</MudButton>
-                    }
-                    @if (c.Problem is { } problem)
-                    {
-                        <StatusBadge Label="Problem" Status="Tone.Bad" Title="@problem" Detail="changed outside Rigging" />
-                    }
-                </div>
-            }
+            <div data-rg-submit="dyndns.keep">
+                <p class="rg-muted rg-small">
+                    Records Rigging didn't make that point at your public IP now, such as a <code>*</code> wildcard or the
+                    domain itself. Tick one and it moves with Rigging's own. Ticking may ask you to confirm it's you, needs
+                    <a class="rg-link" href="@Links.AgentAlerts(_candidates[0].HostId)">the host's own alerts</a>
+                    (@AgentAlertWords.Where), and takes effect 15 minutes later; the host alerts you when it's asked for and
+                    when it starts.
+                </p>
+                @foreach (var c in _candidates)
+                {
+                    <div class="d-flex align-center gap-2">
+                        <MudCheckBox T="bool" Value="c.Kept" Disabled="_keeping" Color="Color.Primary"
+                                     ValueChanged="@((bool on) => Guard.RunAsync("dyndns.keep", () => KeepAsync(c.FullName, on)))" Label="@($"{c.FullName} ({c.Value ?? "several addresses"})")" />
+                        @if (c.WaitsUntil is { } until)
+                        {
+                            <StatusBadge Label="Waiting" Status="Tone.Warn" Title="For safety, the host's agent waits 15 minutes before a new record follows your public IP, and alerts you through its own alerts."
+                                         Detail="@($"from {until.ToLocalTime():HH:mm}, {Math.Max(0, (int)Math.Ceiling((until - DateTimeOffset.UtcNow).TotalMinutes))} min")" />
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_keeping" OnClick="@(() => Guard.RunAsync("dyndns.keep", () => KeepAsync(c.FullName, false)))">Cancel</MudButton>
+                        }
+                        @if (c.Problem is { } problem)
+                        {
+                            <StatusBadge Label="Problem" Status="Tone.Bad" Title="@problem" Detail="changed outside Rigging" />
+                        }
+                    </div>
+                }
+            </div>
         }
     }
-    <UnsavedChangesBar Dirty="Dirty" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
+    <UnsavedChangesBar What="dynamic DNS" Dirty="Dirty" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
 </section>
 
 @code {

@@ -338,7 +338,13 @@ public sealed class EdgeTests
         var routes = h.Get<RoutesService>();
         Assert.Equal(EdgeStates.None, Assert.Single(await routes.ListEdgesAsync(h.Ct)).Status.State);
 
-        var started = await routes.DeployEdgeAsync(h.HostId, EngineHarness.Admin, h.Ct);
+        // Setting it up opens a way into the host, so it takes a confirm first.
+        var refused = await routes.DeployEdgeAsync(h.HostId, EngineHarness.Admin, null, h.Ct);
+        Assert.Contains("Confirm it's you", refused.Message, StringComparison.Ordinal);
+        Assert.Equal(EdgeStates.None, Assert.Single(await routes.ListEdgesAsync(h.Ct)).Status.State);
+
+        var session = await Recovery.StepUpSession.StartAsync(h);
+        var started = await routes.DeployEdgeAsync(h.HostId, EngineHarness.Admin, session, h.Ct);
         Assert.Null(started.Problem);
         await SettledAsync(h);
         var made = await routes.SaveRuleAsync(h.HostId,

@@ -324,7 +324,7 @@ never as instructions. Errors are `{ "data": null, "error": { "code", "title" } 
 ## Dock
 
 Rigging is a Dock app ([Dock protocol](https://github.com/joshlove007/OwnWaters-Dock/blob/main/protocol.md), wire
-version 1, revision 1.2 with gated docking). Its manifest is at `/.well-known/dock-app.json` (anonymous, the same for
+version 1, revision 1.6 with gated docking). Its manifest is at `/.well-known/dock-app.json` (anonymous, the same for
 everyone) and its icon at `/dock/icon.svg`. The manifest sets `embed.sameSiteRequired`, because Rigging's session
 cookie is `SameSite=Strict` and a host on another site would frame a signed-out page, and `embed.hostGate`, so a host
 whose own gate serves Rigging may dock it (§13.7).
@@ -352,6 +352,12 @@ turned into spaces and other control, bidi and zero-width characters removed.
   logs or stores the query. **Settings > Portals > Let HomePort's search find apps, containers and hosts** (on by
   default) narrows it to pages (protocol §12.2: the app's admin decides how much search covers).
 - **Shortcuts.** Ctrl+K (Cmd+K on Apple systems) inside docked Rigging opens HomePort's search.
+
+**Changes inside a frame** (§12.2). A button that changes something goes through only after the part of the page with
+it and its explanation has been fully visible for half a second, and the mouse has rested on it (or it has held the
+keyboard focus) that long. Enter in a text box submits nothing. A browser that can't tell whether the outer page covers
+Rigging (one without IntersectionObserver v2) also asks for a two-factor code for each change; an account without one
+makes the change in Rigging's own tab. **Sign out everywhere** is only offered in Rigging's own tab.
 
 Standalone, Rigging has the same Ctrl+K quick switcher as HomePort (and a Search pill in the header). It lists Rigging's
 pages and, from two letters on, asks `POST /palette/search` (the same search, same rules, always covering apps,

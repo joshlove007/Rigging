@@ -12,6 +12,7 @@
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject ISnackbar Snackbar
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Reach apps without a port forward · Rigging</PageTitle>
 
@@ -68,11 +69,14 @@ else
                           HelperText="Sent encrypted to the host, where Arcane keeps it with the app" />
         </div>
 
-        <div class="rg-actions">
-            <MudButton Variant="Variant.Filled" Color="Color.Primary"
-                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_token) || !LibraryRules.IsProjectName(_project))" OnClick="InstallAsync">
-                Install the tunnel
-            </MudButton>
+        <div data-rg-submit="library.tunnel">
+            <p class="rg-small">Installs a Cloudflare Tunnel connector, the project <strong>@_project</strong>, with the token above.</p>
+            <div class="rg-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           Disabled="@(_busy || string.IsNullOrWhiteSpace(_token) || !LibraryRules.IsProjectName(_project))" OnClick="@(() => Guard.RunAsync("library.tunnel", InstallAsync))">
+                    Install the tunnel
+                </MudButton>
+            </div>
         </div>
 
         @if (LibraryRules.IsProjectName(_project))

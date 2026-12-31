@@ -10,6 +10,7 @@
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Components.Parts.IConfirmGate Confirm
 @inject ISnackbar Snackbar
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Use your own compose file · Rigging</PageTitle>
 
@@ -134,10 +135,13 @@ else
                 {
                     <p class="rg-small">It can open a way in from the internet, so installing it may ask you to confirm it's you.</p>
                 }
-                <div class="rg-actions">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || (check.Findings.Count > 0 && !_accepted))" OnClick="DeployAsync">
-                        Install
-                    </MudButton>
+                <div data-rg-submit="library.compose">
+                    <p class="rg-small">Installs the compose file above as the project <strong>@_project</strong> on this host.</p>
+                    <div class="rg-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || (check.Findings.Count > 0 && !_accepted))" OnClick="@(() => Guard.RunAsync("library.compose", DeployAsync))">
+                            Install
+                        </MudButton>
+                    </div>
                 </div>
             }
             @if (check.Plan is null && check.Message is null)

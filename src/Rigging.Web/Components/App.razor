@@ -24,6 +24,8 @@
     }
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <DockHead />
+    @* Before Blazor's scripts and any handler: the Dock §12.2 guard (see the file). *@
+    <script src="@Assets["js/framed-guard.js"]"></script>
     <HeadOutlet @rendermode="PageRenderMode" />
 </head>
 

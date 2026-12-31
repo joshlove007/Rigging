@@ -11,6 +11,7 @@
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Containers · Rigging</PageTitle>
 
@@ -91,7 +92,7 @@ else
                             var key = $"{app.HostId}/{app.AppId}";
                             var open = _open.Contains(key);
                             var (state, tone) = AppFacts.State(app.Status);
-                            <tr @key="key">
+                            <tr data-rg-submit="containers.start" @key="key">
                                 <td data-label="App">
                                     <div class="rg-app-name">
                                         @if (Expandable(app))
@@ -126,17 +127,17 @@ else
                                         if (app.Status.Health.Running < app.Status.Health.Total)
                                         {
                                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.PlayArrow" Color="Color.Primary" Disabled="busy"
-                                                           OnClick="() => ActAsync(app, AppAction.Start)" title="Start" aria-label="@($"Start {app.Name}")" />
+                                                           OnClick="@(() => Guard.RunAsync("containers.start", () => ActAsync(app, AppAction.Start)))" title="Start" aria-label="@($"Start {app.Name}")" />
                                         }
                                         if (app.Containers.Any(c => c.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting))
                                         {
                                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.RestartAlt" Color="Color.Primary" Disabled="busy"
-                                                           OnClick="() => ActAsync(app, AppAction.Restart)" title="Restart" aria-label="@($"Restart {app.Name}")" />
+                                                           OnClick="() => ActAsync(app, AppAction.Restart)" data-rg-safe title="Restart" aria-label="@($"Restart {app.Name}")" />
                                             <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Stop" Color="Color.Error" Disabled="busy"
-                                                           OnClick="() => ActAsync(app, AppAction.Stop)" title="Stop" aria-label="@($"Stop {app.Name}")" />
+                                                           OnClick="() => ActAsync(app, AppAction.Stop)" data-rg-safe title="Stop" aria-label="@($"Stop {app.Name}")" />
                                         }
                                         <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.CloudSync" Color="Color.Primary" Disabled="busy"
-                                                       OnClick="() => ActAsync(app, AppAction.Redeploy)" title="Redeploy: pull newer images and recreate"
+                                                       OnClick="() => ActAsync(app, AppAction.Redeploy)" data-rg-safe title="Redeploy: pull newer images and recreate"
                                                        aria-label="@($"Redeploy {app.Name}")" />
                                     }
                                     @if (app.Containers is [var single] && ArcaneLink(app.HostId, "containers", single.Id) is { } singleLink)

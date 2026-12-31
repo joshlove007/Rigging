@@ -62,7 +62,7 @@
         {
             <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
         }
-        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
+        <UnsavedChangesBar What="local accounts and account email" Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
     </ChildContent>
     <Otherwise>
         <a class="rg-button rg-button-link" href="/settings/sign-in/local" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>

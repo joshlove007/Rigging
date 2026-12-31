@@ -6,6 +6,7 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject TimeProvider Time
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @* Signing in happens on Microsoft's own page; the host's agent keeps the tokens. Zone and subscription names are
    shown as text only. *@
@@ -47,22 +48,24 @@
     }
     else
     {
-        <p class="rg-strong">Signed in. Which zones should Rigging manage?</p>
-        @if (_status.Zones.Count == 0)
-        {
-            <MudAlert Severity="Severity.Warning" Dense="true">@(_status.Message ?? "This account can't see any DNS zone.")</MudAlert>
-        }
-        @foreach (var zone in _status.Zones)
-        {
-            <MudCheckBox T="bool" Value="@_chosen.Contains(zone.Line)" ValueChanged="on => Choose(zone.Line, on)" Color="Color.Primary" Disabled="_busy"
-                         Label="@($"{zone.Zone}  ({zone.SubscriptionName}, {zone.ResourceGroup})")" />
-        }
-        <MudTextField T="string" @bind-Value="_name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
-        <div class="rg-actions mt-2">
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || _chosen.Count == 0 || string.IsNullOrWhiteSpace(_name))" OnClick="CreateAsync">
-                @(_busy ? "Creating, up to 2 minutes…" : "Connect these zones")
-            </MudButton>
-            <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="CancelAsync">Cancel</MudButton>
+        <div data-rg-submit="azure.create">
+            <p class="rg-strong">Signed in. Which zones should Rigging manage?</p>
+            @if (_status.Zones.Count == 0)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true">@(_status.Message ?? "This account can't see any DNS zone.")</MudAlert>
+            }
+            @foreach (var zone in _status.Zones)
+            {
+                <MudCheckBox T="bool" Value="@_chosen.Contains(zone.Line)" ValueChanged="on => Choose(zone.Line, on)" Color="Color.Primary" Disabled="_busy"
+                             Label="@($"{zone.Zone}  ({zone.SubscriptionName}, {zone.ResourceGroup})")" />
+            }
+            <MudTextField T="string" @bind-Value="_name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            <div class="rg-actions mt-2">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || _chosen.Count == 0 || string.IsNullOrWhiteSpace(_name))" OnClick="@(() => Guard.RunAsync("azure.create", CreateAsync))">
+                    @(_busy ? "Creating, up to 2 minutes…" : "Connect these zones")
+                </MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="CancelAsync">Cancel</MudButton>
+            </div>
         </div>
     }
 

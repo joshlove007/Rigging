@@ -14,6 +14,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 @* Settings > Container managers: starting and stopping apps (docs/design-host-control.md A.8). Where Arcane runs the
    apps there's nothing to set up, so the rest stays folded away. Elsewhere: the one command that lets the host's socket
    proxy through when it doesn't, the switch, and, once they matter, the compose folders and protected images. Adding a
@@ -118,17 +119,19 @@
                 </MudAlert>
             }
 
-            <MudSwitch T="bool" Value="status.WritesOn" ValueChanged="SwitchAsync" Color="Color.Primary"
-                       Disabled="@(_busy || status.Pending.Any(p => p.Kind == StackSettingKinds.WritesOn && p.Warning != AgentAlertWarnings.Failed))"
-                       Label="@($"Let Rigging start and stop apps on {HostName}")" />
-            <p class="rg-muted rg-small">Turning it on may ask you to confirm it's you, and takes 15 minutes after your alert target is told. Turning it off is at once.</p>
+            <div data-rg-submit="stack.writes">
+                <MudSwitch T="bool" Value="status.WritesOn" ValueChanged="@((bool on) => Guard.RunAsync("stack.writes", () => SwitchAsync(on)))" Color="Color.Primary"
+                           Disabled="@(_busy || status.Pending.Any(p => p.Kind == StackSettingKinds.WritesOn && p.Warning != AgentAlertWarnings.Failed))"
+                           Label="@($"Let Rigging start and stop apps on {HostName}")" />
+                <p class="rg-muted rg-small">Turning it on may ask you to confirm it's you, and takes 15 minutes after your alert target is told. Turning it off is at once.</p>
+            </div>
 
             @if (status.Pending.Count > 0)
             {
                 <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Waiting</MudText>
                 @foreach (var change in status.Pending)
                 {
-                    <div class="d-flex align-center gap-2">
+                    <div class="d-flex align-center gap-2" data-rg-submit="stack.cancel">
                         @if (change.Warning == AgentAlertWarnings.Failed)
                         {
                             <span>@Words(change): the warning couldn't be delivered, so this won't happen. Check the alert target, then ask again.</span>
@@ -137,7 +140,7 @@
                         {
                             <span>@Words(change) at @change.EffectiveAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)@(change.Warning == AgentAlertWarnings.Sending ? ", once its warning is delivered" : "")</span>
                         }
-                        <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(change.Kind, change.Value, cancel: true)">Cancel</MudButton>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.cancel", () => ChangeAsync(change.Kind, change.Value, cancel: true)))">Cancel</MudButton>
                     </div>
                 }
             }
@@ -191,28 +194,32 @@
     </div>;
 
     private RenderFragment Folders(StackStatus status) => @<div>
-        <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Folders your compose files are in</MudText>
-        <p class="rg-muted rg-small">Needed before you can adopt an app. The agent must have each folder mounted, read-only, at the same path. Adding one takes 15 minutes, and your alert target is told.</p>
-        @foreach (var folder in status.AllowedFolders)
-        {
-            <div class="d-flex align-center gap-2"><code>@folder</code>
-                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveFolder, folder)">Remove</MudButton></div>
-        }
-        <div class="d-flex align-center gap-2 mt-2">
-            <MudTextField @bind-Value="_folder" Label="Folder" Placeholder="/path/to/docker" Variant="Variant.Outlined" Margin="Margin.Dense" />
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_folder))" OnClick="() => ChangeAsync(StackSettingKinds.AddFolder, _folder!)">Add</MudButton>
+        <div data-rg-submit="stack.folders">
+            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Folders your compose files are in</MudText>
+            <p class="rg-muted rg-small">Needed before you can adopt an app. The agent must have each folder mounted, read-only, at the same path. Adding one takes 15 minutes, and your alert target is told.</p>
+            @foreach (var folder in status.AllowedFolders)
+            {
+                <div class="d-flex align-center gap-2"><code>@folder</code>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.folders", () => ChangeAsync(StackSettingKinds.RemoveFolder, folder)))">Remove</MudButton></div>
+            }
+            <div class="d-flex align-center gap-2 mt-2">
+                <MudTextField @bind-Value="_folder" Label="Folder" Placeholder="/path/to/docker" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_folder))" OnClick="@(() => Guard.RunAsync("stack.folders", () => ChangeAsync(StackSettingKinds.AddFolder, _folder!)))">Add</MudButton>
+            </div>
         </div>
 
-        <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Protected apps</MudText>
-        <p class="rg-muted rg-small">Rigging never changes these images: @string.Join(", ", status.DefaultProtected). Add your own. Removing one you added takes 15 minutes.</p>
-        @foreach (var image in status.Protected)
-        {
-            <div class="d-flex align-center gap-2"><code>@image</code>
-                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveProtected, image)">Remove</MudButton></div>
-        }
-        <div class="d-flex align-center gap-2 mt-2">
-            <MudTextField @bind-Value="_image" Label="Image" Placeholder="ghcr.io/example/app" Variant="Variant.Outlined" Margin="Margin.Dense" />
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_image))" OnClick="() => ChangeAsync(StackSettingKinds.AddProtected, _image!)">Protect</MudButton>
+        <div data-rg-submit="stack.images">
+            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Protected apps</MudText>
+            <p class="rg-muted rg-small">Rigging never changes these images: @string.Join(", ", status.DefaultProtected). Add your own. Removing one you added takes 15 minutes.</p>
+            @foreach (var image in status.Protected)
+            {
+                <div class="d-flex align-center gap-2"><code>@image</code>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.images", () => ChangeAsync(StackSettingKinds.RemoveProtected, image)))">Remove</MudButton></div>
+            }
+            <div class="d-flex align-center gap-2 mt-2">
+                <MudTextField @bind-Value="_image" Label="Image" Placeholder="ghcr.io/example/app" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_image))" OnClick="@(() => Guard.RunAsync("stack.images", () => ChangeAsync(StackSettingKinds.AddProtected, _image!)))">Protect</MudButton>
+            </div>
         </div>
     </div>;
 

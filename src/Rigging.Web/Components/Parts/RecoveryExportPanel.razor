@@ -9,6 +9,7 @@
 @inject CircuitClient Client
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <section class="rg-panel mt-4" aria-labelledby="recovery-export">
     <h2 id="recovery-export" class="rg-panel-title">Disaster recovery export</h2>
@@ -20,14 +21,15 @@
     </ul>
     <p class="rg-muted rg-small mt-2">To open it, install <a href="https://age-encryption.org" target="_blank" rel="noopener noreferrer">age</a> on any computer, run <code>age -d -o recovery.zip</code> followed by the file's name, type the passphrase and unzip. Start with <code>README.md</code>.</p>
 
-    <div class="rg-settings mt-4">
+    <div class="rg-settings mt-4" data-rg-submit="recovery.export">
+        <p class="rg-small">Downloads one file, locked with your passphrase, describing every app and route on your hosts.</p>
         <MudTextField T="string" @bind-Value="_passphrase" InputType="InputType.Password" Label="Passphrase"
                       HelperText="@($"At least {RecoveryExportService.MinPassphrase} characters. A few words work well.")"
                       Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" MaxLength="RecoveryExportService.MaxPassphrase" />
         <MudTextField T="string" @bind-Value="_again" InputType="InputType.Password" Label="Passphrase again"
                       Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" Class="mt-4" MaxLength="RecoveryExportService.MaxPassphrase" />
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4" StartIcon="@Icons.Material.Outlined.Download"
-                   Disabled="_busy" OnClick="DownloadAsync">@(_busy ? "Gathering…" : "Download export")</MudButton>
+                   Disabled="_busy" OnClick="@(() => Guard.RunAsync("recovery.export", DownloadAsync))">@(_busy ? "Gathering…" : "Download export")</MudButton>
     </div>
 
     <div role="status">

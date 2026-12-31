@@ -59,6 +59,7 @@ internal sealed class LocalSignInStore(IServiceScopeFactory scopes, IDataProtect
     public async Task<string?> SaveAsync(
         LocalSignIn draft, string? registrationPassword, string? mailPassword, bool publicUrlHttps, string actor, string? address, CancellationToken ct = default)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         await _saving.WaitAsync(ct);
         try
         {

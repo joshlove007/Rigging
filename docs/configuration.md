@@ -299,7 +299,7 @@ the setting:
 | Recovery | Show, replace and use a host's recovery key; download the disaster recovery export |
 | Host control | Let Rigging change more on a host (writes on, a folder, fewer protected images); remove an app |
 | Adopt all | Adopt every app on a host at once |
-| Sensitive installs | A tunnel or remote-access app (also from your own compose file), and SHIP Directory |
+| Sensitive installs | A tunnel or remote-access app (also from your own compose file), SHIP Directory, and setting up Rigging's Caddy (not updating a running one) |
 | Host alerts | Save or remove where a host's own alerts go |
 | Address and proxy settings | Public and agent addresses, adding a trusted proxy, removing a framing site, turning **Everything works inside** off |
 | Dynamic DNS | Keep another record on your public address |
@@ -309,8 +309,8 @@ the setting:
 - Giving a home portal more always asks, with a confirm made for that change, whatever is set: pairing it, adding a
   framing site, turning **Everything works inside** on, and turning **Settings > Portals > Let HomePort's search find
   apps, containers and hosts** back on (Dock protocol section 12.2).
-- Shown inside another site (docked in HomePort), every one of these still asks when your last confirm is more than 5
-  minutes old, whatever is set.
+- Inside another site (docked in HomePort) the same rules apply. A browser that can't run all of Rigging's checks in a
+  frame asks for a new code for each change there.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
   data folder, and at start keeps the stronger of the two for the setting and for each group. The settings card says so.
 - **How you confirm:** a code from your authenticator app, or an unused recovery code. If your second factor comes from
@@ -561,7 +561,7 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 - Pages send the docking list (the sites under **Settings > Address and framing**, plus `Rigging:FrameAncestors`) as
   `frame-ancestors`, and the five pages above only the sites with everything working inside. It's never a wildcard,
   so the clickjacking guard still stops any site that isn't on the list. Every
-  confirmation stays as it is, "Confirm it's you" asks inside the frame when the last one is more than 5 minutes old, and
+  confirmation stays as it is, "Confirm it's you" asks inside the frame as it does outside it, and
   a new API token or new recovery codes still show once, with a Copy button. A step that needs a provider's own sign-in
   opens it outside the frame, in a small window (confirming it's you) or a new tab (linking an account), because
   providers won't show it inside a frame.

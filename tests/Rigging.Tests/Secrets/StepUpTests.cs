@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Tests.Channel;
 using Rigging.Tests.WebAuth;
+using Rigging.Web.Framing;
 using Rigging.Web.Alerts;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
@@ -61,10 +62,10 @@ public sealed class StepUpTests
         // Using it doesn't move it: counted from the confirm.
         time.Advance(TimeSpan.FromHours(7.9));
         Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
-        Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, docked: false, Ct));
+        Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
         time.Advance(TimeSpan.FromHours(0.1));
         Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
-        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, docked: false, Ct));
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
 
         var audit = await AuditAsync(factory);
         Assert.Contains("admin.stepup with the authenticator, for Recovery", audit, StringComparison.Ordinal);
@@ -126,7 +127,7 @@ public sealed class StepUpTests
         Assert.True(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmGroup.Recovery, null, Ct));
 
         // Every time: the confirm made for it works once, whatever the window says.
-        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, docked: false, Ct));
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.True(await stepUp.HasNewAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
@@ -142,8 +143,40 @@ public sealed class StepUpTests
         time.Advance(TimeSpan.FromHours(9));
         Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Adopt, Ct));
         Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Installs, Ct));
-        // Docked, a change still needs a confirm in the last five minutes.
-        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Adopt, docked: true, Ct));
+    }
+
+    [Fact]
+    public async Task The_frame_guards_confirm_counts_once_for_its_own_click()
+    {
+        await using var factory = new RiggingFactory();
+        var (session, _) = await SignedInAsync(factory, "fern");
+        using var stepUp = New(factory, new ManualTime());
+        Assert.Equal(ConfirmSaved.Saved,
+            await stepUp.SetPolicyAsync(On8.With(ConfirmGroup.Recovery, ConfirmChoice.EveryTime), new Actor("admin fern", null), session, Ct));
+        var page = new FramedSubmits(null!, TimeProvider.System) { Sees = true };
+        FramedSubmit.Enter(page);
+        try
+        {
+            // A click the browser could see carries no confirm.
+            page.Report("apps.delete", GuardPass.Seen);
+            Assert.True(page.Take("apps.delete"));
+            Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+            Assert.False(await stepUp.AllowsNewAsync(session, ConfirmScope.Setting, Ct));
+
+            // One the guard asked about isn't asked twice, and counts for one change.
+            page.ConfirmedAnew("apps.delete");
+            page.Report("apps.delete", GuardPass.Confirmed);
+            Assert.True(page.Take("apps.delete"));
+            Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+            Assert.False(await stepUp.AllowsNewAsync("another-session", ConfirmScope.Setting, Ct));
+            Assert.True(await stepUp.AllowsNewAsync(session, ConfirmScope.Setting, Ct));
+            Assert.False(await stepUp.AllowsNewAsync(session, ConfirmScope.Setting, Ct));
+            Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
+        }
+        finally
+        {
+            FramedSubmit.Leave();
+        }
     }
 
     [Fact]
@@ -157,7 +190,7 @@ public sealed class StepUpTests
         var off = On8.WithSetting(on: false, 8);
 
         // Signed in and inside the window: still asked, for the setting itself.
-        Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, docked: false, Ct));
+        Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.Equal(ConfirmSaved.NeedsConfirm, await stepUp.SetPolicyAsync(off, actor, session, Ct));
         Assert.Equal(ConfirmSaved.NeedsConfirm, await stepUp.SetPolicyAsync(On8.WithSetting(true, 9), actor, session, Ct));
         Assert.Equal(On8, await stepUp.PolicyAsync(Ct));

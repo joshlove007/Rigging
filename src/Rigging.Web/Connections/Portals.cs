@@ -55,6 +55,7 @@ public static class Portals
         RiggingDb db, IDataProtectionProvider protection, string id, string name, Uri url, string? token, bool clearToken,
         string actor, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         var protectedToken = string.IsNullOrWhiteSpace(token) ? null : Protector(protection, id).Protect(token.Trim());
         try
         {
@@ -84,6 +85,7 @@ public static class Portals
 
     internal static async Task<bool> DeleteAsync(RiggingDb db, string id, string actor, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         var key = Prefix + id;
         if (await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == key, ct) is not { } setting)
         {

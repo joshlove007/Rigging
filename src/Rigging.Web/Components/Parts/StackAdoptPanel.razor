@@ -8,6 +8,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 @* Adopt, Start, Restart, Stop, Remove and Un-adopt for one compose project (docs/design-host-control.md A.5, A.8): the agent's
    plan in plain words first, then one click does it. Adopting changes nothing in Docker. *@
 
@@ -65,15 +66,15 @@
         }
         else if (_plan is { } plan)
         {
-            <MudAlert Severity="Severity.Info" Class="mb-2">
+            <MudAlert Severity="Severity.Info" Class="mb-2" data-rg-submit="stack.run">
                 <ul>
                     @foreach (var step in plan.Steps)
                     {
                         <li>@step</li>
                     }
                 </ul>
-                <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="RunAsync">@Now(plan.Op)</MudButton>
-                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null">Cancel</MudButton>
+                <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.run", RunAsync))">@Now(plan.Op)</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null" data-rg-safe>Cancel</MudButton>
             </MudAlert>
         }
         else

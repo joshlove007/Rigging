@@ -100,6 +100,8 @@ public sealed partial class SaveBarTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddMudServices();
+        services.AddSingleton(TimeProvider.System);
+        services.AddScoped<Rigging.Web.Framing.FramedSubmits>();
         services.AddSingleton(dialogs);
         services.AddSingleton<NavigationManager, TestNavigation>();
         services.AddSingleton<Microsoft.JSInterop.IJSRuntime>(scripts);
@@ -156,6 +158,8 @@ public sealed partial class SaveBarTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddMudServices();
+        services.AddSingleton(TimeProvider.System);
+        services.AddScoped<Rigging.Web.Framing.FramedSubmits>();
         services.AddSingleton<NavigationManager, TestNavigation>();
         services.AddSingleton<Microsoft.JSInterop.IJSRuntime, NoScripts>();
         await using var provider = services.BuildServiceProvider();

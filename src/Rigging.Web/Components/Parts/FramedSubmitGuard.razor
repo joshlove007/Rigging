@@ -1,0 +1,87 @@
+@using Rigging.Web.Framing
+@implements IDisposable
+@inject IJSRuntime JS
+@inject FramedSubmits Page
+@inject IConfirmGate Confirm
+
+@* The live page's end of the Dock §12.2 guard: joins wwwroot/js/framed-guard.js to this circuit, and asks for a new
+   second factor where the browser can't see what covers the frame. *@
+
+@code {
+    // Only there while prerendering.
+    [CascadingParameter]
+    private HttpContext? HttpContext { get; set; }
+
+    /// <summary>Carried over from the prerender: what the browser said it was loading the page for (Sec-Fetch-Dest).</summary>
+    [PersistentState]
+    public string? Destination { get; set; }
+
+    private DotNetObjectReference<FramedSubmitGuard>? _self;
+    private readonly CancellationTokenSource _cts = new();
+
+    protected override void OnInitialized()
+    {
+        if (HttpContext is not null)
+        {
+            Destination = HttpContext.Request.Headers["Sec-Fetch-Dest"].ToString();
+        }
+
+        Page.TopLevel = Destination == "document";
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        _self = DotNetObjectReference.Create(this);
+        try
+        {
+            // Browsers leave Sec-Fetch-Dest off over plain HTTP: then the script, which can't be told otherwise by a
+            // host, says whether there's a frame.
+            var browser = await JS.InvokeAsync<GuardBrowser>("rgGuard.attach", _self);
+            Page.Sees = browser.Sees;
+            if (browser.Top && string.IsNullOrEmpty(Destination))
+            {
+                Page.TopLevel = true;
+            }
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // No guard: every sensitive action in a frame is refused.
+        }
+    }
+
+    private sealed record GuardBrowser(bool Top, bool Sees);
+
+    /// <summary>The script passed a click on a control that submits <paramref name="action"/>.</summary>
+    [JSInvokable]
+    public void Report(string action, int pass)
+    {
+        if (Enum.IsDefined((GuardPass)pass))
+        {
+            Page.Report(action, (GuardPass)pass);
+        }
+    }
+
+    /// <summary>A new second factor for one submit, where the browser can't see what covers the frame.</summary>
+    [JSInvokable]
+    public async Task<bool> ConfirmForSubmitAsync(string action, string name, string words)
+    {
+        if (!await Confirm.RequireForSubmitAsync(action, name, words, _cts.Token))
+        {
+            return false;
+        }
+
+        Page.ConfirmedAnew(action);
+        return true;
+    }
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _self?.Dispose();
+    }
+}

@@ -73,6 +73,7 @@ internal sealed partial class BackupService(IServiceScopeFactory scopes, TimePro
 
     public async Task<string?> SaveSettingsAsync(BackupSettings settings, string actor, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         if (settings.Problem() is { } problem)
         {
             return problem;

@@ -5,6 +5,7 @@
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Sign-in page · Sign-in · Rigging</PageTitle>
 
@@ -54,7 +55,10 @@
                 </MudFileUpload>
                 @if (Store.Current.Background is not null)
                 {
-                    <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="() => SaveAsync(removeBackground: true)">Remove</MudButton>
+                    <div data-rg-submit="signin.page">
+                        <span class="rg-small rg-muted">The sign-in page's photo:</span>
+                        <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="@(() => Guard.RunAsync("signin.page", () => SaveAsync(removeBackground: true)))">Remove</MudButton>
+                    </div>
                 }
             </div>
             <MudNumericField T="int" @bind-Value="_dim" Label="Darken the photo (%)" Min="@SignInPageSettings.MinDim" Max="@SignInPageSettings.MaxDim" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
@@ -65,7 +69,7 @@
             }
             <p class="mt-4"><a href="/signin?preview=1" target="_blank" rel="noopener">Preview the sign-in page</a> (saved settings only)</p>
         </MudPaper>
-        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="() => SaveAsync(removeBackground: false)" OnDiscard="Discard" />
+        <UnsavedChangesBar What="the sign-in page" Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="() => SaveAsync(removeBackground: false)" OnDiscard="Discard" />
     </ChildContent>
     <Otherwise>
         <a class="rg-button rg-button-link" href="/settings/sign-in/page" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>

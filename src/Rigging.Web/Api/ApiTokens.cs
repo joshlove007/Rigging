@@ -58,6 +58,7 @@ internal static class ApiTokens
         RiggingDb db, int adminId, string actor, string? address, string? name, int days, string? allowedNetworks, TimeProvider time,
         CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         var cleanName = CleanName(name) ?? throw new ArgumentException(NameRule, nameof(name));
         var networks = TokenNetworks.Format(TokenNetworks.Parse(allowedNetworks));
         if (days is < 1 or > MaxDays)
@@ -140,6 +141,7 @@ internal static class ApiTokens
     public static async Task<bool> RevokeAsync(
         RiggingDb db, int tokenId, string actor, string? address, TimeProvider time, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         var row = await db.ApiTokens.FirstOrDefaultAsync(t => t.Id == tokenId && t.RevokedAt == null, ct);
         if (row is null)
         {

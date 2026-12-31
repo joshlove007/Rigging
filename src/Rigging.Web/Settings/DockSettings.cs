@@ -41,10 +41,13 @@ public static class DockSettings
         return true;
     }
 
-    public static Task SetSearchCoverageAsync(RiggingDb db, Search.SearchCoverage coverage, string actor, string? address, CancellationToken ct) =>
-        HomePortSettings.WriteAsync(db, SearchKey, setting => setting.Value = coverage == Search.SearchCoverage.PagesOnly ? "pages" : "all",
+    public static Task SetSearchCoverageAsync(RiggingDb db, Search.SearchCoverage coverage, string actor, string? address, CancellationToken ct)
+    {
+        Rigging.Web.Framing.FramedSubmit.Demand();
+        return HomePortSettings.WriteAsync(db, SearchKey, setting => setting.Value = coverage == Search.SearchCoverage.PagesOnly ? "pages" : "all",
             actor, address, "settings.dock.search",
             coverage == Search.SearchCoverage.PagesOnly ? "HomePort's search finds pages only" : "HomePort's search finds pages, apps, containers and hosts", ct);
+    }
 
     public static async Task<bool> NavigationInHostAsync(RiggingDb db, CancellationToken ct)
     {

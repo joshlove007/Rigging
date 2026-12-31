@@ -9,6 +9,7 @@
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject Rigging.Web.Hosting.PublicUrl PublicUrl
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>@(_stored?.Name ?? "Provider") · Sign-in · Rigging</PageTitle>
 
@@ -84,8 +85,9 @@ else
                         {
                             <MudText Typo="Typo.body2" Class="rg-muted">No certificate yet. Create one, then upload its public part to the app registration.</MudText>
                         }
-                        <div class="mt-2">
-                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="CreateCertificateAsync" Disabled="_busy">
+                        <div class="mt-2" data-rg-submit="signin.certificate">
+                            <p class="rg-small rg-muted mb-1">Makes a new certificate for signing in with <strong>@(_stored?.Name ?? Id)</strong>.</p>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("signin.certificate", CreateCertificateAsync))" Disabled="_busy">
                                 @(_thumbprint is null ? "Create certificate" : "Replace certificate")
                             </MudButton>
                         </div>
@@ -160,9 +162,12 @@ else
             {
                 <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
             }
-            <div class="rg-field-row mt-4">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton>
-                <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Test discovery</MudButton>
+            <div class="mt-4" data-rg-submit="signin.provider">
+                <p class="rg-small rg-muted">Save changes how people sign in to Rigging with this provider.</p>
+                <div class="rg-field-row">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("signin.provider", SaveAsync))" Disabled="_busy">Save</MudButton>
+                    <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy" data-rg-safe>Test discovery</MudButton>
+                </div>
             </div>
         </ChildContent>
         <Otherwise>

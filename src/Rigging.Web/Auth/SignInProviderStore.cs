@@ -102,13 +102,16 @@ internal sealed partial class SignInProviderStore(
         return id is not null && settings.Provider(id) is { Enabled: true } ? id : null;
     }
 
-    public async Task SetAutoAsync(string? id, string actor, string? address, CancellationToken ct = default) =>
+    public async Task SetAutoAsync(string? id, string actor, string? address, CancellationToken ct = default)
+    {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         await ChangeAsync(async (db, _) =>
         {
             await PutAsync(db, AutoKey, id, ct);
             AuditLog.Add(db, actor, "settings.signin.auto", id ?? "off", address);
             return null;
         }, ct);
+    }
 
     /// <summary>
     /// Adds or changes a provider. The secret and certificate fields of <paramref name="draft"/> are ignored: they stay as
@@ -116,6 +119,7 @@ internal sealed partial class SignInProviderStore(
     /// </summary>
     public async Task<string?> SaveAsync(SignInProvider draft, string? secret, bool create, string actor, string? address, CancellationToken ct = default)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(draft);
         if (!SignInSettings.IsProviderId(draft.Id))
         {
@@ -195,8 +199,10 @@ internal sealed partial class SignInProviderStore(
         }, ct);
     }
 
-    public async Task<string?> DeleteAsync(string id, string actor, string? address, CancellationToken ct = default) =>
-        await ChangeAsync(async (db, providers) =>
+    public async Task<string?> DeleteAsync(string id, string actor, string? address, CancellationToken ct = default)
+    {
+        Rigging.Web.Framing.FramedSubmit.Demand();
+        return await ChangeAsync(async (db, providers) =>
         {
             if (!providers.Remove(id))
             {
@@ -209,10 +215,13 @@ internal sealed partial class SignInProviderStore(
             AuditLog.Add(db, actor, "settings.signin.provider", $"{id}: deleted", address);
             return null;
         }, ct);
+    }
 
     /// <summary>Makes a new certificate for the provider and uses it. Its public part has to be uploaded to the provider.</summary>
-    public async Task<string?> CreateCertificateAsync(string id, string actor, string? address, CancellationToken ct = default) =>
-        await ChangeAsync(async (db, providers) =>
+    public async Task<string?> CreateCertificateAsync(string id, string actor, string? address, CancellationToken ct = default)
+    {
+        Rigging.Web.Framing.FramedSubmit.Demand();
+        return await ChangeAsync(async (db, providers) =>
         {
             if (!providers.TryGetValue(id, out var provider))
             {
@@ -233,13 +242,16 @@ internal sealed partial class SignInProviderStore(
             AuditLog.Add(db, actor, "settings.signin.certificate", $"{id}: new certificate {certificate.Thumbprint}", address);
             return null;
         }, ct);
+    }
 
     /// <summary>
     /// Saves LDAP sign-in. The stored password file is kept from the current settings; <paramref name="password"/>, when
     /// given, replaces the search account's password. Returns why nothing was saved, or null.
     /// </summary>
-    public async Task<string?> SaveLdapAsync(LdapSignIn draft, string? password, string actor, string? address, CancellationToken ct = default) =>
-        await ChangeAsync(async (db, _) =>
+    public async Task<string?> SaveLdapAsync(LdapSignIn draft, string? password, string actor, string? address, CancellationToken ct = default)
+    {
+        Rigging.Web.Framing.FramedSubmit.Demand();
+        return await ChangeAsync(async (db, _) =>
         {
             var old = settings.Ldap;
             var next = draft with { BindPasswordFile = old.BindPasswordFile, BindPasswordProtected = old.BindPasswordProtected };
@@ -293,6 +305,7 @@ internal sealed partial class SignInProviderStore(
                 $"saved, {(next.Enabled ? "on" : "off")}{(string.IsNullOrEmpty(password) ? "" : ", new search account password")}", address);
             return null;
         }, ct);
+    }
 
     private static bool SameServers(LdapSignIn a, LdapSignIn b) => a.Hosts.SequenceEqual(b.Hosts, StringComparer.OrdinalIgnoreCase);
 

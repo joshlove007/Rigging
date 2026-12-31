@@ -5,18 +5,36 @@
 @inject StepUp StepUp
 @inject CircuitClient Client
 @inject IJSRuntime JS
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <MudDialog>
     <DialogContent>
+        @if (Name is not null)
+        {
+            <p class="mb-2">You're about to choose <strong>@Name</strong>.</p>
+            <p class="rg-muted rg-small mb-2 rg-wrap">@Words</p>
+            <p class="mb-3">
+                Rigging is inside another site's page, and this browser can't show whether that site is covering it, so
+                each change asks again.
+            </p>
+        }
         @if (_need is null)
         {
             <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
         }
         else if (_need.Way == StepUpWay.Code)
         {
-            <p>Enter the code from your authenticator app, or a recovery code.</p>
-            <MudTextField T="string" @ref="_field" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined" Class="mt-3"
-                          autocomplete="one-time-code" MaxLength="16" Immediate="true" OnKeyDown="KeyAsync" />
+            @* The frame guard watches this whole block; a click in it sends the code, which is its own confirmation. *@
+            <div data-rg-submit="step-up" data-rg-code>
+                <p>Confirm it's you to go ahead with @What: enter the code from your authenticator app, or a recovery code.</p>
+                <div class="d-flex gap-2 align-center mt-3">
+                    <MudTextField T="string" @ref="_field" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined"
+                                  autocomplete="one-time-code" MaxLength="16" Immediate="true"
+                                  OnKeyDown="@(k => k.Key == "Enter" ? Guard.RunAsync("step-up", ConfirmAsync) : Task.CompletedTask)" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_code))"
+                               OnClick="@(() => Guard.RunAsync("step-up", ConfirmAsync))">Confirm</MudButton>
+                </div>
+            </div>
         }
         else if (_need.Way == StepUpWay.Provider)
         {
@@ -38,12 +56,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="() => Dialog.Cancel()">Cancel</MudButton>
-        @if (_need?.Way == StepUpWay.Code)
-        {
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_code))"
-                       OnClick="ConfirmAsync">Confirm</MudButton>
-        }
-        else if (_need?.Way == StepUpWay.Provider)
+        @if (_need?.Way == StepUpWay.Provider)
         {
             <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="Check">Check again</MudButton>
         }
@@ -59,6 +72,15 @@
 
     [Parameter, EditorRequired]
     public ConfirmScope Scope { get; set; }
+
+    /// <summary>For the frame guard's ask: the control that was pressed, and the words beside it.</summary>
+    [Parameter]
+    public string? Name { get; set; }
+
+    [Parameter]
+    public string? Words { get; set; }
+
+    private string What => Name is not null ? "this" : Scope.Group is { } group ? $"a change in {ConfirmPolicy.Info(group).Label}" : Scope.ToString();
 
     private readonly CancellationTokenSource _cts = new();
     private StepUpNeed? _need;
@@ -142,8 +164,6 @@
             _problem = "Not confirmed yet. Finish signing in in the window, then check again.";
         }
     }
-
-    private Task KeyAsync(KeyboardEventArgs key) => key.Key == "Enter" ? ConfirmAsync() : Task.CompletedTask;
 
     private async Task ConfirmAsync()
     {

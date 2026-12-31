@@ -3,17 +3,18 @@
    (src/HomePort.Web/Components/Admin/UnsavedChangesBar.razor at ae4644a4, rules in its docs/development.md, "Settings
    forms"); only the class names changed. *@
 @inject IDialogService Dialogs
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @if (Dirty)
 {
-    <div class="rg-unsaved" role="region" aria-label="Unsaved changes">
+    <div class="rg-unsaved" role="region" aria-label="Unsaved changes" data-rg-submit="save-bar">
         <span class="rg-unsaved-text" role="status">
             <MudIcon Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" aria-hidden="true" />
-            Unsaved changes
+            Unsaved changes to @What
         </span>
         <span class="rg-unsaved-actions">
             <MudButton Variant="Variant.Text" OnClick="OnDiscard" Disabled="Busy" Class="rg-unsaved-discard">Discard</MudButton>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="OnSave" Disabled="@(Busy || !CanSave)" Class="rg-unsaved-save">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("save-bar", () => OnSave.InvokeAsync()))" Disabled="@(Busy || !CanSave)" Class="rg-unsaved-save">
                 @(Busy ? "Saving…" : "Save")
             </MudButton>
         </span>
@@ -22,6 +23,10 @@
 <NavigationLock ConfirmExternalNavigation="Guarded" OnBeforeInternalNavigation="ConfirmLeaveAsync" />
 
 @code {
+    /// <summary>What Save changes, in the bar's words: "Unsaved changes to …".</summary>
+    [Parameter, EditorRequired]
+    public string What { get; set; } = default!;
+
     /// <summary>Whether the form differs from what was saved (<see cref="FormSnapshot.IsDirty"/>).</summary>
     [Parameter]
     public bool Dirty { get; set; }

@@ -8,14 +8,14 @@
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject ISnackbar Snackbar
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="confirm-its-you">
     <MudText Typo="Typo.h6" HtmlTag="h2" id="confirm-its-you">Confirm it's you before sensitive changes</MudText>
     <MudText Typo="Typo.body2" Class="rg-muted mb-4">
         On: Rigging asks again once this many hours have passed since you last confirmed, in a box over the page, and then
-        carries on. Signing in with a second factor counts as a confirm. Off: it doesn't ask after sign-in. Shown inside
-        another site (docked in HomePort), Rigging keeps asking when your last confirm is more than 5 minutes old,
-        whatever is set here. Pairing a home portal, adding a site that may show Rigging, turning Everything works
+        carries on. Signing in with a second factor counts as a confirm. Off: it doesn't ask after sign-in. Pairing a home
+        portal, adding a site that may show Rigging, turning Everything works
         inside on and letting HomePort's search find more always ask, as making this setting weaker does.
     </MudText>
 
@@ -45,7 +45,11 @@
                 </MudSelect>
             </div>
         }
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || Form.Equals(_saved))" OnClick="SaveAsync">Save</MudButton>
+        <div data-rg-submit="confirm.policy">
+            <p class="rg-small">Save sets when Rigging asks every admin of this Rigging to confirm it's you: @Form.Describe().</p>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || Form.Equals(_saved))"
+                       OnClick="@(() => Guard.RunAsync("confirm.policy", SaveAsync))">Save</MudButton>
+        </div>
     }
 </MudPaper>
 

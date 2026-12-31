@@ -1,11 +1,6 @@
 // The small "Confirm it's you" sign-in window, for the dialog (Components/Parts/ConfirmItsYouDialog) and the Dock
 // pairing page. Its result never comes through here: the server hears it from the provider's callback.
 
-// Whether this page is inside another page's frame: then changes need a more recent confirm (Dock §12.2).
-export function isFramed() {
-  return window.self !== window.top;
-}
-
 // Opens the sign-in in a small window that holds nothing of this one. False when the browser blocked it.
 export function openWindow(url) {
   const opened = window.open('', 'rg-confirm', 'popup,width=520,height=720');

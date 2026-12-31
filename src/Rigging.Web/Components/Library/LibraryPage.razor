@@ -12,6 +12,7 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject DirectoryRecipe DirectoryApp
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Install apps · Rigging</PageTitle>
 
@@ -82,9 +83,6 @@ else
                     <MudNumericField T="int" @bind-Value="form.Port" Min="1" Max="65535" Label="Port" Variant="Variant.Outlined" Margin="Margin.Dense"
                                      Disabled="_busy" HideSpinButtons="true" HelperText="Picked because it's free" />
                 </div>
-                <p class="rg-small rg-muted">
-                    Creates a project <code>@form.Project</code> on @HostName, listening on port @form.Port.
-                </p>
                 @if (installed && form.Result is null)
                 {
                     <MudAlert Severity="Severity.Info" Dense="true">
@@ -114,10 +112,15 @@ else
                         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@(result.Message ?? "It didn't install.")</MudAlert>
                     }
                 }
-                <div class="rg-actions">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || installed || !Valid(form))" OnClick="() => InstallAsync(recipe)">
-                        Install
-                    </MudButton>
+                <div data-rg-submit="library.install">
+                    <p class="rg-small rg-muted">
+                        Creates a project <code>@form.Project</code> on @HostName, listening on port @form.Port.
+                    </p>
+                    <div class="rg-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || installed || !Valid(form))" OnClick="@(() => Guard.RunAsync("library.install", () => InstallAsync(recipe)))">
+                            Install
+                        </MudButton>
+                    </div>
                 </div>
                 @if (Valid(form))
                 {

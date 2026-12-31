@@ -1,5 +1,6 @@
 @using Rigging.Web.Connections
 @using Rigging.Web.ReverseProxies
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @* Rigging's own Caddy on each host. Names and messages from agents are untrusted text: shown as text only. *@
 <section class="rg-panel mt-4" aria-labelledby="caddy">
@@ -15,7 +16,7 @@
         {
             var status = edge.Status;
             var others = Others(edge);
-            <li class="rg-route" @key="edge.HostId">
+            <li class="rg-route" @key="edge.HostId" data-rg-submit="caddy.setup">
                 <div class="rg-route-head">
                     <span class="rg-strong">@edge.HostName</span>
                     <span class="rg-muted rg-small">@State(status)</span>
@@ -57,22 +58,22 @@
                     {
                         case EdgeStates.None:
                             <MudButton Variant="@(others.Count == 0 ? Variant.Filled : Variant.Outlined)" Color="Color.Primary" Size="Size.Small"
-                                       Disabled="@(Busy || status.Problem is not null)" OnClick="() => OnSetUp.InvokeAsync(edge)">Set up Caddy</MudButton>
+                                       Disabled="@(Busy || status.Problem is not null)" OnClick="@(() => Guard.RunAsync("caddy.setup", () => OnSetUp.InvokeAsync(edge)))">Set up Caddy</MudButton>
                             break;
                         case EdgeStates.Failed:
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="() => OnSetUp.InvokeAsync(edge)">Try again</MudButton>
-                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)">Remove</MudButton>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="@(() => Guard.RunAsync("caddy.setup", () => OnSetUp.InvokeAsync(edge)))">Try again</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)" data-rg-safe>Remove</MudButton>
                             break;
                         case EdgeStates.Stopped:
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="() => OnSetUp.InvokeAsync(edge)">Set up again</MudButton>
-                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)">Remove</MudButton>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="@(() => Guard.RunAsync("caddy.setup", () => OnSetUp.InvokeAsync(edge)))">Set up again</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)" data-rg-safe>Remove</MudButton>
                             break;
                         case EdgeStates.Running:
                             @if (status.UpdateAvailable)
                             {
-                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="() => OnSetUp.InvokeAsync(edge)">Update Caddy</MudButton>
+                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Disabled="Busy" OnClick="@(() => Guard.RunAsync("caddy.setup", () => OnSetUp.InvokeAsync(edge)))">Update Caddy</MudButton>
                             }
-                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)">Remove</MudButton>
+                            <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="Busy" OnClick="() => OnRemove.InvokeAsync(edge)" data-rg-safe>Remove</MudButton>
                             break;
                     }
                 </div>

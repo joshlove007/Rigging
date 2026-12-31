@@ -1,5 +1,4 @@
 using Microsoft.AspNetCore.Components.Authorization;
-using Microsoft.JSInterop;
 using MudBlazor;
 using Rigging.Web.Auth;
 
@@ -23,9 +22,15 @@ internal interface IConfirmGate
     /// let frame Rigging.
     /// </summary>
     Task<bool> RequireNewAsync(ConfirmScope scope, CancellationToken ct);
+
+    /// <summary>
+    /// The frame guard's ask (Components/Parts/FramedSubmitGuard): always, whatever the setting says, for the one click on
+    /// the control called <paramref name="name"/>, which <paramref name="words"/> describe.
+    /// </summary>
+    Task<bool> RequireForSubmitAsync(string action, string name, string words, CancellationToken ct);
 }
 
-internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvider authentication, IDialogService dialogs, IJSRuntime js)
+internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvider authentication, IDialogService dialogs)
     : IConfirmGate
 {
     private static readonly DialogOptions Options = new() { CloseOnEscapeKey = true, MaxWidth = MaxWidth.ExtraSmall, FullWidth = true };
@@ -35,11 +40,14 @@ internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvid
     public async Task<bool> RequireAsync(ConfirmGroup group, CancellationToken ct)
     {
         var session = await SessionIdAsync();
-        return !await stepUp.NeedsAskingAsync(session, group, await DockedAsync(ct), ct) || await AskAsync(session, group, ct);
+        return !await stepUp.NeedsAskingAsync(session, group, ct) || await AskAsync(session, group, ct);
     }
 
     public async Task<bool> RequireNewAsync(ConfirmScope scope, CancellationToken ct) =>
-        await AskAsync(await SessionIdAsync(), scope, ct);
+        Framing.FramedSubmit.Anew || await AskAsync(await SessionIdAsync(), scope, ct);
+
+    public async Task<bool> RequireForSubmitAsync(string action, string name, string words, CancellationToken ct) =>
+        await AskAsync(await SessionIdAsync(), ConfirmScope.ForSubmit(action), ct, (name, words));
 
     // Only the session's id, which a live page keeps for its whole life; the session itself is checked in the database.
 #pragma warning disable BL0013
@@ -47,23 +55,8 @@ internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvid
         (await authentication.GetAuthenticationStateAsync()).User.FindFirst(AdminClaims.SessionId)?.Value;
 #pragma warning restore BL0013
 
-    // In another site's frame a confirm has to be recent, whatever the setting. When the browser can't be asked, as if
-    // framed: it asks more, never less.
-    private async Task<bool> DockedAsync(CancellationToken ct)
-    {
-        try
-        {
-            await using var module = await js.InvokeAsync<IJSObjectReference>("import", ct, "./js/confirm.js");
-            return await module.InvokeAsync<bool>("isFramed", ct);
-        }
-        catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
-        {
-            return true;
-        }
-    }
-
     // One dialog at a time per browser tab; a second click while it's open counts as Cancel.
-    private async Task<bool> AskAsync(string? session, ConfirmScope scope, CancellationToken ct)
+    private async Task<bool> AskAsync(string? session, ConfirmScope scope, CancellationToken ct, (string Name, string Words)? framed = null)
     {
         if (_open || session is null)
         {
@@ -73,7 +66,10 @@ internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvid
         _open = true;
         try
         {
-            var parameters = new DialogParameters<ConfirmItsYouDialog> { { d => d.SessionId, session }, { d => d.Scope, scope } };
+            var parameters = new DialogParameters<ConfirmItsYouDialog>
+            {
+                { d => d.SessionId, session }, { d => d.Scope, scope }, { d => d.Name, framed?.Name }, { d => d.Words, framed?.Words },
+            };
             var dialog = await dialogs.ShowAsync<ConfirmItsYouDialog>("Confirm it's you", parameters, Options);
             // The page that asked was left: the change it was for won't run, so the dialog goes too.
             await using var cancelled = ct.Register(dialog.Close);

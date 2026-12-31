@@ -141,6 +141,8 @@ internal static partial class WebAuthSupport
             Content = new FormUrlEncodedContent(new Dictionary<string, string> { [tokens.FormFieldName] = tokens.RequestToken! }),
         };
         request.Headers.Add("Cookie", $"__Host-rigging={token}; {cookieName}={tokens.CookieToken}");
+        // As a browser says for a form posted from a page at the top level.
+        request.Headers.Add("Sec-Fetch-Dest", "document");
         return await client.SendAsync(request, Ct);
     }
 
