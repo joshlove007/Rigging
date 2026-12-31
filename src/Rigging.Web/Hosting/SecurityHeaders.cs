@@ -20,6 +20,13 @@ internal static class SecurityHeaders
     /// </summary>
     public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/address"];
 
+    /// <summary>
+    /// Pages only a site with full-app framing (Dock §12.2) may frame: they send that shorter list
+    /// (<see cref="HostingSettings.FullAppAncestors"/>). Docked in a site without it, the page shows a link to open it in
+    /// a new tab instead (<c>TopLevelOnly FullApp</c>).
+    /// </summary>
+    public static readonly string[] FullAppPaths = ["/settings/tokens", "/settings/sign-in", "/settings/users", "/settings/alerts", "/account"];
+
     public static string ContentSecurityPolicy(string frameAncestors) =>
         "default-src 'self'; " +
         "script-src 'self'; " +
@@ -63,19 +70,22 @@ internal static class SecurityHeaders
     }
 
     /// <summary>
-    /// <paramref name="frameAncestors"/> is read on every request (<see cref="HostingSettings.FrameAncestors"/>), so a
-    /// site added or removed on Settings › Address and framing counts from the next one.
+    /// <paramref name="frameAncestors"/> and <paramref name="fullAppAncestors"/> are read on every request
+    /// (<see cref="HostingSettings.FrameAncestors"/>, <see cref="HostingSettings.FullAppAncestors"/>), so a site added,
+    /// removed or changed on Settings › Address and framing counts from the next one.
     /// </summary>
-    public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app, Func<string> frameAncestors)
+    public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app, Func<string> frameAncestors, Func<string> fullAppAncestors)
     {
         ArgumentNullException.ThrowIfNull(frameAncestors);
+        ArgumentNullException.ThrowIfNull(fullAppAncestors);
         var topLevelPolicy = ContentSecurityPolicy("'none'");
         return app.Use((context, next) =>
         {
-            var ancestors = frameAncestors();
+            var path = context.Request.Path;
+            var ancestors = FullAppPaths.Any(p => path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase)) ? fullAppAncestors() : frameAncestors();
             var framingAllowed = ancestors != "'none'";
             var topLevelOnly = !framingAllowed ||
-                TopLevelOnlyPaths.Any(path => context.Request.Path.StartsWithSegments(path, StringComparison.OrdinalIgnoreCase));
+                TopLevelOnlyPaths.Any(p => path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase));
             var headers = context.Response.Headers;
             headers.ContentSecurityPolicy = topLevelOnly ? topLevelPolicy : ContentSecurityPolicy(ancestors);
             if (topLevelOnly)

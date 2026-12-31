@@ -9,6 +9,7 @@
 @if (_hosts.Length > 0)
 {
     <meta name="rigging-dock-hosts" content="@_hosts" />
+    <meta name="rigging-dock-full-app" content="@DockScript.FullAppOrigins(Hosting)" />
     @if (_navigationInHost)
     {
         <meta name="rigging-dock-nav" content="host" />

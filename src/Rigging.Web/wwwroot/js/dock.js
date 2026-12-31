@@ -32,6 +32,9 @@ const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
+// The hosts where everything works inside (full-app framing, §12.2): Rigging's admin's choice per host, on Settings >
+// Address and framing. Reported in dock:hello to that host only.
+const fullAppHosts = (document.querySelector('meta[name="rigging-dock-full-app"]')?.content ?? '').split(' ').filter(o => hosts.includes(o));
 // On by default: the menu moves into the host's bar. The page leaves the tag out when an admin keeps Rigging's side
 // menu (Settings > Portals).
 const navInHost = document.querySelector('meta[name="rigging-dock-nav"]')?.content === 'host';
@@ -58,7 +61,8 @@ function sayHello() {
   for (const delay of [0, 500, 1000]) {
     setTimeout(() => {
       if (host === null) {
-        for (const origin of hosts) window.parent.postMessage(hello, origin);
+        // Each host hears only its own fullApp: the browser delivers a message only if the parent has that origin.
+        for (const origin of hosts) window.parent.postMessage({ ...hello, fullApp: fullAppHosts.includes(origin) }, origin);
       }
     }, delay);
   }
@@ -114,6 +118,10 @@ function onWelcome(message, origin) {
   if (message.theme !== undefined && (message.theme === null || typeof message.theme !== 'object')) return;
   host = origin;
   granted = tokens;
+  // The host that framed us, checked by the handshake: TopLevelOnly asks for it (js/top-level.js) where the browser has
+  // no location.ancestorOrigins.
+  document.documentElement.dataset.dockHost = origin;
+  document.dispatchEvent(new CustomEvent('rigging:docked'));
   // Docked: the host's top bar is the only one.
   document.documentElement.dataset.docked = '';
   if (granted.includes('theme') && message.theme) applyTheme(message.theme.mode);

@@ -69,10 +69,12 @@
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="address-framers">
             <MudText Typo="Typo.h6" HtmlTag="h2" id="address-framers">Sites that may show Rigging inside them</MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                Your HomePort, so Rigging opens as one of its tabs. Only https sites, each by its own address. Sign-in and
-                these settings never show inside a frame.
+                Your HomePort, so Rigging opens as one of its tabs. Only https sites, each by its own address. With
+                <strong>Everything works inside</strong>, your account, API tokens, sign-in settings, users and alerts work
+                inside that site too; without it they open in their own tab there. Sign-in and these settings never show
+                inside a frame.
             </MudText>
-            @EntryList(Hosting.FrameAncestorEntries, "No site may show Rigging inside it.", RemoveAncestorAsync)
+            @EntryList(Hosting.FrameAncestorEntries, "No site may show Rigging inside it.", RemoveAncestorAsync, fullApp: true)
             @if (_homePortSuggestion is { } suggestion && Hosting.FrameAncestorEntries.All(e => e.Value != suggestion))
             {
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mb-3" Disabled="_busy" OnClick="() => AddAncestorAsync(suggestion)">
@@ -146,7 +148,7 @@
     // A new address needs its effects read again before it's saved.
     private void AddressTyped(string? value) => (_address, _effects, _addressError) = (value ?? "", null, null);
 
-    private RenderFragment EntryList(IReadOnlyList<HostingEntry> entries, string empty, Func<string, Task> remove) => __builder =>
+    private RenderFragment EntryList(IReadOnlyList<HostingEntry> entries, string empty, Func<string, Task> remove, bool fullApp = false) => __builder =>
     {
         if (entries.Count == 0)
         {
@@ -159,6 +161,13 @@
             {
                 <li class="rg-list-row">
                     <span class="rg-grow"><code>@entry.Value</code></span>
+                    @if (fullApp)
+                    {
+                        @* Compose's sites show their choice read-only, part of the Compose floor. *@
+                        <MudSwitch T="bool" Value="entry.FullApp" ValueChanged="on => SetFullAppAsync(entry.Value, on)" Color="Color.Primary"
+                                   Disabled="@(_busy || entry.FromCompose)" Label="Everything works inside"
+                                   title="@(entry.FromCompose ? $"Set in the server's settings ({HostingSettings.LimitedAncestorsSetting})." : null)" />
+                    }
                     @if (entry.FromCompose)
                     {
                         <span class="rg-muted rg-small" title="Set in the server's settings. Change it there.">From Compose</span>
@@ -236,6 +245,11 @@
 
     private Task RemoveAncestorAsync(string value) =>
         RunAsync(async (actor, _) => (await Hosting.RemoveFrameAncestorAsync(value, actor, _cts.Token), "Site removed", null));
+
+    private Task SetFullAppAsync(string value, bool on) =>
+        RunAsync(async (actor, session) => (await Hosting.SetFullAppAsync(value, on, actor, session, _cts.Token),
+            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}",
+            () => SetFullAppAsync(value, on)));
 
     private Task AddProxyAsync(string? value)
     {

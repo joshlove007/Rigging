@@ -6,9 +6,22 @@
 
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Rigging API tokens</MudText>
 
-@* Works docked too: the page sends the docking list as frame-ancestors, like any other page. *@
-<ApiTokensSection />
+@* Inside a frame only where everything works inside (Dock §12.2): SecurityHeaders.FullAppPaths and TopLevelOnly FullApp. *@
+<TopLevelOnly FullApp="true">
+    <ChildContent>
+        <ApiTokensSection />
+    </ChildContent>
+    <Otherwise>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                This page opens in its own tab here. To use it inside this site too, turn on Everything works inside for the site on Settings › Address and framing.
+            </MudText>
+            <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
+        </MudPaper>
+    </Otherwise>
+</TopLevelOnly>
 
 @code {
     public const string Path = "/settings/tokens";
+    public const string NewTabText = "Open token management in a new tab";
 }

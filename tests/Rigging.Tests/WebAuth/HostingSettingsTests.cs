@@ -18,7 +18,7 @@ namespace Rigging.Tests.WebAuth;
 /// Settings in the UI with Compose as the floor (cohesion item 1): Rigging's public address, the sites that may frame
 /// it and the proxies it believes, saved on Settings › Address and framing.
 /// </summary>
-public sealed class HostingSettingsTests
+public sealed partial class HostingSettingsTests
 {
     private static readonly Actor Admin = new("admin alex", "192.0.2.10");
 

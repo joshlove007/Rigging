@@ -9,7 +9,14 @@ using Rigging.Web.Settings;
 namespace Rigging.Web.Hosting;
 
 /// <summary>One frame ancestor or trusted proxy, and whether it comes from the server's settings (Compose).</summary>
-public sealed record HostingEntry(string Value, bool FromCompose);
+public sealed record HostingEntry(string Value, bool FromCompose)
+{
+    /// <summary>
+    /// For a frame ancestor: everything works inside that site (Dock §12.2, full-app framing), the account, token,
+    /// sign-in settings, users and alerts pages included. On unless the admin turned it off for that site.
+    /// </summary>
+    public bool FullApp { get; init; } = true;
+}
 
 /// <summary>What a change on Settings › Address and framing did.</summary>
 public enum HostingOutcome
@@ -47,6 +54,15 @@ public sealed partial class HostingSettings : IDisposable
     internal const string PublicUrlKey = "hosting.public-url";
     internal const string PreviousPublicUrlKey = "hosting.public-url.previous";
 
+    /// <summary>
+    /// The saved frame ancestors where not everything works inside (full-app framing off), space-separated. A separate
+    /// row, so the list of sites keeps its form: what an older Rigging saved reads as is, with full-app framing on.
+    /// </summary>
+    internal const string LimitedAncestorsKey = "hosting.frame-ancestors.limited";
+
+    /// <summary>Compose's sites, of those in <see cref="SecurityHeaders.FrameAncestorsSetting"/>, with full-app framing off.</summary>
+    public const string LimitedAncestorsSetting = "Rigging:FrameAncestorsLimited";
+
     /// <summary>Frame ancestors and trusted proxies saved here, each; Compose's don't count.</summary>
     public const int MaxEntries = 20;
 
@@ -72,6 +88,7 @@ public sealed partial class HostingSettings : IDisposable
     private readonly ILogger<HostingSettings> _log;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly IReadOnlyList<string> _composeAncestors;
+    private readonly HashSet<string> _composeLimited;
     private readonly IReadOnlyList<IPNetwork> _composeProxies;
     private volatile State _state;
 
@@ -88,16 +105,27 @@ public sealed partial class HostingSettings : IDisposable
         _log = log;
         var ancestors = SecurityHeaders.FrameAncestors(config);
         _composeAncestors = ancestors == "'none'" ? [] : ancestors.Split(' ');
+        _composeLimited = ComposeLimited(config, _composeAncestors);
         _composeProxies = TrustedProxies.Networks(config);
-        _state = Build([], [], null);
+        _state = Build([], new HashSet<string>(), [], null);
     }
 
     private sealed record State(
-        IReadOnlyList<HostingEntry> Ancestors, string AncestorsCsp, IReadOnlyList<HostingEntry> Proxies,
-        IReadOnlyList<IPNetwork> ProxyNetworks, Uri? Previous);
+        IReadOnlyList<HostingEntry> Ancestors, string AncestorsCsp, string FullAppCsp, IReadOnlySet<string> Limited,
+        IReadOnlyList<HostingEntry> Proxies, IReadOnlyList<IPNetwork> ProxyNetworks, Uri? Previous);
 
     /// <summary>The frame ancestors in effect as a CSP source list, <c>'none'</c> when there are none.</summary>
     public string FrameAncestors => _state.AncestorsCsp;
+
+    /// <summary>
+    /// The frame ancestors where everything works inside, as a CSP source list (<c>'none'</c> when there are none): the
+    /// only ones that may frame the pages full-app framing covers (<see cref="SecurityHeaders.FullAppPaths"/>).
+    /// </summary>
+    public string FullAppAncestors => _state.FullAppCsp;
+
+    /// <summary>Whether <paramref name="origin"/> may frame Rigging with everything working inside (Dock §12.2).</summary>
+    public bool IsFullApp(string? origin) =>
+        origin is not null && _state.Ancestors.Any(e => e.FullApp && string.Equals(e.Value, origin, StringComparison.Ordinal));
 
     /// <summary>The frame ancestors in effect, Compose's first.</summary>
     public IReadOnlyList<HostingEntry> FrameAncestorEntries => _state.Ancestors;
@@ -126,7 +154,7 @@ public sealed partial class HostingSettings : IDisposable
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var rows = await db.Settings.AsNoTracking()
-            .Where(s => s.Key == FrameAncestorsKey || s.Key == TrustedProxiesKey || s.Key == PublicUrlKey || s.Key == PreviousPublicUrlKey)
+            .Where(s => s.Key == FrameAncestorsKey || s.Key == LimitedAncestorsKey || s.Key == TrustedProxiesKey || s.Key == PublicUrlKey || s.Key == PreviousPublicUrlKey)
             .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
 
         var ancestors = new List<string>();
@@ -139,6 +167,16 @@ public sealed partial class HostingSettings : IDisposable
             else
             {
                 LogSkipped(_log, FrameAncestorsKey);
+            }
+        }
+
+        // Unknown values are skipped quietly here: a site that's off the list has nothing to limit.
+        var limited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in Split(rows.GetValueOrDefault(LimitedAncestorsKey)))
+        {
+            if (CheckFrameAncestor(value, out var origin) is null)
+            {
+                limited.Add(origin);
             }
         }
 
@@ -166,7 +204,7 @@ public sealed partial class HostingSettings : IDisposable
             : null;
 
         _publicUrl.UseSaved(saved);
-        _state = Build(ancestors, proxies, previous);
+        _state = Build(ancestors, limited, proxies, previous);
     }
 
     /// <summary>
@@ -292,6 +330,81 @@ public sealed partial class HostingSettings : IDisposable
         return ChangeListAsync(TrustedProxiesKey, network.ToString(), add: false, actor, null,
             "settings.hosting.trusted-proxy.removed", $"client addresses forwarded by {network} are no longer believed", ct);
     }
+
+    /// <summary>
+    /// Turns full-app framing (Dock §12.2) on or off for a saved site. On widens what that site can frame, so it needs a
+    /// fresh confirmation and raises a security alert; off doesn't. Compose's sites are set in Compose
+    /// (<see cref="LimitedAncestorsSetting"/>).
+    /// </summary>
+    public async Task<HostingResult> SetFullAppAsync(string? value, bool on, Actor actor, string? sessionId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        if (CheckFrameAncestor(value, out var origin) is { } problem)
+        {
+            return new(HostingOutcome.Refused, problem);
+        }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await LoadAsync(CancellationToken.None);
+            if (_state.Ancestors.FirstOrDefault(e => e.Value == origin) is not { } entry)
+            {
+                return new(HostingOutcome.Refused, $"{origin} isn't one of the sites that may show Rigging. Add it first.");
+            }
+
+            if (entry.FromCompose)
+            {
+                return new(HostingOutcome.Refused,
+                    $"{origin} comes from the server's settings (Compose). Change it there ({LimitedAncestorsSetting}) and restart Rigging.");
+            }
+
+            if (entry.FullApp == on)
+            {
+                return new(HostingOutcome.Unchanged);
+            }
+
+            if (on && !_stepUp.IsFresh(sessionId))
+            {
+                return new(HostingOutcome.NeedsStepUp);
+            }
+
+            // From here on nothing is cancelled: a closed tab mustn't stop a change half way, or the cache after it.
+            var details = on
+                ? $"everything works inside {origin}, the account, token, sign-in settings, users and alerts pages included"
+                : $"the account, token, sign-in settings, users and alerts pages no longer show inside {origin}";
+            await using (var scope = _scopes.CreateAsyncScope())
+            {
+                await WriteLimitedAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), origin, limit: !on, actor, details);
+            }
+
+            await LoadAsync(CancellationToken.None);
+            if (on)
+            {
+                await AlertAsync(new("settings.hosting.full-app.on", $"{actor.Name}: {details}.", actor.Name), CancellationToken.None);
+            }
+
+            return new(HostingOutcome.Saved);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    // Adds the site to the limited row, or takes it off, from the row as read inside the write transaction.
+    private static Task WriteLimitedAsync(RiggingDb db, string origin, bool limit, Actor actor, string details) =>
+        HomePortSettings.WriteAsync(db, LimitedAncestorsKey, s =>
+        {
+            var saved = Split(s.Value).ToList();
+            saved.RemoveAll(v => v == origin);
+            if (limit)
+            {
+                saved.Add(origin);
+            }
+
+            s.Value = saved.Count == 0 ? null : string.Join(' ', saved);
+        }, actor.Name, actor.Address, limit ? "settings.hosting.full-app.off" : "settings.hosting.full-app.on", details, CancellationToken.None);
 
     /// <summary>
     /// Saves Rigging's public address, or with an empty value goes back to the one in the server's settings. Either way
@@ -439,6 +552,13 @@ public sealed partial class HostingSettings : IDisposable
                 }, actor.Name, actor.Address, action, details, CancellationToken.None);
             }
 
+            if (key == FrameAncestorsKey && _state.Limited.Contains(value))
+            {
+                await using var scope = _scopes.CreateAsyncScope();
+                await WriteLimitedAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), value, limit: false, actor,
+                    $"{value}: its full-app choice is cleared with the site, so adding it again starts with everything working inside");
+            }
+
             await LoadAsync(CancellationToken.None);
             if (add)
             {
@@ -468,17 +588,38 @@ public sealed partial class HostingSettings : IDisposable
 
     public void Dispose() => _gate.Dispose();
 
-    private State Build(IReadOnlyList<string> ancestors, IReadOnlyList<IPNetwork> proxies, Uri? previous)
+    private State Build(IReadOnlyList<string> ancestors, HashSet<string> limited, IReadOnlyList<IPNetwork> proxies, Uri? previous)
     {
         List<HostingEntry> ancestorEntries =
         [
-            .. _composeAncestors.Select(a => new HostingEntry(a, true)),
-            .. ancestors.Where(a => !_composeAncestors.Contains(a)).Distinct(StringComparer.Ordinal).Select(a => new HostingEntry(a, false)),
+            .. _composeAncestors.Select(a => new HostingEntry(a, true) { FullApp = !_composeLimited.Contains(a) }),
+            .. ancestors.Where(a => !_composeAncestors.Contains(a)).Distinct(StringComparer.Ordinal)
+                .Select(a => new HostingEntry(a, false) { FullApp = !limited.Contains(a) }),
         ];
         List<IPNetwork> networks = [.. _composeProxies, .. proxies.Where(p => !_composeProxies.Contains(p)).Distinct()];
         List<HostingEntry> proxyEntries = [.. networks.Select((n, i) => new HostingEntry(n.ToString(), i < _composeProxies.Count))];
         var csp = ancestorEntries.Count == 0 ? "'none'" : string.Join(' ', ancestorEntries.Select(e => e.Value));
-        return new(ancestorEntries, csp, proxyEntries, networks, previous);
+        var full = ancestorEntries.Where(e => e.FullApp).Select(e => e.Value).ToList();
+        return new(ancestorEntries, csp, full.Count == 0 ? "'none'" : string.Join(' ', full), limited, proxyEntries, networks, previous);
+    }
+
+    // Compose's limited sites: origins like Rigging:FrameAncestors', and only those also in it.
+    private static HashSet<string> ComposeLimited(IConfiguration config, IReadOnlyList<string> composeAncestors)
+    {
+        var limited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in Split(config[LimitedAncestorsSetting]?.Replace(',', ' ')))
+        {
+            var origin = SecurityHeaders.NormalizeOrigin(value);
+            if (!composeAncestors.Contains(origin))
+            {
+                throw new InvalidOperationException(
+                    $"{origin} is in {LimitedAncestorsSetting} but not in {SecurityHeaders.FrameAncestorsSetting}. List only sites from there.");
+            }
+
+            limited.Add(origin);
+        }
+
+        return limited;
     }
 
     private static string[] Split(string? value) =>

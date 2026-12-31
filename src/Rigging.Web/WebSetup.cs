@@ -118,7 +118,7 @@ internal static partial class WebSetup
         var hosting = app.Services.GetRequiredService<HostingSettings>();
         app.UseTrustedProxies();
 
-        app.UseSecurityHeaders(() => hosting.FrameAncestors);
+        app.UseSecurityHeaders(() => hosting.FrameAncestors, () => hosting.FullAppAncestors);
         app.UseFramedSignInNotice(() => hosting.FrameAncestors);
         app.UseRelativeRedirects();
         app.UseNotFoundPage();

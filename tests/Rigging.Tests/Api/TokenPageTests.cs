@@ -21,7 +21,6 @@ public sealed class TokenPageTests(ApiFixture fixture) : IClassFixture<ApiFixtur
     [Theory]
     [InlineData("document")]
     [InlineData("iframe")]
-    [InlineData(null)]
     public async Task The_token_page_shows_its_controls_docked_or_not(string? destination)
     {
         await using var framable = Framable();
@@ -36,6 +35,41 @@ public sealed class TokenPageTests(ApiFixture fixture) : IClassFixture<ApiFixtur
         Assert.False(response.Headers.Contains("X-Frame-Options"));
         Assert.Contains(Controls, html, StringComparison.Ordinal);
         Assert.DoesNotContain("in a new tab", html, StringComparison.Ordinal);
+    }
+
+    /// <summary>Not knowing whether it's framed, the page shows only the link until it can ask the browser.</summary>
+    [Fact]
+    public async Task Without_a_known_frame_the_token_page_waits_to_show_its_controls()
+    {
+        await using var framable = Framable();
+        var session = await SignedInAsync(framable, "tokens-page-unknown");
+        using var client = Client(framable);
+
+        using var response = await GetAsync(client, ApiTokensPage.Path, session, destination: null);
+        var html = await response.Content.ReadAsStringAsync(Ct);
+
+        Assert.Contains(ApiTokensPage.NewTabText, html, StringComparison.Ordinal);
+        Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
+    }
+
+    /// <summary>Docked in a site without full-app framing, only the link shows, and the page can't be framed there.</summary>
+    [Fact]
+    public async Task A_site_without_full_app_framing_gets_the_link_not_the_controls()
+    {
+        await using var limited = fixture.App.WithWebHostBuilder(b => b
+            .UseSetting(SecurityHeaders.FrameAncestorsSetting, Host)
+            .UseSetting(HostingSettings.LimitedAncestorsSetting, Host));
+        var session = await SignedInAsync(limited, "tokens-page-limited");
+        using var client = Client(limited);
+
+        using var page = await GetAsync(client, ApiTokensPage.Path, session, "iframe");
+        var html = await page.Content.ReadAsStringAsync(Ct);
+        Assert.EndsWith("frame-ancestors 'none'", page.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+        Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
+
+        // The rest of Rigging still works inside it.
+        using var apps = await GetAsync(client, "/apps", session, "iframe");
+        Assert.EndsWith($"frame-ancestors {Host}", apps.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
     }
 
     [Theory]
