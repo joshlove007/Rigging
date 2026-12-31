@@ -3,7 +3,9 @@
 Status: **Agreed.** Registered as C26 in OwnWaters `docs/contracts.md`. Version 1. HomePort's final text is
 [HomePort `docs/admin-api.md` at b63dac57](https://github.com/joshlove007/HomePort/blob/b63dac57/docs/admin-api.md#certificates), from [HomePort #305](https://github.com/joshlove007/HomePort/pull/305); where this page and that file
 differ, that file wins. Rigging's side (the HomePort certificate adapter and the agent's `cert.issue`) and HomePort's
-API are both built. HomePort keeps the certificates but doesn't answer on HTTPS with them yet. Josh chose an API over a shared folder (2026-12-30): people set up
+API are both built. HomePort answering on HTTPS with them comes with
+[HomePort #323](https://github.com/joshlove007/HomePort/pull/323), which isn't live yet; what it changes here (the
+`last-one` rules, `inUse` and errors' `detail`) is included below and is in Rigging already. Josh chose an API over a shared folder (2026-12-30): people set up
 their hosts in many ways, and Rigging needs an adapter per reverse proxy anyway, so HomePort is one more adapter that
 works on any host.
 
@@ -95,6 +97,24 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63da
      `409 certificates.request-used`.
    - `404 certificates.request-not-found` means the request never existed, expired or was replaced, or its
      certificate is gone. Rigging then starts a new request.
+   - **`409 certificates.last-one`** (HomePort #323): while HomePort's HTTPS is on, the chain would push out a
+     `previous` certificate that's the last valid one covering HomePort's own public name, and neither the current one
+     nor the new one covers it. Nothing changes and **the request stays open**, so this isn't a refused chain.
+     Rigging keeps the chain, shows HomePort's `detail` (the `title` when there's none) and alerts, and the row stays a
+     problem until a certificate goes in, whatever later tries run into. It asks Let's Encrypt for nothing while it
+     waits.
+     - The `409` also carries `name`: "the address the rule protects, as a plain DNS name" (punycode). While HomePort
+       is being moved to another name it can be the old or the new one; if both would lose their last certificate, it's
+       the old one, and the next answer names the other. Rigging then holds the same chain for the new name. A
+       certificate covering both settles it in one step.
+     - Rigging sends the chain again once a certificate for that name that wasn't there before is in HomePort under any
+       id (an exact DNS name or a one-label wildcard, never the common name), or when an admin presses Renew now.
+     - Without `name` (an older HomePort), Rigging takes the address it reaches HomePort at, if the kept certificate
+       covers that and the new one doesn't. That's enough to send the chain again, not to order another: if the request
+       expired meanwhile, Renew now does that. Otherwise Rigging can't know the name, says so, and waits for Renew now.
+       `detail` is never parsed.
+     - An expired request is replaced by itself only once a certificate for the `name` HomePort gave is there. Renew now
+       also replaces it when no certificate is in use, so HomePort's HTTPS may be off.
 3. `GET /api/admin/v1/certificates` returns per `id`:
    - `owner`, `names`, `issuer`, `notBefore`, `notAfter`, `fingerprint` (SHA-256 of the leaf's DER, 64 lowercase hex
      digits) and `inUse`;
@@ -104,17 +124,21 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63da
    - for an `id` that never had a certificate, `names`, `fingerprint` and the other certificate fields are `null`, and
      the names asked for are in `pending`. `pending` is `null` when the request lost its key. Rigging reads the names
      from `pending` when `names` is `null`, and treats a lost key like `needs-certificate`: it starts with a new `POST`;
-   - `inUse` is `false` while HomePort doesn't listen on HTTPS itself, which today is always. That isn't a failed
-     handover, and Rigging bases no renewal or cleanup on it;
+   - `inUse` is `true` once HomePort's HTTPS is listening and serves that certificate. While it's `false` (HTTPS off,
+     or no address uses the certificate) that isn't a failed handover, and Rigging bases no renewal or cleanup on it;
    - `lastRefusal`, about the request still waiting only: why its latest chain was refused, as a code and a plain
      sentence, never what was sent. It's `null` again once that request is answered, replaced or gone.
 4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key. When there's
    none left (an Admin deleted it first, say), it answers `404 certificates.no-previous`, which Rigging treats as done.
-5. `DELETE /api/admin/v1/certificates/{id}` destroys the certificate and all its keys. The last certificate can't be
-   deleted while HomePort's HTTPS is on: `409 certificates.last-one`, which comes with HTTPS.
-   HomePort has also announced a stricter rule for then, by message; it isn't in `admin-api.md` yet: the last valid
-   certificate covering HomePort's own public name (exact SAN or one-label wildcard) can't be removed, and if none is
-   valid, the last one with a usable key stays. Rigging doesn't send this `DELETE`, only the one for `previous`.
+5. `DELETE /api/admin/v1/certificates/{id}` destroys the certificate and all its keys. Rigging doesn't send this one,
+   only the one for `previous`.
+
+Both `DELETE`s answer `409 certificates.last-one` **only while HomePort's HTTPS is on** (HomePort #323), and only for
+the last valid certificate covering HomePort's own public name (exact SAN or one-label wildcard); if none is valid, the
+last one with a usable key stays. While HTTPS is off or only being tested, any certificate can be deleted.
+
+Errors may carry an optional `detail` (HomePort #323, first on `certificates.last-one`). Rigging acts on `code` only:
+`detail` is text for people, which may change or be missing, and is shown as it is.
 
 Both `DELETE`s need `If-Match` with the certificate's `ETag`. Without it, or with `If-Match: *`, the answer is
 `428 precondition-required`. A stale one is `412 precondition-failed` with the current `ETag`. The `ETag` covers the
@@ -205,6 +229,6 @@ same set of names, to 5 per 7 days at the time of writing (check before building
 
 ## Open
 
-- HomePort's own HTTPS. Rigging's adapter is tested against a fake HomePort that follows HomePort's text; it hasn't
-  run against a live one yet.
+- HomePort's own HTTPS (HomePort #323). Rigging's adapter is tested against a fake HomePort that follows HomePort's
+  text; it hasn't run against a live one yet.
 - HTTP-01 per app through the gate: its own design.

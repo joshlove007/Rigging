@@ -10,7 +10,8 @@ namespace Rigging.Tests.Certificates;
 
 /// <summary>
 /// HomePort's certificate API as its docs/admin-api.md (8c1787fe) describes it, in memory: it makes the keys and CSRs,
-/// closes a request on its first chain, keeps <c>previous</c>, and checks <c>If-Match</c> on the deletes. Tests change
+/// closes a request on its first chain, keeps <c>previous</c>, checks <c>If-Match</c> on the deletes, and with
+/// <see cref="HttpsName"/> refuses a chain that would push out the last certificate for that name. Tests change
 /// single answers with <see cref="Override"/>.
 /// </summary>
 internal sealed class FakeHomePort : HttpMessageHandler
@@ -24,6 +25,18 @@ internal sealed class FakeHomePort : HttpMessageHandler
 
     /// <summary>Rewrites the fake's own answer, after it has acted on the request.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage, HttpResponseMessage>? Rewrite { get; set; }
+
+    /// <summary>HomePort's own public name while its HTTPS is on, else null: what the last-one rule guards.</summary>
+    public string? HttpsName { get; set; }
+
+    /// <summary>The name it's being moved to, guarded as well: <see cref="HttpsName"/> is named first.</summary>
+    public string? MovingTo { get; set; }
+
+    /// <summary>Whether its problems carry the optional <c>detail</c>.</summary>
+    public bool SendsDetail { get; set; } = true;
+
+    /// <summary>How its last-one problem writes the optional <c>name</c>; null leaves it out.</summary>
+    public Func<string, string>? SentName { get; set; }
 
     /// <summary>The ETag each successful PUT answered with.</summary>
     public List<string> PutTags { get; } = [];
@@ -52,6 +65,8 @@ internal sealed class FakeHomePort : HttpMessageHandler
         public DateTimeOffset? NotBefore { get; set; }
         public DateTimeOffset? NotAfter { get; set; }
         public string? PreviousFingerprint { get; set; }
+        public List<string>? PreviousNames { get; set; }
+        public DateTimeOffset? PreviousNotAfter { get; set; }
         public string? PendingRequestId { get; set; }
         public string State { get; set; } = "pending";
         public bool PendingLostKey { get; set; }
@@ -169,7 +184,17 @@ internal sealed class FakeHomePort : HttpMessageHandler
             return closed == chain ? Json(200, PutJson(cert), cert.ETag) : Problem(409, "certificates.request-used");
         }
 
+        // The previous one goes with this chain, and may be the last for HomePort's name: the request then stays open.
+        var lost = HttpsName is null || cert.PreviousFingerprint is null ? null : new[] { HttpsName, MovingTo }.OfType<string>().FirstOrDefault(own =>
+            Covers(cert.PreviousNames, own) && !Covers(cert.Names, own) && !Covers(req.Names, own)
+            && !Certs.Values.Any(c => c != cert && (Covers(c.Names, own) || Covers(c.PreviousNames, own))));
+        if (lost is not null)
+        {
+            return LastOne(lost);
+        }
+
         req.ClosedWith = chain;
+        (cert.PreviousNames, cert.PreviousNotAfter) = (cert.Names, cert.NotAfter);
         cert.PreviousFingerprint = cert.Fingerprint;
         (cert.Chain, cert.Fingerprint, cert.Names) = (chain, fingerprint, req.Names);
         cert.NotBefore = new DateTimeOffset(leaf.NotBefore.ToUniversalTime(), TimeSpan.Zero);
@@ -179,6 +204,25 @@ internal sealed class FakeHomePort : HttpMessageHandler
         cert.ETag = NewTag();
         PutTags.Add(cert.ETag);
         return Json(200, PutJson(cert), cert.ETag);
+    }
+
+    private static bool Covers(List<string>? names, string name) =>
+        names?.Any(n => n == name || (n.StartsWith("*.", StringComparison.Ordinal) && name[(name.IndexOf('.', StringComparison.Ordinal) + 1)..] == n[2..])) == true;
+
+    private HttpResponseMessage LastOne(string own)
+    {
+        var body = new JsonObject { ["title"] = "That's the last certificate for HomePort's own address.", ["status"] = 409, ["code"] = "certificates.last-one" };
+        if (SendsDetail)
+        {
+            body["detail"] = $"This is the last valid certificate for {own}, its own address. Add another one for {own} first, or turn HTTPS off.";
+        }
+
+        if (SentName is { } written)
+        {
+            body["name"] = written(own);
+        }
+
+        return new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/problem+json") };
     }
 
     private string PutJson(Cert cert) => new JsonObject { ["applied"] = true, ["routine"] = true, ["certificate"] = View(cert) }.ToJsonString();
@@ -218,8 +262,13 @@ internal sealed class FakeHomePort : HttpMessageHandler
         ["names"] = c.Names is null ? null : new JsonArray([.. c.Names.Select(n => (JsonNode)n)]),
         ["issuer"] = c.Fingerprint is null ? null : "Example CA R1",
         ["notBefore"] = c.NotBefore?.ToString("O"), ["notAfter"] = c.NotAfter?.ToString("O"),
-        ["fingerprint"] = c.Fingerprint, ["state"] = c.State, ["inUse"] = false, ["usedFor"] = new JsonArray(),
-        ["previous"] = c.PreviousFingerprint is null ? null : new JsonObject { ["fingerprint"] = c.PreviousFingerprint, ["names"] = new JsonArray() },
+        ["fingerprint"] = c.Fingerprint, ["state"] = c.State, ["inUse"] = HttpsName is { } own && (Covers(c.Names, own) || Covers(c.PreviousNames, own)), ["usedFor"] = new JsonArray(),
+        ["previous"] = c.PreviousFingerprint is null ? null : new JsonObject
+        {
+            ["fingerprint"] = c.PreviousFingerprint,
+            ["names"] = new JsonArray([.. (c.PreviousNames ?? []).Select(n => (JsonNode)n)]),
+            ["notAfter"] = c.PreviousNotAfter?.ToString("O"),
+        },
         ["pending"] = c.PendingRequestId is { } rid && !c.PendingLostKey && Requests.TryGetValue(rid, out var r)
             ? new JsonObject { ["requestId"] = rid, ["names"] = new JsonArray([.. r.Names.Select(n => (JsonNode)n)]), ["expires"] = r.Expires.ToString("O") }
             : null,

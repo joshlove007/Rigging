@@ -23,7 +23,7 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
     private readonly FakeIssuing _issuing = new();
     private WebApplicationFactory<Program>? _app;
 
-    private async Task<IServiceProvider> StartAsync()
+    private async Task<IServiceProvider> StartAsync(string homePort = "https://home.example.com/")
     {
         _app = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
         {
@@ -33,7 +33,7 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         var services = _app.Services;
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        await HomePortSettings.SetUrlAsync(db, "https://home.example.com/", "admin", null, Ct);
+        await HomePortSettings.SetUrlAsync(db, homePort, "admin", null, Ct);
         await HomePortSettings.SetTokenAsync(db, scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>(), "hp_test_token", "admin", null, Ct);
         return services;
     }
@@ -76,8 +76,8 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         var view = await Service(services).ReadAsync("homeport", Ct);
         var row = Assert.Single(view.Rows);
         Assert.Equal(CertHealth.Ok, row.Health);
-        // inUse is false while HomePort has no HTTPS listener: that's not a failure.
-        Assert.Contains("Not in use yet", row.Message, StringComparison.Ordinal);
+        // inUse is false while HomePort's HTTPS is off: that's not a failure.
+        Assert.Contains("Not in use:", row.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -679,11 +679,294 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         var from = DateTimeOffset.UtcNow.AddDays(-59);
         var c = new HomePortCertificate { Id = "wildcard", Owner = "rigging", State = "ok", Names = Names, NotBefore = from, NotAfter = from.AddDays(90) };
 
-        Assert.False(HomePortCertificates.IsDue(c, null, from.AddDays(59)));
-        Assert.True(HomePortCertificates.IsDue(c, null, from.AddDays(61)));
-        Assert.False(HomePortCertificates.IsDue(c, new CertEntry { NextTry = from.AddDays(62) }, from.AddDays(61)));
-        Assert.False(HomePortCertificates.IsDue(c with { Owner = "homeport" }, null, from.AddDays(61)));
+        Assert.False(HomePortCertificates.IsDue(c, null, [], from.AddDays(59)));
+        Assert.True(HomePortCertificates.IsDue(c, null, [], from.AddDays(61)));
+        Assert.False(HomePortCertificates.IsDue(c, new CertEntry { NextTry = from.AddDays(62) }, [], from.AddDays(61)));
+        Assert.False(HomePortCertificates.IsDue(c with { Owner = "homeport" }, null, [], from.AddDays(61)));
     }
+
+    // "wildcard" keeps the only certificate for HomePort's own name (home.example.com) as previous, the current one is for
+    // another name, and HomePort's HTTPS is on: the next renewal would push that previous one out.
+    private async Task<IServiceProvider> StartWithTheLastOneAsPreviousAsync(string homePort = "https://home.example.com/")
+    {
+        var services = await StartAsync(homePort);
+        Assert.Equal(CertHealth.Ok, (await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct)).Health);
+        Assert.Equal(CertHealth.Ok, (await Service(services).RenewAsync("homeport", "wildcard", ["apps.example.com"], false, Admin, Ct)).Health);
+        _homePort.HttpsName = "home.example.com";
+        return services;
+    }
+
+    private void AddByHand(string id, params string[] names) => _homePort.Certs[id] = new FakeHomePort.Cert
+    {
+        Id = id, Owner = "homeport", State = "ok", Names = [.. names], Fingerprint = id, NotAfter = DateTimeOffset.UtcNow.AddDays(30),
+    };
+
+    private void ExpireTheHeldRequest()
+    {
+        _homePort.Requests.Remove(_homePort.Certs["wildcard"].PendingRequestId!);
+        _homePort.Certs["wildcard"].PendingRequestId = null;
+    }
+
+    private int Count(string method) => _homePort.Log.Count(l => l.Method == method);
+
+    private (int Orders, int Posts, int Puts) Sent() => (_issuing.Orders, Count("POST"), Count("PUT"));
+
+    private static Task<CertResult> RenewNowAsync(IServiceProvider services, IReadOnlyList<string>? names = null, bool newKey = false) =>
+        Service(services).RenewAsync("homeport", "wildcard", names, newKey, Admin, Ct);
+
+    private static async Task RunScheduleAsync(IServiceProvider services)
+    {
+        await ClearBackoffAsync(services);
+        await Service(services).RunDueAsync(Ct);
+    }
+
+    private static async Task<CertEntry> EntryAsync(IServiceProvider services) => (await StateAsync(services)).Entries["homeport/wildcard"];
+
+    private static async Task<CertificateRow> WildcardRowAsync(IServiceProvider services) =>
+        (await Service(services).ReadAsync("homeport", Ct)).Rows.Single(r => r.Certificate.Id == "wildcard");
+
+    [Theory]
+    [InlineData(true, true, "Add another one for home.example.com first, or turn HTTPS off.", "another one for home.example.com")]
+    [InlineData(true, false, "Add another one for home.example.com first, or turn HTTPS off.", "another one for that address")]
+    [InlineData(false, false, "That's the last certificate for HomePort's own address.", "another one for that address")]
+    public async Task A_PUT_refused_as_the_last_one_is_held_until_another_certificate_covers_the_name(bool detail, bool named, string words, string waits)
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        _homePort.SendsDetail = detail;
+        _homePort.SentName = named ? name => name.ToUpperInvariant() + "." : null;
+
+        var result = await RenewNowAsync(services);
+
+        Assert.Equal(CertHealth.Problem, result.Health);
+        Assert.Contains(words, result.Message, StringComparison.Ordinal);
+        Assert.Contains(waits, result.Message, StringComparison.Ordinal);
+        Assert.Single(await AuditAsync(services), HomePortCertificates.FailedAction);
+        // The request stays open, and the chain is kept for it.
+        var waiting = (await EntryAsync(services)).Delivery!;
+        Assert.Equal(_homePort.Certs["wildcard"].PendingRequestId, waiting.RequestId);
+        Assert.Equal("home.example.com", (await EntryAsync(services)).Hold!.Name);
+        Assert.Contains(words, (await WildcardRowAsync(services)).Message, StringComparison.Ordinal);
+        var before = Sent();
+
+        // Nothing is ordered, asked for or sent while nothing else covers the name, however often the schedule runs.
+        AddByHand("elsewhere", "docs.example.com");
+        AddByHand("deeper", "*.home.example.com", "example.com");
+        await RunScheduleAsync(services);
+        await RunScheduleAsync(services);
+        Assert.Equal(before, Sent());
+
+        // Renew now sends the same chain again (HTTPS may be off by now), and still orders nothing.
+        Assert.Equal(CertHealth.Problem, (await RenewNowAsync(services)).Health);
+        Assert.Equal(before with { Puts = before.Puts + 1 }, Sent());
+
+        AddByHand("by-hand", "*.example.com");
+        await RunScheduleAsync(services);
+
+        Assert.Equal(before with { Puts = before.Puts + 2 }, Sent());
+        Assert.Equal(waiting.Fingerprint, _homePort.Certs["wildcard"].Fingerprint);
+        Assert.Null((await EntryAsync(services)).Delivery);
+        Assert.Null((await EntryAsync(services)).Hold);
+        Assert.Equal(CertHealth.Ok, (await WildcardRowAsync(services)).Health);
+    }
+
+    [Theory]
+    [InlineData(500, "server-error")]
+    [InlineData(429, "rate-limited")]
+    [InlineData(403, "auth.scope")]
+    public async Task A_held_chain_survives_an_error_on_the_resend(int status, string code)
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        await RenewNowAsync(services);
+        var held = await EntryAsync(services);
+        var before = Sent();
+        _homePort.Override = (request, _) => request.Method == HttpMethod.Put ? FakeHomePort.Problem(status, code) : null;
+
+        await RenewNowAsync(services);
+
+        var row = await WildcardRowAsync(services);
+        Assert.Equal(CertHealth.Problem, row.Health);
+        Assert.Contains("Add another one for home.example.com first", row.Message, StringComparison.Ordinal);
+        Assert.Contains("Last try:", row.Message, StringComparison.Ordinal);
+        Assert.Equal(held.Delivery!.RequestId, (await EntryAsync(services)).Delivery?.RequestId);
+        Assert.NotNull((await EntryAsync(services)).Hold);
+        _homePort.Override = null;
+        await RunScheduleAsync(services);
+        Assert.Equal(before with { Puts = before.Puts + 1 }, Sent());
+
+        AddByHand("by-hand", "home.example.com");
+        await RunScheduleAsync(services);
+
+        Assert.Equal(before with { Puts = before.Puts + 2 }, Sent());
+        Assert.Null((await EntryAsync(services)).Hold);
+    }
+
+    [Fact]
+    public async Task A_held_request_that_expired_is_not_replaced_until_the_name_is_covered()
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        _homePort.SentName = name => name;
+        await RenewNowAsync(services);
+        var before = Sent();
+        ExpireTheHeldRequest();
+
+        Assert.Equal(CertHealth.Problem, (await RenewNowAsync(services)).Health);
+        Assert.Equal(CertHealth.Problem, (await RenewNowAsync(services)).Health);
+        await RunScheduleAsync(services);
+
+        Assert.Equal((before.Orders, before.Posts), (_issuing.Orders, Count("POST")));
+        Assert.NotNull((await EntryAsync(services)).Hold);
+        Assert.Equal(CertHealth.Problem, (await WildcardRowAsync(services)).Health);
+
+        AddByHand("by-hand", "home.example.com");
+        await RunScheduleAsync(services);
+
+        Assert.Equal((before.Orders + 1, before.Posts + 1), (_issuing.Orders, Count("POST")));
+        Assert.Null((await EntryAsync(services)).Hold);
+    }
+
+    // A name Rigging only took from the address it uses is enough to resend, not to order.
+    [Fact]
+    public async Task Without_HomePorts_name_an_expired_request_is_only_replaced_by_Renew_now()
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        await RenewNowAsync(services);
+        var before = Sent();
+        ExpireTheHeldRequest();
+        AddByHand("by-hand", "home.example.com");
+
+        await RunScheduleAsync(services);
+        await RunScheduleAsync(services);
+
+        Assert.Equal((before.Orders, before.Posts), (_issuing.Orders, Count("POST")));
+        Assert.NotNull((await EntryAsync(services)).Hold);
+
+        var result = await RenewNowAsync(services);
+
+        Assert.True(result.Health == CertHealth.Ok, result.Message);
+        Assert.Equal((before.Orders + 1, before.Posts + 1), (_issuing.Orders, Count("POST")));
+    }
+
+    // Reached by a LAN address, Rigging can't know the public name unless HomePort says it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_certificate_for_another_name_never_starts_an_order(bool named)
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync("https://192.168.1.10/");
+        _homePort.SentName = named ? name => name : null;
+        var result = await RenewNowAsync(services);
+        Assert.Equal(!named, result.Message!.Contains("didn't say which address", StringComparison.Ordinal));
+        var before = Sent();
+
+        AddByHand("docs", "docs.example.com");
+        await RunScheduleAsync(services);
+        Assert.Equal(before, Sent());
+        ExpireTheHeldRequest();
+        AddByHand("more", "more.example.com");
+        await RunScheduleAsync(services);
+        Assert.Equal(before, Sent());
+
+        AddByHand("by-hand", "home.example.com");
+        await RunScheduleAsync(services);
+
+        Assert.Equal(before.Orders + (named ? 1 : 0), _issuing.Orders);
+    }
+
+    [Fact]
+    public async Task With_HomePorts_HTTPS_off_Renew_now_replaces_an_expired_held_request()
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        _homePort.SentName = name => name;
+        await RenewNowAsync(services);
+        var orders = _issuing.Orders;
+        ExpireTheHeldRequest();
+        _homePort.HttpsName = null;
+
+        await RunScheduleAsync(services);
+        Assert.Equal(orders, _issuing.Orders);
+        var result = await RenewNowAsync(services);
+
+        Assert.True(result.Health == CertHealth.Ok, result.Message);
+        Assert.Equal(orders + 1, _issuing.Orders);
+        Assert.Null((await EntryAsync(services)).Hold);
+    }
+
+    [Fact]
+    public async Task A_second_refusal_naming_another_address_keeps_the_one_held_chain()
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        _homePort.MovingTo = "portal.example.com";
+        _homePort.SentName = name => name;
+        await RenewNowAsync(services);
+        var held = (await EntryAsync(services)).Delivery!;
+        Assert.Equal("home.example.com", (await EntryAsync(services)).Hold!.Name);
+        var before = Sent();
+
+        AddByHand("old", "home.example.com");
+        await RunScheduleAsync(services);
+
+        Assert.Equal("portal.example.com", (await EntryAsync(services)).Hold!.Name);
+        Assert.Contains("another one for portal.example.com", (await WildcardRowAsync(services)).Message, StringComparison.Ordinal);
+        Assert.Equal(held.RequestId, (await EntryAsync(services)).Delivery!.RequestId);
+        Assert.Equal(before with { Puts = before.Puts + 1 }, Sent());
+        await RunScheduleAsync(services);
+        Assert.Equal(before with { Puts = before.Puts + 1 }, Sent());
+
+        AddByHand("new", "portal.example.com");
+        await RunScheduleAsync(services);
+
+        Assert.Equal(before with { Puts = before.Puts + 2 }, Sent());
+        Assert.Equal(held.Fingerprint, _homePort.Certs["wildcard"].Fingerprint);
+        Assert.Null((await EntryAsync(services)).Hold);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task While_held_only_names_that_cover_HomePorts_own_get_a_new_order(bool named)
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync();
+        _homePort.SentName = named ? name => name : null;
+        await RenewNowAsync(services);
+        var before = Sent();
+
+        // A new key, or other names that miss it, would only be refused again.
+        Assert.Equal(CertHealth.Problem, (await RenewNowAsync(services, newKey: true)).Health);
+        Assert.Equal(CertHealth.Problem, (await RenewNowAsync(services, ["docs.example.com"])).Health);
+        Assert.Equal(before, Sent());
+        Assert.Null((await EntryAsync(services)).DeletePrevious);
+
+        var result = await RenewNowAsync(services, Names);
+
+        Assert.True(result.Health == CertHealth.Ok, result.Message);
+        Assert.Equal(before.Orders + 1, _issuing.Orders);
+        Assert.Null((await EntryAsync(services)).Hold);
+    }
+
+    [Theory]
+    [InlineData("*.example.com")]
+    [InlineData("https://home.example.com/")]
+    [InlineData("not a name")]
+    public async Task A_name_that_isnt_a_plain_DNS_name_is_ignored(string sent)
+    {
+        var services = await StartWithTheLastOneAsPreviousAsync("https://192.168.1.10/");
+        _homePort.SentName = _ => sent;
+
+        await RenewNowAsync(services);
+
+        Assert.Null((await EntryAsync(services)).Hold!.Name);
+    }
+
+    [Theory]
+    // The address Rigging uses, when the kept certificate covers it and the new one doesn't.
+    [InlineData("https://home.example.com/", "home.example.com")]
+    [InlineData("https://HOME.Example.com/", "home.example.com")]
+    // Anything else, and Rigging can't know.
+    [InlineData("http://192.168.1.10:8080/", null)]
+    [InlineData("http://nas:5000/", null)]
+    [InlineData("https://apps.example.com/", null)]
+    public void The_guarded_name_is_only_guessed_from_the_address_Rigging_uses(string homePort, string? name) =>
+        Assert.Equal(name, HomePortCertificates.GuessName(Names, ["apps.example.com"], new Uri(homePort)));
 
     private static async Task SeedNamesAsync(IServiceProvider services, string[]? names = null)
     {
