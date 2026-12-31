@@ -145,7 +145,11 @@ internal static class ChannelCommands
             var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
             var hostControlLoop = hostControl.RunAsync(stop.Token);
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
-                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
+                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System)
+            {
+                Writes = dockerWrites,
+                Jobs = jobs,
+            };
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();

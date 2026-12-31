@@ -1,0 +1,538 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Rigging.Agent.Alerts;
+using Rigging.Agent.Docker;
+using Rigging.Agent.Jobs;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Stacks;
+
+/// <summary>
+/// <c>stack.start</c>, <c>stack.stop</c> and <c>stack.restart</c> (docs/design-host-control.md A.2 to A.4): the only
+/// things the agent changes in Docker. The control plane isn't trusted, so each is decided from the agent's own state:
+/// writes turned on for this host, the project in the registry and still as adopted (containers and files), not
+/// protected, not Arcane's, within the rate limit. Asked without a hash the agent answers with a plan in plain words;
+/// asked with that hash within 30 minutes it does it once, as a job, if nothing it was made from moved. Every write is
+/// journalled, and each applied plan and refusal is told to the host's alert target.
+/// </summary>
+internal sealed partial class StackOperations
+{
+    public static readonly TimeSpan PlanLifetime = TimeSpan.FromMinutes(30);
+
+    /// <summary>How long a service waits for what it depends on to be healthy or finished.</summary>
+    public static readonly TimeSpan DependencyWait = TimeSpan.FromMinutes(5);
+
+    private const int MaxIssued = 200;
+    private static readonly TimeSpan JobLimit = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan AlertAgain = TimeSpan.FromMinutes(10);
+
+    private readonly Lock _planGate = new();
+    private readonly Dictionary<string, Issued> _issued = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _busy = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _refusalAlerts = new(StringComparer.Ordinal);
+    private StackJournal? _journal;
+    private WriteBudget? _budget;
+
+    /// <summary>What changes containers, and where the changes run; without both, the agent offers none.</summary>
+    internal IContainerWrites? Writes { get; init; }
+
+    internal AgentJobs? Jobs { get; init; }
+
+    internal TimeSpan DependencyPoll { get; init; } = TimeSpan.FromSeconds(2);
+
+    public bool CanWrite => Writes is not null && Jobs is not null;
+
+    // One of each, whichever request asks first.
+    private StackJournal Journal
+    {
+        get
+        {
+            lock (_planGate)
+            {
+                return _journal ??= new StackJournal(Path.GetDirectoryName(registry.FilePath)!);
+            }
+        }
+    }
+
+    private WriteBudget Budget
+    {
+        get
+        {
+            lock (_planGate)
+            {
+                return _budget ??= new WriteBudget(Journal, time);
+            }
+        }
+    }
+
+    private sealed record Issued(string Op, string Project, string? Service, DateTimeOffset ExpiresAt);
+
+    /// <summary>A service this one needs healthy or finished first, by the containers it has now.</summary>
+    private sealed record Wait(string Service, string Condition, IReadOnlyList<string> Ids);
+
+    private sealed record Target(string Id, string Name, string Service, IReadOnlyList<Wait> Waits);
+
+    public async Task<StackReply> LifecycleAsync(string op, StackArgs args, CancellationToken ct)
+    {
+        var (write, verb, doing, past) = op switch
+        {
+            AgentOps.StackStart => (ContainerWrite.Start, "start", "Starting", "started"),
+            AgentOps.StackStop => (ContainerWrite.Stop, "stop", "Stopping", "stopped"),
+            AgentOps.StackRestart => (ContainerWrite.Restart, "restart", "Restarting", "restarted"),
+            _ => throw new ArgumentOutOfRangeException(nameof(op)),
+        };
+        var project = args.Project;
+
+        // Each refusal of an approved plan is journalled, and told to the alert target (not more than once in 10 minutes).
+        StackReply Refuse(string code, string message, StackPlan? next = null)
+        {
+            if (args.Plan is { } hash)
+            {
+                TryJournal(new(time.GetUtcNow(), "refused", hash, op, project, Result: code));
+                if (code != StackCodes.Expired && FirstLately(code + " " + project))
+                {
+                    alerts.Send(new AgentAlert("change refused", $"Rigging refused to {verb} {project} on this host: {message}"));
+                }
+            }
+
+            return new(false, message, code, next);
+        }
+
+        if (!CanWrite)
+        {
+            return Refuse(StackCodes.NotAllowed, "This agent can't change containers.");
+        }
+
+        if (registry.Read().Problem is { } damaged)
+        {
+            return Refuse(StackCodes.RegistryDamaged, damaged);
+        }
+
+        if (registry.Find(project) is not { } entry)
+        {
+            return Refuse(StackCodes.NotAdopted, $"{project} isn't adopted. Adopt it first.");
+        }
+
+        var state = settings.Current();
+        if (!state.WritesOn)
+        {
+            return Refuse(StackCodes.WritesOff, "Rigging doesn't change containers on this host. Turn it on in Settings > Containers.");
+        }
+
+        if (!alerts.IsWorking)
+        {
+            return Refuse(StackCodes.WritesOff, "This host has no working alert target, so Rigging won't change containers. Set one up in Settings > Alerts.");
+        }
+
+        var inventory = await operations.InventoryListAsync(ct);
+        var arcaneProjects = await ArcaneNamesAsync(ct);
+        if (arcaneProjects.Problem is { } arcaneProblem)
+        {
+            return Refuse(StackCodes.NotAllowed, $"Arcane is set up but couldn't be asked about its projects ({arcaneProblem})");
+        }
+
+        if (arcaneProjects.Names?.Contains(project) == true)
+        {
+            MarkNeedsALook(project);
+            return Refuse(StackCodes.ExecutorIsArcane, $"Arcane lists {project} now, so Arcane does its changes.");
+        }
+
+        if (entry.Executor != StackExecutors.Agent)
+        {
+            return Refuse(StackCodes.BasisMoved, $"{project} needs a look: Arcane listed it. Accept the changes on its app page to have Rigging run it again.");
+        }
+
+        var containers = ProjectContainers(inventory, project);
+        if (containers.Any(c => ProtectedImages.IsProtected(c.Image.Reference, state.Protected))
+            || entry.Services.Any(s => ProtectedImages.IsProtected(s.Repository, state.Protected)))
+        {
+            return Refuse(StackCodes.Protected, $"{project} has a protected app in it, so Rigging won't change it.");
+        }
+
+        var candidate = Consider(project, inventory, arcaneProjects, state);
+        if (candidate.Entry is null)
+        {
+            return Refuse(StackCodes.NotAllowed, $"Rigging can't {verb} {project}: {string.Join(" ", candidate.Problems)}");
+        }
+
+        if (Changes(entry, candidate.Entry) is { Count: > 0 } changes)
+        {
+            return Refuse(StackCodes.BasisMoved,
+                $"{project} changed since it was adopted ({string.Join("; ", changes)}). Accept the changes on its app page, or leave it.");
+        }
+
+        if (args.Service is { } wanted && entry.Services.All(s => s.Name != wanted))
+        {
+            return Refuse(StackCodes.NotAllowed, $"{project} has no service {wanted}.");
+        }
+
+        var targets = Targets(write, containers, args.Service);
+        if (targets.Count == 0)
+        {
+            return new(true, $"There's nothing to {verb}: {args.Service ?? project} is already {(write == ContainerWrite.Stop ? "stopped" : "running")}.");
+        }
+
+        var now = time.GetUtcNow();
+        var canonical = JsonSerializer.Serialize(
+            new { op, service = args.Service, entry = entry with { AdoptedAt = DateTimeOffset.MinValue }, targets = targets.Select(t => t.Id) }, Json);
+        var plan = new StackPlan(op, project, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))),
+            Steps(write, targets), now, now + PlanLifetime);
+        if (args.Plan is null)
+        {
+            Issue(plan.Hash, new(op, project, args.Service, now + PlanLifetime));
+            return new(true, "Here's the plan.", Plan: plan);
+        }
+
+        // Approved once, within its 30 minutes, for exactly this op, project and service.
+        Issued? issued;
+        lock (_planGate)
+        {
+            _issued.TryGetValue(args.Plan, out issued);
+        }
+
+        if (issued is null || issued.Op != op || issued.Project != project || issued.Service != args.Service || now >= issued.ExpiresAt)
+        {
+            Issue(plan.Hash, new(op, project, args.Service, now + PlanLifetime));
+            return Refuse(StackCodes.Expired, "That plan has expired. Look at the new one.", plan);
+        }
+
+        if (args.Plan != plan.Hash)
+        {
+            Issue(plan.Hash, new(op, project, args.Service, now + PlanLifetime));
+            return Refuse(StackCodes.BasisMoved, $"{project} changed since the plan was made. Look at the new plan.", plan);
+        }
+
+        lock (_planGate)
+        {
+            if (!_busy.Add(project))
+            {
+                return new(false, $"Another change to {project} is still running. Try again when it's done.", StackCodes.NotAllowed);
+            }
+
+            _issued.Remove(args.Plan);
+        }
+
+        var started = false;
+        try
+        {
+            if (!Budget.TryTake(targets.Count))
+            {
+                return Refuse(StackCodes.RateLimited,
+                    $"Too many changes: this host allows {WriteBudget.Limit} in {WriteBudget.Window.TotalMinutes:0} minutes. Try again later.");
+            }
+
+            var by = string.IsNullOrWhiteSpace(args.By) ? "" : $", asked by {ReadCommands.TerminalSafe(args.By)}";
+            // No job key: _busy already allows one change to a project at a time.
+            var job = Jobs!.Start($"{op} {project} {plan.Hash[..8]}", null, JobLimit,
+                stop => RunAsync(write, plan, targets, verb, past, by, stop));
+            started = true;
+            var result = await Jobs.WaitAsync(job.Id!, TimeSpan.FromSeconds(5), ct);
+            return new(result.State != JobStates.Failed,
+                result.Message ?? $"{doing} {project}…", null, plan, job.Id);
+        }
+        finally
+        {
+            if (!started)
+            {
+                lock (_planGate)
+                {
+                    _busy.Remove(project);
+                }
+            }
+        }
+    }
+
+    private async Task<string> RunAsync(
+        ContainerWrite write, StackPlan plan, IReadOnlyList<Target> targets, string verb, string past, string by, CancellationToken ct)
+    {
+        var (op, project) = (plan.Op, plan.Project);
+        var sent = 0;
+        var done = 0;
+        var result = "failed";
+        var journalled = false;
+        try
+        {
+            Record("start", [.. targets.Select(t => t.Name)]);
+            journalled = true;
+            foreach (var target in targets)
+            {
+                // Turning writes off, or releasing the project, stops a running plan before its next step.
+                if (!settings.Current().WritesOn || registry.Find(project) is not { Executor: StackExecutors.Agent })
+                {
+                    throw new AgentRefusal($"Stopped before {target.Name}: Rigging may no longer change {project}.");
+                }
+
+                if (write != ContainerWrite.Stop)
+                {
+                    await WaitForAsync(target, ct);
+                }
+
+                Record("step-start", [target.Name]);
+                sent++;
+                var answer = await Writes!.WriteAsync(write, target.Id, ct);
+                // Docker's own words, cut short, when it wouldn't.
+                var detail = answer.Detail is { } said ? " " + ReadCommands.TerminalSafe(said[..Math.Min(said.Length, 200)]) : "";
+                Record("step-end", [target.Name], answer.Outcome + detail);
+                if (answer.Outcome is not (WriteOutcome.Done or WriteOutcome.Already))
+                {
+                    var why = answer.Outcome switch
+                    {
+                        WriteOutcome.Blocked => "the Docker socket proxy on this host doesn't allow it (see Settings > Containers)",
+                        WriteOutcome.Gone => "it isn't there any more",
+                        _ => "Docker didn't do it; the agent's journal has what it said",
+                    };
+                    throw new AgentRefusal($"Couldn't {verb} {target.Name}: {why}.");
+                }
+
+                done++;
+            }
+
+            result = "done";
+            return $"{char.ToUpperInvariant(past[0])}{past[1..]} {string.Join(", ", targets.Select(t => t.Name))}.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentRefusal("The agent couldn't write its journal, so it stopped.", e);
+        }
+        finally
+        {
+            Budget.Return(targets.Count - sent);
+            if (journalled)
+            {
+                TryJournal(new(time.GetUtcNow(), "end", plan.Hash, op, project, Result: $"{result}, {done} of {targets.Count}"));
+                alerts.Send(new AgentAlert(result == "done" ? $"project {past}" : $"{verb} failed",
+                    result == "done"
+                        ? $"Rigging {past} {project} on this host ({done} of {targets.Count} containers), plan {plan.Hash[..8]}{by}."
+                        : $"Rigging tried to {verb} {project} on this host and stopped after {done} of {targets.Count} containers, plan {plan.Hash[..8]}{by}.",
+                    Urgent: false));
+            }
+
+            lock (_planGate)
+            {
+                _busy.Remove(project);
+            }
+        }
+
+        void Record(string kind, IReadOnlyList<string> names, string? outcome = null) =>
+            Journal.Append(new(time.GetUtcNow(), kind, plan.Hash, op, project, names, outcome));
+    }
+
+    // Compose's "service_healthy" and "service_completed_successfully": what a service needs before it starts.
+    private async Task WaitForAsync(Target target, CancellationToken ct)
+    {
+        foreach (var (service, condition, ids) in target.Waits.Where(w => w.Condition != "service_started"))
+        {
+            var healthy = condition == "service_healthy";
+            var until = time.GetUtcNow() + DependencyWait;
+            foreach (var id in ids)
+            {
+                while (true)
+                {
+                    var needed = await operations.InventoryGetAsync(id, ct);
+                    if (healthy
+                        ? needed is { State: ContainerState.Running, Health: HealthState.Healthy or HealthState.None }
+                        : needed is { State: ContainerState.Exited, ExitCode: 0 })
+                    {
+                        break;
+                    }
+
+                    var failed = needed is null
+                        || (!healthy && needed is { State: ContainerState.Exited or ContainerState.Dead } && needed.ExitCode != 0);
+                    if (failed || time.GetUtcNow() >= until)
+                    {
+                        throw new AgentRefusal(
+                            $"Stopped before {target.Name}: {service} {(failed ? "failed" : healthy ? "didn't become healthy" : "didn't finish")}.");
+                    }
+
+                    await Task.Delay(DependencyPoll, ct);
+                }
+            }
+        }
+    }
+
+    // What the op acts on, in the order it does it: dependencies first to start and restart, last to stop.
+    private static List<Target> Targets(ContainerWrite write, IReadOnlyList<ContainerInfo> containers, string? service)
+    {
+        var dependsOn = containers.GroupBy(c => c.Compose!.Service, StringComparer.Ordinal).ToDictionary(
+            g => g.Key,
+            g => Dependencies(g.First().AllowedLabels.GetValueOrDefault("com.docker.compose.depends_on")),
+            StringComparer.Ordinal);
+        var order = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void Visit(string name)
+        {
+            if (!dependsOn.TryGetValue(name, out var needs) || !seen.Add(name))
+            {
+                return;
+            }
+
+            foreach (var (needed, _) in needs)
+            {
+                Visit(needed);
+            }
+
+            order.Add(name);
+        }
+
+        foreach (var name in dependsOn.Keys.Order(StringComparer.Ordinal))
+        {
+            Visit(name);
+        }
+
+        if (write == ContainerWrite.Stop)
+        {
+            order.Reverse();
+        }
+
+        bool Applies(ContainerState state) => write switch
+        {
+            ContainerWrite.Start => state is ContainerState.Created or ContainerState.Exited or ContainerState.Dead,
+            ContainerWrite.Stop => state is ContainerState.Running or ContainerState.Restarting or ContainerState.Paused,
+            _ => true,
+        };
+        return [.. order.Where(s => service is null || s == service).SelectMany(s => containers
+            .Where(c => c.Compose!.Service == s && Applies(c.State))
+            .Select(c => new Target(c.Id, c.Name.TrimStart('/'), s, service is null ? Waits(s) : [])))];
+
+        // A dependency with no container (a profile that's off) is nothing to wait for.
+        IReadOnlyList<Wait> Waits(string of) => [.. dependsOn[of].Select(d =>
+            new Wait(d.Service, d.Condition, [.. containers.Where(c => c.Compose!.Service == d.Service).Select(c => c.Id)]))];
+    }
+
+    // "db:service_healthy:false,init:service_completed_successfully": what's waited on, the started-only ones without.
+    private static IReadOnlyList<(string Service, string Condition)> Dependencies(string? label) =>
+        label is null || !LabelPolicy.IsDependsOn(label) || label.Length == 0
+            ? []
+            : [.. label.Split(',').Select(e => e.Split(':')).Select(p => (p[0], p[1]))];
+
+    private static List<string> Steps(ContainerWrite write, IReadOnlyList<Target> targets)
+    {
+        var names = string.Join(", then ", targets.Select(t => t.Name));
+        var steps = new List<string>
+        {
+            write switch
+            {
+                ContainerWrite.Start => $"Starts {names}.",
+                ContainerWrite.Stop => $"Stops {names}. Containers and volumes stay.",
+                _ => $"Restarts {names}. Each is unavailable for a moment.",
+            },
+        };
+        if (write != ContainerWrite.Stop)
+        {
+            foreach (var target in targets)
+            {
+                steps.AddRange(target.Waits.Where(w => w.Condition != "service_started" && w.Ids.Count > 0).Select(w =>
+                    $"{target.Name} waits for {w.Service} to {(w.Condition == "service_healthy" ? "be healthy" : "finish")} first."));
+            }
+        }
+
+        return steps;
+    }
+
+    /// <summary>What differs between the adoption and now, in words; empty when nothing does.</summary>
+    private static List<string> Changes(RegistryEntry adopted, RegistryEntry now)
+    {
+        var changes = new List<string>();
+        var before = adopted.Files.ToDictionary(f => f.Path, f => f.Hash, StringComparer.Ordinal);
+        var after = now.Files.ToDictionary(f => f.Path, f => f.Hash, StringComparer.Ordinal);
+        foreach (var path in before.Keys.Union(after.Keys).Order(StringComparer.Ordinal))
+        {
+            // Watched-but-absent ("") and not listed mean the same: there's no such file.
+            var (was, isNow) = (before.GetValueOrDefault(path, ""), after.GetValueOrDefault(path, ""));
+            if (was != isNow)
+            {
+                changes.Add($"{path} {(was.Length == 0 ? "was added" : isNow.Length == 0 ? "was removed" : "changed")}");
+            }
+        }
+
+        foreach (var service in adopted.Services.Select(s => s.Name).Union(now.Services.Select(s => s.Name)).Order(StringComparer.Ordinal))
+        {
+            var was = adopted.Services.FirstOrDefault(s => s.Name == service);
+            var isNow = now.Services.FirstOrDefault(s => s.Name == service);
+            if (was is null || isNow is null)
+            {
+                changes.Add($"service {service} {(was is null ? "was added" : "has no container")}");
+            }
+            else if (was.Repository != isNow.Repository)
+            {
+                changes.Add($"service {service} runs {isNow.Repository} now");
+            }
+            else if (!was.ContainerIds.SequenceEqual(isNow.ContainerIds, StringComparer.Ordinal))
+            {
+                changes.Add($"service {service}'s containers were recreated");
+            }
+        }
+
+        if (!adopted.Folders.SequenceEqual(now.Folders, StringComparer.Ordinal) || !adopted.Volumes.SequenceEqual(now.Volumes, StringComparer.Ordinal))
+        {
+            changes.Add("the folders or volumes it mounts changed");
+        }
+
+        return changes;
+    }
+
+    private static List<ContainerInfo> ProjectContainers(InventorySnapshot inventory, string project) =>
+        // One-off containers (compose run) aren't part of the project: starting one would rerun its command.
+        [.. inventory.Containers
+            .Where(c => c.Compose?.Project == project
+                && !string.Equals(c.AllowedLabels.GetValueOrDefault("com.docker.compose.oneoff"), "true", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(c => c.Name, StringComparer.Ordinal)];
+
+    private void Issue(string hash, Issued issued)
+    {
+        lock (_planGate)
+        {
+            var now = time.GetUtcNow();
+            foreach (var old in _issued.Where(i => now >= i.Value.ExpiresAt).Select(i => i.Key).ToList())
+            {
+                _issued.Remove(old);
+            }
+
+            if (_issued.Count >= MaxIssued)
+            {
+                _issued.Remove(_issued.MinBy(i => i.Value.ExpiresAt).Key);
+            }
+
+            _issued[hash] = issued;
+        }
+    }
+
+    private bool FirstLately(string key)
+    {
+        lock (_planGate)
+        {
+            var now = time.GetUtcNow();
+            foreach (var old in _refusalAlerts.Where(a => now - a.Value >= AlertAgain).Select(a => a.Key).ToList())
+            {
+                _refusalAlerts.Remove(old);
+            }
+
+            return _refusalAlerts.Count < MaxIssued && _refusalAlerts.TryAdd(key, now);
+        }
+    }
+
+    private void MarkNeedsALook(string project)
+    {
+        try
+        {
+            registry.Change(entries => [.. entries.Select(e => e.Project == project ? e with { Executor = StackExecutors.NeedsALook } : e)]);
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        {
+            // The write is refused either way.
+        }
+    }
+
+    private void TryJournal(JournalLine line)
+    {
+        try
+        {
+            Journal.Append(line);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Nothing was changed by what this records.
+        }
+    }
+}

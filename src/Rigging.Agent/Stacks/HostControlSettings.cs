@@ -8,9 +8,10 @@ using Rigging.Contracts;
 namespace Rigging.Agent.Stacks;
 
 /// <summary>
-/// The agent's own container settings (docs/design-host-control.md A.3, A.4): the folders compose projects may live
-/// in, and the images an admin added to the protected list. Kept in a reserved secret-store entry, so only these ops
-/// change them. A widening change (a folder added, a protected image removed) is recorded with the agent's own time,
+/// The agent's own container settings (docs/design-host-control.md A.3, A.4): whether the agent may change containers,
+/// the folders compose projects may live in, and the images an admin added to the protected list. Kept in a reserved
+/// secret-store entry, so only these ops change them. A widening change (writes turned on, a folder added, a protected
+/// image removed) is recorded with the agent's own time,
 /// alerted at once and applied only 15 minutes later; the control plane can't shorten that. It's refused without a
 /// working alert target, and it only ever takes effect if its warning was delivered. Narrowing changes apply at once.
 /// Every change alerts.
@@ -44,10 +45,11 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
     public static IReadOnlyList<StackPendingChange> PendingOf(State state) =>
         [.. state.Pending.Select(c => new StackPendingChange(c.Kind, c.Value, c.RequestedAt, c.RequestedAt + CoolDown, c.Warning))];
 
-    /// <summary><c>stack.settings</c>. Stage 1 knows folders and protected images; writes come with stage 2.</summary>
+    /// <summary><c>stack.settings</c>: the writes switch, the allowed folders and the protected images.</summary>
     public StackReply Apply(StackSettingsArgs args)
     {
-        var value = Normalize(args.Kind, args.Value);
+        // The writes switch has no value.
+        var value = args.Kind is StackSettingKinds.WritesOn or StackSettingKinds.WritesOff ? "" : Normalize(args.Kind, args.Value);
         if (value is null)
         {
             return new(false, args.Kind is StackSettingKinds.AddFolder or StackSettingKinds.RemoveFolder
@@ -86,6 +88,10 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
                     Save(state with { Pending = kept });
                     alert = new("container setting change cancelled", $"{Words(args.Kind, value)}: cancelled.", Urgent: false);
                     message = "Cancelled.";
+                }
+                else if (args.Kind == StackSettingKinds.WritesOn && state.WritesOn)
+                {
+                    return new(true, "Rigging can already change containers on this host.");
                 }
                 else if (args.Kind == StackSettingKinds.RemoveProtected && !state.Protected.Contains(value))
                 {
@@ -260,18 +266,23 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
         StackSettingKinds.RemoveFolder => state with { Folders = [.. state.Folders.Where(f => f != value)] },
         StackSettingKinds.AddProtected => state with { Protected = [.. state.Protected.Append(value).Distinct().Order(StringComparer.Ordinal)] },
         StackSettingKinds.RemoveProtected => state with { Protected = [.. state.Protected.Where(p => p != value)] },
+        StackSettingKinds.WritesOn => state with { WritesOn = true },
+        StackSettingKinds.WritesOff => state with { WritesOn = false },
         _ => state,
     };
 
     // A narrowing change also drops the waiting widening it undoes (removing a folder still waiting to be added).
     private static bool Opposes(string waiting, string asked) => (waiting, asked) is
-        (StackSettingKinds.AddFolder, StackSettingKinds.RemoveFolder) or (StackSettingKinds.RemoveProtected, StackSettingKinds.AddProtected);
+        (StackSettingKinds.AddFolder, StackSettingKinds.RemoveFolder) or (StackSettingKinds.RemoveProtected, StackSettingKinds.AddProtected)
+        or (StackSettingKinds.WritesOn, StackSettingKinds.WritesOff);
 
     private static string Words(string kind, string value) => kind switch
     {
         StackSettingKinds.AddFolder => $"Allow compose projects in {value}",
         StackSettingKinds.RemoveFolder => $"Stop allowing compose projects in {value}",
         StackSettingKinds.AddProtected => $"Protect {value}",
+        StackSettingKinds.WritesOn => "Let Rigging start, stop and restart adopted apps on this host",
+        StackSettingKinds.WritesOff => "Stop Rigging changing containers on this host",
         _ => $"Stop protecting {value}",
     };
 

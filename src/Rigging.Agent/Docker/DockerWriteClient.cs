@@ -7,17 +7,19 @@ namespace Rigging.Agent.Docker;
 
 /// <summary>
 /// The agent's container write client (docs/design-host-control.md A.1), separate from the GET-only
-/// <see cref="DockerClient"/>. It knows only the paths below, as constants, and sends no body. Stage 1 uses it only to
-/// probe which write calls the Docker path lets through, on a random container name that can't exist: the socket
-/// proxy's 403 means blocked, Docker's own 404 means allowed. Before any write is sent, Docker is asked whether
-/// anything has that name, so nothing can change.
+/// <see cref="DockerClient"/>. It knows only the paths below, as constants, and sends no body. It starts, stops and
+/// restarts a container by its full id, and probes which write calls the Docker path lets through, on a random name
+/// that can't exist: the socket proxy's 403 means blocked, Docker's own 404 means allowed. Before the probe sends a
+/// write, Docker is asked whether anything has that name, so it changes nothing.
 /// </summary>
-internal sealed class DockerWriteClient : IDisposable
+internal sealed class DockerWriteClient : IContainerWrites, IDisposable
 {
     public const string StartPath = "/containers/{0}/start";
     public const string StopPath = "/containers/{0}/stop";
     public const string RestartPath = "/containers/{0}/restart";
-    public const string RemoveContainerPath = "/containers/{0}?v=false";
+    // No query, ever: Docker's defaults refuse a running container (force) and keep anonymous volumes (v), and the
+    // socket proxy, which checks only paths, couldn't stop either.
+    public const string RemoveContainerPath = "/containers/{0}";
     public const string RemoveNetworkPath = "/networks/{0}";
 
     // What the reads and writes below are asked at, as DockerClient asks its own.
@@ -39,6 +41,11 @@ internal sealed class DockerWriteClient : IDisposable
         ("DELETE /networks/{id}", HttpMethod.Delete, RemoveNetworkPath),
     ];
 
+    private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(15);
+
+    /// <summary>A stop waits for the container's own stop timeout, which can be long.</summary>
+    private static readonly TimeSpan WriteTimeout = TimeSpan.FromMinutes(10);
+
     private readonly HttpClient _http;
 
     internal DockerWriteClient(HttpMessageHandler handler)
@@ -46,7 +53,7 @@ internal sealed class DockerWriteClient : IDisposable
         _http = new HttpClient(handler)
         {
             BaseAddress = new Uri("http://docker/"),
-            Timeout = TimeSpan.FromSeconds(15),
+            Timeout = Timeout.InfiniteTimeSpan,
             MaxResponseContentBufferSize = DockerClient.DefaultMaxBodyBytes,
         };
     }
@@ -66,6 +73,47 @@ internal sealed class DockerWriteClient : IDisposable
         });
     }
 
+    public async Task<WriteAnswer> WriteAsync(ContainerWrite write, string id, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        if (id.Length != 64 || !id.All(char.IsAsciiHexDigitLower))
+        {
+            throw new ArgumentException("Not a full container id.", nameof(id));
+        }
+
+        var path = write switch
+        {
+            ContainerWrite.Start => StartPath,
+            ContainerWrite.Stop => StopPath,
+            ContainerWrite.Restart => RestartPath,
+            _ => throw new ArgumentOutOfRangeException(nameof(write)),
+        };
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(WriteTimeout);
+        try
+        {
+            if (!await NegotiateAsync(limit.Token, ct))
+            {
+                return new(WriteOutcome.Failed, "Docker didn't answer /_ping.");
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, Relative(path, id));
+            using var response = await _http.SendAsync(request, limit.Token);
+            return response.StatusCode switch
+            {
+                HttpStatusCode.NoContent or HttpStatusCode.OK => new(WriteOutcome.Done),
+                HttpStatusCode.NotModified => new(WriteOutcome.Already),
+                HttpStatusCode.NotFound => new(WriteOutcome.Gone),
+                HttpStatusCode.Forbidden or HttpStatusCode.MethodNotAllowed => new(WriteOutcome.Blocked),
+                var status => new(WriteOutcome.Failed, $"{(int)status} {await response.Content.ReadAsStringAsync(limit.Token)}"),
+            };
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return new(WriteOutcome.Failed, e.Message);
+        }
+    }
+
     /// <summary>
     /// Which of <see cref="Calls"/> get through, each tried once on a name that can't exist. A call whose name Docker
     /// couldn't confirm to be unused isn't sent, and reads as <see cref="ProbeStates.Unknown"/>.
@@ -73,9 +121,11 @@ internal sealed class DockerWriteClient : IDisposable
     public async Task<IReadOnlyList<WriteCall>> ProbeAsync(CancellationToken ct)
     {
         var name = "rigging-probe-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        var reachable = await NegotiateAsync(ct);
-        var noContainer = reachable && await NoContainerAsync(name, ct);
-        var noNetwork = reachable && await NoNetworkAsync(name, ct);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ReadTimeout);
+        var reachable = await NegotiateAsync(limit.Token, ct);
+        var noContainer = reachable && await NoContainerAsync(name, limit.Token, ct);
+        var noNetwork = reachable && await NoNetworkAsync(name, limit.Token, ct);
         var results = new List<WriteCall>();
         foreach (var (call, method, path) in Calls)
         {
@@ -89,7 +139,7 @@ internal sealed class DockerWriteClient : IDisposable
             try
             {
                 using var request = new HttpRequestMessage(method, Relative(path, name));
-                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, limit.Token);
                 state = response.StatusCode switch
                 {
                     HttpStatusCode.NotFound => ProbeStates.Allowed,
@@ -108,7 +158,7 @@ internal sealed class DockerWriteClient : IDisposable
         return results;
     }
 
-    private async Task<bool> NegotiateAsync(CancellationToken ct)
+    private async Task<bool> NegotiateAsync(CancellationToken limit, CancellationToken ct)
     {
         if (_apiPrefix is not null)
         {
@@ -117,7 +167,7 @@ internal sealed class DockerWriteClient : IDisposable
 
         try
         {
-            using var response = await _http.GetAsync(new Uri(PingPath.TrimStart('/'), UriKind.Relative), HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await _http.GetAsync(new Uri(PingPath.TrimStart('/'), UriKind.Relative), HttpCompletionOption.ResponseHeadersRead, limit);
             if (!response.IsSuccessStatusCode)
             {
                 return false;
@@ -132,11 +182,11 @@ internal sealed class DockerWriteClient : IDisposable
         }
     }
 
-    private async Task<bool> NoContainerAsync(string name, CancellationToken ct)
+    private async Task<bool> NoContainerAsync(string name, CancellationToken limit, CancellationToken ct)
     {
         try
         {
-            using var response = await _http.GetAsync(Relative(InspectPath, name), HttpCompletionOption.ResponseHeadersRead, ct);
+            using var response = await _http.GetAsync(Relative(InspectPath, name), HttpCompletionOption.ResponseHeadersRead, limit);
             return response.StatusCode == HttpStatusCode.NotFound;
         }
         catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested))
@@ -146,13 +196,13 @@ internal sealed class DockerWriteClient : IDisposable
     }
 
     // The network list rather than an inspect: the proxy's read rules already allow the list.
-    private async Task<bool> NoNetworkAsync(string name, CancellationToken ct)
+    private async Task<bool> NoNetworkAsync(string name, CancellationToken limit, CancellationToken ct)
     {
         try
         {
-            using var response = await _http.GetAsync(Relative(NetworksPath, name), ct);
+            using var response = await _http.GetAsync(Relative(NetworksPath, name), limit);
             return response.StatusCode == HttpStatusCode.OK
-                && !(await response.Content.ReadAsStringAsync(ct)).Contains(name, StringComparison.Ordinal);
+                && !(await response.Content.ReadAsStringAsync(limit)).Contains(name, StringComparison.Ordinal);
         }
         catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested))
         {

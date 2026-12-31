@@ -16,7 +16,7 @@ public sealed class WriteProbeTests
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method != HttpMethod.Get)
             {
-                Writes.Add($"{request.Method} {path}");
+                Writes.Add($"{request.Method} {path}{request.RequestUri.Query}");
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
 
@@ -43,6 +43,26 @@ public sealed class WriteProbeTests
     }
 
     [Fact]
+    public async Task A_change_is_a_POST_to_its_own_path_for_one_full_id()
+    {
+        var id = new string('a', 64);
+        using var proxy = new Proxy(HttpStatusCode.NotFound, "[]");
+        using var client = new DockerWriteClient(proxy);
+        foreach (var write in Enum.GetValues<ContainerWrite>())
+        {
+            Assert.Equal(WriteOutcome.Gone, (await client.WriteAsync(write, id, TestContext.Current.CancellationToken)).Outcome);
+        }
+
+        Assert.Equal([$"POST /v1.45/containers/{id}/start", $"POST /v1.45/containers/{id}/stop", $"POST /v1.45/containers/{id}/restart"], proxy.Writes);
+        foreach (var bad in new[] { "sonarr", id + "/exec", id[..12], new string('A', 64) })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => client.WriteAsync(ContainerWrite.Stop, bad, TestContext.Current.CancellationToken));
+        }
+
+        Assert.Equal(3, proxy.Writes.Count);
+    }
+
+    [Fact]
     public async Task A_free_name_is_probed_with_every_write_call()
     {
         using var proxy = new Proxy(HttpStatusCode.NotFound, "[]");
@@ -52,6 +72,8 @@ public sealed class WriteProbeTests
         Assert.Equal(DockerWriteClient.Calls.Count, proxy.Writes.Count);
         // At the daemon's API version, as every other call: an allow-list may only take versioned paths.
         Assert.All(proxy.Writes, w => Assert.Contains(" /v1.45/", w, StringComparison.Ordinal));
+        // Never a query: the proxy can't check one, and force or v on a delete would take volumes with it.
+        Assert.All(proxy.Writes, w => Assert.DoesNotContain("?", w, StringComparison.Ordinal));
     }
 
     [Fact]

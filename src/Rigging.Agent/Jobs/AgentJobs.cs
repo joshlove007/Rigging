@@ -102,7 +102,7 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
                 AgentRefusal or ArcaneException => e.Message,
                 OperationCanceledException => stopping.IsCancellationRequested
                     ? "The agent stopped before it finished. Check the result."
-                    : "It took too long. Check the result in Arcane.",
+                    : "It took too long. Check the result.",
                 _ => "The agent couldn't reach Arcane or Docker.",
             };
             if ((e is ArcaneException arcane ? arcane.Detail : e.Message) is { } detail)

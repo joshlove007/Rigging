@@ -1,8 +1,8 @@
 # Security model (v0)
 
 This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
-with three opt-in exceptions:** [DNS records](#dns-writes-optional), [Library installs and app actions](#library-installs-and-app-actions-optional) and
-**wiring**. Every change is made when an admin asks for it and is audited; there's no approval on the host. Full
+with four opt-in exceptions:** [DNS records](#dns-writes-optional), [Library installs and app actions](#library-installs-and-app-actions-optional),
+[the agent's own start, stop and restart](#the-project-registry-and-container-writes-optional) and **wiring**. Every change is made when an admin asks for it and is audited; there's no approval on the host. Full
 wiring plans (design §5) come in v1.
 
 ## The parts
@@ -16,14 +16,18 @@ wiring plans (design §5) come in v1.
 
 ## The rules v0 follows
 
-1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
-   through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
+1. **The agent only reads from Docker unless you turn its own changes on.** Its inventory client can only send `GET`
+   requests. Changes to containers go through Arcane
+   ([Library installs and app actions](#library-installs-and-app-actions-optional)), or, on a host where an admin
+   turned it on, through a second small client that can only start, stop and restart an
+   [adopted project's](#the-project-registry-and-container-writes-optional) containers.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
-   alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
+   alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart` and
+   `stack.settings` (below); it reads reverse proxy rules
    with `proxy.rules`, its alert target with `alerts.get` and its project registry with `stack.status`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
@@ -126,7 +130,7 @@ control plane can't hide what's done on a host (FEAT-008, [design-host-control.m
   agent writes those entries: `connections.save` and every other op that takes a name or a sealed secret refuses them,
   and the store itself refuses them from any other caller.
 - A target counts as working only once a test alert reached a person: the test carries a code the admin types back
-  (five tries, 30 minutes). Container writes (stage 2) need a working target.
+  (five tries, 30 minutes). Container writes need a working target.
 - Moving or removing a working target is a widening change: the agent records the time on its own clock, warns the
   current target at once, and puts the change in effect only 15 minutes after that warning was delivered, telling the
   old target again then. A new target must also have passed its test. Cancelling a waiting change works at once.
@@ -140,10 +144,10 @@ control plane can't hide what's done on a host (FEAT-008, [design-host-control.m
 - What the agent sends goes only to https addresses (ntfy, Pushover) or the mail server given, never to loopback,
   link-local or metadata addresses, and to LAN addresses only when the target allows it. Messages hold no secrets.
 
-## The project registry (stage 1 of container writes)
+## The project registry and container writes (optional)
 
-Stage 1 of [design-host-control.md](design-host-control.md) adds the agent's own record of which compose projects it
-may act on, with no Docker writes yet.
+[design-host-control.md](design-host-control.md): the agent keeps its own record of which compose projects it may act
+on, and on a host where an admin turned it on it can start, stop and restart them without Arcane.
 
 - `/state/projects.json` is owner-only and carries an HMAC keyed by the reserved secret-store entry
   `rigging/registry-hmac`, which the agent makes itself. It catches corruption and casual edits, not someone who can
@@ -170,6 +174,27 @@ may act on, with no Docker writes yet.
 - The agent probes which write calls its Docker path lets through, on a random name. It first asks Docker that no
   container or network has it, and sends no write otherwise. The proxy's 403 means blocked, Docker's 404 means
   allowed, and a change is alerted. The NAS keeps its GET-only proxy, so it shows "writes not available".
+- **Turning changes on** (Settings > Containers, one switch per host) takes a step-up in the UI, and on the agent a
+  working alert target, a warning delivered there and 15 minutes. Turning it off applies at once and stops a running
+  plan before its next step.
+- **Start, stop and restart** are plans. The agent answers with the steps in plain words and a hash; the hash is
+  accepted once, within 30 minutes, for that action on that project, and only if nothing it was made from has moved.
+  Before doing it the agent checks, from its own state: changes are on and the alert target works; the project is in
+  the registry and its containers and files are as adopted (anything else is refused until **Accept these changes**);
+  no image in it is protected; and Arcane, when set up, can be asked and doesn't list it (if it does, the project is
+  marked "needs a look"). Services go in dependency order, waiting for the health or one-shot steps Compose's labels
+  ask for. One-off (`compose run`) containers are left alone.
+- At most 30 container changes in any 10 minutes per host. Each write is journalled in `/state/journal/stacks.log`
+  before and after, each applied plan is told to the alert target, and so is a refused one (at most once per reason
+  and project in 10 minutes).
+- **What a compromised control plane can do** on a host with changes on: adopt unprotected compose projects, then
+  stop, start and restart them, up to the rate limit, with each plan reaching your alert target. It can't run
+  anything, create or delete a container, touch protected or non-compose containers, or turn changes on without the
+  warning and the wait.
+- **What the proxy rules can't do:** the socket proxy checks paths only. It can't tell which container an id is, so
+  with the write rules added it would let the agent stop any container, and it ignores query strings, so the delete
+  rule also lets through `force` and `v`, which kill a running container and delete its anonymous volumes. The agent's
+  own checks are what stand there, so a compromised agent (or its image) isn't held back.
 
 ## DNS writes (optional)
 
@@ -304,7 +329,7 @@ other's keys.
 
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet, or a new one by replacing it. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps (through Arcane, or the agent's own start, stop and restart where turned on), and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet, or a new one by replacing it. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
 | **A backup of an agent's state folder** | With `secret-store.key` in it, every secret that agent keeps. | Without that key file: read any secret, unless they also have the recovery key. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
