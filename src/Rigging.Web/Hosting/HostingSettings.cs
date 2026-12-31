@@ -60,6 +60,7 @@ public sealed partial class HostingSettings : IDisposable
     internal const string TrustedProxiesKey = "hosting.trusted-proxies";
     internal const string PublicUrlKey = "hosting.public-url";
     internal const string PreviousPublicUrlKey = "hosting.public-url.previous";
+    internal const string AgentUrlKey = "hosting.agent-url";
 
     /// <summary>
     /// The saved frame ancestors where not everything works inside (full-app framing off), space-separated. A separate
@@ -175,7 +176,7 @@ public sealed partial class HostingSettings : IDisposable
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var rows = await db.Settings.AsNoTracking()
-            .Where(s => s.Key == FrameAncestorsKey || s.Key == LimitedAncestorsKey || s.Key == DockApprovalsKey || s.Key == TrustedProxiesKey || s.Key == PublicUrlKey || s.Key == PreviousPublicUrlKey)
+            .Where(s => s.Key == FrameAncestorsKey || s.Key == LimitedAncestorsKey || s.Key == DockApprovalsKey || s.Key == TrustedProxiesKey || s.Key == PublicUrlKey || s.Key == PreviousPublicUrlKey || s.Key == AgentUrlKey)
             .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
 
         var ancestors = new List<string>();
@@ -225,6 +226,9 @@ public sealed partial class HostingSettings : IDisposable
             : null;
 
         _publicUrl.UseSaved(saved);
+        _publicUrl.UseSavedForAgents(rows.GetValueOrDefault(AgentUrlKey) is { Length: > 0 } agents && CheckAgentAddress(agents, out var forAgents) is null
+            ? forAgents
+            : null);
         var state = Build(ancestors, limited, proxies, previous);
         _state = state with { Approvals = [.. ReadApprovals(rows.GetValueOrDefault(DockApprovalsKey)).Where(a => state.Ancestors.Any(e => e.Value == a.Origin))] };
     }
@@ -592,6 +596,84 @@ public sealed partial class HostingSettings : IDisposable
         }
     }
 
+    /// <summary>The agent address in the server's settings, used while none is saved here; null when there isn't one.</summary>
+    public string? ComposeAgentAddress => _config["Rigging:Agents:PublicUrl"] is { Length: > 0 } value ? value : null;
+
+    /// <summary>The agent address saved here, null when the server's settings (or the public address) apply.</summary>
+    public Uri? SavedAgentAddress => _publicUrl.SavedForAgents;
+
+    /// <summary>
+    /// Checks an address for agents, as typed: one the pairing command can carry, that another computer could use.
+    /// Returns what's wrong, or null with <paramref name="address"/> set.
+    /// </summary>
+    public static string? CheckAgentAddress(string? value, out Uri address)
+    {
+        if (PublicUrl.TryParse(value, out address) is { } problem)
+        {
+            return $"The address {problem}";
+        }
+
+        if (Agents.PairingCodes.TryCommandUrl(address) is null)
+        {
+            return "The pairing command can't carry that address. Use a plain host name or IP address.";
+        }
+
+        return Agents.PairingCommands.IsLoopback(address)
+            ? "An agent can't reach Rigging at localhost or 127.0.0.1 from its container. Use a name or address other computers can reach."
+            : null;
+    }
+
+    /// <summary>
+    /// Saves the address the pairing command gives new hosts, or with an empty value goes back to the server's settings.
+    /// A new host connects to it and takes its instructions from whatever answers, so every change needs a fresh
+    /// confirmation and raises a security alert.
+    /// </summary>
+    public async Task<HostingResult> SetAgentAddressAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        Uri? saved = null;
+        if (!string.IsNullOrWhiteSpace(value))
+        {
+            if (CheckAgentAddress(value, out var parsed) is { } problem)
+            {
+                return new(HostingOutcome.Refused, problem);
+            }
+
+            saved = parsed;
+        }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await LoadAsync(CancellationToken.None);
+            if (Same(saved, _publicUrl.SavedForAgents))
+            {
+                return new(HostingOutcome.Unchanged);
+            }
+
+            if (!_stepUp.IsFresh(sessionId))
+            {
+                return new(HostingOutcome.NeedsStepUp);
+            }
+
+            // From here on nothing is cancelled: a closed tab mustn't stop a change half way, or the cache after it.
+            var other = ComposeAgentAddress ?? _publicUrl.Base?.AbsoluteUri ?? "not set";
+            var change = $"from {_publicUrl.SavedForAgents?.AbsoluteUri ?? other} to {saved?.AbsoluteUri ?? other}" +
+                (saved is null ? " (the server's setting)" : string.Empty);
+            await using var scope = _scopes.CreateAsyncScope();
+            await HomePortSettings.WriteAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), AgentUrlKey,
+                s => s.Value = saved?.AbsoluteUri, actor.Name, actor.Address, "settings.hosting.agent-url",
+                $"the address new hosts are told to reach Rigging at changed {change}", CancellationToken.None);
+            await LoadAsync(CancellationToken.None);
+            await AlertAsync(new("agent-url-changed", $"{actor.Name} changed the address new hosts are told to reach Rigging at {change}.", actor.Name), CancellationToken.None);
+            return new(HostingOutcome.Saved);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// <summary>What depends on the public address, to show before it changes to <paramref name="to"/>.</summary>
     public async Task<IReadOnlyList<string>> PublicAddressEffectsAsync(Uri to, CancellationToken ct)
     {
@@ -603,7 +685,7 @@ public sealed partial class HostingSettings : IDisposable
                 $"Add that redirect URI at {provider.Name} first, or that sign-in stops working.");
         }
 
-        if (string.IsNullOrWhiteSpace(_config["Rigging:Agents:PublicUrl"]))
+        if (ComposeAgentAddress is null && SavedAgentAddress is null)
         {
             effects.Add($"Pairing commands for new hosts use {to.AbsoluteUri}. Hosts already paired keep the address they were paired with.");
         }
@@ -772,8 +854,8 @@ public sealed partial class HostingSettings : IDisposable
 public sealed record SecurityAlert(string Kind, string Summary, string Actor);
 
 /// <summary>
-/// Raises security alerts. Until FEAT-008's alerts land this does nothing: the change it reports is already in the
-/// audit log. Replace the registration with the real sender then.
+/// A hook for security alerts that does nothing by default. What admins are sent comes from the audit log: an action
+/// alerts only when it's listed in <see cref="Alerts.AlertWatcher"/>.
 /// </summary>
 public interface ISecurityAlerts
 {

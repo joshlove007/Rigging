@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Rigging.Contracts\Rigging.Contracts.csproj" />
+    <!-- The suite's shared look (git submodule). Never added to Rigging.slnx (OwnWaters' design-common-library.md). -->
+    <ProjectReference Include="..\..\external\OwnWaters\src\OwnWaters.UI\OwnWaters.UI.csproj" />
   </ItemGroup>
 
   <ItemGroup>
