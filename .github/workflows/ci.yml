@@ -105,6 +105,28 @@ jobs:
           RIGGING_GATE_TESTS: '1'
         run: dotnet test --project tests/Rigging.GateTests -c Release
 
+  # The agent's Docker calls through the pinned socket proxy (docs/design-host-control.md A.2): every call it needs
+  # gets through, and exec, build, copying files in or out and updating a container are refused.
+  proxy:
+    name: Socket proxy rules
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            Directory.Packages.props
+            **/*.csproj
+            global.json
+      - name: Run Docker's calls through the proxy
+        run: tests/proxy-rules/run.sh
+
   docker:
     name: Docker image
     needs: changes
@@ -184,8 +206,8 @@ jobs:
 
   publish:
     name: Publish images
-    needs: [build, docker, gate]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' && needs.gate.result == 'success' }}
+    needs: [build, docker, gate, proxy]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' && needs.gate.result == 'success' && needs.proxy.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
