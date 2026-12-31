@@ -55,15 +55,11 @@ internal static class FramedSignIn
         response.ContentType = "text/html; charset=utf-8";
         var signIn = HtmlEncoder.Default.Encode(SignInPaths.SignInFor(returnUrl));
         return response.WriteAsync(
-            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />" +
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" /><meta name=\"color-scheme\" content=\"light dark\" />" +
-            "<title>Sign in · Rigging</title><link rel=\"stylesheet\" href=\"/app.css\" /></head><body>" +
-            "<div class=\"rg-signin-page\"><main class=\"rg-signin-main\"><section class=\"rg-card rg-signin\">" +
-            "<h1>You're signed out</h1>" +
-            "<p class=\"rg-signin-intro\">For your safety, Rigging's sign-in page only opens on its own, never inside another site.</p>" +
-            $"<a class=\"rg-button rg-button-link\" href=\"{signIn}\" target=\"_blank\" rel=\"noopener\">{LinkText}</a>" +
-            "<p class=\"rg-signin-links\">Then come back here and reload.</p>" +
-            "</section></main></div></body></html>",
+            StaticSignInPage.Html("Sign in · Rigging",
+                "<h1>You're signed out</h1>" +
+                "<p class=\"rg-signin-intro\">For your safety, Rigging's sign-in page only opens on its own, never inside another site.</p>" +
+                $"<a class=\"rg-button rg-button-link\" href=\"{signIn}\" target=\"_blank\" rel=\"noopener\">{LinkText}</a>" +
+                "<p class=\"rg-signin-links\">Then come back here and reload.</p>"),
             context.RequestAborted);
     }
 }

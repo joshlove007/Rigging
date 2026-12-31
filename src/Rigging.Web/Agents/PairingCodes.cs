@@ -45,11 +45,12 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     private const int MaxIdAttempts = 8;
 
     /// <summary>
-    /// The address agents are told to use: <c>Rigging:Agents:PublicUrl</c> when set, else Rigging's public address in
-    /// effect (Compose's, or the one saved in Rigging). Null when neither is known.
+    /// The address agents are told to use: the one saved on Settings › Address and framing, else
+    /// <c>Rigging:Agents:PublicUrl</c>, else Rigging's public address in effect. Null when none is known.
     /// </summary>
     public static Uri? AgentUrl(AgentOptions options, Hosting.PublicUrl? riggingUrl) =>
-        options?.PublicUrl is { Length: > 0 } configured ? new Uri(configured, UriKind.Absolute) : riggingUrl?.Base;
+        riggingUrl?.SavedForAgents
+        ?? (options?.PublicUrl is { Length: > 0 } configured ? new Uri(configured, UriKind.Absolute) : riggingUrl?.Base);
 
     /// <summary>Picks a public id. Replaceable so tests can force a clash.</summary>
     internal Func<string> NewPublicId { get; set; } = () => RandomNumberGenerator.GetString(Alphabet, IdLength);

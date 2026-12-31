@@ -43,6 +43,13 @@ public sealed class PublicUrl
     /// <summary>Set by <see cref="HostingSettings"/> when it loads or saves; null falls back to <see cref="Compose"/>.</summary>
     internal void UseSaved(Uri? saved) => _saved = saved;
 
+    private volatile Uri? _savedForAgents;
+
+    /// <summary>The address for agents saved on Settings › Address and framing, null when the server's settings apply.</summary>
+    internal Uri? SavedForAgents => _savedForAgents;
+
+    internal void UseSavedForAgents(Uri? saved) => _savedForAgents = saved;
+
     /// <summary>
     /// Reads an address like <c>https://rigging.example.com:8443</c>: http(s), no path, query, fragment or user name.
     /// Returns what's wrong (to follow "Rigging:PublicUrl " or "The address "), or null with <paramref name="uri"/> set.

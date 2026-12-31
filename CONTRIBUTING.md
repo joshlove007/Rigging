@@ -18,6 +18,17 @@ Rigging borrows **ideas** from other self-hosting tools, never their code, recip
 - If you've read another tool's source for a feature, describe the behavior in an issue or in `docs/` and let someone
   else write that code.
 
+## Getting the code
+
+The shared look (theme, status chip, empty state, sign-in frame) comes from the
+[OwnWaters](https://github.com/joshlove007/OwnWaters) library, a git submodule in `external/OwnWaters` pinned to a
+release tag. Clone with `git clone --recurse-submodules`, or run `git submodule update --init` after a plain clone,
+after pulling a change to it, and in each new worktree. The build says so if it's missing.
+
+Don't edit the files in `external/OwnWaters` here: a change to the library is a pull request to OwnWaters. To move to a
+newer release, check out its tag in the submodule and commit the new pointer. Its projects are only referenced from
+Rigging's projects, never added to `Rigging.slnx`.
+
 ## Code style
 
 - "Civil C#": plain ASP.NET Core minimal APIs, clearly named projects, short files.
@@ -65,7 +76,7 @@ When a new word is needed for a shared idea, it goes in the glossary first.
 
 ## Status
 
-Every status Rigging shows is a `StatusBadge` (ported from HomePort): a coloured dot and word. Connections, checks and
+Every status Rigging shows is a `StatusBadge` (the library's `StatusChip`): a coloured dot and word. Connections, checks and
 health use exactly the glossary's four words: **Off** (`Tone.Neutral`, grey, turned off on purpose), **Needs setup**
 (`Tone.Warn`, amber, on but something isn't configured), **OK** (`Tone.Good`, green) and **Problem** (`Tone.Bad`,
 red, broken and needs a person). Say more with `Detail`, after the dot ("Problem · store locked"), and keep the word.

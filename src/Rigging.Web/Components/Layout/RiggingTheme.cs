@@ -2,90 +2,33 @@ using System.Globalization;
 using System.Text;
 using MudBlazor;
 using MudBlazor.Utilities;
+using OwnWaters.UI.Theme;
 
 namespace Rigging.Web.Components.Layout;
 
 /// <summary>
-/// The MudBlazor theme, from the suite's shared design tokens (HomePort <c>docs/branding/tokens.md</c>, version 1), so
-/// Rigging looks like HomePort and SHIP. The same colours are CSS variables in wwwroot/app.css for the sign-in pages.
+/// Rigging's MudBlazor theme: the suite's colours and font from the shared library (<see cref="OwnWatersTheme"/>), with
+/// Rigging's own type sizes and side menu width. The same colours are CSS variables in the library's ownwaters.css.
 /// </summary>
 internal static class RiggingTheme
 {
-    private static readonly string[] FontStack =
-        ["\"Inter\"", "\"Segoe UI Variable Text\"", "\"Segoe UI\"", "system-ui", "-apple-system", "Roboto", "\"Helvetica Neue\"", "Arial", "sans-serif"];
+    /// <summary>The light or dark choice (the library's <see cref="ThemeChoice"/>); no cookie follows the system.</summary>
+    public const string ThemeCookie = "rigging_theme";
+
+    private static readonly MudTheme Shared = OwnWatersTheme.Theme;
+    private static readonly string[] FontStack = Shared.Typography.Default.FontFamily!;
 
     public static MudTheme Theme { get; } = new()
     {
-        PaletteLight = new PaletteLight
-        {
-            Primary = "#1d4ed8",
-            PrimaryContrastText = "#ffffff",
-            Secondary = "#0f766e",
-            Tertiary = "#7c3aed",
-            AppbarBackground = "#ffffff",
-            AppbarText = "#0f172a",
-            Background = "#f6f8fb",
-            Surface = "#ffffff",
-            DrawerBackground = "#ffffff",
-            DrawerText = "#0f172a",
-            DrawerIcon = "#475569",
-            TextPrimary = "#0f172a",
-            TextSecondary = "#475569",
-            LinesDefault = "#e2e8f0",
-            LinesInputs = "#7b8794",
-            Divider = "#e2e8f0",
-            TableLines = "#e2e8f0",
-            Success = "#15803d",
-            SuccessDarken = "#166534",
-            SuccessContrastText = "#ffffff",
-            Warning = "#b45309",
-            WarningDarken = "#92400e",
-            WarningContrastText = "#ffffff",
-            Error = "#b91c1c",
-            ErrorDarken = "#991b1b",
-            ErrorContrastText = "#ffffff",
-            Info = "#1d4ed8",
-            InfoDarken = "#1e40af",
-            InfoContrastText = "#ffffff",
-        },
-        PaletteDark = new PaletteDark
-        {
-            Primary = "#60a5fa",
-            PrimaryContrastText = "#0f172a",
-            Secondary = "#2dd4bf",
-            Tertiary = "#a78bfa",
-            AppbarBackground = "#0f172a", // HomePort's --hp-navy
-            AppbarText = "#e2e8f0",
-            Background = "#0b1220",
-            Surface = "#111a2e",
-            DrawerBackground = "#111a2e",
-            DrawerText = "#e2e8f0",
-            DrawerIcon = "#94a3b8",
-            TextPrimary = "#e2e8f0",
-            TextSecondary = "#94a3b8",
-            LinesDefault = "#1e293b",
-            LinesInputs = "#64748b",
-            Divider = "#1e293b",
-            TableLines = "#1e293b",
-            Success = "#4ade80",
-            SuccessDarken = "#86efac",
-            SuccessContrastText = "#0f172a",
-            Warning = "#fbbf24",
-            WarningDarken = "#fcd34d",
-            WarningContrastText = "#0f172a",
-            Error = "#fca5a5",
-            ErrorDarken = "#fecaca",
-            ErrorContrastText = "#0f172a",
-            Info = "#93c5fd",
-            InfoDarken = "#bfdbfe",
-            InfoContrastText = "#0f172a",
-        },
+        PaletteLight = Shared.PaletteLight,
+        PaletteDark = Shared.PaletteDark,
         LayoutProperties = new LayoutProperties
         {
-            DefaultBorderRadius = "12px",
-            AppbarHeight = "64px",
+            DefaultBorderRadius = Shared.LayoutProperties.DefaultBorderRadius,
+            AppbarHeight = Shared.LayoutProperties.AppbarHeight,
             DrawerWidthLeft = "240px",
         },
+        // The shared tokens' sizes, on the levels Rigging's pages use: h4 the page title, h6 a card's.
         Typography = new Typography
         {
             Default = new DefaultTypography { FontFamily = FontStack },
@@ -96,14 +39,7 @@ internal static class RiggingTheme
         },
     };
 
-    /// <summary>
-    /// The dark colours under <c>prefers-color-scheme: dark</c>. While a page is prerendered the server can't know the
-    /// system setting, so this keeps the first paint right until the live connection has asked.
-    /// </summary>
-    public static string SystemDarkCss { get; } =
-        "@media (prefers-color-scheme: dark) { :root { color-scheme: dark; " + PaletteVariables(Theme.PaletteDark) + "} }";
-
-    /// <summary>The palette's main colours as <c>--mud-palette-*</c> CSS declarations.</summary>
+    /// <summary>A palette's main colours as <c>--mud-palette-*</c> CSS declarations, for a Dock host's light or dark.</summary>
     public static string PaletteVariables(Palette palette)
     {
         ArgumentNullException.ThrowIfNull(palette);

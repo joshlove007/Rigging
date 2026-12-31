@@ -18,14 +18,17 @@ connection, is set in the web UI.
 
 ## Address and framing in the UI
 
-**Settings > Address and framing** changes three of these without a restart: the public address, the sites that may
-frame Rigging (`Rigging:FrameAncestors`) and the trusted proxies (`Rigging:TrustedProxies`). The server's settings stay
-the floor:
+**Settings > Address and framing** changes four of these without a restart: the public address, the address for agents
+(`Rigging:Agents:PublicUrl`), the sites that may frame Rigging (`Rigging:FrameAncestors`) and the trusted proxies
+(`Rigging:TrustedProxies`). The server's settings stay the floor:
 
 - Frame ancestors and trusted proxies from the environment always apply. The page lists them as "From Compose" and
   can't remove them. Entries added on the page apply on top of them.
 - A public address saved on the page replaces `Rigging:PublicUrl`. Clearing it goes back to `Rigging:PublicUrl`. The
   address in effect before the last change stays on the page as a one-click undo.
+- An address for agents saved on the page replaces `Rigging:Agents:PublicUrl`, and clearing it goes back. A new host
+  connects to it and takes its instructions from whatever answers there, so every change to it, clearing included,
+  needs a fresh second factor and raises a security alert. It can't be localhost, and hosts already paired keep theirs.
 
 Each change is audited (`settings.hosting.*`) and counts from the next request. Adding a site or a proxy, and changing
 the address, widen who Rigging trusts, so they need a fresh second factor first: an authenticator code, or signing in
@@ -77,16 +80,16 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory. A value saved on **Hosts** (*How often Rigging asks*, 15 seconds to 10 minutes) wins |
 | `Rigging:Agents:ReconnectingFor` | `01:00:00` | How long a disconnected host shows as Reconnecting before it's Offline (5 minutes to 7 days). The floor: a value saved on **Hosts** (*When a host counts as offline*) wins |
-| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
+| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it. A value saved on **Hosts** (10 seconds to 5 minutes) wins |
 | `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
 | `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
 | `Rigging:Agents:PairPermitsPerMinute` | `10` | Pairing attempts per minute from one client |
 | `Rigging:Agents:ConnectPermitsPerMinute` | `30` | Agent connections per minute from one client |
 | `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
 | `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
-| `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
+| `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do. One saved on **Settings > Address and framing** wins |
 | `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command on *Hosts*. The command pulls it first, so it must be in a registry |
 
 A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
@@ -733,7 +736,8 @@ otherwise it gives the steps. Rigging doesn't renew certificates or rotate secre
 HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
-tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+tokens; Rigging's public address and the address for agents, the sites that may frame it (Dock pairing included) and
+the proxies it believes; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
 warnings (see above), container problems (see Health over time) and changes made outside Rigging (see Drift) can be
 switched off. A public IP change or a held
 one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.
@@ -918,6 +922,41 @@ project's compose file in Arcane, add these lines under the `vaultwarden` servic
     environment:
       SIGNUPS_ALLOWED: "false"
 ```
+
+### SHIP Directory
+
+[SHIP Directory](https://github.com/joshlove007/SHIP-Directory) is a Samba Active Directory and SHIP's broker in one
+container. SHIP's setup can link to Rigging to install it (the link is OwnWaters contract C28):
+
+```text
+https://<rigging>/library/install/ship-directory?realm=home.example.com&firstUser=ann&returnUrl=<SHIP's page>
+```
+
+**It can't be installed yet:** SHIP Directory hasn't published its first image, so the button is off. A later version of
+Rigging pins that image and turns it on.
+
+The link only fills in the boxes, and nothing in it is secret. You check the directory name (**it can never be changed
+later**), the first person's user name and the port, click **Install** and confirm it's you with your second factor.
+Rigging installs the project `ship-directory` through Arcane, with a new volume for `/data`.
+
+Only LDAPS is published, on 636. Tick **Also publish plain LDAP** for an app that can't use LDAPS and needs 389
+(StartTLS). When a container already has 636 or 389, Rigging picks 6360 or 3890. It can't see a port that a program
+outside Docker holds; the install then fails and says so, and you remove the project in Arcane before trying other ports.
+
+The directory's certificate names only `dc1.<directory name>`, `dc1` and `localhost`. For apps that connect by the
+computer's name or address, add `SD_LDAPS_NAMES` (for example `nas.example.com,192.168.1.10`) under the service's
+`environment` in Arcane and redeploy.
+
+The first person's password is made inside the container, in `/data/secrets/users`. Rigging never reads it:
+
+```sh
+docker exec ship-directory cat /data/secrets/users/<user name>.password
+```
+
+**Back to SHIP** is offered only when the link's `returnUrl` has the same scheme, host and port as the address saved for
+SHIP under **Settings > Sign-in**. With no SHIP sign-in saved, go back to SHIP yourself.
+
+This is the apps-only profile (LDAPS, and LDAP if you ask). The full domain controller needs a network of its own and isn't offered.
 
 ### Your own compose file
 
