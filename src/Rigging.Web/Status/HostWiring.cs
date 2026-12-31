@@ -43,7 +43,10 @@ public static partial class HostWirings
 
     public const string DetectedAction = "host.address.detected";
 
-    /// <summary>The wiring of every host that has any, by host id.</summary>
+    /// <summary>
+    /// The wiring of every host that has any, by host id. Removed hosts have none: their rows stay, and mustn't keep an
+    /// address from the same machine paired again.
+    /// </summary>
     public static async Task<IReadOnlyDictionary<string, HostWiring>> GetAllAsync(RiggingDb db, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -51,7 +54,9 @@ public static partial class HostWirings
             .Where(s => s.Key.StartsWith("host:"))
             .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.Ordinal, ct);
 
-        var hostIds = settings.Keys.Select(HostIdOf).OfType<string>().Distinct(StringComparer.Ordinal);
+        var removed = await db.Hosts.AsNoTracking().Where(h => h.Removed).Select(h => h.Id).ToListAsync(ct);
+        var hostIds = settings.Keys.Select(HostIdOf).OfType<string>().Distinct(StringComparer.Ordinal)
+            .Except(removed, StringComparer.Ordinal);
         var wirings = hostIds.ToDictionary(id => id, id => Read(settings, id), StringComparer.Ordinal);
 
         // A found address is only used when it can't be another host's: not typed for one, and not found on two.

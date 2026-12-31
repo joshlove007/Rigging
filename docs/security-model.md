@@ -32,7 +32,8 @@ wiring plans (design §5) come in v1.
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
    There's simply no field for the rest. With the host's facts it reports the host's own LAN address when it can see it;
    Rigging takes only private IPv4 addresses from that, and uses none that two hosts claim or that was typed for
-   another. A container Docker can't inspect is marked "not inspected", so its risk shows
+   another. A found address is also where Rig points the gate or proxy, so a compromised agent could claim an address
+   that no other host has typed or reported; typing a host's address settles it. A container Docker can't inspect is marked "not inspected", so its risk shows
    as unknown, not as safe. The one exception is an app's page: with Arcane set up, the agent reads that project's
    compose file and `.env` through Arcane (`arcane.app`) and masks secret-looking values before sending them. Masking
    is a safeguard, not a guarantee: it can't recognise every secret.

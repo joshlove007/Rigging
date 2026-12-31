@@ -116,6 +116,20 @@ public sealed class HostAddressTests
 
         Assert.True(await AgentTestHost.WithDbAsync(app, db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, "h2", null, ct)));
         Assert.False(await AgentTestHost.WithDbAsync(app, db => db.Settings.AnyAsync(s => s.Key == HostWirings.DetectedKey("h2"), ct)));
+
+        // Removed and paired again: what was typed for the old row doesn't keep the address from the new one.
+        Assert.True(await AgentTestHost.WithDbAsync(app, db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, "h1", null, ct)));
+        await AgentTestHost.WithDbAsync(app, async db =>
+        {
+            db.Hosts.Add(new AgentHost { Id = "h3", Name = "nas", AgentSigningKey = "h3", Fingerprint = "f" });
+            return await db.SaveChangesAsync(ct);
+        });
+        await Report("h3", "192.168.1.10");
+        await Report("h3", "192.168.1.10");
+        var again = await Wiring("h3");
+        Assert.Equal(["192.168.1.10"], again.Addresses);
+        Assert.True(again.FromDetection);
+        Assert.Empty((await Wiring("h1")).Addresses);
     }
 
     private static Func<string, string?> Env(params (string Name, string Value)[] values) =>
