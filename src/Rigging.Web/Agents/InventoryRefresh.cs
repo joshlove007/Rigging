@@ -19,6 +19,7 @@ public sealed partial class InventoryRefresh(
     HostChanges changes,
     IServiceScopeFactory scopes,
     Health.HealthWatch health,
+    Vpn.VpnWatch vpn,
     AgentTiming timing,
     TimeProvider time,
     ILogger<InventoryRefresh> log) : BackgroundService
@@ -146,6 +147,17 @@ public sealed partial class InventoryRefresh(
                 {
                     // Health over time is extra: the stored inventory stands, and the next refresh tries again.
                     LogFailed(hostId, "health-" + e.GetType().Name);
+                }
+
+                try
+                {
+                    using var hostLock = await locks.AcquireAsync(hostId, ct);
+                    await vpn.ObserveAsync(hostId, snapshot, ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // Extra as well: the next refresh tries again.
+                    LogFailed(hostId, "vpn-" + e.GetType().Name);
                 }
 
                 if (_firstSinceConnect.TryRemove(hostId, out _))

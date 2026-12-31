@@ -1,0 +1,370 @@
+@page "/vpn"
+@attribute [MainNav("VPN", Order = 75, Icon = Icons.Material.Outlined.VpnLock)]
+@using Rigging.Web.Apps
+@using Rigging.Web.Components.Setup
+@using Rigging.Web.Status
+@using Rigging.Web.Vpn
+@implements IDisposable
+@inject VpnWatch Watch
+@inject VpnActions Actions
+@inject AppsService Apps
+@inject StatusService Status
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ConfirmDialogs Confirm
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>VPN · Rigging</PageTitle>
+
+@* Container names and everything gluetun says are untrusted text: shown as text only. *@
+<PageHeader Title="VPN" Subtitle="Your VPN containers, where they go out, and the apps that use them." />
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@_error</MudAlert>
+}
+
+@if (_hosts is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Looking at your hosts…</MudText>
+}
+else if (_hosts.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.VpnLock"
+                Text="No VPN containers found. A gluetun container, or another VPN container that apps use as their network, shows up here." />
+}
+else
+{
+    @foreach (var host in _hosts)
+    {
+        <section class="rg-panel rg-panel-flush mb-4" aria-label="@host.HostName" @key="host.HostId">
+            <header class="rg-group-head">
+                <h2 class="rg-panel-title"><a href="@Links.Host(host.HostId)">@host.HostName</a></h2>
+                @if (!host.Connected)
+                {
+                    <span class="rg-muted rg-small">The host's agent isn't connected: this is the last that was seen.</span>
+                }
+                else
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
+                               Disabled="@_busy.Contains(host.HostId)" OnClick="() => CheckNowAsync(host.HostId)">
+                        @(_checking.Contains(host.HostId) ? "Checking…" : "Check now")
+                    </MudButton>
+                }
+            </header>
+
+            <div class="pa-4">
+                @if (host.Note is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@host.Note</MudAlert>
+                }
+
+                @if (_noArcane.Contains(host.HostId) && host.Vpns.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+                        Restarting a VPN and its apps from here needs Arcane on this host.
+                        <a class="rg-link" href="/settings/containers">Connect Arcane</a>
+                    </MudAlert>
+                }
+
+                @if (_doing.TryGetValue(host.HostId, out var doing))
+                {
+                    <div class="rg-small rg-muted rg-waiting mb-3" role="status">
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" /> @doing
+                    </div>
+                }
+
+                @foreach (var problem in host.Problems)
+                {
+                    <MudAlert Severity="@(problem.Leak ? Severity.Error : Severity.Warning)" Dense="true" Class="mb-2" @key="problem.Key">
+                        <strong>@problem.Container @VpnWatch.Words(problem.Kind).</strong> @problem.Detail
+                        @if (problem.Kind != VpnProblemKind.ExitAtHome && host.Vpns.All(v => v.Riders.All(r => r.Name != problem.Container)))
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => ForgetAsync(host.HostId, problem.Container)" data-rg-safe>
+                                It doesn't need the VPN any more
+                            </MudButton>
+                        }
+                    </MudAlert>
+                }
+
+                @foreach (var vpn in host.Vpns)
+                {
+                    var name = vpn.Container.Name;
+                    var reading = VpnRules.Reading(host.Report, name);
+                    var gluetun = VpnContainers.IsGluetun(vpn.Container.Image.Reference);
+                    var exit = VpnRules.Exit(reading, host.Report, host.TypedAddresses);
+                    var (label, tone) = State(vpn.State);
+                    <MudPaper Outlined="true" Class="pa-4 mb-3" @key="vpn.Container.Id">
+                        <div class="d-flex flex-wrap align-center justify-space-between gap-2 mb-2">
+                            <div class="d-flex flex-wrap align-center gap-3">
+                                <h3 class="rg-panel-title">@name</h3>
+                                <StatusBadge Label="@label" Status="tone" />
+                                <StatusBadge Label="@ExitLabel(exit.Check)" Status="ExitTone(exit.Check)" />
+                            </div>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.RestartAlt"
+                                       Disabled="@(!host.Connected || _noArcane.Contains(host.HostId) || _busy.Contains(host.HostId))"
+                                       OnClick="() => RestartAsync(host, vpn)" data-rg-safe>
+                                @(vpn.Riders.Count == 0 ? "Restart VPN" : "Restart VPN and its apps")
+                            </MudButton>
+                        </div>
+
+                        <dl class="rg-facts">
+                            <dt>Goes out from</dt>
+                            <dd>@(reading?.PublicIp ?? "Not known")@(Place(reading) is { } place ? $" · {place}" : "")</dd>
+                            <dt>Forwarded port</dt>
+                            <dd>@Port(reading)</dd>
+                            <dt>Home address</dt>
+                            <dd>@(gluetun && host.Report is null ? "Not checked." : exit.Why)</dd>
+                            @if (reading is not null && host.ReadAt is { } readAt)
+                            {
+                                <dt>Checked</dt>
+                                <dd><LocalTime Value="readAt.UtcDateTime" /></dd>
+                            }
+                        </dl>
+
+                        @if (vpn.Riders.Count == 0)
+                        {
+                            <p class="rg-muted rg-small mb-0">No container uses its network.</p>
+                        }
+                        else
+                        {
+                            <p class="rg-small mt-3 mb-1">Apps that use it:</p>
+                            <ul class="mb-0 pl-5">
+                                @foreach (var rider in vpn.Riders)
+                                {
+                                    <li class="rg-small" @key="rider.Id">
+                                        @if (_apps.TryGetValue($"{host.HostId}/{rider.Name}", out var app))
+                                        {
+                                            <a class="rg-link" href="@Links.App(host.HostId, app)">@rider.Name</a>
+                                        }
+                                        else
+                                        {
+                                            @rider.Name
+                                        }
+                                        @(" ")
+                                        <span class="rg-muted">
+                                            @(rider.LostNetwork ? "· no network until it restarts" : rider.State == ContainerState.Running ? "· running" : $"· {rider.State.ToString().ToLowerInvariant()}")
+                                        </span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </MudPaper>
+                }
+
+                @if (host.Orphans.Count > 0)
+                {
+                    <p class="rg-small mb-0">
+                        Using the network of a container that's gone, so without one until redeployed:
+                        <strong>@string.Join(", ", host.Orphans.Select(o => o.Name))</strong>.
+                    </p>
+                }
+            </div>
+        </section>
+    }
+}
+
+@if (_hosts is not null)
+{
+    <h2 class="rg-panel-title mt-6 mb-2">Control servers</h2>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-3">
+        Needed only for a gluetun container Rigging can't reach by itself, or one that asks for a key. Press Check now after saving.
+    </MudText>
+    <ConnectionsPanel Kind="ConnectionKind.Vpn" Icon="@Icons.Material.Outlined.VpnLock" Empty="No control server address saved." />
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly HashSet<string> _busy = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _checking = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _doing = new(StringComparer.Ordinal);
+    // App ids by "host/container", for the links.
+    private Dictionary<string, string> _apps = new(StringComparer.Ordinal);
+    // Hosts whose agent says Arcane isn't set up, so nothing there can be restarted from here.
+    private HashSet<string> _noArcane = new(StringComparer.Ordinal);
+    private IReadOnlyList<VpnHost>? _hosts;
+    private string? _error;
+
+    // Asking the agents waits until the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        await LoadAsync();
+        StateHasChanged();
+        // Nothing read since Rigging started: read it now rather than at the next round.
+        foreach (var host in _hosts?.Where(h => h is { Connected: true, Report: null, Note: null }
+            && h.Vpns.Any(v => VpnContainers.IsGluetun(v.Container.Image.Reference))).ToList() ?? [])
+        {
+            await CheckNowAsync(host.HostId);
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var hosts = await Watch.ListAsync(_cts.Token);
+            var report = await Status.GetAsync(_cts.Token);
+            _apps = report.Apps.SelectMany(a => a.Status.Containers.Select(c => (Key: $"{a.Status.HostId}/{c}", Id: a.Status.AppId)))
+                .GroupBy(a => a.Key, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.Ordinal);
+            var arcane = await Task.WhenAll(hosts.Where(h => h.Connected && h.Vpns.Count > 0)
+                .Select(async h => (h.HostId, (await Apps.ArcaneAsync(h.HostId, _cts.Token)).Configured)));
+            _noArcane = arcane.Where(a => !a.Configured).Select(a => a.HostId).ToHashSet(StringComparer.Ordinal);
+            _hosts = hosts;
+            _error = null;
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't read the VPN containers. Try again.";
+        }
+    }
+
+    private async Task CheckNowAsync(string hostId)
+    {
+        if (!_busy.Add(hostId))
+        {
+            return;
+        }
+
+        _checking.Add(hostId);
+        StateHasChanged();
+        try
+        {
+            await Actions.CheckAsync(hostId, _cts.Token);
+            await LoadAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't check that host. Try again.";
+        }
+        finally
+        {
+            _checking.Remove(hostId);
+            _busy.Remove(hostId);
+        }
+    }
+
+    private async Task RestartAsync(VpnHost host, VpnContainer vpn)
+    {
+        var name = vpn.Container.Name;
+        var riders = vpn.Riders.Where(r => r.Restarts).Select(r => r.Name).ToList();
+        if (!await Confirm.AskAsync($"Restart {name}?",
+                riders.Count == 0 ? "Its connection drops for a moment."
+                    : $"{name} restarts first, then {string.Join(", ", riders)}. They're unavailable for a moment.",
+                "Restart"))
+        {
+            return;
+        }
+
+        if (await ActorAsync() is not { } actor || !_busy.Add(host.HostId))
+        {
+            return;
+        }
+
+        _doing[host.HostId] = $"Restarting {name}{(riders.Count == 0 ? "" : " and its apps")}…";
+        StateHasChanged();
+        try
+        {
+            // Followed to the end even if the page closes, so how it went is audited.
+            var result = await Actions.RestartAsync(host.HostId, host.HostName, name, actor, CancellationToken.None);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+            await LoadAsync();
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't follow the restart. Check again in a moment.";
+        }
+        finally
+        {
+            _doing.Remove(host.HostId);
+            _busy.Remove(host.HostId);
+        }
+    }
+
+    private async Task ForgetAsync(string hostId, string rider)
+    {
+        if (!await Confirm.AskAsync($"{rider} no longer uses the VPN?",
+                "Rigging stops warning that it goes out without one.", "Stop warning"))
+        {
+            return;
+        }
+
+        if (await ActorAsync() is not { } actor)
+        {
+            return;
+        }
+
+        await Watch.ForgetAsync(hostId, rider, actor, _cts.Token);
+        await LoadAsync();
+    }
+
+    private async Task<Engine.Actor?> ActorAsync()
+    {
+        var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token);
+        if (actor is null)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/vpn"), forceLoad: true);
+        }
+
+        return actor;
+    }
+
+    private static (string Label, Tone Tone) State(TunnelState state) => state switch
+    {
+        TunnelState.Up => ("Healthy", Tone.Good),
+        TunnelState.Running => ("Running", Tone.Neutral),
+        TunnelState.Starting => ("Starting", Tone.Warn),
+        TunnelState.Unhealthy => ("Unhealthy", Tone.Bad),
+        TunnelState.Off => ("VPN stopped", Tone.Bad),
+        _ => ("Stopped", Tone.Bad),
+    };
+
+    private static string ExitLabel(ExitCheck check) => check switch
+    {
+        ExitCheck.Away => "Not leaking",
+        ExitCheck.Home => "Leaking your home address",
+        _ => "Leak not checked",
+    };
+
+    private static Tone ExitTone(ExitCheck check) => check switch
+    {
+        ExitCheck.Away => Tone.Good,
+        ExitCheck.Home => Tone.Bad,
+        _ => Tone.Neutral,
+    };
+
+    private static string? Place(VpnReading? reading) =>
+        reading is null ? null : string.Join(", ", new[] { reading.City, reading.Country }.OfType<string>()) is { Length: > 0 } place ? place : null;
+
+    private static string Port(VpnReading? reading) => reading?.Ports switch
+    {
+        null => "Not known",
+        { Count: 0 } => "Not reported by the VPN container",
+        var ports => string.Join(", ", ports),
+    };
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

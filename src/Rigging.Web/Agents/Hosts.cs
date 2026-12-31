@@ -56,7 +56,8 @@ public sealed class Hosts(AgentConnections connections, HostLocks locks, HostCha
         var detected = Status.HostWirings.DetectedKey(hostId);
         await db.Settings.Where(s => s.Key == detected).ExecuteDeleteAsync(ct);
         var health = Health.HealthWatch.KeyPrefix + hostId;
-        await db.Settings.Where(s => s.Key == health).ExecuteDeleteAsync(ct);
+        var vpn = Vpn.VpnWatch.KeyPrefix + hostId;
+        await db.Settings.Where(s => s.Key == health || s.Key == vpn).ExecuteDeleteAsync(ct);
         var admin = await db.Admins.Where(a => a.Id == adminId).Select(a => a.UserName).FirstOrDefaultAsync(ct);
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
             "host.removed", AgentAudit.Agent(host.Name, host.Id), address);

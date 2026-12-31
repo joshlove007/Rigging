@@ -17,6 +17,7 @@ using Rigging.Agent.Proxy;
 using Rigging.Agent.Secrets;
 using Rigging.Agent.Settings;
 using Rigging.Agent.Stacks;
+using Rigging.Agent.Vpn;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -93,6 +94,12 @@ internal sealed class AgentChannel(
 
     /// <summary>The project registry, adopt and release, and the container settings.</summary>
     internal StackOperations? Stacks { get; init; }
+
+    /// <summary><c>vpn.status</c>.</summary>
+    internal GluetunReader? Vpn { get; init; }
+
+    /// <summary><c>vpn.restart</c>.</summary>
+    internal VpnRestart? VpnRestart { get; init; }
 
     public Uri SocketUri
     {
@@ -299,6 +306,12 @@ internal sealed class AgentChannel(
                 var force = ChannelMessages.ReadBody<ImageUpdatesArgs>(args)?.Force ?? false;
                 var own = (await operations.InventoryListAsync(ct)).Containers.Select(c => c.Image);
                 return Ok(await Images.CheckAsync(own, force, ct));
+            case AgentOps.VpnStatus when Vpn is not null:
+                return Ok(await Vpn.ReadAsync(ct));
+            case AgentOps.VpnRestart when VpnRestart is not null:
+                return ChannelMessages.ReadBody<VpnRestartArgs>(args) is { Container: { Length: > 0 and <= 255 } } vpn && (vpn.By?.Length ?? 0) <= 100
+                    ? Ok(await ChangedAsync(Task.FromResult(VpnRestart.Request(vpn)), r => $"vpn.restart {ReadCommands.TerminalSafe(vpn.Container)}: {r.State}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.CertStatus:
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)

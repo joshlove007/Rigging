@@ -8,6 +8,7 @@
 @using Rigging.Web.HomePort
 @inject IServiceScopeFactory Scopes
 @inject Rigging.Web.Health.HealthWatch HealthWatch
+@inject Rigging.Web.Vpn.VpnWatch VpnWatch
 @inject IDataProtectionProvider Protection
 @inject HomePortClient HomePort
 @inject Rigging.Web.Agents.Hosts HostList
@@ -382,7 +383,8 @@ else
             Time.GetUtcNow(), fold: true);
         // Disk, memory, clock and Docker problems from each host's agent (read only).
         var health = _hosts!.SelectMany(h => HostHealthCheck.Issues(h.Id, h.Name, _facts.GetValueOrDefault(h.Id), Agents.Clock(h.Id), h.Connected,
-            HealthWatch.MemoryConfirmed(h.Id)).Concat(h.Connected ? HealthWatch.Issues(h.Id, h.Name, QuietedOn(h.Id), Report!.Apps) : []));
+            HealthWatch.MemoryConfirmed(h.Id)).Concat(h.Connected ? HealthWatch.Issues(h.Id, h.Name, QuietedOn(h.Id), Report!.Apps) : [])
+            .Concat(h.Connected ? VpnWatch.Issues(h.Id, h.Name) : []));
         return [.. _stores.Concat(Waiting(Pipeline.Waiting())).Concat(Attention.Fold(found, health)).Concat(_strays).OrderByDescending(i => i.Tone)];
     }
 
