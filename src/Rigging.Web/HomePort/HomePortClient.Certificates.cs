@@ -8,11 +8,13 @@ namespace Rigging.Web.HomePort;
 
 /// <summary>
 /// One answer from HomePort's admin API, for the certificate calls: the status and problem <c>code</c>, the body when it
-/// was a success, the <c>ETag</c> (from the header, or the body of a 412), and <c>Retry-After</c>. <see cref="Problem"/>
-/// is set only when no answer came at all (or it couldn't be read), in Rigging's own words.
+/// was a success, the <c>ETag</c> (from the header, or the body of a 412), and <c>Retry-After</c>. A 409's
+/// <see cref="Detail"/> is HomePort's <c>detail</c>, or its <c>title</c> without one: words for people, never parsed.
+/// <see cref="Problem"/> is set only when no answer came at all (or it couldn't be read), in Rigging's own words.
 /// </summary>
 internal sealed record HomePortAnswer(
-    HttpStatusCode? Status, string? Code, JsonElement? Root, string? ETag, TimeSpan? RetryAfter, string? Problem, bool Replayed = false)
+    HttpStatusCode? Status, string? Code, JsonElement? Root, string? ETag, TimeSpan? RetryAfter, string? Problem, bool Replayed = false,
+    string? Detail = null)
 {
     public bool Ok => Status is { } s && (int)s is >= 200 and < 300 && Problem is null;
 
@@ -76,8 +78,8 @@ public sealed partial class HomePortClient
                 && flags.Any(f => string.Equals(f, "true", StringComparison.OrdinalIgnoreCase));
             if (!response.IsSuccessStatusCode)
             {
-                var (code, bodyTag) = await ProblemAsync(response, timeout.Token, ct);
-                return new HomePortAnswer(status, code, null, etag ?? bodyTag, retryAfter, null);
+                var (code, bodyTag, detail) = await ProblemAsync(response, timeout.Token, ct);
+                return new HomePortAnswer(status, code, null, etag ?? bodyTag, retryAfter, null, Detail: detail);
             }
 
             if (status == HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0)
@@ -121,15 +123,19 @@ public sealed partial class HomePortClient
 
     internal static readonly JsonSerializerOptions CertificateJson = new(JsonSerializerDefaults.Web);
 
-    /// <summary>The problem's <c>code</c>, as <see cref="ProblemCodeAsync"/> reads it, and the <c>etag</c> a 412 carries.</summary>
-    private static async Task<(string? Code, string? ETag)> ProblemAsync(HttpResponseMessage response, CancellationToken ct, CancellationToken callerToken)
+    /// <summary>
+    /// The problem's <c>code</c>, as <see cref="ProblemCodeAsync"/> reads it, with the <c>etag</c> a 412 carries or the
+    /// words a 409 does.
+    /// </summary>
+    private static async Task<(string? Code, string? ETag, string? Detail)> ProblemAsync(
+        HttpResponseMessage response, CancellationToken ct, CancellationToken callerToken)
     {
-        if (response.StatusCode != HttpStatusCode.PreconditionFailed)
+        if (response.StatusCode is not (HttpStatusCode.PreconditionFailed or HttpStatusCode.Conflict))
         {
-            return (await ProblemCodeAsync(response, ct, callerToken), null);
+            return (await ProblemCodeAsync(response, ct, callerToken), null, null);
         }
 
-        // The 412 body is read once for both; its etag is a quoted string HomePort made, checked for shape.
+        // The body is read once for both.
         string? code;
         try
         {
@@ -137,24 +143,48 @@ public sealed partial class HomePortClient
         }
         catch (Exception e) when (e is HttpRequestException or IOException)
         {
-            // Too large or cut off: it's still a 412, read again without the ETag.
-            return (null, null);
+            // Too large or cut off: it's still this status, with nothing more to go by.
+            return (null, null, null);
         }
 
         code = await ProblemCodeAsync(response, ct, callerToken);
         try
         {
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            var tag = document.RootElement.ValueKind == JsonValueKind.Object
-                && document.RootElement.TryGetProperty("etag", out var value) && value.ValueKind == JsonValueKind.String
-                    ? value.GetString()
-                    : null;
-            return (code, tag is { Length: > 0 and <= 200 } && tag.All(c => c is > ' ' and < (char)127) ? tag : null);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return (code, null, null);
+            }
+
+            string? Text(string name) => document.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString()
+                : null;
+
+            if (response.StatusCode == HttpStatusCode.PreconditionFailed)
+            {
+                // A quoted string HomePort made, checked for shape.
+                var tag = Text("etag");
+                return (code, tag is { Length: > 0 and <= 200 } && tag.All(c => c is > ' ' and < (char)127) ? tag : null, null);
+            }
+
+            return (code, null, Line(Text("detail")) ?? Line(Text("title")));
         }
         catch (Exception e) when (e is JsonException or HttpRequestException or IOException or InvalidOperationException)
         {
-            return (code, null);
+            return (code, null, null);
         }
+    }
+
+    // Another machine's words, shown to people: one plain line, not too long.
+    private static string? Line(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        var line = new string([.. text.Select(c => char.IsControl(c) ? ' ' : c)]).Trim();
+        return line.Length > 500 ? line[..500] : line;
     }
 
     internal static string Path(string format, params string[] parts) =>

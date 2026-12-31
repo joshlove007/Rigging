@@ -27,7 +27,7 @@ public sealed record HomePortCertificate
     public bool IsRiggings => Owner == "rigging";
 }
 
-public sealed record HomePortPrevious(string? Fingerprint, DateTimeOffset? NotAfter);
+public sealed record HomePortPrevious(IReadOnlyList<string>? Names, string? Fingerprint, DateTimeOffset? NotAfter);
 
 public sealed record HomePortPending(string? RequestId, IReadOnlyList<string>? Names, DateTimeOffset? Expires);
 

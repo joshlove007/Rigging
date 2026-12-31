@@ -9,6 +9,7 @@ using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.HomePort;
+using Rigging.Web.Status;
 using static Rigging.Web.Certificates.HomePortCertificateCodes;
 
 namespace Rigging.Web.Certificates;
@@ -134,7 +135,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             [RequestUsed] = (CertHealth.Problem, "HomePort already closed that request with another certificate. Renew now starts a new one."),
             [TooManyRequests] = (CertHealth.Problem, "This token already has 10 pending requests in HomePort. One frees up when it completes or expires after 7 days."),
             [TooMany] = (CertHealth.Problem, "HomePort keeps at most 100 certificates, and this would be one more. Delete one in HomePort first."),
-            [LastOne] = (CertHealth.Problem, "HomePort won't delete its last certificate while its HTTPS is on."),
+            [LastOne] = (CertHealth.Problem, "HomePort keeps the last valid certificate for its own address while its HTTPS is on."),
             [InvalidId] = (CertHealth.Problem, "HomePort doesn't take that id. Use lower-case letters, digits and dashes, up to 63."),
             [InvalidNames] = (CertHealth.Problem, "HomePort doesn't take those names: 1 to 100 DNS names, with * only as the whole first label."),
             [NameNotAllowed] = (CertHealth.Problem, "A name is outside HomePort's own domains (its app domain, cookie domain or public address)."),
@@ -157,6 +158,12 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
         if (answer.Status is null)
         {
             return (CertHealth.Working, $"{answer.Problem ?? "HomePort didn't answer."} Rigging tries again later.");
+        }
+
+        // HomePort's own words name the address and say what to do.
+        if (answer is { Code: LastOne, Detail: { } detail })
+        {
+            return (CertHealth.Problem, detail);
         }
 
         if (answer.Code is { } code && CodeMessages.TryGetValue(code, out var known))
@@ -293,7 +300,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             return new(c, names, failed.Health, failed.Health == CertHealth.Problem ? "Problem" : "Needs setup", failed.Message ?? "", renewAt, names.Count > 0);
         }
 
-        var notInUse = c.InUse ? "" : " Not in use yet: HomePort doesn't listen on HTTPS itself yet.";
+        var notInUse = c.InUse ? "" : " Not in use: HomePort's own HTTPS is off, or no address uses this certificate.";
         var (health, label, message) = c.State switch
         {
             StateNeedsCertificate => (CertHealth.Working, "Waiting", "HomePort lost the key (after a restore, say). Rigging gets a new certificate by itself."),
@@ -320,14 +327,22 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
 
     /// <summary>
     /// Whether the scheduled run renews it now: HomePort lost the key, it expired, a request lost its key or is waiting,
-    /// a chain Rigging got wasn't delivered yet, or two thirds of its life has gone. Never before the backoff after a failure.
+    /// a chain Rigging got wasn't delivered yet, or two thirds of its life has gone. Never before the backoff after a
+    /// failure, and a chain HomePort is holding back waits until it's <see cref="Released"/>.
     /// </summary>
-    internal static bool IsDue(HomePortCertificate c, CertEntry? entry, DateTimeOffset now)
+    /// <param name="all">Every certificate that HomePort lists.</param>
+    internal static bool IsDue(HomePortCertificate c, CertEntry? entry, IReadOnlyList<HomePortCertificate> all, DateTimeOffset now)
     {
         // A new id that was only tested waits for someone to ask for the real one.
         if (!c.IsRiggings || NamesOf(c, entry).Count == 0 || entry?.NextTry > now || (entry?.TestOnly == true && c.Fingerprint is null))
         {
             return false;
+        }
+
+        // Nothing is ordered or sent while HomePort would only refuse it again.
+        if (entry?.Delivery?.Hold is { } hold)
+        {
+            return Released(hold, c, all, now);
         }
 
         if (entry?.Delivery is not null || entry?.DeletePrevious is not null)
@@ -341,6 +356,48 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             _ => c is { NotBefore: { } from, NotAfter: { } to } && now >= from + ((to - from) * 2 / 3),
         };
     }
+
+    /// <summary>
+    /// Whether a chain HomePort held back (<c>certificates.last-one</c>) is worth sending again: a certificate for what
+    /// it's holding out for has appeared, under any id, that wasn't there when it refused. Also when there's nothing left
+    /// to push out: the previous one is gone, or HomePort lost the current one's key.
+    /// </summary>
+    internal static bool Released(Hold hold, HomePortCertificate held, IReadOnlyList<HomePortCertificate> all, DateTimeOffset now) =>
+        held.Previous is null || held.State == StateNeedsCertificate || ValidFor(hold.Names, held.Id, all, now).Any(f => !hold.Seen.Contains(f));
+
+    // The fingerprints of the valid certificates with one of the names. The held id's own previous is the one that would
+    // be pushed out, so it doesn't count. No names known: any valid certificate.
+    private static IEnumerable<string> ValidFor(IReadOnlyList<string> names, string heldId, IReadOnlyList<HomePortCertificate> all, DateTimeOffset now)
+    {
+        bool Has(IReadOnlyList<string>? certificate) => names.Count == 0 || names.Any(n => Covers(certificate, n)
+            // A wildcard wanted: a certificate for one name under it may be the one.
+            || certificate?.Any(c => StatusColumns.NameCovers(n, c)) == true);
+        foreach (var c in all)
+        {
+            if (c is { State: StateOk, Fingerprint: { } current } && c.NotAfter > now && Has(c.Names))
+            {
+                yield return current;
+            }
+
+            if (c.Id != heldId && c.Previous is { Fingerprint: { } previous } kept && kept.NotAfter > now && Has(kept.Names))
+            {
+                yield return previous;
+            }
+        }
+    }
+
+    // By its DNS names, exactly or by a wildcard for one label: a common name never counts.
+    private static bool Covers(IReadOnlyList<string>? names, string name) => names?.Any(n => StatusColumns.NameCovers(n, name)) == true;
+
+    /// <summary>
+    /// What another certificate has to cover before HomePort takes the chain. HomePort guards its own public name, which
+    /// is the address Rigging reaches it at if the certificate it keeps covers that and the new one doesn't; otherwise,
+    /// whatever the kept one covers and the new one doesn't. Never read from HomePort's sentence, which is for people.
+    /// </summary>
+    internal static IReadOnlyList<string> HeldFor(IReadOnlyList<string>? kept, IReadOnlyList<string> sent, Uri homePort) =>
+        Covers(kept, homePort.Host) && !Covers(sent, homePort.Host)
+            ? [homePort.Host]
+            : [.. (kept ?? []).Where(name => !Covers(sent, name))];
 
     /// <summary>Renews every Rigging-owned certificate that's due, on every portal. The scheduled run.</summary>
     public async Task RunDueAsync(CancellationToken ct)
@@ -361,9 +418,10 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                 state = await LoadAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), ct);
             }
 
+            List<HomePortCertificate> all = [.. view.Rows.Select(r => r.Certificate)];
             foreach (var row in view.Rows)
             {
-                if (IsDue(row.Certificate, state.Entries.GetValueOrDefault(EntryKey(portal.Id, row.Certificate.Id)), time.GetUtcNow()))
+                if (IsDue(row.Certificate, state.Entries.GetValueOrDefault(EntryKey(portal.Id, row.Certificate.Id)), all, time.GetUtcNow()))
                 {
                     await RenewAsync(portal.Id, row.Certificate.Id, null, false, new Actor(AuditLog.System), ct, scheduled: true);
                 }
@@ -511,7 +569,9 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                 return await FailAsync(h, text);
             }
 
-            var names = (asked is { Count: > 0 } ? asked : current.Certificate is { } c ? NamesOf(c, _entry) : _entry.Names ?? [])
+            // A chain HomePort is holding back goes again with the names it was made for.
+            var held = _entry.Delivery is { Hold: not null } kept ? kept : null;
+            var names = (asked is { Count: > 0 } ? asked : held?.Names ?? (current.Certificate is { } c ? NamesOf(c, _entry) : _entry.Names ?? []))
                 .Select(SigningRequests.Normalize).Distinct(StringComparer.Ordinal).ToList();
             if (names.Count == 0)
             {
@@ -522,6 +582,23 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             if (newKey && current.Certificate?.Names is { Count: > 0 } today && !today.All(n => names.Contains(SigningRequests.Normalize(n))))
             {
                 return await FailAsync(CertHealth.Problem, "A new key must keep every name the certificate covers today.");
+            }
+
+            // While it's held, only the held chain is sent, unless the new names cover what HomePort holds out for: another
+            // certificate for the same names would be refused too, and would count against Let's Encrypt's limit.
+            var released = true;
+            if (!_test && held is { Hold: { } hold })
+            {
+                var all = await ListAsync();
+                // Gone from HomePort altogether: nothing left to protect.
+                released = current.Certificate is not { } stored || Released(hold, stored, all, owner.Time.GetUtcNow());
+                var resends = !newKey && SigningRequests.SameNames(held.Names, names);
+                if (!released && !resends && !(hold.Names.Count > 0 && hold.Names.All(n => Covers(names, n))))
+                {
+                    var why = $"HomePort is holding back the certificate Rigging already has, so no other was ordered. {Waits}";
+                    await AuditAsync("certificates.waiting", $"{_label}: {why}");
+                    return new(CertHealth.Problem, why);
+                }
             }
 
             _askedBefore = _entry.Names;
@@ -552,6 +629,13 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                 if (resent is not null)
                 {
                     return resent;
+                }
+
+                // The held request is gone (it expired, say). Still nothing to order until HomePort would take it.
+                if (!released)
+                {
+                    _entry = _entry with { Delivery = waiting };
+                    return await FailAsync(CertHealth.Problem, $"HomePort no longer has the signing request it was holding. {Waits}", wait: TimeSpan.Zero);
                 }
             }
             else if (_entry.Delivery is not null)
@@ -752,6 +836,11 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                     }
                 }
 
+                if (answer.Code == LastOne)
+                {
+                    return await HoldAsync(delivery, answer);
+                }
+
                 if (answer.Code is RequestUsed or RequestNotFound)
                 {
                     await AuditAsync("certificates.install.refused", $"{_label}: {Describe(answer).Text}");
@@ -771,6 +860,31 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             }
 
             return await FailAsync(CertHealth.Working, "HomePort lost its answer twice. Rigging sends the chain again later.");
+        }
+
+        /// <summary>
+        /// HomePort leaves the request open and won't take the chain yet: it would push out the last valid certificate for
+        /// its own address. The chain is kept, and sent again once it's <see cref="Released"/>.
+        /// </summary>
+        private async Task<CertResult> HoldAsync(Delivery delivery, HomePortAnswer answer)
+        {
+            var (certificate, _) = await GetAsync();
+            var names = HeldFor(certificate?.Previous?.Names, delivery.Names, _url);
+            var hold = new Hold(names, [.. ValidFor(names, id, await ListAsync(), owner.Time.GetUtcNow())]);
+            _entry = _entry with { Delivery = delivery with { Hold = hold, IdempotencyKey = Guid.NewGuid().ToString("N") } };
+            await AuditAsync("certificates.install.held", $"{_label}: HomePort is holding the new certificate back");
+            // No backoff: Released is what holds it back, and it's due as soon as that says so.
+            return await FailAsync(CertHealth.Problem, $"{Describe(answer).Text} {Waits}", wait: TimeSpan.Zero);
+        }
+
+        // The address itself is in HomePort's sentence; Rigging doesn't guess it back to people.
+        private const string Waits =
+            "Rigging keeps the new certificate and sends it again once HomePort has another one for that address, or when you press Renew now.";
+
+        private async Task<IReadOnlyList<HomePortCertificate>> ListAsync()
+        {
+            var answer = await _client.SendAsync(_url, _token, HttpMethod.Get, HomePortClient.CertificatesPath, null, ct);
+            return answer.Ok ? HomePortCertificateJson.Read<HomePortCertificateList>(answer.Root)?.Certificates ?? [] : [];
         }
 
         private async Task<CertResult> InstalledAsync(string? etag)
@@ -866,7 +980,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             return new(CertHealth.Ok, message);
         }
 
-        private async Task<CertResult> FailAsync(CertHealth health, string message, DateTimeOffset? retryAt = null)
+        private async Task<CertResult> FailAsync(CertHealth health, string message, DateTimeOffset? retryAt = null, TimeSpan? wait = null)
         {
             if (_test)
             {
@@ -876,7 +990,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             }
 
             var now = owner.Time.GetUtcNow();
-            var next = health == CertHealth.Working ? now + TimeSpan.FromMinutes(15) : now + Backoff;
+            var next = now + (wait ?? (health == CertHealth.Working ? TimeSpan.FromMinutes(15) : Backoff));
             _entry = _entry with { Health = health, Message = message, At = now, NextTry = retryAt is { } at && at > next ? at : next };
             await SaveEntryAsync();
             // Something Rigging fixes by itself is audited, not alerted.
@@ -959,6 +1073,12 @@ internal sealed record CertEntry
 
 internal sealed record PostKey(string Key, string Signature, DateTimeOffset At);
 
-internal sealed record Delivery(string RequestId, string ChainPem, string Fingerprint, IReadOnlyList<string> Names, string IdempotencyKey);
+internal sealed record Delivery(
+    string RequestId, string ChainPem, string Fingerprint, IReadOnlyList<string> Names, string IdempotencyKey, Hold? Hold = null);
+
+/// <summary>A chain HomePort answered <c>certificates.last-one</c> to.</summary>
+/// <param name="Names">What another certificate has to cover.</param>
+/// <param name="Seen">The fingerprints of the valid certificates with those names when it refused: none of them helped.</param>
+internal sealed record Hold(IReadOnlyList<string> Names, IReadOnlyList<string> Seen);
 
 internal sealed record PreviousToDelete(string Fingerprint, string? ETag);
