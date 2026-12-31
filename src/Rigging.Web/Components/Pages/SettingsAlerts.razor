@@ -137,14 +137,18 @@
     private readonly FormSnapshot _saved = new();
 
     // What the bar saves. Typed secrets count as a change without being copied anywhere.
-    private object Snapshot => new
+    private object Snapshot => Form(typedSecrets: true);
+
+    // With typedSecrets false: the form as it is once saved, when the typed secrets are stored and their fields empty.
+    private object Form(bool typedSecrets) => new
     {
-        _expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _clearNtfyToken, _ntfyServer,
+        _expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer,
+        ClearNtfyToken = typedSecrets && _clearNtfyToken,
         Chosen = _chosen.Order().ToArray(),
-        WebhookUrl = !string.IsNullOrEmpty(_webhookUrl),
-        WebhookSecret = !string.IsNullOrEmpty(_webhookSecret),
-        NtfyTopic = !string.IsNullOrEmpty(_ntfyTopic),
-        NtfyToken = !string.IsNullOrEmpty(_ntfyToken),
+        WebhookUrl = typedSecrets && !string.IsNullOrEmpty(_webhookUrl),
+        WebhookSecret = typedSecrets && !string.IsNullOrEmpty(_webhookSecret),
+        NtfyTopic = typedSecrets && !string.IsNullOrEmpty(_ntfyTopic),
+        NtfyToken = typedSecrets && !string.IsNullOrEmpty(_ntfyToken),
     };
 
     private Task DiscardAsync()
@@ -205,31 +209,35 @@
 
     private async Task SaveAsync()
     {
+        // Copy the form before anything waits, save the copy, then take it as saved (HomePort's copy-then-take): what's
+        // typed while the save runs stays, and still counts as unsaved.
+        var draft = _settings! with
+        {
+            ExpiryWarning = _expiry,
+            Email = new AlertSettings.EmailChannel { Enabled = _emailOn, AdminIds = [.. _chosen.Where(id => _admins.Any(a => a.Id == id && a.Email is not null))] },
+            Webhook = _settings!.Webhook with { Enabled = _webhookOn, AllowLan = _webhookLan },
+            Ntfy = new AlertSettings.NtfyChannel { Enabled = _ntfyOn, AllowLan = _ntfyLan, Server = _ntfyServer?.Trim() ?? "" },
+        };
+        var (webhookUrl, webhookSecret, ntfyTopic, ntfyToken, clearNtfyToken) = (_webhookUrl, _webhookSecret, _ntfyTopic, _ntfyToken, _clearNtfyToken);
+        var input = new AlertSecretsInput
+        {
+            WebhookUrl = Typed(webhookUrl),
+            WebhookSecret = Typed(webhookSecret),
+            NtfyTopic = Typed(ntfyTopic),
+            NtfyToken = clearNtfyToken ? "" : Typed(ntfyToken),
+        };
+        var sent = Form(typedSecrets: false);
+        if (draft.Email.Enabled && draft.Email.AdminIds.Count == 0)
+        {
+            _message = (false, "Choose at least one admin with an email address, or turn email alerts off.");
+            return;
+        }
+
         _busy = true;
         try
         {
             if (await ActorAsync() is not { } actor)
             {
-                return;
-            }
-
-            var draft = _settings! with
-            {
-                ExpiryWarning = _expiry,
-                Email = new AlertSettings.EmailChannel { Enabled = _emailOn, AdminIds = [.. _chosen.Where(id => _admins.Any(a => a.Id == id && a.Email is not null))] },
-                Webhook = _settings!.Webhook with { Enabled = _webhookOn, AllowLan = _webhookLan },
-                Ntfy = new AlertSettings.NtfyChannel { Enabled = _ntfyOn, AllowLan = _ntfyLan, Server = _ntfyServer?.Trim() ?? "" },
-            };
-            var input = new AlertSecretsInput
-            {
-                WebhookUrl = Typed(_webhookUrl),
-                WebhookSecret = Typed(_webhookSecret),
-                NtfyTopic = Typed(_ntfyTopic),
-                NtfyToken = _clearNtfyToken ? "" : Typed(_ntfyToken),
-            };
-            if (draft.Email.Enabled && draft.Email.AdminIds.Count == 0)
-            {
-                _message = (false, "Choose at least one admin with an email address, or turn email alerts off.");
                 return;
             }
 
@@ -240,7 +248,15 @@
             }
 
             _message = null;
-            await LoadAsync();
+            _settings = draft;
+            _stored = await Store.StoredSecretsAsync(CancellationToken.None);
+            // A stored secret isn't shown again; one typed meanwhile stays.
+            _webhookUrl = _webhookUrl == webhookUrl ? null : _webhookUrl;
+            _webhookSecret = _webhookSecret == webhookSecret ? null : _webhookSecret;
+            _ntfyTopic = _ntfyTopic == ntfyTopic ? null : _ntfyTopic;
+            _ntfyToken = _ntfyToken == ntfyToken ? null : _ntfyToken;
+            _clearNtfyToken = _clearNtfyToken != clearNtfyToken && _clearNtfyToken;
+            _saved.Take(sent);
             Snackbar.Add("Saved.", Severity.Success);
         }
         finally

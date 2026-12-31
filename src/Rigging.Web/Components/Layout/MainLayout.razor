@@ -2,6 +2,7 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject IConfiguration Configuration
+@inject Rigging.Web.Hosting.HostingSettings Hosting
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @using Microsoft.EntityFrameworkCore
@@ -211,7 +212,7 @@
     // Only when a host may frame Rigging (Rigging:FrameAncestors), like DockHead.
     private async Task WatchDockThemeAsync()
     {
-        if (Rigging.Web.Dock.DockScript.HostOrigins(Configuration).Length == 0)
+        if (Rigging.Web.Dock.DockScript.HostOrigins(Hosting).Length == 0)
         {
             return;
         }

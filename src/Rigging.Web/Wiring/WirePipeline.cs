@@ -100,7 +100,7 @@ public sealed partial class WirePipeline(
     ILogger<WirePipeline> log,
     RoutesService routes,
     ConnectionsService connections,
-    IConfiguration config)
+    HostingSettings hosting)
 {
     internal const string VerifyClient = "wire-verify";
 
@@ -1236,7 +1236,7 @@ public sealed partial class WirePipeline(
             origins.Add(Origin(url));
         }
 
-        foreach (var origin in SecurityHeaders.FrameAncestors(config).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var origin in hosting.FrameAncestors.Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
             if (Uri.TryCreate(origin, UriKind.Absolute, out var framer))
             {

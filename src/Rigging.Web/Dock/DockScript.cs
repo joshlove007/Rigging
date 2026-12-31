@@ -44,9 +44,10 @@ internal static class DockScript
             .ExcludeFromDescription();
 
     /// <summary>The paired host origins dock.js may speak to, space-separated; empty when framing is off.</summary>
-    public static string HostOrigins(IConfiguration config)
+    public static string HostOrigins(Hosting.HostingSettings hosting)
     {
-        var ancestors = Hosting.SecurityHeaders.FrameAncestors(config);
+        ArgumentNullException.ThrowIfNull(hosting);
+        var ancestors = hosting.FrameAncestors;
         return ancestors == "'none'" ? string.Empty : ancestors;
     }
 }
