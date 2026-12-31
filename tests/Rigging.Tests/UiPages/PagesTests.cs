@@ -144,7 +144,7 @@ public sealed class PagesTests
 
         // The host was last heard from with its clock well ahead: that's why it's offline, so both pages say so.
         factory.Services.GetRequiredService<Rigging.Web.Agents.AgentConnections>()
-            .NoteClock("h1", DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeMilliseconds());
+            .NoteClock("h1", DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeMilliseconds(), accepted: true);
         using var host = await GetWithSessionAsync(client, "/hosts/h1", token);
         var hostBody = await host.Content.ReadAsStringAsync(Ct);
         Assert.Contains("otter maple comet lunar pilot ember", hostBody, StringComparison.Ordinal);

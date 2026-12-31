@@ -61,11 +61,31 @@ public sealed partial class AgentConnections(
     /// </summary>
     public AgentClock? Clock(string hostId) => _clocks.GetValueOrDefault(hostId);
 
-    /// <summary>Notes the timestamp of a message whose signature held (fresh or too old), against this clock.</summary>
-    internal void NoteClock(string hostId, long sentAtMilliseconds)
+    private readonly Dictionary<string, long> _acceptedTs = new(StringComparer.Ordinal);
+    private readonly Lock _clockLock = new();
+
+    /// <summary>
+    /// Notes the timestamp of a message whose signature held, against this clock. An accepted message always counts. A
+    /// signed one refused only for its time (<paramref name="accepted"/> false: stale or busy, never replayed) counts
+    /// only while the host isn't connected and only when it was sent after the last accepted one, so someone on the
+    /// path resending an old signed hello can't raise a false clock alarm.
+    /// </summary>
+    internal void NoteClock(string hostId, long sentAtMilliseconds, bool accepted)
     {
-        var now = time.GetUtcNow();
-        _clocks[hostId] = new AgentClock(TimeSpan.FromMilliseconds(sentAtMilliseconds - now.ToUnixTimeMilliseconds()), now);
+        lock (_clockLock)
+        {
+            if (accepted)
+            {
+                _acceptedTs[hostId] = Math.Max(sentAtMilliseconds, _acceptedTs.GetValueOrDefault(hostId, long.MinValue));
+            }
+            else if (IsConnected(hostId) || (_acceptedTs.TryGetValue(hostId, out var last) && sentAtMilliseconds <= last))
+            {
+                return;
+            }
+
+            var now = time.GetUtcNow();
+            _clocks[hostId] = new AgentClock(TimeSpan.FromMilliseconds(sentAtMilliseconds - now.ToUnixTimeMilliseconds()), now);
+        }
     }
 
     public IReadOnlyCollection<string> ConnectedHostIds => [.. _connections.Keys];
@@ -217,7 +237,7 @@ public sealed partial class AgentConnections(
     {
         using var connection = new AgentConnection(hostId, agentKey, socket, peer, key.Key, Guard, time)
         {
-            OnSigned = ts => NoteClock(hostId, ts),
+            OnSigned = ts => NoteClock(hostId, ts, accepted: true),
         };
         try
         {
@@ -381,9 +401,10 @@ internal sealed class AgentConnection(
 
                 var message = ChannelMessages.TryParse(bytes);
                 var problem = message is null ? "bad-message" : ChannelMessages.Check(message, peer, hostId, guard);
-                if (problem is null or "stale" or "replayed" or "busy")
+                if (problem is null)
                 {
-                    // Past the signature: the timestamp is the agent's own.
+                    // Accepted: the timestamp is the agent's own. Refused ones on a live connection never count, since
+                    // a replayed or delayed message would say more about the path than the clock.
                     OnSigned?.Invoke(message!.Ts);
                 }
 

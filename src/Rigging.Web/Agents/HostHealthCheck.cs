@@ -19,10 +19,22 @@ public static class HostHealthCheck
     public static readonly TimeSpan ClockWarning = TimeSpan.FromSeconds(30);
 
     /// <summary>
-    /// The newest Docker Engine major that Docker no longer patches, as far as Rigging knows (checked 2026-06 against
-    /// Docker's release notes; newer ones may have ended since). Synology and other vendors ship their own builds.
+    /// When Docker Engine majors stopped getting fixes (endoflife.date/docker-engine, checked 2026-12-30). A major not
+    /// listed has ended once any newer one has; one newer than all of them counts as maintained. Synology and other
+    /// vendors ship their own builds.
     /// </summary>
-    public const int LastEndOfLifeMajor = 25;
+    public static readonly IReadOnlyDictionary<int, DateOnly> EndOfLife = new Dictionary<int, DateOnly>
+    {
+        [25] = new(2026, 12, 4),
+        [27] = new(2025, 5, 3),
+        [28] = new(2026, 5, 13),
+    };
+
+    /// <summary>A disk only warns once it's under both 10% and this much free, so a big, mostly full disk with room to spare doesn't.</summary>
+    public const long DiskWarnBytes = 50L << 30;
+
+    /// <summary>And alarms under 5% and this much, or under 1 GB whatever its size.</summary>
+    public const long DiskBadBytes = 10L << 30;
 
     public static IReadOnlyList<HostHealthItem> Evaluate(HostFacts? facts, AgentClock? clock, bool connected)
     {
@@ -95,7 +107,15 @@ public static class HostHealthCheck
             : new("clock", Tone.Good, "Clock in step", $"Within {Span(off)} of Rigging's.");
     }
 
-    internal static HostHealthItem? Docker(string? version)
+    internal static HostHealthItem? Docker(string? version) => Docker(version, DateOnly.FromDateTime(DateTime.UtcNow));
+
+    /// <summary>Whether Docker <paramref name="major"/> had stopped getting fixes on <paramref name="today"/>.</summary>
+    internal static bool IsEndOfLife(int major, DateOnly today) =>
+        EndOfLife.TryGetValue(major, out var ended)
+            ? ended <= today
+            : EndOfLife.Any(e => e.Key > major && e.Value <= today);
+
+    internal static HostHealthItem? Docker(string? version, DateOnly today)
     {
         var text = (version ?? "").Trim();
         if (!int.TryParse(text.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var major) || major < 1)
@@ -103,7 +123,7 @@ public static class HostHealthCheck
             return null;
         }
 
-        return major <= LastEndOfLifeMajor
+        return IsEndOfLife(major, today)
             ? new("docker", Tone.Warn, $"Docker {text} is end of life",
                 "Docker no longer fixes bugs or security issues in it. Update Docker, or the system it came with "
                 + "(on a Synology, Container Manager updates with DSM).")
@@ -132,9 +152,9 @@ public static class HostHealthCheck
         var text = $"{Format.Bytes(disk.FreeBytes)} free of {Format.Bytes(disk.TotalBytes)} "
             + $"({(share * 100).ToString("0", CultureInfo.InvariantCulture)}%)";
         var key = $"disk:{disk.Path}";
-        return share < 0.05 || disk.FreeBytes < 1L << 30
+        return (share < 0.05 && disk.FreeBytes < DiskBadBytes) || disk.FreeBytes < 1L << 30
             ? new(key, Tone.Bad, $"{where} is almost full", $"{text}. Apps writing there can fail.")
-            : share < 0.10
+            : share < 0.10 && disk.FreeBytes < DiskWarnBytes
                 ? new(key, Tone.Warn, $"{where} is getting full", $"{text}.")
                 : new(key, Tone.Good, where, $"{text}.");
     }

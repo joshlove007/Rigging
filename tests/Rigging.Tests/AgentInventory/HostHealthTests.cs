@@ -97,13 +97,18 @@ public sealed class HostHealthTests
     }
 
     [Theory]
-    [InlineData("24.0.2", Tone.Warn)]
-    [InlineData("20.10.24", Tone.Warn)]
-    [InlineData("25.0.5", Tone.Warn)]
-    [InlineData("27.4.0", Tone.Good)]
-    [InlineData("29.1.0", Tone.Good)]
-    public void Old_Docker_engines_are_called_end_of_life(string version, Tone tone) =>
-        Assert.Equal(tone, HostHealthCheck.Docker(version)!.Tone);
+    [InlineData("24.0.2", "2026-12-30", Tone.Warn)]
+    [InlineData("20.10.24", "2026-12-30", Tone.Warn)]
+    [InlineData("25.0.5", "2026-12-30", Tone.Warn)]
+    [InlineData("25.0.5", "2026-12-03", Tone.Good)]
+    [InlineData("26.1.4", "2025-05-03", Tone.Warn)]
+    [InlineData("27.4.0", "2026-12-30", Tone.Warn)]
+    [InlineData("27.4.0", "2025-05-02", Tone.Good)]
+    [InlineData("28.5.1", "2026-05-12", Tone.Good)]
+    [InlineData("28.5.1", "2026-05-13", Tone.Warn)]
+    [InlineData("29.1.0", "2026-12-30", Tone.Good)]
+    public void Docker_engines_are_end_of_life_from_their_dated_end(string version, string today, Tone tone) =>
+        Assert.Equal(tone, HostHealthCheck.Docker(version, DateOnly.Parse(today, System.Globalization.CultureInfo.InvariantCulture))!.Tone);
 
     [Theory]
     [InlineData("unknown")]
@@ -122,6 +127,14 @@ public sealed class HostHealthTests
         Assert.Equal(tone, HostHealthCheck.Disk(new DiskSpace("/state", "/var/lib/rigging-agent", free * GB, total * GB, false)).Tone);
         Assert.Equal(tone, HostHealthCheck.Memory(new HostHealth([], total * GB, free * GB, null, null))!.Tone);
     }
+
+    [Theory]
+    [InlineData(160, 2000, Tone.Good)]
+    [InlineData(40, 2000, Tone.Warn)]
+    [InlineData(40, 1000, Tone.Warn)]
+    [InlineData(8, 1000, Tone.Bad)]
+    public void A_big_disk_is_judged_by_what_is_left_as_well_as_the_share(long free, long total, Tone tone) =>
+        Assert.Equal(tone, HostHealthCheck.Disk(new DiskSpace("/", null, free * GB, total * GB, true)).Tone);
 
     [Fact]
     public void A_big_disk_with_under_a_gigabyte_left_is_almost_full()

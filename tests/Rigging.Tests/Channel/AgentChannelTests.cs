@@ -77,6 +77,34 @@ public sealed class AgentChannelTests
         await session.WaitAsync(cts.Token);
     }
 
+    [Fact]
+    public async Task An_old_or_refused_message_never_moves_the_clock_reading_over_an_accepted_one()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        using var cts = new CancellationTokenSource(Patience);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var (good, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var session = good.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var minutes = (int m) => now + (long)TimeSpan.FromMinutes(m).TotalMilliseconds;
+
+        // Connected: a refused message (someone resending an old hello, say) says nothing about the clock.
+        connections.NoteClock(pairing.HostId, minutes(-5), accepted: false);
+        Assert.True(connections.Clock(pairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+
+        connections.Disconnect(pairing.HostId);
+        await session.WaitAsync(cts.Token);
+        // Gone, but sent before the last accepted message: an old one resent.
+        connections.NoteClock(pairing.HostId, minutes(-5), accepted: false);
+        Assert.True(connections.Clock(pairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+
+        // Gone, and sent after it: the host's clock really is off, and that's why it can't connect.
+        connections.NoteClock(pairing.HostId, minutes(4), accepted: false);
+        Assert.InRange(connections.Clock(pairing.HostId)!.Offset, TimeSpan.FromMinutes(4) - TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(10));
+    }
+
     private sealed class OffsetTime(TimeSpan offset) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => System.GetUtcNow() + offset;
