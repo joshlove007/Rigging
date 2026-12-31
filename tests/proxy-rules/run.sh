@@ -17,7 +17,8 @@ sock=""
 failed=0
 
 cleanup() {
-  docker rm -f rg-proxy rg-read >/dev/null 2>&1 || true
+  docker rm -f rg-proxy rg-read rg-gone >/dev/null 2>&1 || true
+  docker network rm rg-gone-net >/dev/null 2>&1 || true
   docker compose -p rgapply down -v --remove-orphans >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -121,7 +122,7 @@ docker compose version
 
 dotnet build "$root/tests/Rigging.Tests" -c Release
 agent_tests() {
-  DOCKER_HOST="unix://$sock" RIGGING_PROXY_TESTS=1 RIGGING_PROXY_CONTAINER=rg-read \
+  DOCKER_HOST="unix://$sock" RIGGING_PROXY_TESTS=1 RIGGING_PROXY_CONTAINER=rg-read RIGGING_PROXY_REMOVE=rg-gone \
     dotnet test --project "$root/tests/Rigging.Tests" -c Release --no-build --filter-class Rigging.Tests.Stacks.SocketProxyTests
 }
 
@@ -135,6 +136,10 @@ expect '403|405' POST /containers/create '{}'
 never rg-read "read rules" '403|405'
 
 echo "== Start, stop, restart and remove"
+# A project of one, for the agent to remove: its container and the network Compose would have made for it.
+docker network create --label com.docker.compose.project=rggone rg-gone-net >/dev/null
+docker run -d --name rg-gone --network rg-gone-net --label com.docker.compose.project=rggone \
+  --label com.docker.compose.service=gone "$IMAGE" sleep 600 >/dev/null
 start_proxy read.rules stage2.rules
 RIGGING_PROXY_STAGE=2 agent_tests || fail "The agent's tests failed through the stage 2 rules"
 nothing_blocked "stage 2"

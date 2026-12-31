@@ -5,6 +5,7 @@ using Rigging.Web.Agents;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
+using Rigging.Web.Status;
 
 namespace Rigging.Web.Apps;
 
@@ -13,14 +14,18 @@ public sealed record AdoptAllResult(string Project, bool Ok, string Message);
 
 /// <summary>
 /// The agent's own project registry (docs/design-host-control.md, stage 1): what each host's agent would adopt, adopt
-/// and un-adopt one project (each a plan the agent made, approved by the admin's click), Adopt all (step-up), and the
-/// agent's container settings (allowed folders and protected images; a widening change needs step-up and the agent
-/// waits 15 minutes). The agent decides everything from its own state; this only asks and audits.
+/// and un-adopt one project, start, stop, restart and remove an adopted one (each a plan the agent made, approved by
+/// the admin's click; remove needs step-up), Adopt all (step-up), and the agent's container settings (the writes switch, allowed folders and
+/// protected images; a widening change needs step-up and the agent waits 15 minutes). The agent decides everything from
+/// its own state; this only asks and audits.
 /// </summary>
-internal sealed class StacksService(IServiceScopeFactory scopes, AgentConnections agents, StepUp stepUp, TimeProvider time)
+internal sealed class StacksService(
+    IServiceScopeFactory scopes, AgentConnections agents, StepUp stepUp, InventoryRefresh inventory, StatusService status, TimeProvider time)
 {
     public const string ConfirmFirst = "Confirm it's you first: this needs your second factor.";
-    private const string UpdateAgent = "Update this host's agent to let Rigging adopt its projects.";
+    private const string UpdateAgent = "Update this host's agent to let Rigging adopt and change its projects.";
+
+    internal TimeSpan PollEvery { get; set; } = TimeSpan.FromSeconds(1.5);
 
     public async Task<(StackStatus? Status, string? Problem)> StatusAsync(string hostId, CancellationToken ct)
     {
@@ -46,6 +51,51 @@ internal sealed class StacksService(IServiceScopeFactory scopes, AgentConnection
         var reply = await AskAsync(hostId, op, new StackArgs(project, plan), ct);
         await AuditAsync(hostId, actor, op, $"{project}, plan {Short(plan)}: {(reply.Ok ? "done" : reply.Code ?? "refused")}");
         return reply;
+    }
+
+    /// <summary>The agent's plan to start, stop, restart or remove an adopted project; nothing changes.</summary>
+    /// <param name="op"><see cref="AgentOps.StackStart"/>, <see cref="AgentOps.StackStop"/>, <see cref="AgentOps.StackRestart"/> or <see cref="AgentOps.StackRemove"/>.</param>
+    public Task<StackReply> PlanActionAsync(string hostId, string op, string project, CancellationToken ct) =>
+        AskAsync(hostId, Lifecycle(op), new StackArgs(project), ct);
+
+    /// <summary>Does the plan the admin was shown and follows it until it ends. Remove needs a fresh step-up.</summary>
+    public async Task<StackReply> RunActionAsync(
+        string hostId, string op, string project, string plan, Actor actor, string? sessionId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        if (op == AgentOps.StackRemove && !stepUp.IsFresh(sessionId))
+        {
+            return new(false, ConfirmFirst);
+        }
+
+        var by = actor.Name.Length > 100 ? actor.Name[..100] : actor.Name;
+        var reply = await AskAsync(hostId, Lifecycle(op), new StackArgs(project, plan, By: by), ct);
+        await AuditAsync(hostId, actor, op, $"{project}, plan {Short(plan)}: {(reply.Job is not null ? "started" : reply.Ok ? "nothing to do" : reply.Code ?? "refused")}");
+        if (reply.Job is not { } id)
+        {
+            return reply;
+        }
+
+        var job = new JobResult(id, JobStates.Running);
+        var deadline = time.GetUtcNow() + TimeSpan.FromMinutes(35);
+        while (job.State == JobStates.Running && time.GetUtcNow() < deadline)
+        {
+            await Task.Delay(PollEvery, ct);
+            try
+            {
+                job = await agents.AskAsync<JobResult>(hostId, AgentOps.JobStatus, new JobArgs(id), ct);
+            }
+            catch (AgentCallException)
+            {
+                // A dropped connection: ask again.
+            }
+        }
+
+        var message = job.Message ?? "It's still running. Check again in a while.";
+        await AuditAsync(hostId, actor, $"{op}.result", $"{project}, plan {Short(plan)}: {job.State}. {message}");
+        await inventory.RefreshNowAsync(hostId, CancellationToken.None);
+        status.MarkStale();
+        return new(job.State == JobStates.Succeeded, message, Job: id);
     }
 
     /// <summary>Adopts every project the agent can adopt, each by its own plan. Needs a fresh step-up.</summary>
@@ -111,6 +161,10 @@ internal sealed class StacksService(IServiceScopeFactory scopes, AgentConnection
         AgentAudit.Add(db, time, actor.Name, action, $"{AgentAudit.Agent(host?.Name ?? hostId, hostId)}: {details}", actor.Address);
         await db.SaveChangesAsync(CancellationToken.None);
     }
+
+    private static string Lifecycle(string op) => op is AgentOps.StackStart or AgentOps.StackStop or AgentOps.StackRestart or AgentOps.StackRemove
+        ? op
+        : throw new ArgumentOutOfRangeException(nameof(op));
 
     private static string Describe(AgentCallException e) => e.Code == ChannelErrors.OpNotAllowed ? UpdateAgent : AgentMessages.Describe(e.Code);
 

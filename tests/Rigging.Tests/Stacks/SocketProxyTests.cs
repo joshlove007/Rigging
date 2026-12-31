@@ -35,4 +35,45 @@ public sealed class SocketProxyTests
         var calls = await writes.ProbeAsync(ct);
         Assert.All(calls, c => Assert.Equal(ProbeStates.Allowed, c.State));
     }
+
+    [Fact]
+    public async Task The_agents_write_client_stops_starts_and_restarts_through_the_proxy()
+    {
+        Assert.SkipUnless(Enabled, Why);
+        var ct = TestContext.Current.CancellationToken;
+        var name = Environment.GetEnvironmentVariable("RIGGING_PROXY_CONTAINER")!;
+        using var operations = AgentOperations.FromEnvironment();
+        using var writes = DockerWriteClient.FromEnvironment();
+        var id = (await operations.InventoryGetAsync(name, ct))!.Id;
+
+        foreach (var (write, after) in new[]
+        {
+            (ContainerWrite.Stop, ContainerState.Exited),
+            (ContainerWrite.Start, ContainerState.Running),
+            (ContainerWrite.Restart, ContainerState.Running),
+        })
+        {
+            Assert.Equal(WriteOutcome.Done, (await writes.WriteAsync(write, id, ct)).Outcome);
+            Assert.Equal(after, (await operations.InventoryGetAsync(id, ct))!.State);
+        }
+    }
+
+    [Fact]
+    public async Task The_agents_write_client_removes_a_project_through_the_proxy()
+    {
+        Assert.SkipUnless(Enabled, Why);
+        var ct = TestContext.Current.CancellationToken;
+        var name = Environment.GetEnvironmentVariable("RIGGING_PROXY_REMOVE")!;
+        using var operations = AgentOperations.FromEnvironment();
+        using var writes = DockerWriteClient.FromEnvironment();
+        var container = (await operations.InventoryGetAsync(name, ct))!;
+        var network = Assert.Single(await operations.ProjectNetworksAsync(container.Compose!.Project, ct));
+
+        // A running container isn't deleted: the agent never sends force.
+        Assert.Equal(WriteOutcome.Failed, (await writes.WriteAsync(ContainerWrite.Remove, container.Id, ct)).Outcome);
+        Assert.Equal(WriteOutcome.Done, (await writes.WriteAsync(ContainerWrite.Stop, container.Id, ct)).Outcome);
+        Assert.Equal(WriteOutcome.Done, (await writes.WriteAsync(ContainerWrite.Remove, container.Id, ct)).Outcome);
+        Assert.Equal(WriteOutcome.Done, (await writes.WriteAsync(ContainerWrite.RemoveNetwork, network.Id, ct)).Outcome);
+        Assert.Null(await operations.InventoryGetAsync(name, ct));
+    }
 }
