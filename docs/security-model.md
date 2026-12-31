@@ -20,7 +20,7 @@ wiring plans (design §5) come in v1.
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `library.deploy`,
+   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery` and the `alerts.*` ops of its own
    alert target (below); it reads reverse proxy rules with `proxy.rules` and its alert target with `alerts.get`.
@@ -255,6 +255,10 @@ other's keys.
 
 - Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
+- `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
+  a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
+  the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the
+  agent takes them from its own inventory. A registry learns that the host looked at the tag, as it does on a pull.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
   what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
   address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in

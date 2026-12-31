@@ -6,6 +6,7 @@ using System.Text.Json;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Certificates;
+using Rigging.Agent.Acme;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
@@ -45,6 +46,12 @@ internal sealed class AgentChannel(
 
     /// <summary>The DNS ops; without it they're refused like any unknown op.</summary>
     internal DnsRecords? Dns { get; init; }
+
+    /// <summary>Gets certificates through ACME DNS-01 (<c>cert.issue</c>); null until the ACME client is set up.</summary>
+    internal CertIssueOperation? Certs { get; init; }
+
+    /// <summary>Asks registries about the host's images (<c>images.updates</c>).</summary>
+    internal Inventory.RegistryChecker? Images { get; init; }
 
     /// <summary>The settings ops; without it they're refused like any unknown op.</summary>
     internal SettingsOperations? Settings { get; init; }
@@ -276,10 +283,20 @@ internal sealed class AgentChannel(
                     && (writable.Project ?? writable.Container)!.Length is > 0 and <= 256
                     ? Ok(await WritableLayers.ForAppAsync(operations, writable, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ImageUpdates when Images is not null:
+                // Only the images of this host's own containers: the control plane can't name a registry to call.
+                var force = ChannelMessages.ReadBody<ImageUpdatesArgs>(args)?.Force ?? false;
+                var own = (await operations.InventoryListAsync(ct)).Containers.Select(c => c.Image);
+                return Ok(await Images.CheckAsync(own, force, ct));
             case AgentOps.CertStatus:
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.CertIssue when Certs is not null:
+                return ChannelMessages.ReadBody<CertIssueArgs>(args) is { } issue && CertIssueOperation.IsValid(issue)
+                    ? Ok(await ChangedAsync(Certs.IssueAsync(issue, ct),
+                        r => $"cert.issue {string.Join(' ', issue.Names.Select(ReadCommands.TerminalSafe))}: {(r.Ok ? "issued" : r.Code)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.DnsList when Dns is not null:
                 return Ok(await Dns.ListAsync(ChannelMessages.ReadBody<DnsListArgs>(args) ?? new(), ct));

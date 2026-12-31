@@ -231,8 +231,8 @@ else
     // What a tile says for a kind of connection the hosts keep: whether they work, not only that they're saved.
     private (string State, Tone Tone, string Detail) HostTile(ConnectionKind kind, string connected, string none) =>
         ConnectionState.Tile(Of(kind), connected, _checking) is { } known ? known
-        : Unread ? ("Can't check", Tone.Warn, "A host is offline or didn't answer, so its settings can't be read.")
-        : ("Not set up", Tone.Warn, none);
+        : Unread ? ("Can't check yet", Tone.Warn, "A host is offline or didn't answer, so its settings can't be read. Rigging tries again by itself.")
+        : ("Needs setup", Tone.Warn, none);
 
     private IEnumerable<Tile> Tiles()
     {
@@ -243,9 +243,9 @@ else
         var arcane = HostTile(ConnectionKind.Containers, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
         yield return new("Container managers", Icons.Material.Outlined.ViewInAr, arcane.State, arcane.Tone, arcane.Detail, "/settings/containers");
         var portals = Of(ConnectionKind.Portal);
-        var (state, tone) = portals.Count == 0 ? ("Not set up", Tone.Warn)
+        var (state, tone) = portals.Count == 0 ? ("Needs setup", Tone.Warn)
             : _report?.HomePort.Problem is not null ? ("Problem", Tone.Bad)
-            : ("Connected", Tone.Good);
+            : ("OK", Tone.Good);
         yield return new("Portals", Icons.Material.Outlined.Home, state, tone,
             portals.Count == 0 ? "No portal connected." : string.Join(", ", portals.Select(p => p.Values.GetValueOrDefault("url")?.Value)),
             "/settings/portals");

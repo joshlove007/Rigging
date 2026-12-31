@@ -15,7 +15,7 @@ public sealed class PagesTests
     [Theory]
     [InlineData("/apps")]
     [InlineData("/hosts")]
-    [InlineData("/wire?host=h1&app=compose%3Asonarr")]
+    [InlineData("/rig?host=h1&app=compose%3Asonarr")]
     public async Task Pages_send_anyone_not_signed_in_to_sign_in(string path)
     {
         await using var factory = new RiggingFactory();
@@ -25,6 +25,21 @@ public sealed class PagesTests
 
         Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
         Assert.StartsWith(SignInPaths.SignIn, response.Headers.Location?.OriginalString, StringComparison.Ordinal);
+    }
+
+    /// <summary>The glossary's verb is rig (cohesion item 8); links to the old /wire page still land on it.</summary>
+    [Fact]
+    public async Task The_old_wire_address_goes_to_rig()
+    {
+        await using var factory = new RiggingFactory();
+        var (admin, _) = await CreateAdminAsync(factory, "pages-wire");
+        var token = await AddSessionAsync(factory, admin.Id);
+        using var client = Client(factory, cookies: false);
+
+        using var response = await GetWithSessionAsync(client, "/wire?host=h1&app=compose%3Asonarr", token);
+
+        Assert.Equal(HttpStatusCode.MovedPermanently, response.StatusCode);
+        Assert.Equal("/rig?host=h1&app=compose%3Asonarr", response.Headers.Location?.OriginalString);
     }
 
     [Fact]
@@ -165,12 +180,12 @@ public sealed class PagesTests
 
         // The Apps page's Rig button opens the form, filled in from what's known about the app. Without a HomePort
         // token there's no gate or tab to offer, so it says how to get them.
-        Assert.Contains("href=\"/wire?host=h1&amp;app=", appsBody, StringComparison.Ordinal);
-        var link = WebUtility.HtmlDecode(Regex.Match(appsBody, "href=\"(/wire\\?[^\"]*sonarr[^\"]*)\"").Groups[1].Value);
+        Assert.Contains("href=\"/rig?host=h1&amp;app=", appsBody, StringComparison.Ordinal);
+        var link = WebUtility.HtmlDecode(Regex.Match(appsBody, "href=\"(/rig\\?[^\"]*sonarr[^\"]*)\"").Groups[1].Value);
         using var wire = await GetWithSessionAsync(client, link, token);
         var wireBody = await wire.Content.ReadAsStringAsync(Ct);
         Assert.Equal(HttpStatusCode.OK, wire.StatusCode);
-        Assert.Contains("Who gets in", wireBody, StringComparison.Ordinal);
+        Assert.Contains("<h2 id=\"who\" class=\"rg-panel-title\">Access</h2>", wireBody, StringComparison.Ordinal);
         Assert.Contains("Rig Sonarr", wireBody, StringComparison.Ordinal);
         Assert.Contains("Connect HomePort", wireBody, StringComparison.Ordinal);
     }

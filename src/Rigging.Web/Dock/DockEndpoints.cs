@@ -16,6 +16,8 @@ public sealed record DockLink(string Rel, string Path, string? Label = null);
 
 public sealed record DockSearchSpec(int MaxResults, int TimeoutMs, int MinQueryLength);
 
+public sealed record DockPairingSpec(string Url);
+
 /// <summary>The Dock app manifest (HomePort <c>docs/dock/protocol.md</c> §11): static, public and anonymous.</summary>
 public sealed record DockManifest(
     int ManifestVersion,
@@ -29,7 +31,8 @@ public sealed record DockManifest(
     IReadOnlyList<string> Capabilities,
     IReadOnlyList<DockSection> Sections,
     IReadOnlyList<DockLink> Links,
-    DockSearchSpec Search);
+    DockSearchSpec Search,
+    DockPairingSpec Pairing);
 
 /// <summary>
 /// <c>/.well-known/dock-app.json</c> and the icon it names, <c>/dock/icon.svg</c>. Both are anonymous and the same for
@@ -77,7 +80,9 @@ internal static class DockEndpoints
             Section("settings", "Settings", "/settings"),
         ],
         Links: [new DockLink("status", "/apps", "Apps")],
-        Search: new DockSearchSpec(DockSearch.MaxResults, DockSearch.TimeoutMs, Search.RiggingSearch.MinQueryLength));
+        Search: new DockSearchSpec(DockSearch.MaxResults, DockSearch.TimeoutMs, Search.RiggingSearch.MinQueryLength),
+        // The approval page (protocol §10): opened top-level by the host, answered by a Rigging admin.
+        Pairing: new DockPairingSpec(DockPairingNames.PagePath));
 
     private static readonly byte[] Icon = ReadIcon();
 
@@ -140,6 +145,7 @@ internal static class DockEndpoints
 
         app.MapDockScript();
         app.MapDockSearch();
+        app.MapDockPairing();
     }
 
     // Public like the manifest; hosts on the same site may also show it straight from here (protocol §11.3).

@@ -100,7 +100,7 @@ else
                                     </div>
                                 </td>
                                 <td data-label="Status">
-                                    <StatusBadge Label="@state" Status="tone" Title="@app.Status.Health.Text" />
+                                    <StatusBadge Label="@state" Status="tone" Detail="@AppFacts.StateDetail(app.Status)" Title="@app.Status.Health.Text" />
                                     @if (_doing.TryGetValue(key, out var doing))
                                     {
                                         <div class="rg-small rg-muted rg-waiting"><MudProgressCircular Size="Size.Small" Indeterminate="true" /> @doing</div>

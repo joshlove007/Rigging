@@ -35,6 +35,12 @@ public sealed class AgentOptions
     /// </summary>
     public string? PublicUrl { get; set; }
 
+    /// <summary>
+    /// How long a disconnected host shows as reconnecting before it's offline (<see cref="OfflineAfter"/>): the floor
+    /// under the one saved on the Hosts page. Unset means one hour.
+    /// </summary>
+    public TimeSpan? ReconnectingFor { get; set; }
+
     /// <summary>The agent image named in the pairing command.</summary>
     public string AgentImage { get; set; } = "joshlove007/rigging-agent";
 }

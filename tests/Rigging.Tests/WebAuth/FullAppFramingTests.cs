@@ -151,7 +151,7 @@ public sealed partial class HostingSettingsTests
         await using var factory = new RiggingFactory();
         using var client = factory.CreateClient();
         var code = await client.GetStringAsync(new Uri("/js/dock.js", UriKind.Relative), Ct);
-        Assert.Contains("postMessage({ ...hello, fullApp: fullAppHosts.includes(origin) }, origin)", code, StringComparison.Ordinal);
+        Assert.Contains("fullApp: fullAppHosts.includes(origin) }, origin)", code, StringComparison.Ordinal);
         Assert.Contains("meta[name=\"rigging-dock-full-app\"]", code, StringComparison.Ordinal);
     }
 

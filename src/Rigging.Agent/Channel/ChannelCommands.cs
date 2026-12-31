@@ -119,9 +119,12 @@ internal static class ChannelCommands
             var alertLoop = alerts.RunAsync(stop.Token);
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
+            using var registryHandler = Inventory.RegistryChecker.CreateHandler();
+            using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
+                Images = images,
                 Settings = settingsOps,
                 Connections = connectionOps,
                 Azure = azure,

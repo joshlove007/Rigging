@@ -1,5 +1,5 @@
 @using Rigging.Web.Auth
-@* "Confirm it's you" before a sensitive action (Auth/StepUp.cs): an authenticator code, or signing in again at the
+@* "Confirm it's you" before a sensitive action (Auth/StepUp.cs): a two-factor code, or signing in again at the
    admin's provider. The same words as the host page's recovery-key prompt. *@
 <MudAlert Severity="Severity.Info" Class="mb-2">
     @if (Need.Way == StepUpWay.Code)

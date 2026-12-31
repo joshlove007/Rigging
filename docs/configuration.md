@@ -78,6 +78,7 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:ReconnectingFor` | `01:00:00` | How long a disconnected host shows as Reconnecting before it's Offline (5 minutes to 7 days). The floor: a value saved on **Hosts** (*When a host counts as offline*) wins |
 | `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
 | `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
 | `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
@@ -303,12 +304,12 @@ With HomePort connected, Rigging shows for each app (on **Overview**, **Apps** a
 - its **tab**, once HomePort's admin API offers tabs (until then it says "unknown").
 
 Without HomePort these say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
-The only thing it ever asks to change is a wiring you start yourself ([Wiring an app](#wiring-an-app)).
+The only thing it ever asks to change is an app you rig yourself ([Rigging an app](#rigging-an-app)).
 
-### Wiring an app
+### Rigging an app
 
-Open the app under **Apps** and choose **Publish**. Rigging fills in everything; check the web address and who gets in,
-then press **Publish**. It runs four steps and shows each one:
+Open **Apps** and choose **Rig** on the app (or **Rig it** on its page). Rigging fills in everything; check the web
+address and who gets in, then press **Rig** with the app's name. It runs four steps and shows each one:
 
 1. **Find where the app listens**: its published port on the host's LAN address, else its container name on a network
    HomePort's container shares. The LAN address comes from the host's page under **Hosts**, or is inferred (for example
@@ -338,7 +339,7 @@ shows whether one is set, and lets you replace or remove it.
 ### The token: `read` and `gate:read` for status
 
 Make a **service token** for Rigging, owned by `rigging`. For status alone it needs only the two read scopes (add
-`config:plan` and `gate:write` to [wire apps](#wiring-an-app)):
+`config:plan` and `gate:write` to [rig apps](#rigging-an-app)):
 
 ```bash
 (umask 077; docker exec homeport dotnet HomePort.Web.dll admin create-token --for <your admin> \
@@ -355,7 +356,7 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
 - **Add no scopes you don't use.** `config:plan` only proposes changes, which a person approves. `gate:write` (which
   plans with gate steps need) also allows some direct gate writes, such as turning an app off or deleting one of
   Rigging's, so leave it off if you don't wire apps. Rigging never needs `config:apply` or `admin:high`: to skip
-  approvals, use [Apply without approval](#wiring-an-app).
+  approvals, use [Apply without approval](#rigging-an-app).
 - **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
@@ -428,8 +429,17 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Add HomePort's origin on **Settings > Address and framing**, for example `https://homeport.example.com` (the page
-  offers your connected HomePort in one click), or put it in `Rigging:FrameAncestors` and restart Rigging.
+- Pair it from HomePort (Dock section 10): HomePort opens Rigging's pairing page, `/connect/dock` (the manifest names
+  it as `pairing.url`). A Rigging admin who has just confirmed it's them sees HomePort's address, ticks what it may do
+  (follow its light or dark mode, keep its address in step, show Rigging's menu, include Rigging in its search, open
+  its search with Ctrl+K) and whether everything works inside it, then chooses **Allow** or **Cancel**. Allow adds the
+  site to **Settings > Address and framing**, keeps what was ticked, is audited and raises an alert. Pairing again
+  starts from what the site may do now, so it never quietly gets more. A site served through its own gate
+  (`gated=1`) must be https and on the same site as Rigging, or the request is cancelled at once. Removing the site
+  unpairs it.
+- Or add HomePort's origin by hand on **Settings > Address and framing**, for example `https://homeport.example.com`
+  (the page offers your connected HomePort in one click), or put it in `Rigging:FrameAncestors` and restart Rigging.
+  A site added by hand may use everything.
 - Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
   session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
@@ -454,8 +464,8 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   "Confirm it's you" step and confirmation stays as it is, and a new API token or new recovery codes still show once,
   with a Copy button. A step that needs a provider's own sign-in (linking an account, or confirming it's you with
   the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
-- Two pages stay top-level only: sign-in, and **Address and framing**, since that page decides who may frame
-  Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
+- Three pages stay top-level only: sign-in, **Address and framing** and the pairing page, since those two decide who
+  may frame Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
   there, then reload the tab in HomePort. HomePort can send the frame to any page (its search, a link in HomePort),
   except sign-in and its links, sign-out, **Address and framing**, the pairing page, and any link that acts or opens
   a dialog by itself (such as `?do=`). The account, token, sign-in settings, users and alerts pages are only open to it
@@ -550,6 +560,29 @@ for. An agent shown as unable to receive secrets needs pairing again. For the fi
 value saved in the UI wins over the matching environment variable; clear the field to fall back to it. **Test** checks a
 connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
 too. There's no approval step on the host.
+
+## Image updates
+
+Rigging checks whether each app's image has a newer version under the same tag, and shows **update available** on
+**Apps** and on the app's **Containers** tab, with how long the update has been there. It doesn't update anything:
+do that in Arcane for now (Rigging's own update policy comes later).
+
+Each host's agent asks its images' registries every 6 hours, and when you press **Check for updates** on an app's
+Containers tab (an image checked in the last 10 minutes isn't asked again). It only asks about the images of its own
+containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, without signing in, which
+doesn't count against Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
+again until the registry says it may (an hour if it doesn't say, a day at most).
+One check stops after 2 minutes; images it didn't reach say so and are checked next time. A registry can be on your LAN, but the token address it names can't be a local or private one on another host.
+
+What the Updates line on a container means:
+
+- **Up to date**: the tag points at the image the container runs.
+- **Update available**: the tag points at a newer image.
+- **Pinned to a digest**: the image is named by its digest (`name@sha256:...`), so it only changes when you change it.
+- **The registry wants a sign-in**: private images aren't checked yet; signing in to registries comes later.
+- No registry digest: the image was built on the host, or never pulled from a registry.
+
+An agent from before this feature can't check; the page says so, and updating the agent fixes it.
 
 ## Backups of Rigging's database
 

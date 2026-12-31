@@ -15,6 +15,9 @@ public static class AgentOps
     public const string InventoryWritable = "inventory.writable";
 
     public const string CertStatus = "cert.status";
+
+    /// <summary>Gets a certificate for a signing request through ACME DNS-01 (contract C26). The key never comes near it.</summary>
+    public const string CertIssue = "cert.issue";
     public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
     public const string DnsDelete = "dns.delete";
@@ -86,17 +89,22 @@ public static class AgentOps
     /// <summary>Drops a pending change to the alert target, at once.</summary>
     public const string AlertsCancel = "alerts.cancel";
 
+    /// <summary>
+    /// Asks each of the host's images' registries, read only and without signing in, which digest its tag points at now.
+    /// </summary>
+    public const string ImageUpdates = "images.updates";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
-        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
         AlertsGet,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel,
     };

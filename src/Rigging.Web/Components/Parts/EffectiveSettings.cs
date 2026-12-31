@@ -16,7 +16,7 @@ public static class EffectiveSettings
         ("Rigging:PublicUrl", "Public address", "not set", "The address people and agents use. Pairing commands and sign-in callbacks come from it. One saved on Settings > Address and framing replaces it."),
         ("Rigging:TrustedProxies", "Trusted proxies", "none", "Reverse proxies whose forwarded client address is believed. Settings > Address and framing adds to these."),
         ("Rigging:FrameAncestors", "May be framed by", "nobody", "Sites that may show Rigging inside them, such as your HomePort. Settings > Address and framing adds to these."),
-        ("Rigging:SignIn:LocalNetworks", "Local admin allowed from", "private networks only", "Where the break-glass account works."),
+        ("Rigging:SignIn:LocalNetworks", "Local admin allowed from", "private networks only", "Where the local account works."),
         ("Rigging:SignIn:ClientAddressFrom", "Client address from", "connection, or proxy when proxies are set", "How Rigging learns who's calling."),
         ("Rigging:SignIn:OutageGraceMinutes", "Sign-in outage grace (minutes)", "60", "Extra time an external admin keeps when the provider is down."),
         ("Rigging:DataPath", "Data folder", "/data in the image", "The database, encryption keys and the agent channel key."),

@@ -134,6 +134,9 @@ internal static partial class WebSetup
         app.MapRiggingOidc();
         app.MapSignInCertificate();
         app.MapAvatars();
+        // The page was /wire before the suite settled on "rig" (OwnWaters docs/glossary.md); old links still work.
+        app.MapGet("/wire", (HttpContext http) => Results.Redirect("/rig" + http.Request.QueryString.Value, permanent: true))
+            .ExcludeFromDescription();
         app.MapGet(SignInPageStore.BackgroundPath + "{file}", (string file, SignInPageStore page, HttpContext http) =>
         {
             if (page.Find(file) is not { } found)

@@ -114,7 +114,7 @@ internal sealed class SignInFlow(
         {
             // Only a known admin's name goes in the audit: a typed "name" could be someone's password.
             var details = admin is null ? "unknown user name"
-                : outside ? $"admin {admin.UserName}, break-glass sign-in from outside the local networks"
+                : outside ? $"admin {admin.UserName}, local account sign-in from outside the local networks"
                 : $"admin {admin.UserName}, {(passwordOk ? "account disabled" : "wrong password")}";
             AuditLog.Add(db, http, "anonymous", "admin.signin.failed", details);
             await db.SaveChangesAsync(http.RequestAborted);

@@ -174,7 +174,7 @@
         _name = _admin?.DisplayName;
         _email = _admin?.Email;
         var providers = await db.AdminLinks.AsNoTracking().Where(l => l.AdminId == id).Select(l => l.Provider).Distinct().ToListAsync();
-        _methods = providers.Count == 0 ? "a Rigging password and authenticator code"
+        _methods = providers.Count == 0 ? "a Rigging password and two-factor code"
             : string.Join(" or ", providers.Select(p => p == AdminOrigins.Ldap ? "LDAP" : Settings.Provider(p)?.Name ?? p));
         var now = DateTimeOffset.UtcNow;
         _sessions = await db.AdminSessions.AsNoTracking()
