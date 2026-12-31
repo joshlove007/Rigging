@@ -45,7 +45,10 @@ The order keeps the app reachable through the gate the whole time, apart from th
    firewall rule of §4 never needs changing), labelled `io.rigging.app`. Connect the gate container and the app's web
    service, with the alias `rg-<app>`. No restart.
 2. **Route.** Change the gate route's upstream from the host port (`http://192.168.0.113:2283`) to the alias and the
-   container port (`http://rg-immich:2283`), through HomePort as Rig does today. Check the public name answers.
+   container port (`http://rg-immich:2283`), with a `gate.app.update` plan op (HomePort's
+   `PATCH /api/admin/v1/gate/apps/{id}`, which updates Rigging's own gate app in place). It sends `If-Match` with the
+   version Rigging read; on `412` Rigging reads the app again and re-plans, never overwrites. HomePort refuses a change
+   to another owner's app (`403 owner.not-yours`). Check the public name answers.
 3. **Recreate (the one restart).** Add a Rigging-owned override to the app's compose project (2.2). For each changed
    service it sets `ports: !reset []` and `networks: !override` with the service's own stack networks plus
    `rg-<app>` (external, with the alias), so networks shared with other stacks drop out. Then `up` with
@@ -137,7 +140,8 @@ Unrig runs the steps backwards from the isolation record, never from guesses:
 1. Remove Rigging's override if its hash still matches (otherwise, and on the fallback, write the three-way merge of 2.2) and `up` with
    `pullPolicy: "never"`. The user's own file, with any edits Josh made since, brings the ports and original networks
    back. Right after, the agent connects the app to `rg-<app>` again live, so the gate path still works.
-2. Point the gate route back at the original upstream.
+2. Point the gate route back at the original upstream, with `gate.app.update` and `If-Match` as in 2.1 (on `412`,
+   read again and re-plan).
 3. Disconnect the gate and the app from `rg-<app>`, delete the network, release its /24.
 
 Because the change is additive, Josh's later edits to his own file are never touched, and nothing Rigging took away
@@ -319,8 +323,7 @@ OwnWaters chat.
 6. **Subnet pool:** use the Library's pilot range `10.251.0.0/18` for both, so one firewall rule covers everything?
    *Recommended: yes.*
 
-**For the HomePort chat, not Josh:** the gate's container gets connected to `rg-*` networks by Rigging; Rig needs
-to change a route's upstream (an update op, or delete and add in one HomePort plan); and whether Rigging may add the
+**For the HomePort chat, not Josh:** the gate's container gets connected to `rg-*` networks by Rigging; and whether Rigging may add the
 `rg-*` networks to HomePort's own compose file, as #107's mount step does, so a HomePort recreate keeps them (2.2).
 
 ### Cost, in agent build time
