@@ -180,7 +180,7 @@ else
                 if (!result.Ok && edit.Type.Fields.Any(f => f.Key == "fingerprint") && Fingerprint().Match(result.Message) is { Success: true } seen)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" Disabled="_busy" OnClick="() => PinAsync(seen.Value)">
-                        It matches: pin this certificate
+                        It matches: pin this certificate and save
                     </MudButton>
                 }
             }
@@ -532,12 +532,13 @@ else
 
     private void Cancel() => (_edit, _editResult) = (null, null);
 
-    // Tried again at once, so the pin is seen to work or not.
+    // Saved (and audited) before anything is sent to the certificate just accepted: the save's own check then shows on
+    // the card whether it works. A save that's refused sends nothing.
     private Task PinAsync(string fingerprint)
     {
         _edit!.Values["fingerprint"] = fingerprint;
         _editResult = null;
-        return TestEditAsync();
+        return SaveAsync();
     }
 
     private ConnectionDraft Draft(Editing edit)
