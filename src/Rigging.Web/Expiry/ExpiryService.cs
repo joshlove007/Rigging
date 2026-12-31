@@ -260,6 +260,7 @@ public sealed partial class ExpiryService(
         TlsExpirySource.SourceId => "the certificates",
         RiggingExpirySource.SourceId => "its own sign-in secrets and tokens",
         ConnectionsExpirySource.SourceId => "the connections",
+        StoreExpirySource.SourceId => "the hosts' secret stores",
         _ => $"the {source} list",
     };
 

@@ -14,6 +14,7 @@ public static class ExpirySetup
         services.AddExpirySource<TlsExpirySource>();
         services.AddExpirySource<RiggingExpirySource>();
         services.AddExpirySource<ConnectionsExpirySource>();
+        services.AddExpirySource<StoreExpirySource>();
         services.AddSingleton<ExpiryService>();
         services.AddHostedService(sp => sp.GetRequiredService<ExpiryService>());
     }

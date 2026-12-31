@@ -27,15 +27,19 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
         var notes = list.Hosts.Where(h => h.Problem is not null)
             .Select(h => $"The connections kept on {h.Name} couldn't be read ({h.Problem!.TrimEnd('.')}); dates set for them are still shown.")
             .ToList();
-        return new ExpirySourceResult(Items(list.Connections), notes);
+        // What a host's open secret store holds is listed by the store's source, with more to say (kind, when replaced).
+        var inStores = StoreExpirySource.Keys(await StoreExpirySource.ReadStoresAsync(context.Db, ct));
+        return new ExpirySourceResult(Items(list.Connections, inStores), notes);
     }
 
-    internal static IReadOnlyList<ExpiryItem> Items(IEnumerable<ConnectionInfo> connections) =>
+    /// <param name="inStores">Keys the store source lists already; those are left out.</param>
+    internal static IReadOnlyList<ExpiryItem> Items(IEnumerable<ConnectionInfo> connections, IReadOnlySet<string>? inStores = null) =>
         [.. connections
             .Where(c => !c.Derived)
             .SelectMany(c => (ProviderCatalog.Find(c.Provider)?.Fields ?? [])
                 .Where(f => f.Secret && c.Values.TryGetValue(f.Key, out var value) && value.Value is not null)
-                .Select(f => Item(c, f)))];
+                .Select(f => Item(c, f)))
+            .Where(i => inStores?.Contains(i.Key) != true)];
 
     private static ExpiryItem Item(ConnectionInfo connection, ProviderField field)
     {
