@@ -32,9 +32,9 @@
         }
         else
         {
-            <div class="mb-2">
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="FindAsync">Find my public IP</MudButton>
-                <span class="rg-muted rg-small ml-2">Asks your router, or else an address service (api.ipify.org unless you chose one), once.</span>
+            <div class="mb-2" data-rg-submit="public-address.find">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("public-address.find", FindAsync))">Find my public IP</MudButton>
+                <span class="rg-muted rg-small ml-2">Saves what it finds as your expected address. Asks your router, or else an address service (api.ipify.org unless you chose one), once.</span>
             </div>
         }
     }

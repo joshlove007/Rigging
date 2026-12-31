@@ -89,9 +89,9 @@ else
             }
             @if (_suggested is not null && string.IsNullOrWhiteSpace(_addresses) && !_detected.Contains(_suggested))
             {
-                <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">
-                    Your HomePort routes send this host's ports to <strong>@_suggested</strong>.
-                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestion">Use it</MudButton>
+                <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2" data-rg-submit="host.suggested">
+                    Your HomePort routes send this host's ports to <strong>@_suggested</strong>. Save it as this host's address:
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="@(() => Guard.RunAsync("host.suggested", UseSuggestion))">Use it</MudButton>
                 </MudAlert>
             }
             <div data-rg-submit="host.network">

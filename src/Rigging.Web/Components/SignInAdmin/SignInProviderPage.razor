@@ -85,8 +85,9 @@ else
                         {
                             <MudText Typo="Typo.body2" Class="rg-muted">No certificate yet. Create one, then upload its public part to the app registration.</MudText>
                         }
-                        <div class="mt-2">
-                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="CreateCertificateAsync" Disabled="_busy">
+                        <div class="mt-2" data-rg-submit="signin.certificate">
+                            <p class="rg-small rg-muted mb-1">Makes a new certificate for signing in with <strong>@(_stored?.Name ?? Id)</strong>.</p>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("signin.certificate", CreateCertificateAsync))" Disabled="_busy">
                                 @(_thumbprint is null ? "Create certificate" : "Replace certificate")
                             </MudButton>
                         </div>

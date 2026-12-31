@@ -137,7 +137,7 @@
                        OnClick="ToggleDrawer">Menu</MudButton>
             @* Times on every page in the viewer's own time zone (UX-016). *@
             <main id="main" tabindex="-1">
-                <BrowserZone>@Body</BrowserZone>
+                <BrowserZone><Rigging.Web.Components.Parts.FramedRefusalBoundary>@Body</Rigging.Web.Components.Parts.FramedRefusalBoundary></BrowserZone>
             </main>
         </MudContainer>
     </MudMainContent>

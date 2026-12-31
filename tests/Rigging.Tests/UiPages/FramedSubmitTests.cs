@@ -1,5 +1,7 @@
 using System.Net;
+using System.Reflection;
 using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor;
 using Rigging.Contracts;
@@ -8,6 +10,7 @@ using Rigging.Web.Api;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Framing;
+using Rigging.Web.Hosting;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
 namespace Rigging.Tests.UiPages;
@@ -256,7 +259,7 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
     private static readonly Dictionary<string, string[]> Safe = new()
     {
         ["MainLayout.razor"] = ["() => ChooseThemeAsync(ThemeChoice.Dark)", "() => ChooseThemeAsync(ThemeChoice.Light)", "() => ChooseThemeAsync(ThemeChoice.System)", "@context.ToggleAsync", "ToggleDrawer"],
-        ["ComposePage.razor"] = ["CheckAsync", "v => Changed(() => _env = v)", "v => Changed(() => _hostId = v)", "v => Changed(() => _project = v)", "v => Changed(() => _yaml = v)"],
+        ["ComposePage.razor"] = ["CheckAsync", "UploadComposeAsync", "UploadEnvAsync", "v => Changed(() => _env = v)", "v => Changed(() => _hostId = v)", "v => Changed(() => _project = v)", "v => Changed(() => _yaml = v)"],
         ["DirectoryPage.razor"] = ["SelectHostAsync"],
         ["LibraryPage.razor"] = ["SelectHostAsync"],
         ["AppDetail.razor"] = ["CheckAgainAsync", "CheckBackupsAsync", "CheckImagesAsync", "RefreshAsync"],
@@ -265,14 +268,15 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         ["DnsZonePage.razor"] = ["() => StartEdit(record)", "() => StartNew(name)", "CancelEdit", "LoadAsync"],
         // Showing a quieted item again hides nothing.
         ["Home.razor"] = ["() => ShowAgainAsync(row)", "CheckAgainAsync"],
-        ["HostDetail.razor"] = ["CancelStepUp", "UseSuggestion"],
+        ["HostDetail.razor"] = ["CancelStepUp"],
         // How long before a host counts as offline, and how often agents report.
         ["Hosts.razor"] = ["() => CopyAsync(command)", "@(() => SaveOfflineAsync(reset: false))", "@(() => SaveOfflineAsync(reset: true))", "@(() => SaveTimingAsync(reset: false))", "@(() => SaveTimingAsync(reset: true))", "StartAdding", "StopAdding"],
         ["ReverseProxy.razor"] = ["() => Add()", "() => Edit(item)", "() => _form = null", "LoadAsync"],
         // Never framed (SecurityHeaders.TopLevelOnlyPaths), and its changes are checked in HostingSettings.
         ["SettingsAddress.razor"] = ["() => AddAncestorAsync(_ancestor)", "() => AddAncestorAsync(suggestion)", "() => AddProxyAsync(_proxy)", "() => remove(entry.Value)", "AddressTyped", "SaveAddressAsync", "SaveAgentsAsync", "UndoAddressAsync", "on => SetFullAppAsync(entry.Value, on)"],
-        ["SettingsAlerts.razor"] = ["on => Choose(admin.Id, on)"],
+        ["SettingsAlerts.razor"] = ["on => Choose(admin.Id, on)", "TestAsync"],
         ["SettingsBackups.razor"] = ["BackUpNowAsync"],
+        ["SettingsDns.razor"] = ["ReloadAsync"],
         // Dates a person types in for things Rigging can't read.
         ["SettingsExpiring.razor"] = ["() => ClearAsync(item)", "() => Edit(item)", "() => SaveAsync(item)", "() => _editing = null", "CheckAsync"],
         ["TestButton.razor"] = ["() => OnTest.InvokeAsync(Channel)"],
@@ -283,17 +287,15 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         ["CopyBox.razor"] = ["CopyAsync"],
         // The guard's own second factor: a typed code.
         ["FramedSubmitGuard.razor"] = ["() => Finish(false)", "ConfirmAsync"],
-        ["HostControlPanel.razor"] = ["PickAsync"],
-        ["IssueList.razor"] = ["() => OnQuiet.InvokeAsync(issue)"],
-        // Asking for a plan changes nothing; the plan's own button is the submit.
-        ["StackAdoptPanel.razor"] = ["() => (_plan, _stepUp) = (null, null)", "() => PlanAsync(AgentOps.StackAdopt)", "() => PlanAsync(AgentOps.StackRelease)", "() => PlanAsync(AgentOps.StackRemove)", "() => PlanAsync(AgentOps.StackRestart)", "() => PlanAsync(AgentOps.StackStart)", "() => PlanAsync(AgentOps.StackStop)"],
+        ["HostControlPanel.razor"] = ["PickAsync", "LoadAsync"],
         ["StepUpPrompt.razor"] = ["OnCancel"],
         ["UnsavedChangesBar.razor"] = ["OnDiscard"],
+        // Asking for a plan changes nothing; the plan's own button is the submit.
+        ["StackAdoptPanel.razor"] = ["() => (_plan, _stepUp) = (null, null)", "() => PlanAsync(AgentOps.StackAdopt)", "() => PlanAsync(AgentOps.StackRelease)", "() => PlanAsync(AgentOps.StackRemove)", "() => PlanAsync(AgentOps.StackRestart)", "() => PlanAsync(AgentOps.StackStart)", "() => PlanAsync(AgentOps.StackStop)"],
         ["AzureSignInPanel.razor"] = ["CancelAsync", "StartAsync", "on => Choose(zone.Line, on)"],
         ["ConnectionsPanel.razor"] = ["() => Add(type)", "() => Edit(connection)", "() => TestAsync(connection)", "Cancel", "HostChanged", "TestEditAsync", "v => edit.Set(field.Key, v)"],
         ["DockedCard.razor"] = ["KeepSideMenuAsync"],
         ["DuckDnsSetupPanel.razor"] = ["StartOver"],
-        ["PublicAddressCard.razor"] = ["FindAsync"],
         ["AccountPage.razor"] = ["() => SetPictureAsync(null)", "@context.OpenFilePickerAsync", "SaveNameAsync", "UploadAsync"],
         ["LdapPage.razor"] = ["() => _groups.Add(new())", "() => _groups.Remove(row)", "@context.OpenFilePickerAsync", "TestAsync", "TestSignInAsync"],
         ["LocalAccountsPage.razor"] = ["TestAsync"],
@@ -305,13 +307,38 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         ["WirePanel.razor"] = ["@(on => _dns = on)", "BackToFormAsync", "CheckAgainAsync", "ChooseService", "PortalChangedAsync"],
     };
 
+    // Handlers handed to a part that guards the button calling them.
+    private static readonly HashSet<(string File, string Kind)> GuardedInside =
+    [
+        ("ReverseProxy.razor", "OnSetUp"),
+        ("Home.razor", "OnQuiet"),
+    ];
+
+    // These only close or put back what's on the screen, wherever they are.
+    private static readonly HashSet<string> Backing = ["OnCancel", "OnDiscard", "OnBeforeInternalNavigation"];
+
+    // Its path is never framed (SecurityHeaders.TopLevelOnlyPaths), so a change there needs no click the guard passed.
+    private static readonly HashSet<string> NeverFramed = ["SettingsAddress.razor"];
+
+    // Harmless although the code behind them can reach a change the server checks: they only ask the agent what a change
+    // would do, or whether it could (AgentConnections lets exactly those through), or take the branch that hides nothing.
+    private static readonly HashSet<(string File, string Method)> ReachesButDoesNot =
+    [
+        ("Home.razor", "ShowAgainAsync"),
+        ("StackAdoptPanel.razor", "PlanAsync"),
+        ("LibraryPage.razor", "SelectHostAsync"),
+        ("DirectoryPage.razor", "SelectHostAsync"),
+    ];
+
     /// <summary>
     /// Every control that can submit something, not samples (Dock A26): each click or change binding is guarded, asks a
-    /// guarded question first, or is listed above as changing nothing that matters.
+    /// guarded question first, or is listed above as changing nothing that matters. A listed one must not lead to a change
+    /// the server checks, and a question counts only when it's asked every time.
     /// </summary>
     [Fact]
     public void Every_control_is_guarded_asks_first_or_is_known_to_change_nothing_that_matters()
     {
+        Assert.Contains("/settings/address", SecurityHeaders.TopLevelOnlyPaths);
         var wrong = new List<string>();
         var seen = new HashSet<(string, string)>();
         foreach (var (file, text) in Pages())
@@ -330,18 +357,37 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
                 }
 
                 // The save bar and the step-up prompt guard their own buttons.
-                if (kind is "OnSave" or "OnConfirm" || Asks(text, handler))
+                if (kind is "OnSave" or "OnConfirm" || GuardedInside.Contains((file, kind)) || Asks(file, text, handler))
                 {
                     continue;
                 }
 
-                if (Safe.GetValueOrDefault(file)?.Contains(handler) == true)
+                var listed = Safe.GetValueOrDefault(file)?.Contains(handler) == true;
+                if (listed || Backing.Contains(kind))
                 {
-                    seen.Add((file, handler));
+                    if (listed)
+                    {
+                        seen.Add((file, handler));
+                    }
+
+                    foreach (var (name, path) in NeverFramed.Contains(file) ? [] : Changes(file, handler))
+                    {
+                        if (!ReachesButDoesNot.Contains((file, name)))
+                        {
+                            wrong.Add($"{file}: \"{handler}\" is listed as harmless, but {path}");
+                        }
+                    }
+
                     continue;
                 }
 
                 wrong.Add($"{file}: {kind}=\"{handler}\" isn't guarded");
+            }
+
+            // A region holds a control and the words for it: a control that is its own region shows the guard no words.
+            foreach (Match own in ControlAsRegion().Matches(text))
+            {
+                wrong.Add($"{file}: <{own.Groups[1].Value}> is its own data-rg-submit region");
             }
 
             // Plain HTML posts: in a region, with the token the guard fills in.
@@ -359,8 +405,8 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         Assert.True(wrong.Count == 0, string.Join('\n', wrong));
     }
 
-    // A handler that only goes on after a ConfirmDialogs question, whose answer is the guarded submit.
-    private static bool Asks(string text, string handler)
+    // A handler that asks a ConfirmDialogs question every time it runs, whose answer is then the guarded submit.
+    private static bool Asks(string file, string text, string handler)
     {
         var name = Method().Matches(handler).Select(m => m.Groups[1].Value).FirstOrDefault(n => n.EndsWith("Async", StringComparison.Ordinal));
         if (name is null)
@@ -368,10 +414,19 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
             return false;
         }
 
-        // The app page's ActAsync only holds its busy flag around ActOnceAsync, which asks.
-        if (name == "ActAsync" && text.Contains("await ActOnceAsync(action)", StringComparison.Ordinal))
+        // The app pages ask for everything but Start, which has its own guarded button: fine for a button that names
+        // another action. Their ActAsync may only hold a busy flag around ActOnceAsync.
+        if (file is "AppDetail.razor" or "Containers.razor" && name == "ActAsync" &&
+            OtherThanStart().IsMatch(handler) && text.Contains("if (action != AppAction.Start)", StringComparison.Ordinal))
         {
-            name = "ActOnceAsync";
+            return true;
+        }
+
+        // The users page asks for the two commands that sign someone out; a button that names one of them is asked about.
+        if (file == "UsersPage.razor" && name == "ChangeAsync" && (handler.Contains(", Disable)") || handler.Contains(", ResetTotp)")) &&
+            text.Contains("if (command is Disable or ResetTotp &&", StringComparison.Ordinal))
+        {
+            return true;
         }
 
         var start = Regex.Match(text, $@"\n    (private|public)[^\n]*\b{name}\([^\n]*");
@@ -381,10 +436,78 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         }
 
         var end = text.IndexOf("\n    }", start.Index + start.Length, StringComparison.Ordinal);
-        var body = text[start.Index..(end < 0 ? text.Length : end)];
-        return body.Contains("Confirm.AskAsync(", StringComparison.Ordinal) || body.Contains("Confirm.ChooseAsync(", StringComparison.Ordinal) ||
-            body.Contains("await ConfirmAsync(", StringComparison.Ordinal);
+        return AsksEveryTime(text[start.Index..(end < 0 ? text.Length : end)]);
     }
+
+    /// <summary>
+    /// Whether the method's question is one it can't get past: not inside an <c>if</c> or a <c>switch</c>, and not behind a
+    /// condition in its own statement.
+    /// </summary>
+    private static bool AsksEveryTime(string method)
+    {
+        var lines = method.Split('\n');
+        var blocks = new Stack<string>();
+        for (var at = 0; at < lines.Length; at++)
+        {
+            var line = lines[at].Trim();
+            if (line == "{")
+            {
+                blocks.Push(at > 0 ? lines[at - 1].Trim() : string.Empty);
+            }
+            else if (line.StartsWith('}') && blocks.Count > 0)
+            {
+                blocks.Pop();
+            }
+
+            var question = Question().Match(line);
+            if (!question.Success)
+            {
+                continue;
+            }
+
+            var first = at;
+            while (first > 0 && lines[first - 1].Trim() is var above && above.Length > 0 && !above.EndsWith(';') && above is not ("{" or "}"))
+            {
+                first--;
+            }
+
+            var before = string.Join(' ', lines[first..at].Select(l => l.Trim())) + " " + line[..question.Index];
+            // The method's own block, and any try around the question, are all it may sit in.
+            // "Busy, or they said no: stop" is fine; anything else before it in the statement can skip the question.
+            var skips = before.Contains("&&", StringComparison.Ordinal) || before.Contains('?') ||
+                (before.Contains("||", StringComparison.Ordinal) && !before.TrimEnd().EndsWith('!'));
+            return blocks.Reverse().Skip(1).All(header => header == "try") && !skips;
+        }
+
+        return false;
+    }
+
+    // The changes the server checks that a binding's handler can lead to, by the methods it names.
+    private static IEnumerable<(string Method, string Path)> Changes(string file, string handler)
+    {
+        var type = typeof(FramedSubmits).Assembly.GetTypes().Single(t =>
+            t.Name == Path.GetFileNameWithoutExtension(file) && typeof(ComponentBase).IsAssignableFrom(t));
+        var named = Word().Matches(handler).Select(m => m.Value).ToHashSet(StringComparer.Ordinal);
+        foreach (var method in type.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic |
+            BindingFlags.DeclaredOnly).Where(m => named.Contains(m.Name)))
+        {
+            if (FramedReach.Path(method) is { } path)
+            {
+                yield return (method.Name, path);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("        if (!await Confirm.AskAsync(\"Delete it?\", \"Gone.\", \"Delete\", \"Cancel\"))\n        {\n            return;\n        }", true)]
+    [InlineData("        try\n        {\n            var yes = await Confirm.AskAsync(\"Delete it?\", \"Gone.\", \"Delete\", \"Cancel\");\n        }", true)]
+    [InlineData("        if (_used && !await Confirm.AskAsync(\n                \"Replace it?\", \"Used at once.\", \"Replace\", \"Cancel\"))\n        {\n            return;\n        }", false)]
+    [InlineData("        if (_used)\n        {\n            await Confirm.AskAsync(\"Replace it?\", \"Used at once.\", \"Replace\", \"Cancel\");\n        }", false)]
+    [InlineData("        if (_busy || !await Confirm.AskAsync(\"Delete it?\", \"Gone.\", \"Delete\", \"Cancel\"))\n        {\n            return;\n        }", true)]
+    [InlineData("        var yes = !_used || await Confirm.AskAsync(\"Replace it?\", \"Used at once.\", \"Replace\", \"Cancel\");", false)]
+    [InlineData("        await SaveAsync();", false)]
+    public void A_question_counts_only_when_it_is_asked_every_time(string body, bool expected) =>
+        Assert.Equal(expected, AsksEveryTime("\n    private async Task RunAsync()\n    {\n" + body + "\n"));
 
     private static IEnumerable<(string File, string Text)> Pages()
     {
@@ -418,7 +541,8 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         }
     }
 
-    [GeneratedRegex("(?<![\\w-])(OnClick|ValueChanged|CheckedChanged|SelectedValuesChanged|FilesChanged|OnConfirm|OnSave|OnKeyDown|OnKeyUp|OnSubmit|OnValidSubmit|@onclick|@onchange|@onsubmit|@onkeydown|@onkeyup)=\"")]
+    // Every way a page can be told to do something: component callbacks, DOM events and what runs after a bound value.
+    [GeneratedRegex("(?<![\\w-])(On[A-Z]\\w*|\\w+Changed|@on\\w+|@bind(?:-\\w+)?:(?:after|set))=\"")]
     private static partial Regex Binding();
 
     [GeneratedRegex("Guard\\.Run(?:Async)?\\(\"([\\w.-]+)\"")]
@@ -429,6 +553,18 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
 
     [GeneratedRegex(@"\b([A-Z]\w*)\b")]
     private static partial Regex Method();
+
+    [GeneratedRegex(@"await (Confirm\.(AskAsync|ChooseAsync)|ConfirmAsync)\(")]
+    private static partial Regex Question();
+
+    [GeneratedRegex(@"AppAction\.(Restart|Stop|Redeploy)\b")]
+    private static partial Regex OtherThanStart();
+
+    [GeneratedRegex(@"\b[A-Za-z_]\w*\b")]
+    private static partial Regex Word();
+
+    [GeneratedRegex("<(MudButton|MudIconButton|MudSwitch|MudCheckBox|MudMenuItem|MudChip|button|input|a)\\b[^<]*?data-rg-submit=")]
+    private static partial Regex ControlAsRegion();
 
     [GeneratedRegex("<form\\b[^>]*method=\"post\".*?</form>", RegexOptions.Singleline)]
     private static partial Regex Form();

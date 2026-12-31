@@ -167,12 +167,13 @@ internal static class FramedSubmit
 }
 
 /// <summary>Marks everything a circuit handles as that page's, so <see cref="FramedSubmit.Demand"/> checks it.</summary>
-internal sealed class FramedSubmitCircuitHandler(FramedSubmits page) : CircuitHandler
+internal sealed class FramedSubmitCircuitHandler(IServiceProvider circuit) : CircuitHandler
 {
     public override Func<CircuitInboundActivityContext, Task> CreateInboundActivityHandler(Func<CircuitInboundActivityContext, Task> next) =>
         async context =>
         {
-            FramedSubmit.Enter(page);
+            // Asked for here, not up front: its snackbar needs the circuit's navigation, which a handler is made before.
+            FramedSubmit.Enter(circuit.GetRequiredService<FramedSubmits>());
             try
             {
                 await next(context);

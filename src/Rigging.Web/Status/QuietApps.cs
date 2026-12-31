@@ -47,9 +47,12 @@ public static class QuietApps
     /// <param name="down">The containers <see cref="Down"/> names now.</param>
     public static Task QuietAsync(
         RiggingDb db, string hostId, string appId, string name, IReadOnlyList<string> down, string actor, string? address,
-        CancellationToken ct) =>
-        HomePortSettings.WriteAsync(db, Key(hostId, appId), s => s.Value = JsonSerializer.Serialize(down), actor, address,
+        CancellationToken ct)
+    {
+        Rigging.Web.Framing.FramedSubmit.Demand();
+        return HomePortSettings.WriteAsync(db, Key(hostId, appId), s => s.Value = JsonSerializer.Serialize(down), actor, address,
             QuietAction, Details(hostId, appId, name), ct);
+    }
 
     /// <summary>
     /// Rewrites which containers a quiet is waiting for. Nothing happens if the app was listed again meanwhile.

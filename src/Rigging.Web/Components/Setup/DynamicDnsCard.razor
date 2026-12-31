@@ -43,9 +43,12 @@
     }
     @if (_saved.Enabled && !Dirty)
     {
-        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Class="mt-2" Disabled="_checking" OnClick="@(() => Guard.RunAsync("dyndns.check", CheckNowAsync))" data-rg-submit="dyndns.check">
-            @(_checking ? "Checking..." : "Check now")
-        </MudButton>
+        <div class="mt-2" data-rg-submit="dyndns.check">
+            <p class="rg-small rg-muted mb-1">Looks up your public address now, and moves the kept DNS records if it changed.</p>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_checking" OnClick="@(() => Guard.RunAsync("dyndns.check", CheckNowAsync))">
+                @(_checking ? "Checking..." : "Check now")
+            </MudButton>
+        </div>
     }
     @if (_saved.Enabled && !Dirty)
     {
