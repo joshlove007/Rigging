@@ -120,7 +120,7 @@
 </Rigging.Web.Components.Tokens.TopLevelOnly>
 
 @code {
-    private static readonly AlertEvent[] Tier0 = [.. Enum.GetValues<AlertEvent>().Where(Alert.IsTier0)];
+    private static readonly AlertEvent[] Tier0 = [.. Enum.GetValues<AlertEvent>().Where(e => Alert.IsTier0(e) && e != AlertEvent.Missed)];
 
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;

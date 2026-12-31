@@ -278,6 +278,8 @@ public sealed class AlertsTests
             await db.SaveChangesAsync(Ct);
         }
 
+        await watcher.RestartAsync(Ct);
+
         // A first scan starts at the end of the log, so history doesn't alert.
         Assert.Equal(0, await watcher.ScanAsync(Ct));
         await SaveWebhookAndNtfyAsync(app, ntfy: false);
@@ -297,6 +299,112 @@ public sealed class AlertsTests
         var events = hooks.Requests.Select(r => r.Headers[AlertPayload.EventHeader]).Order();
         Assert.Equal(["alerts-changed", "host-pairing"], events);
         Assert.Equal(0, await watcher.ScanAsync(Ct));
+    }
+
+    [Fact]
+    public async Task After_a_restart_what_was_audited_but_not_alerted_yet_goes_out_once()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        await watcher.ScanAsync(Ct);
+        await WaitUntilAsync(() => hooks.Requests.Count == 1);
+
+        // Audited, then Rigging stops before the watcher reads it.
+        await AuditAsync(app, "host.paired");
+        await watcher.RestartAsync(Ct);
+        await watcher.ScanAsync(Ct);
+        await WaitUntilAsync(() => hooks.Requests.Count == 2);
+        await WaitUntilAsync(() => State(app).Done.Count == 0 && State(app).After == LastAuditId(app));
+
+        // Everything delivered is past the checkpoint now, so another restart sends nothing again.
+        await watcher.RestartAsync(Ct);
+        Assert.Equal(0, await watcher.ScanAsync(Ct));
+        await Task.Delay(200, Ct);
+        Assert.Equal(["alerts-changed", "host-pairing"], hooks.Requests.Select(r => r.Headers[AlertPayload.EventHeader]));
+    }
+
+    [Fact]
+    public async Task An_alert_delivered_before_a_restart_is_never_sent_again()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var first = await AuditAsync(app, "host.paired");
+        var second = await AuditAsync(app, "host.removed");
+
+        // Stopped with the first delivered and the second still queued.
+        await SetStateAsync(app, new AlertWatcher.CheckpointState(first - 1, [first]));
+        await watcher.RestartAsync(Ct);
+        await watcher.ScanAsync(Ct);
+        await WaitUntilAsync(() => hooks.Requests.Count == 1);
+        await Task.Delay(200, Ct);
+
+        Assert.Equal("host-pairing", Assert.Single(hooks.Requests).Headers[AlertPayload.EventHeader]);
+        Assert.Contains($"entry {second}", Encoding.UTF8.GetString(hooks.Requests[0].Body), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Alerts_older_than_a_day_after_a_restart_become_one_missed_alert()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var start = LastAuditId(app);
+        for (var i = 0; i < 3; i++)
+        {
+            await AuditAsync(app, "connections.save", DateTimeOffset.UtcNow.AddDays(-2));
+        }
+
+        await AuditAsync(app, "host.paired");
+        await AuditAsync(app, "host.removed");
+        await SetStateAsync(app, new AlertWatcher.CheckpointState(start, []));
+        await watcher.RestartAsync(Ct);
+        await watcher.ScanAsync(Ct);
+        await WaitUntilAsync(() => hooks.Requests.Count == 3);
+        await Task.Delay(200, Ct);
+
+        var events = hooks.Requests.Select(r => r.Headers[AlertPayload.EventHeader]).Order().ToList();
+        Assert.Equal(["host-pairing", "host-pairing", "missed"], events);
+        var missed = hooks.Requests.Single(r => r.Headers[AlertPayload.EventHeader] == "missed");
+        Assert.Contains("Rigging missed 3 alerts while it was stopped", Encoding.UTF8.GetString(missed.Body), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task At_most_200_alerts_are_caught_up_one_by_one_and_the_rest_are_counted()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var start = LastAuditId(app);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            for (var i = 0; i < AlertWatcher.CatchUpRows + 3; i++)
+            {
+                AuditLog.Add(db, "admin example", "host.paired", null);
+            }
+
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await SetStateAsync(app, new AlertWatcher.CheckpointState(start, []));
+        await watcher.RestartAsync(Ct);
+        // The tier-0 queue holds 100, so it takes a few scans; none is dropped.
+        while (hooks.Requests.Count < AlertWatcher.CatchUpRows + 1)
+        {
+            await watcher.ScanAsync(Ct);
+            await Task.Delay(50, Ct);
+        }
+
+        await Task.Delay(200, Ct);
+        Assert.Equal(AlertWatcher.CatchUpRows, hooks.Requests.Count(r => r.Headers[AlertPayload.EventHeader] == "host-pairing"));
+        var missed = hooks.Requests.Single(r => r.Headers[AlertPayload.EventHeader] == "missed");
+        Assert.Contains("Rigging missed 3 alerts", Encoding.UTF8.GetString(missed.Body), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -380,6 +488,40 @@ public sealed class AlertsTests
         }));
         _ = app.Services;
         return app;
+    }
+
+    private static async Task<AlertWatcher> ReadyWatcherAsync(WebApplicationFactory<Program> app)
+    {
+        // The running watcher's first scan sets the checkpoint; its next is a while off.
+        await WaitUntilAsync(() => Checkpoint(app) is not null);
+        return app.Services.GetRequiredService<AlertWatcher>();
+    }
+
+    private static async Task<long> AuditAsync(WebApplicationFactory<Program> app, string action, DateTimeOffset? at = null)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var entry = new AuditEntry { At = at ?? DateTimeOffset.UtcNow, Actor = "admin example", Action = action };
+        db.Audit.Add(entry);
+        await db.SaveChangesAsync(Ct);
+        return entry.Id;
+    }
+
+    private static long LastAuditId(WebApplicationFactory<Program> app)
+    {
+        using var scope = app.Services.CreateScope();
+        return scope.ServiceProvider.GetRequiredService<RiggingDb>().Audit.Max(a => a.Id);
+    }
+
+    private static AlertWatcher.CheckpointState State(WebApplicationFactory<Program> app) =>
+        JsonSerializer.Deserialize<AlertWatcher.CheckpointState>(Checkpoint(app)!)!;
+
+    private static async Task SetStateAsync(WebApplicationFactory<Program> app, AlertWatcher.CheckpointState state)
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await db.Settings.Where(s => s.Key == AlertWatcher.CheckpointKey)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Value, JsonSerializer.Serialize(state)), Ct);
     }
 
     private static string? Checkpoint(WebApplicationFactory<Program> app)

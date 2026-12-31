@@ -41,6 +41,9 @@ internal sealed partial class AlertSender(
     private readonly Lock _lock = new();
     private int _heldBack;
 
+    /// <summary>Told when an audit entry's alert is finished with, so the watcher can move its checkpoint.</summary>
+    public Func<long, CancellationToken, Task>? OnDone { get; set; }
+
     /// <summary>Alerts not queued since the start because they were throttled or the queue was full.</summary>
     public int HeldBack => Volatile.Read(ref _heldBack);
 
@@ -161,6 +164,35 @@ internal sealed partial class AlertSender(
         var alert = queued.Alert;
         try
         {
+            await SendAsync(queued, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Stopping: not finished, so the watcher sends it again after the restart.
+            return;
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogFailed(Alert.Key(alert.Event), exception.GetType().Name);
+        }
+
+        if (alert.AuditId is { } id && OnDone is { } done)
+        {
+            try
+            {
+                await done(id, CancellationToken.None);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                LogFailed(Alert.Key(alert.Event), exception.GetType().Name);
+            }
+        }
+    }
+
+    private async Task SendAsync(Queued queued, CancellationToken ct)
+    {
+        var alert = queued.Alert;
+        {
             var config = queued.Config ?? await store.ReadAsync(ct);
             if (!config.Settings.IsOn(alert.Event))
             {
@@ -177,13 +209,6 @@ internal sealed partial class AlertSender(
             }
 
             await Task.WhenAll(tries);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception) when (exception is not OutOfMemoryException)
-        {
-            LogFailed(Alert.Key(alert.Event), exception.GetType().Name);
         }
     }
 

@@ -18,6 +18,9 @@ internal enum AlertEvent
     /// <summary>Where alerts go changed (tier 0, sent to the old and the new channels).</summary>
     AlertsChanged,
 
+    /// <summary>Alerts Rigging couldn't send one by one after a stop (tier 0).</summary>
+    Missed,
+
     /// <summary>A certificate or secret is close to expiring.</summary>
     ExpiryWarning,
 
@@ -33,6 +36,9 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
 {
     public Guid Id { get; init; } = Guid.NewGuid();
 
+    /// <summary>The audit entry it's about, for the watcher's checkpoint (<see cref="AlertWatcher"/>).</summary>
+    public long? AuditId { get; init; }
+
     /// <summary>
     /// The A and B lists of the Logbook design (docs/design-events.md): changes to Rigging's own trust. Always sent by
     /// Rigging directly, whatever the event switches say, and ahead of anything else.
@@ -40,7 +46,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
     public bool Tier0 => IsTier0(Event);
 
     public static bool IsTier0(AlertEvent kind) => kind is AlertEvent.AdminChange or AlertEvent.SignInChange
-        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged;
+        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged or AlertEvent.Missed;
 
     public static string Key(AlertEvent kind) => kind switch
     {
@@ -49,6 +55,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.HostPairing => "host-pairing",
         AlertEvent.Credential => "credential",
         AlertEvent.AlertsChanged => "alerts-changed",
+        AlertEvent.Missed => "missed",
         AlertEvent.ExpiryWarning => "expiry-warning",
         _ => "test",
     };
@@ -60,6 +67,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.HostPairing => "Hosts paired or removed",
         AlertEvent.Credential => "Credentials changed",
         AlertEvent.AlertsChanged => "Alert settings changed",
+        AlertEvent.Missed => "Alerts missed while Rigging was stopped",
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
         _ => "Test",
     };

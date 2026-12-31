@@ -548,8 +548,10 @@ again or written to the audit log; leave a field empty to keep what's stored. Ch
 unless you type it again. Alerts only go to `https` addresses; never to this computer, link-local or cloud metadata
 addresses; and to private (LAN) addresses only with **Allow LAN addresses** on. Redirects aren't followed. **Send
 test** sends a test alert through a saved channel and shows the result. A failed delivery is retried after 10 seconds
-and a minute, then audited with the channel and reason. The page lists the latest deliveries. Alerts waiting to be
-sent when Rigging stops are lost; the audit log has the events.
+and a minute, then audited with the channel and reason. The page lists the latest deliveries. Rigging saves how far
+it got with every alert finished, so after a restart it sends what was still waiting, and never one it already
+delivered. If more than 200 are waiting, or some are over a day old, those older ones become one alert saying how many
+were missed, with their audit log entries.
 
 ## DuckDNS (free names)
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Data;
 using Rigging.Web.Expiry;
@@ -10,8 +11,9 @@ namespace Rigging.Web.Alerts;
 /// watcher, much reduced). Watching the log rather than calling from each feature means nothing that's audited can be
 /// missed, whichever code path wrote it. An alert is built from the action and who did it, never the entry's detail
 /// (it can hold names and values people typed), except for an expiry warning, whose detail is Rigging's own wording.
-/// Where it got to is saved, so a restart picks up from there; on its very first run it starts from the end of the log
-/// rather than alerting on history.
+/// Where it got to is saved with each alert finished, so after a restart it sends what was still queued or not yet read,
+/// and never one it already delivered (HomePort's checkpoint, adapted); on its very first run it starts from the end of
+/// the log rather than alerting on history.
 /// </summary>
 internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSender sender, TimeProvider time, ILogger<AlertWatcher> logger)
     : BackgroundService
@@ -79,6 +81,27 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
             $"{known.Title} by {by}{where}. If that wasn't expected, check the audit log (entry {id}).", entry.At, $"audit:{id}");
     }
 
+    /// <summary>On a start, entries older than this aren't alerted one by one but counted in one "missed" alert.</summary>
+    public static readonly TimeSpan CatchUpAge = TimeSpan.FromHours(24);
+
+    /// <summary>And at most this many are, the newest ones; the older rest are counted in the same way.</summary>
+    public const int CatchUpRows = 200;
+
+    private readonly SemaphoreSlim _saving = new(1, 1);
+    private readonly Lock _lock = new();
+    private readonly SortedSet<long> _pending = [];
+    private readonly SortedSet<long> _done = [];
+    private long _after = -1;
+    private long _scanned = -1;
+    private bool _loaded;
+
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        // Wired here rather than in the sender's constructor, which the watcher itself depends on.
+        sender.OnDone = MarkDoneAsync;
+        return base.StartAsync(cancellationToken);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(Interval, time);
@@ -100,7 +123,10 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    /// <summary>Reads what's new in the audit log, queues its alerts and saves where it got to. Returns how many it queued.</summary>
+    /// <summary>
+    /// Reads what's new in the audit log and queues its alerts. Returns how many it queued. The first scan after a start
+    /// reads the saved checkpoint and catches up on what came after it (see <see cref="CatchUpAge"/>).
+    /// </summary>
     internal async Task<int> ScanAsync(CancellationToken ct)
     {
         // One scan at a time, so an entry is never queued twice.
@@ -115,9 +141,24 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         }
     }
 
+    /// <summary>For tests: forget what's in memory, as a restart does, so the next scan starts from the saved checkpoint.</summary>
+    internal async Task RestartAsync(CancellationToken ct)
+    {
+        await _scanning.WaitAsync(ct);
+        lock (_lock)
+        {
+            (_loaded, _after, _scanned) = (false, -1, -1);
+            _pending.Clear();
+            _done.Clear();
+        }
+
+        _scanning.Release();
+    }
+
     public override void Dispose()
     {
         _scanning.Dispose();
+        _saving.Dispose();
         base.Dispose();
     }
 
@@ -125,49 +166,217 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == CheckpointKey, ct);
-        if (row is null || !long.TryParse(row.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var after))
+        var catchUp = false;
+        if (!_loaded)
         {
-            var last = await db.Audit.MaxAsync(a => (long?)a.Id, ct) ?? 0;
-            await SaveAsync(db, row, last, ct);
-            return 0;
+            var saved = await ReadStateAsync(db, ct);
+            if (saved is null)
+            {
+                // The very first run: start at the end, history doesn't alert.
+                var last = await db.Audit.MaxAsync(a => (long?)a.Id, ct) ?? 0;
+                lock (_lock)
+                {
+                    (_after, _scanned) = (last, last);
+                }
+
+                await SaveStateAsync(ct);
+                _loaded = true;
+                return 0;
+            }
+
+            lock (_lock)
+            {
+                _after = saved.After;
+                _done.UnionWith(saved.Done.Where(id => id > saved.After));
+                _scanned = saved.After;
+            }
+
+            _loaded = true;
+            catchUp = true;
         }
 
-        var queued = 0;
+        var queued = catchUp ? await MissedAsync(db, ct) : 0;
         while (true)
         {
-            var entries = await db.Audit.AsNoTracking().Where(a => a.Id > after).OrderBy(a => a.Id).Take(Batch).ToListAsync(ct);
+            var from = Volatile.Read(ref _scanned);
+            var entries = await db.Audit.AsNoTracking().Where(a => a.Id > from).OrderBy(a => a.Id).Take(Batch).ToListAsync(ct);
             if (entries.Count == 0)
             {
+                await SaveStateAsync(ct);
                 return queued;
             }
 
             foreach (var entry in entries)
             {
-                if (Classify(entry) is { } alert && sender.TryQueue(alert))
+                bool skip;
+                lock (_lock)
                 {
-                    queued++;
+                    skip = _done.Contains(entry.Id) || _pending.Contains(entry.Id);
+                }
+
+                if (!skip && Classify(entry) is { } found)
+                {
+                    var alert = found with { AuditId = entry.Id };
+                    lock (_lock)
+                    {
+                        _pending.Add(entry.Id);
+                    }
+
+                    if (sender.TryQueue(alert))
+                    {
+                        queued++;
+                    }
+                    else
+                    {
+                        lock (_lock)
+                        {
+                            _pending.Remove(entry.Id);
+                        }
+
+                        if (alert.Tier0)
+                        {
+                            // No room: stop here and try this one again on the next scan, never drop it.
+                            await SaveStateAsync(ct);
+                            return queued;
+                        }
+                    }
+                }
+
+                lock (_lock)
+                {
+                    _scanned = entry.Id;
                 }
             }
 
-            after = entries[^1].Id;
-            row = await SaveAsync(db, row, after, ct);
+            await SaveStateAsync(ct);
         }
     }
 
-    private static async Task<Setting> SaveAsync(RiggingDb db, Setting? row, long after, CancellationToken ct)
+    /// <summary>
+    /// After a start: the entries past the checkpoint that would alert but are too old or too many to send one by one are
+    /// marked done and counted in one tier-0 alert.
+    /// </summary>
+    private async Task<int> MissedAsync(RiggingDb db, CancellationToken ct)
     {
-        if (row is null)
+        var after = _after;
+        var cutoff = time.GetUtcNow() - CatchUpAge;
+        var candidates = new List<AuditEntry>();
+        await foreach (var entry in db.Audit.AsNoTracking().Where(a => a.Id > after).OrderBy(a => a.Id).AsAsyncEnumerable().WithCancellation(ct))
         {
-            row = new Setting { Key = CheckpointKey };
-            db.Settings.Add(row);
+            bool done;
+            lock (_lock)
+            {
+                done = _done.Contains(entry.Id);
+            }
+
+            if (!done && Classify(entry) is not null)
+            {
+                candidates.Add(entry);
+            }
         }
 
-        row.Value = after.ToString(CultureInfo.InvariantCulture);
-        row.UpdatedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(ct);
-        return row;
+        var missed = candidates.Where(e => e.At < cutoff).ToList();
+        var recent = candidates.Where(e => e.At >= cutoff).ToList();
+        if (recent.Count > CatchUpRows)
+        {
+            missed.AddRange(recent.Take(recent.Count - CatchUpRows));
+        }
+
+        if (missed.Count == 0)
+        {
+            return 0;
+        }
+
+        lock (_lock)
+        {
+            _done.UnionWith(missed.Select(e => e.Id));
+        }
+
+        var first = missed.Min(e => e.Id).ToString(CultureInfo.InvariantCulture);
+        var last = missed.Max(e => e.Id).ToString(CultureInfo.InvariantCulture);
+        var count = missed.Count.ToString(CultureInfo.InvariantCulture);
+        sender.TryQueue(new Alert(AlertEvent.Missed, "Missed alerts",
+            $"Rigging missed {count} alert{(missed.Count == 1 ? "" : "s")} while it was stopped (audit log entries {first} to {last}). See the audit log.",
+            time.GetUtcNow(), "missed:" + first));
+        await SaveStateAsync(ct);
+        return 1;
     }
+
+    /// <summary>Called by the sender once an entry's alert is finished with (delivered, failed for good, or switched off).</summary>
+    internal async Task MarkDoneAsync(long auditId, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            _pending.Remove(auditId);
+            _done.Add(auditId);
+        }
+
+        await SaveStateAsync(ct);
+    }
+
+    /// <summary>
+    /// Saves where alerting got to: every entry up to <c>After</c> is finished with, and so is each one in <c>Done</c>.
+    /// After a restart, entries past <c>After</c> not in <c>Done</c> are alerted again, so a queued alert is never lost and
+    /// a delivered one is never sent twice.
+    /// </summary>
+    private async Task SaveStateAsync(CancellationToken ct)
+    {
+        await _saving.WaitAsync(ct);
+        try
+        {
+            CheckpointState state;
+            lock (_lock)
+            {
+                // Everything scanned and not still pending is finished with, so the checkpoint moves up to the first one
+                // that is (or to the last one scanned).
+                var low = _pending.Count > 0 ? Math.Min(_pending.Min - 1, _scanned) : _scanned;
+                if (low > _after)
+                {
+                    _after = low;
+                }
+
+                _done.RemoveWhere(id => id <= _after);
+                state = new CheckpointState(_after, [.. _done]);
+            }
+
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == CheckpointKey, ct);
+            if (row is null)
+            {
+                row = new Setting { Key = CheckpointKey };
+                db.Settings.Add(row);
+            }
+
+            row.Value = JsonSerializer.Serialize(state);
+            row.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+        }
+        finally
+        {
+            _saving.Release();
+        }
+    }
+
+    internal static async Task<CheckpointState?> ReadStateAsync(RiggingDb db, CancellationToken ct)
+    {
+        var value = (await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == CheckpointKey, ct))?.Value;
+        if (string.IsNullOrEmpty(value))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<CheckpointState>(value);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal sealed record CheckpointState(long After, IReadOnlyList<long> Done);
 
     [LoggerMessage(LogLevel.Warning, "Reading the audit log for alerts failed: {Error}")]
     private partial void LogScanFailed(string error);
