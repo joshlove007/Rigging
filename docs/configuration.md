@@ -454,8 +454,9 @@ lost, as the store stays in the state folder, so update the agent again instead 
 The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
 you to show it: write it down or put it in your password manager, then click **I've saved it**, and the agent forgets
 it. Lost it, or think someone else has it? **Replace recovery key** on the same page makes a new one and shows it once;
-the old one stops working straight away. A backup made before the replace still opens with the old key, so replace
-those backups too if the old key may have leaked.
+the old one stops working straight away. A backup made before the replace still opens with the old key, and replacing
+the key doesn't change the secrets inside. If the old key may have leaked along with a backup, replace the secrets
+themselves (new API keys, tokens and passwords), and delete or replace those backups.
 
 Before it shows, replaces or uses a recovery key, Rigging asks you to confirm it's you, even though you're signed in:
 with a code from your authenticator app, or, if your second factor comes from your sign-in provider, by signing in
