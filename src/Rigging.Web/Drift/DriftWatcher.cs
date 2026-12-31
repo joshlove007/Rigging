@@ -234,8 +234,9 @@ public sealed partial class DriftWatcher : BackgroundService
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var state = await ReadAsync(db, ct);
-            if (state.Items.GetValueOrDefault(key) is not
-                { Listed: true, Print: "gone", Seen: { } seen, Finding: { CanPutBack: true } finding } item)
+            if (state.Items.GetValueOrDefault(key) is not { Listed: true, Print: "gone", Finding: { CanPutBack: true } finding } item
+                // DSM's rule in front of Caddy is made from Caddy's route as it is now; the rest as they were last seen.
+                || (key.StartsWith("front|", StringComparison.Ordinal) ? item.Now : item.Seen) is not { } seen)
             {
                 return (false, "It isn't missing any more, or Rigging can't make it again. Look at the list again.");
             }
@@ -251,7 +252,7 @@ public sealed partial class DriftWatcher : BackgroundService
             var (ok, message) = key[..key.IndexOf('|', StringComparison.Ordinal)] switch
             {
                 "dns" when record?.Dns is { } dns => await PutBackDnsAsync(dns, seen, actor, ct),
-                "proxy" when record?.Proxy is not null => await PutBackProxyAsync(db, item.Owner!, record, seen, actor, ct),
+                "proxy" or "front" when record?.Proxy is not null => await PutBackProxyAsync(db, item.Owner!, record, seen, actor, ct),
                 "forward" => await PutBackForwardAsync(finding.HostId!, seen, actor, ct),
                 _ => (false, "Rigging can't make that again."),
             };
@@ -437,6 +438,10 @@ public sealed partial class DriftWatcher : BackgroundService
                 {
                     var seen = before.GetValueOrDefault(DriftRules.ProxyKey(made.HostId, item.Record.Address))?.Seen;
                     observed.Add(DriftRules.Proxy(made, item.Record.Address, reply.Rules, seen, item.Key, item.AppId, now));
+                    if (DriftRules.Front(made, item.Record.Address, reply, item.Key, item.AppId, now) is { } front)
+                    {
+                        observed.Add(front);
+                    }
                 }
             }
         }
@@ -731,7 +736,11 @@ public sealed partial class DriftWatcher : BackgroundService
 
     private void OnRecordDeleted(string name, string type) => Deleted(DriftRules.DnsKey(name, type));
 
-    private void OnRuleDeleted(string hostId, string address) => Deleted(DriftRules.ProxyKey(hostId, address));
+    private void OnRuleDeleted(string hostId, string address)
+    {
+        Deleted(DriftRules.ProxyKey(hostId, address));
+        Deleted(DriftRules.FrontKey(hostId, address));
+    }
 
     private void Deleted(string key)
     {

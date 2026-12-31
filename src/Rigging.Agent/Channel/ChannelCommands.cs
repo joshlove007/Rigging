@@ -264,6 +264,7 @@ internal static class ChannelCommands
                 CanFront = () => connections.List(ConnectionKind.ReverseProxy).Any(c => c.Provider == ProviderCatalog.SynologyProxy),
             };
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler) { Edge = edge };
+            edge.ProxyRules = async ct => (await proxy.RulesAsync(ct)).Rules;
             var connectionOps = new ConnectionOperations(connections, settings,
                 [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images), edge],
                 pairing.HostId, state.SealingKeyPath)

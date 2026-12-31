@@ -70,8 +70,10 @@ internal static class EdgeConfig
             ["read_only"] = true,
             ["cap_drop"] = new JsonArray("ALL"),
             ["security_opt"] = new JsonArray("no-new-privileges:true"),
-            // Caddy runs as the agent's user, which the image's folders don't know.
-            ["tmpfs"] = new JsonArray("/data:mode=1777", "/config:mode=1777", "/tmp:mode=1777"),
+            // Caddy runs as the agent's user, which the image's folders don't know. Each path is one the image already has
+            // open to everyone: an older Docker (a Synology's) gives a tmpfs the image folder's permissions, whatever mode
+            // is asked for, and /data and /config there are root's.
+            ["tmpfs"] = new JsonArray("/data/caddy:mode=1777", "/config/caddy:mode=1777", "/tmp:mode=1777"),
             ["volumes"] = new JsonArray(
                 Bind("config", ConfigFolder, true), Bind("certs", CertificateFolder, true), Bind("admin", AdminFolder, false)),
             ["labels"] = new JsonObject

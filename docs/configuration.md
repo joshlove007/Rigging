@@ -310,7 +310,8 @@ the setting:
   framing site, turning **Everything works inside** on, and turning **Settings > Portals > Let HomePort's search find
   apps, containers and hosts** back on (Dock protocol section 12.2).
 - Inside another site (docked in HomePort) the same rules apply. A browser that can't run all of Rigging's checks in a
-  frame asks for a new code for each change there.
+  frame asks you to confirm each change there: with a new code, or, when your second factor comes from your sign-in
+  provider, in the sign-in window.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
   data folder, and at start keeps the stronger of the two for the setting and for each group. The settings card says so.
 - **How you confirm:** a code from your authenticator app, or an unused recovery code. If your second factor comes from
@@ -883,6 +884,7 @@ hourly instead (and on **Check again**), since reading them signs in to DSM, whi
 | A rigged app's DNS record | it's gone, changed or replaced | A missing record |
 | Other DNS records Rigging made | someone changed them | No |
 | A rigged app's DSM reverse proxy rule | it's gone, changed in DSM or made again by hand | A missing rule |
+| DSM's rule that sends a rigged app's name to Rigging's Caddy | it's gone or changed in DSM | A missing rule |
 | A rigged app's HomePort gate route | it's gone, turned off, renamed, sends people elsewhere, or who gets in changed (red unless it's surely fewer people) | No: unrig and rig again |
 | A rigged app's HomePort tab | it's gone or points elsewhere | No: unrig and rig again |
 | Router port forwards Rigging made | someone changed or removed them | A removed forward |
@@ -1072,7 +1074,7 @@ Rigging deploys one complete file of ready-made images. It refuses anything that
 - A **named volume** needs nothing. It's always new: its real name gets a random ending, so it never picks up what
   another app left behind.
 - A **folder** must be the app's own, `<allowed folder>/<project name>/...`, with no files in it yet and no other
-  container using it. The allowed folder is added under **Settings > Containers** (it takes 15 minutes), and the agent
+  container using it. The allowed folder is added under **Settings > Container managers** (it takes 15 minutes), and the agent
   must be able to see it: mount it read-only into the agent at the same path. Folders must sit side by side, not one
   inside another that the app can write.
 - `./data` is kept in Arcane's own folder for the project.

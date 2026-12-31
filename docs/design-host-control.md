@@ -125,7 +125,7 @@ A compromised control plane can send any request. So the agent decides, from its
   `io.rigging.plan`, so people and other tools can see whose they are.
 - **Protected projects are refused by every write**, whatever the registry says: Rigging itself, its agent and
   socket proxy, Arcane, HomePort, SHIP and Vaultwarden (by image repository, as `AppActions.Protected` does today, plus
-  a list the admin can add to in **Settings > Containers**). Removing an entry from that list is a tier-0 change (A.4).
+  a list the admin can add to in **Settings > Container managers**). Removing an entry from that list is a tier-0 change (A.4).
 - **Digest and repository pinning.** `stack.apply` refuses any image not written `repo@sha256:<digest>` in the rendered
   config, pulls only those, checks each pulled image's `RepoDigests`, and after create checks the container's image ID
   against the plan before starting it. Tags are for display. `build:` is refused. Each service's **repository** is

@@ -62,6 +62,9 @@ internal sealed partial class EdgeOperations(
     /// <summary>Whether a reverse proxy connection here (DSM) can send a name on to Caddy.</summary>
     public Func<bool> CanFront { get; init; } = () => false;
 
+    /// <summary>DSM's reverse proxy rules, to say which of them holds a port. None where DSM can't be asked.</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<ProxyRule>>> ProxyRules { get; set; } = _ => Task.FromResult<IReadOnlyList<ProxyRule>>([]);
+
     public Action<AgentAlert>? Alert { get; set; }
 
     public TimeSpan VerifyDelay { get; init; } = TimeSpan.FromSeconds(2);
@@ -188,8 +191,61 @@ internal sealed partial class EdgeOperations(
         }
 
         return https == 0
-            ? ((8443, null, back), PortNote(8443), "Ports 443 and 8443 are both in use on this computer. Free one of them.")
+            ? ((8443, null, back), PortNote(8443), await BothTakenAsync(containers, ct))
             : ((https, null, back), PortNote(https), null);
+    }
+
+    private async Task<string> BothTakenAsync(IReadOnlyList<ContainerInfo> containers, CancellationToken ct)
+    {
+        IReadOnlyList<ProxyRule> rules = [];
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        // This answers a page, so a DSM that's slow to say isn't waited for.
+        limit.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            rules = await ProxyRules(limit.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+        }
+
+        return "Ports 443 and 8443 are both in use on this computer. Free one of them. "
+            + $"{Holder(containers, rules, 443)} {Holder(containers, rules, 8443)}";
+    }
+
+    // Who holds a port, as far as the agent can tell, and where to free it.
+    private static string Holder(IReadOnlyList<ContainerInfo> containers, IReadOnlyList<ProxyRule> rules, int port)
+    {
+        static string Few(IEnumerable<string> names)
+        {
+            var all = names.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            return string.Join(", ", all.Take(3)) + (all.Count > 3 ? $" and {all.Count - 3} more" : "");
+        }
+
+        var publishing = containers.Where(c => !Ours(c) && c.Ports.Any(p => p.HostPort == port
+            && p.Protocol.Equals("tcp", StringComparison.OrdinalIgnoreCase))).Select(c => c.Name.TrimStart('/')).ToList();
+        if (publishing.Count > 0)
+        {
+            return $"Port {port} is published by the container {Few(publishing)}: stop it, or give it another port.";
+        }
+
+        var named = rules.Where(r => r.ConnectionId != EdgeNames.ConnectionId && r.SourcePort == port).Select(r => r.SourceHost).ToList();
+        if (named.Count > 0)
+        {
+            // Rules on 443 only share DSM's own port, so moving them frees nothing.
+            return port == 443
+                ? $"Port 443 is DSM's (its reverse proxy serves {Few(named)} there), and DSM keeps it either way, so free 8443."
+                : $"Port {port} is used by DSM's reverse proxy for {Few(named)}: change it in DSM under Control Panel > "
+                    + "Login Portal > Advanced > Reverse Proxy.";
+        }
+
+        var host = containers.Where(c => !Ours(c) && c.State == ContainerState.Running && c.Risk.HostNetwork)
+            .Select(c => c.Name.TrimStart('/')).ToList();
+        var maybe = host.Count > 0 ? $" It may be a container on the host network: {Few(host)}." : "";
+        return $"Port {port} is held by a program that publishes no container port.{maybe} "
+            + (port == 443
+                ? "On a Synology NAS that's DSM, which keeps it, so free 8443."
+                : "On a Synology NAS, look in Control Panel > Login Portal (DSM's own ports) and at Web Station's web portals.");
     }
 
     // Where a program on this computer could answer: its LAN addresses, the Docker gateways and Docker Desktop's name.
@@ -511,7 +567,7 @@ internal sealed partial class EdgeOperations(
         return
         [
             .. record.Routes.Select(r => new ProxyRule(EdgeNames.ConnectionId, "Caddy", r.Name, $"{r.Description} (Rigging)",
-                "https", r.Name, record.HttpsPort, r.Scheme, r.Host, r.Port, true)),
+                "https", r.Name, record.HttpsPort, r.Scheme, r.Host, r.Port, true, r.Front ? record.BackPort : null)),
         ];
     }
 

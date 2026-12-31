@@ -209,7 +209,8 @@ internal sealed partial class StackOperations(
         }
         else if (arcaneProjects.Names?.Contains(project) == true)
         {
-            problems.Add("Arcane manages this project, so Arcane does its changes.");
+            // It's never adopted, so there's nothing else for anyone to sort out.
+            return new(null, null, ["Arcane manages this project, so Arcane does its changes."], services);
         }
 
         foreach (var c in containers)
@@ -265,7 +266,7 @@ internal sealed partial class StackOperations(
         }
         else if (state.Folders.Count == 0)
         {
-            problems.Add("No folders are allowed yet: add the folder with your compose files in Settings > Containers.");
+            problems.Add("No folders are allowed yet: add the folder with your compose files in Settings > Container managers.");
         }
         else
         {
