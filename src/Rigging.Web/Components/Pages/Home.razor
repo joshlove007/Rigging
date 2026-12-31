@@ -53,13 +53,8 @@ else
     var published = apps.SelectMany(a => a.Status.Route.Routes.Select(r => (Route: r, Row: a)))
         .DistinctBy(p => (p.Route.Host, p.Route.PathPrefix))
         .OrderBy(p => p.Route.Host, StringComparer.Ordinal).ThenBy(p => p.Route.PathPrefix, StringComparer.Ordinal).ToList();
-    var certificates = apps.SelectMany(a => a.Status.Certificates).Where(c => c.DaysLeft is not null).OrderBy(c => c.DaysLeft).ToList();
-    // The inventory also knows Rigging's own name and keeps checking while nobody looks; the live status is fresher.
-    var nextCertificate = _expiry?.Items
-        .Where(i => i.Key.StartsWith(Rigging.Web.Expiry.TlsExpirySource.SourceId + ":", StringComparison.Ordinal) && i.ExpiresAt is not null)
-        .Select(i => (Days: Rigging.Web.Expiry.ExpiryRules.DaysLeft(i.ExpiresAt!.Value, Time.GetUtcNow()), i.Name))
-        .Concat(certificates.Select(c => (Days: c.DaysLeft!.Value, Name: c.Host)))
-        .OrderBy(c => c.Days).Select(c => ((int, string)?)c).FirstOrDefault();
+    // The expiry list also knows Rigging's own name; the live status is fresher where it checked.
+    var nextCertificate = ExpiryView.NextCertificate(_expiry?.Items ?? [], apps.Select(a => a.Status), Time.GetUtcNow());
     var issues = Issues();
 
     <div class="rg-stats">
@@ -246,9 +241,9 @@ else
     private IReadOnlyList<Issue> Issues()
     {
         var offline = _hosts!.Where(h => !h.Connected).Select(h => (h.Id, h.Name)).ToList();
-        var expiring = _expiry is null ? []
-            : ExpiryView.Summary(ExpiryView.Issues(_expiry.Items, Report!.Apps.Select(a => a.Status), Time.GetUtcNow()));
-        return [.. Attention.Find(Report!, offline).Concat(expiring).Concat(_strays).OrderByDescending(i => i.Tone)];
+        var found = ExpiryView.Combine(Attention.Find(Report!, offline), _expiry?.Items ?? [], Report!.Apps.Select(a => a.Status),
+            Time.GetUtcNow(), fold: true);
+        return [.. found.Concat(_strays).OrderByDescending(i => i.Tone)];
     }
 
     private async Task LoadExpiryAsync()

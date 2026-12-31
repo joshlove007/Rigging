@@ -26,7 +26,7 @@ public sealed record ExpiryAction(string Label, string Href, bool TopLevelOnly =
 /// <param name="ManualDate">An admin can set the date by hand, because the source can't know it.</param>
 /// <param name="Note">Why the date is unknown, or what else is worth knowing. Plain text, shown as text.</param>
 /// <param name="Steps">What to do about it when Rigging can't act itself, in short sentences.</param>
-/// <param name="Address">For a certificate served on host names: those names (to match the app status).</param>
+/// <param name="Address">For a certificate: the names it was read on, with the port when it isn't 443 ("rigging.example.com:8443"), to match the app status (which checks 443).</param>
 /// <param name="SoonDays">The first warning threshold, in days left (the later ones are <see cref="ExpiryRules.Thresholds"/>).</param>
 public sealed record ExpiryItem(
     string Key,

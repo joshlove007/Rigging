@@ -50,6 +50,8 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
 
     private readonly ConcurrentDictionary<(string Host, int Port), Reading> _last = new();
 
+    private volatile IReadOnlyList<TlsTarget> _lastTargets = [];
+
     public string Id => SourceId;
 
     public bool Probes => true;
@@ -74,10 +76,19 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
         targets.AddRange(apps.SelectMany(a => a.Address.Hosts.Select(h => new TlsTarget(h, 443,
             [new ExpiryUse($"{a.Name} on {hostNames.GetValueOrDefault(a.HostId, a.HostId)}", a.HostId, a.AppId)]))));
 
+        // Without HomePort or a host's inventory the names are only partly known: the ones known last are checked as well,
+        // so their certificates don't drop off the list (or lose their last reading) until the names can be read again.
+        var complete = homePortState.Problem is null && inventories.Count == hosts.Count;
+        var merged = Merge(complete ? targets : [.. targets, .. _lastTargets]);
+        if (complete)
+        {
+            _lastTargets = merged;
+        }
+
         var prober = StatusService.Prober(inventories, hosts.Select(h => h.Id), probes.IsConnected);
-        var result = await CheckAsync(Merge(targets), prober, context.Now, ct);
-        return homePortState.Problem is null ? result
-            : result with { Notes = [.. result.Notes, "HomePort couldn't be read, so the web addresses only it knows weren't checked."] };
+        var result = await CheckAsync(merged, prober, context.Now, ct);
+        return complete ? result
+            : result with { Notes = [.. result.Notes, "Not every web address could be read (HomePort or a host didn't answer), so the ones known last were checked too."] };
     }
 
     /// <summary>Checks the targets through <paramref name="prober"/>'s agent (null: none is connected) and makes the items.</summary>
@@ -135,7 +146,7 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
                 _ => $"It presented no readable certificate{(status.Problem is { } p ? $": {p}" : "")}.",
             };
             unknown.Add(new ExpiryItem($"{SourceId}:name:{Display(target)}", Display(target), "TLS certificate", target.UsedBy, null,
-                Note: problem, Steps: Steps(null), Address: [target.Host], SoonDays: ExpiryRules.CertificateSoonDays));
+                Note: problem, Steps: Steps(null), Address: [Display(target)], SoonDays: ExpiryRules.CertificateSoonDays));
         }
 
         var items = readings
@@ -163,7 +174,7 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
                     Issuer: ShortIssuer(status.Issuer),
                     Note: note.Length > 0 ? note : null,
                     Steps: Steps(status.Issuer),
-                    Address: [.. g.Select(r => r.Target.Host).Distinct(StringComparer.OrdinalIgnoreCase)],
+                    Address: [.. g.Select(r => Display(r.Target)).Distinct(StringComparer.OrdinalIgnoreCase)],
                     CheckedAt: g.Min(r => r.Reading.At),
                     SoonDays: ExpiryRules.CertificateSoonDays);
             });

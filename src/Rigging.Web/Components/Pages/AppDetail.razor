@@ -41,9 +41,7 @@ else
     var url = AppFacts.PublicUrl(app);
     var local = AppFacts.LocalUrl(row, _addresses);
     // The certificates and secrets it uses that expire soon, unless its status already says so.
-    var issues = AppFacts.Issues(row)
-        .Concat(ExpiryView.Issues(Expiry.Latest?.ForApp(app.HostId, app.AppId) ?? [], [app], Time.GetUtcNow()))
-        .OrderByDescending(i => i.Tone).ToList();
+    var issues = ExpiryView.Combine(AppFacts.Issues(row), Expiry.Latest?.ForApp(app.HostId, app.AppId) ?? [], [app], Time.GetUtcNow());
     var problems = issues.Where(i => i.Tone != Tone.Neutral).ToList();
     var notes = issues.Where(i => i.Tone == Tone.Neutral).ToList();
     var arcaneUrl = _extras?.ProjectUrl ?? (_extras is { ContainerUrls: [var onlyLink] } ? onlyLink.Url : null);

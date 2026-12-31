@@ -8,7 +8,8 @@ namespace Rigging.Web.Components.Parts;
 public enum Tone { Neutral, Good, Warn, Bad }
 
 /// <summary>Something worth a look, in plain words, with where to deal with it. Neutral ones are notes, not problems.</summary>
-public sealed record Issue(Tone Tone, string Title, string Detail, string? Href = null, string Action = "Open");
+/// <param name="CertificateHost">For "certificate expires soon": the name, so the expiry list can stand in for it.</param>
+public sealed record Issue(Tone Tone, string Title, string Detail, string? Href = null, string Action = "Open", string? CertificateHost = null);
 
 /// <summary>How an app is reached, for one line of a list: a short label and a sentence.</summary>
 public sealed record Access(string Label, Tone Tone, string Detail);
@@ -147,7 +148,8 @@ public static class AppFacts
         {
             if (certificate.State == CertificateState.Expiring)
             {
-                issues.Add(new Issue(Tone.Warn, $"Certificate for {certificate.Host} expires soon", certificate.Text, reach, "See certificate"));
+                issues.Add(new Issue(Tone.Warn, $"Certificate for {certificate.Host} expires soon", certificate.Text, reach, "See certificate",
+                    CertificateHost: certificate.Host));
             }
             else if (certificate.State is CertificateState.Invalid or CertificateState.NameMismatch or CertificateState.Unreachable)
             {

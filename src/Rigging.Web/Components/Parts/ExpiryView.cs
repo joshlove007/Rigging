@@ -20,27 +20,68 @@ public static class ExpiryView
     };
 
     /// <summary>
-    /// A warning for each item that warns and is soon, urgent or expired. A certificate is left out when the app status
-    /// already reports a problem with it on a name it's served on (<paramref name="apps"/>), so it isn't said twice.
+    /// The page's problems from the app status (<paramref name="status"/>) together with the expiry list's warnings,
+    /// worst first, each said once. The live status (checked every minute while someone looks) speaks for a name when it
+    /// reports a worse problem there, or a newer certificate than the hourly check saw (renewed since); the expiry
+    /// warning stands in for the status's milder "expires soon". <paramref name="fold"/>: past <see cref="MostIssues"/>,
+    /// the expiry warnings are one line (the overview).
     /// </summary>
-    public static IReadOnlyList<Issue> Issues(IEnumerable<ExpiryItem> items, IEnumerable<AppStatus> apps, DateTimeOffset now)
+    public static IReadOnlyList<Issue> Combine(
+        IEnumerable<Issue> status, IEnumerable<ExpiryItem> items, IEnumerable<AppStatus> apps, DateTimeOffset now, bool fold = false)
+    {
+        ArgumentNullException.ThrowIfNull(status);
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(apps);
+        var live = new Dictionary<string, CertificateCheck>(StringComparer.OrdinalIgnoreCase);
+        foreach (var check in apps.SelectMany(a => a.Certificates))
+        {
+            live.TryAdd(check.Host, check);
+        }
+
+        var shown = items
+            .Where(i => i.Warns)
+            .Select(i => (Item: i, Status: ExpiryRules.Status(i, now)))
+            .Where(p => p.Status is ExpiryStatus.Soon or ExpiryStatus.Urgent or ExpiryStatus.Expired)
+            // One certificate on several names: the live status speaking for any of them is fresher than the hourly check.
+            .Where(p => !p.Item.AddressList.Any(a => SpokenFor(a, p.Item, live, now)))
+            .ToList();
+        var warned = shown.SelectMany(p => p.Item.AddressList).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<Issue> expiring =
+            [.. shown.Select(p => new Issue(ToneOf(p.Status), Title(p.Item, now), Detail(p.Item), Path, "See expiring")).OrderByDescending(i => i.Tone)];
+        return
+        [
+            .. status.Where(i => i.CertificateHost is null || !warned.Contains(i.CertificateHost))
+                .Concat(fold ? Summary(expiring) : expiring)
+                .OrderByDescending(i => i.Tone),
+        ];
+    }
+
+    // A worse problem, or another certificate (a day's difference or more: renewed since the hourly check). An address
+    // with a port other than 443 ("host:8443") is never in the live status, which checks port 443 only.
+    private static bool SpokenFor(string address, ExpiryItem item, Dictionary<string, CertificateCheck> live, DateTimeOffset now) =>
+        live.TryGetValue(address, out var check) && check switch
+        {
+            { State: CertificateState.Invalid or CertificateState.NameMismatch or CertificateState.Unreachable } => true,
+            { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } days } =>
+                item.ExpiresAt is { } at && Math.Abs(days - ExpiryRules.DaysLeft(at, now)) > 1,
+            _ => false,
+        };
+
+    /// <summary>The soonest certificate expiry, from the live status where it checked the name and the hourly list elsewhere.</summary>
+    public static (int Days, string Name)? NextCertificate(IEnumerable<ExpiryItem> items, IEnumerable<AppStatus> apps, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(items);
         ArgumentNullException.ThrowIfNull(apps);
-        var covered = apps.SelectMany(a => a.Certificates)
-            .Where(c => c.State is CertificateState.Expiring or CertificateState.Invalid or CertificateState.NameMismatch or CertificateState.Unreachable)
-            .Select(c => c.Host)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return
-        [
-            .. items
-                .Where(i => i.Warns)
-                .Select(i => (Item: i, Status: ExpiryRules.Status(i, now)))
-                .Where(p => p.Status is ExpiryStatus.Soon or ExpiryStatus.Urgent or ExpiryStatus.Expired)
-                .Where(p => !p.Item.AddressList.Any(covered.Contains))
-                .Select(p => new Issue(ToneOf(p.Status), Title(p.Item, now), Detail(p.Item), Path, "See expiring"))
-                .OrderByDescending(i => i.Tone),
-        ];
+        var live = apps.SelectMany(a => a.Certificates).Where(c => c.DaysLeft is not null).ToList();
+        var checkedLive = live.Select(c => c.Host).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return items
+            .Where(i => i.Key.StartsWith(TlsExpirySource.SourceId + ":", StringComparison.Ordinal) && i.ExpiresAt is not null
+                && i.AddressList.Any(a => !checkedLive.Contains(a)))
+            .Select(i => (Days: ExpiryRules.DaysLeft(i.ExpiresAt!.Value, now), i.Name))
+            .Concat(live.Select(c => (Days: c.DaysLeft!.Value, Name: c.Host)))
+            .OrderBy(c => c.Days)
+            .Select(c => ((int, string)?)c)
+            .FirstOrDefault();
     }
 
     /// <summary>The overview's lines: one each, or one for all of them when there are more than <see cref="MostIssues"/>.</summary>

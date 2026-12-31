@@ -36,7 +36,9 @@
 else if (_report.Items.Count == 0)
 {
     <EmptyState Icon="@Icons.Material.Outlined.EventAvailable"
-                Text="Nothing that expires yet. Certificates show up once apps have web addresses, and secrets once you add connections." />
+                Text="@(_report.Notes.Count == 0
+                    ? "Nothing that expires yet. Certificates show up once apps have web addresses, and secrets once you add connections."
+                    : "Nothing found, but not everything could be read. The notes below say what.")" />
 }
 else
 {
@@ -149,18 +151,19 @@ else
         </table>
     </div>
 
-    @if (_report.Notes.Count > 0)
-    {
-        <details class="rg-notes mt-2">
-            <summary>@Format.Count(_report.Notes.Count, "note") from the last check</summary>
-            <ul class="rg-reasons">
-                @foreach (var note in _report.Notes)
-                {
-                    <li>@note</li>
-                }
-            </ul>
-        </details>
-    }
+}
+
+@if (_report is { Notes.Count: > 0 })
+{
+    <details class="rg-notes mt-2" open="@(_report.Items.Count == 0)">
+        <summary>@Format.Count(_report.Notes.Count, "note") from the last check</summary>
+        <ul class="rg-reasons">
+            @foreach (var note in _report.Notes)
+            {
+                <li>@note</li>
+            }
+        </ul>
+    </details>
 }
 
 @code {

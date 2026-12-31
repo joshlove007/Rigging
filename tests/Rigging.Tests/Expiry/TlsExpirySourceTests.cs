@@ -5,8 +5,10 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Rigging.Agent.Certificates;
 using Rigging.Contracts;
+using Rigging.Web.Data;
 using Rigging.Web.Expiry;
 using Rigging.Web.Hosting;
 
@@ -38,7 +40,7 @@ public sealed class TlsExpirySourceTests
         Assert.Equal(named.NotAfter.ToUniversalTime(), first.ExpiresAt!.Value.UtcDateTime);
         Assert.Equal("Rigging Test CA (Named)", first.Issuer);
         Assert.Equal("TLS certificate", first.Kind);
-        Assert.Equal(["localhost"], first.AddressList);
+        Assert.Equal([$"localhost:{server.Port}"], first.AddressList);
         Assert.Equal([$"localhost:{server.Port} (Photos on nas)"], first.UsedBy.Select(u => u.Text));
         Assert.True(first.IsUsedBy("h1", "compose:photos"));
         Assert.StartsWith("tls:", first.Key, StringComparison.Ordinal);
@@ -63,7 +65,7 @@ public sealed class TlsExpirySourceTests
         Assert.Equal(2, item.UsedBy.Count);
         Assert.True(item.IsUsedBy("h1", "compose:photos"));
         Assert.True(item.IsUsedBy("h1", "compose:wiki"));
-        Assert.Equal(["localhost", "127.0.0.1"], item.AddressList);
+        Assert.Equal([$"localhost:{server.Port}", $"127.0.0.1:{server.Port}"], item.AddressList);
         // The self-signed chain is reported, not hidden.
         Assert.Contains("untrusted chain", item.Note, StringComparison.Ordinal);
     }
@@ -148,6 +150,40 @@ public sealed class TlsExpirySourceTests
         Assert.Contains("Couldn't check photos.example.com just now", kept.Note, StringComparison.Ordinal);
         Assert.Null(dropped.ExpiresAt);
         Assert.Contains("connection refused", dropped.Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Rigging_s_own_name_is_checked_on_its_port_and_a_partial_discovery_says_so()
+    {
+        await using var factory = new RiggingFactory();
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        // A paired host that hasn't reported its containers: its apps' names aren't known.
+        db.Hosts.Add(new AgentHost { Id = "h1", Name = "nas", AgentSigningKey = "k", Fingerprint = "f" });
+        await db.SaveChangesAsync(Ct);
+        var asked = new List<(string Host, int Port)>();
+        var source = new TlsExpirySource(new TlsProbes
+        {
+            CertificateAsync = (_, host, port, _) =>
+            {
+                lock (asked)
+                {
+                    asked.Add((host, port));
+                }
+
+                return Task.FromResult<CertificateStatus?>(new(host, port, true, "CN=R11, O=Let's Encrypt", [host], DateTimeOffset.UtcNow.AddDays(50), true, null));
+            },
+            IsConnected = _ => true,
+        }, new PublicUrl(new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { [PublicUrl.Setting] = "https://rigging.example.com:8443" }).Build()));
+
+        var result = await source.ReadAsync(new ExpiryReadContext(db, scope.ServiceProvider, DateTimeOffset.UtcNow), Ct);
+
+        Assert.Equal([("rigging.example.com", 8443)], asked);
+        var item = Assert.Single(result.Items);
+        Assert.Equal(["rigging.example.com:8443"], item.AddressList);
+        Assert.Equal(["rigging.example.com:8443 (Rigging itself)"], item.UsedBy.Select(u => u.Text));
+        Assert.Contains(result.Notes, n => n.StartsWith("Not every web address could be read", StringComparison.Ordinal));
     }
 
     [Fact]
