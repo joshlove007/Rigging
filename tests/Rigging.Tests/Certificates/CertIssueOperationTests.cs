@@ -114,12 +114,14 @@ public sealed class CertIssueOperationTests
         using var p521 = ECDsa.Create(ECCurve.NamedCurves.nistP521);
         using var rsa2048 = RSA.Create(2048);
         using var rsa1024 = RSA.Create(1024);
+        using var rsa4160 = RSA.Create(4160);
         Action<SubjectAlternativeNameBuilder> dns = b => b.AddDnsName("example.com");
 
         Assert.Null(SigningRequests.Problem(Make(p256, dns)));
         Assert.Null(SigningRequests.Problem(Make(p384, dns)));
         Assert.Null(SigningRequests.Problem(Make(rsa2048, dns)));
         Assert.Contains("2048", SigningRequests.Problem(Make(rsa1024, dns)), StringComparison.Ordinal);
+        Assert.Contains("4096", SigningRequests.Problem(Make(rsa4160, dns)), StringComparison.Ordinal);
         Assert.Contains("curve", SigningRequests.Problem(Make(p521, dns)), StringComparison.Ordinal);
         Assert.Contains("isn't a DNS name", SigningRequests.Problem(Make(p256, b => { b.AddDnsName("example.com"); b.AddEmailAddress("admin@example.com"); })), StringComparison.Ordinal);
         Assert.Contains("isn't a DNS name", SigningRequests.Problem(Make(p256, b => b.AddUri(new Uri("https://example.com/")))), StringComparison.Ordinal);

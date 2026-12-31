@@ -298,9 +298,15 @@ internal sealed class FakeIssuing : ICertificateIssuing, IDisposable
             return Task.FromResult(answer);
         }
 
+        return Task.FromResult(new IssueOutcome(true, Sign(csrDer), null, "Issued.", Host: "nas"));
+    }
+
+    /// <summary>The chain for <paramref name="csrDer"/>, leaf first, signed by the test authority.</summary>
+    public string Sign(byte[] csrDer)
+    {
         var request = CertificateRequest.LoadSigningRequest(csrDer, HashAlgorithmName.SHA256, CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
         using var leaf = request.Create(_ca, DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(90), RandomNumberGenerator.GetBytes(8));
-        return Task.FromResult(new IssueOutcome(true, leaf.ExportCertificatePem() + "\n" + _ca.ExportCertificatePem() + "\n", null, "Issued.", Host: "nas"));
+        return leaf.ExportCertificatePem() + "\n" + _ca.ExportCertificatePem() + "\n";
     }
 
     public void Dispose()
