@@ -551,6 +551,29 @@ value saved in the UI wins over the matching environment variable; clear the fie
 connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
 too. There's no approval step on the host.
 
+## Image updates
+
+Rigging checks whether each app's image has a newer version under the same tag, and shows **update available** on
+**Apps** and on the app's **Containers** tab, with how long the update has been there. It doesn't update anything:
+do that in Arcane for now (Rigging's own update policy comes later).
+
+Each host's agent asks its images' registries every 6 hours, and when you press **Check for updates** on an app's
+Containers tab (an image checked in the last 10 minutes isn't asked again). It only asks about the images of its own
+containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, without signing in, which
+doesn't count against Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
+again until the registry says it may (an hour if it doesn't say, a day at most).
+One check stops after 2 minutes; images it didn't reach say so and are checked next time. A registry can be on your LAN, but the token address it names can't be a local or private one on another host.
+
+What the Updates line on a container means:
+
+- **Up to date**: the tag points at the image the container runs.
+- **Update available**: the tag points at a newer image.
+- **Pinned to a digest**: the image is named by its digest (`name@sha256:...`), so it only changes when you change it.
+- **The registry wants a sign-in**: private images aren't checked yet; signing in to registries comes later.
+- No registry digest: the image was built on the host, or never pulled from a registry.
+
+An agent from before this feature can't check; the page says so, and updating the agent fixes it.
+
 ## Backups of Rigging's database
 
 **Settings > Backups** backs Rigging's database up every day by default (or every week, or only on request), keeps

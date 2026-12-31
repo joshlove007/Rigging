@@ -471,3 +471,19 @@ internal sealed class FakeDocker : IAgentOperations
             project is null ? null : new ComposeInfo(project, name, null, [], null), ports ?? [], networks ?? [], [], [],
             new Dictionary<string, string>(), new RiskFlags(false, false, false, false, false, []), ExposedPorts: exposed);
 }
+
+/// <summary>An anonymous registry: each manifest HEAD answers with <see cref="Digest"/>, and is counted.</summary>
+internal sealed class FakeRegistry : HttpMessageHandler
+{
+    public string Digest { get; set; } = "sha256:" + new string('b', 64);
+
+    public System.Collections.Concurrent.ConcurrentQueue<Uri> Requests { get; } = new();
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Requests.Enqueue(request.RequestUri!);
+        var answer = new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        answer.Headers.TryAddWithoutValidation("Docker-Content-Digest", Digest);
+        return Task.FromResult(answer);
+    }
+}

@@ -138,6 +138,7 @@ can't forge (§5.3).
 | `secret.generate`, `secret.unseal` | Write | | Writes files in the app's secrets folder (§3), one copy per reading user, never in `/state`; unseals SHIP-delivered client secrets sealed to the agent's X25519 key |
 | `dns.list` | Read | | Records in the allowed zones, with Rigging's ownership marker (v1; status and drift) |
 | `dns.upsert`, `dns.delete` | Write | | Allowed zones only; touches only records Rigging owns (§7.2) |
+| `images.updates` | Read | `images.updates` | Which digest each of the host's own images' tags points at now, from its registry: anonymous manifest `HEAD`, at most every 6 hours per image, backing off on 429 (FEAT-003) |
 | `cert.ensure`, `cert.status` | Write / read | `cert.status` | Watch an existing certificate, or ACME DNS-01 later |
 | `route.upsert`, `route.delete` | Write | | Proxies the agent writes to (Caddy, Traefik files, NPM). The HomePort gate goes through HomePort |
 | `backup.run`, `backup.restore` | Write | | After v1. Restore always goes to a new volume first |
