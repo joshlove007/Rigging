@@ -134,6 +134,39 @@ public sealed class WirePipelineTests
             db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)));
     }
 
+    [Theory]
+    [InlineData("https://home.lab.example.com/", true)]
+    [InlineData("https://login.unrelated.example/", false)]
+    public async Task Only_a_redirect_to_HomePorts_own_home_page_counts_as_HomePort_answering(string location, bool home)
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        var site = new Site();
+        await using var h = await StartAsync(homePort, site);
+        var pipeline = h.Get<WirePipeline>();
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+
+        site.Location = new Uri(location);
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        var edge = unwired.Step(WireSteps.Edge);
+        if (home)
+        {
+            Assert.Equal((StepState.Ok, "HomePort no longer routes who.lab.example.com."), (edge.State, edge.Message));
+        }
+        else
+        {
+            Assert.Equal(StepState.Warning, edge.State);
+            Assert.Contains("redirects to https://login.unrelated.example/, which Rigging can't confirm is HomePort's home page",
+                edge.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(h.Azure.Records);
+    }
+
     [Fact]
     public async Task Unwire_keeps_the_rest_until_HomePort_shows_its_part_is_gone()
     {
@@ -405,7 +438,13 @@ public sealed class WirePipelineTests
     {
         public HttpStatusCode Status { get; set; } = HttpStatusCode.Redirect;
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(Status));
+        public Uri? Location { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(Status);
+            response.Headers.Location = Location;
+            return Task.FromResult(response);
+        }
     }
 }

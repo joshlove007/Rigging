@@ -99,7 +99,8 @@ public sealed partial class WirePipeline(
     TimeProvider time,
     ILogger<WirePipeline> log,
     RoutesService routes,
-    ConnectionsService connections)
+    ConnectionsService connections,
+    IConfiguration config)
 {
     internal const string VerifyClient = "wire-verify";
 
@@ -944,7 +945,7 @@ public sealed partial class WirePipeline(
         if (gated)
         {
             // A diagnosis, never a gate: HomePort's part is confirmed gone, so the rest goes whatever the edge says.
-            await EdgeCheckAsync(run, record.Address, record.Dns is not null, ownRule, ct);
+            await EdgeCheckAsync(run, record.Address, record.Dns is not null, ownRule, connection, ct);
         }
 
         if (record.Dns is not { } made)
@@ -1102,7 +1103,9 @@ public sealed partial class WirePipeline(
     /// </summary>
     /// <param name="ownRecord">Rigging made the name's DNS record, and removes it next.</param>
     /// <param name="ownRule">Rigging's own rule for the name, removed just now, so not a claim.</param>
-    private async Task EdgeCheckAsync(Running run, string name, bool ownRecord, WiringProxy? ownRule, CancellationToken ct)
+    /// <param name="connection">The HomePort this wiring was in, whose home page a redirect may lead to.</param>
+    private async Task EdgeCheckAsync(
+        Running run, string name, bool ownRecord, WiringProxy? ownRule, HomePortConnection connection, CancellationToken ct)
     {
         Set(run, WireSteps.Edge, StepState.Running);
         if (await ResolveAsync(name, ct) is not { Length: > 0 })
@@ -1133,9 +1136,18 @@ public sealed partial class WirePipeline(
 
             using var client = http.CreateClient(VerifyClient);
             using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (IsUnknownHost(response, name))
+            if (response.StatusCode == HttpStatusCode.NotFound
+                || (RedirectHome(response, name) is { } home && HomePortHosts(connection).Contains(home.IdnHost)))
             {
                 Set(run, WireSteps.Edge, StepState.Ok, $"HomePort no longer routes {name}.");
+                return;
+            }
+
+            if (RedirectHome(response, name) is { } elsewhere)
+            {
+                Set(run, WireSteps.Edge, StepState.Warning,
+                    $"{name} now redirects to {elsewhere.GetLeftPart(UriPartial.Authority)}/, which Rigging can't confirm "
+                    + $"is HomePort's home page, so a DSM rule or another proxy may claim this name. {gone}{after}");
                 return;
             }
 
@@ -1162,12 +1174,33 @@ public sealed partial class WirePipeline(
     }
 
     // HomePort answers a name it doesn't know with a plain 404, or (when set to) with a redirect to its own home page,
-    // which is on another name. Rigging may know HomePort only by its LAN address, so the name itself isn't compared.
-    private static bool IsUnknownHost(HttpResponseMessage response, string name) =>
-        response.StatusCode == HttpStatusCode.NotFound
-        || ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { IsAbsoluteUri: true } to
+    // which is on another name. Any backend can redirect to some other site's root, so only HomePort's own names count.
+    private static Uri? RedirectHome(HttpResponseMessage response, string name) =>
+        (int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { IsAbsoluteUri: true } to
             && to.AbsolutePath == "/" && to.Query.Length == 0
-            && !string.Equals(to.IdnHost, name, StringComparison.OrdinalIgnoreCase));
+            && !string.Equals(to.IdnHost, name, StringComparison.OrdinalIgnoreCase)
+            ? to
+            : null;
+
+    // Rigging may know HomePort only by its LAN address; when docked, HomePort's public origin is a frame ancestor.
+    private HashSet<string> HomePortHosts(HomePortConnection connection)
+    {
+        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (connection.Url is { } url)
+        {
+            hosts.Add(url.IdnHost);
+        }
+
+        foreach (var origin in SecurityHeaders.FrameAncestors(config).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (Uri.TryCreate(origin, UriKind.Absolute, out var framer))
+            {
+                hosts.Add(framer.IdnHost);
+            }
+        }
+
+        return hosts;
+    }
 
     private async Task<UpstreamChoice> UpstreamAsync(
         RiggingDb db, AppRow row, HomePortConnection connection, CancellationToken ct)
