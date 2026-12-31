@@ -33,7 +33,9 @@ public sealed class LanFixture : IAsyncDisposable
             .UseSetting("Rigging:SignIn:Providers:entra:TenantId", "00000000-0000-0000-0000-000000000001")
             .ConfigureTestServices(services => services.AddSingleton<IStartupFilter, TestPeer>()));
 
-    public RiggingFactory Root { get; } = new();
+    // Only App runs. App saves its sign-in providers in the data folder they share, so Root started after it would load
+    // them without App's PublicUrl and refuse to start, depending on which test happened to run first.
+    private RiggingFactory Root { get; } = new();
 
     public WebApplicationFactory<Program> App { get; }
 
@@ -56,8 +58,8 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     [Fact]
     public async Task A_break_glass_session_works_only_from_the_local_network()
     {
-        var (admin, _) = await CreateAdminAsync(fixture.Root, "glass-session");
-        var token = await AddSessionAsync(fixture.Root, admin.Id);
+        var (admin, _) = await CreateAdminAsync(fixture.App, "glass-session");
+        var token = await AddSessionAsync(fixture.App, admin.Id);
         using var client = Client();
 
         using var fromLan = await GetAsync(client, "/settings", Lan, session: token);
@@ -72,7 +74,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     [Fact]
     public async Task A_break_glass_password_from_outside_is_not_even_checked()
     {
-        await CreateAdminAsync(fixture.Root, "glass-outside");
+        await CreateAdminAsync(fixture.App, "glass-outside");
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
 
@@ -82,14 +84,14 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         Assert.Equal(1, AdminPasswords.DerivationsOnThisThread);
         Assert.Equal(SignInResult.NeedsCode, await flow.CheckPasswordAsync(Http(scope, Lan), "glass-outside", Password, "/"));
 
-        var audit = await WithDbAsync(fixture.Root, db => db.Audit.Where(a => a.Action == "admin.signin.failed").Select(a => a.Details).ToListAsync(Ct));
+        var audit = await WithDbAsync(fixture.App, db => db.Audit.Where(a => a.Action == "admin.signin.failed").Select(a => a.Details).ToListAsync(Ct));
         Assert.Contains("admin glass-outside, break-glass sign-in from outside the local networks", audit);
     }
 
     [Fact]
     public async Task A_break_glass_sign_in_started_on_the_lan_cannot_be_finished_from_outside()
     {
-        var (_, secret) = await CreateAdminAsync(fixture.Root, "glass-carried");
+        var (_, secret) = await CreateAdminAsync(fixture.App, "glass-carried");
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
         var lan = Http(scope, Lan);
@@ -102,15 +104,15 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         var carried = await flow.ReadPendingAsync(WithCookie(Http(scope, Lan), cookie));
         Assert.NotNull(carried);
         Assert.Equal(SignInResult.Failed, await flow.VerifyCodeAsync(Http(scope, Outside), carried, CodeNow(secret)));
-        Assert.Equal(0, await WithDbAsync(fixture.Root, db => db.AdminSessions.CountAsync(s => s.AdminId == carried.Admin.Id, Ct)));
+        Assert.Equal(0, await WithDbAsync(fixture.App, db => db.AdminSessions.CountAsync(s => s.AdminId == carried.Admin.Id, Ct)));
     }
 
     [Fact]
     public async Task A_break_glass_cookie_used_from_outside_does_not_keep_its_session_alive()
     {
-        var (admin, _) = await CreateAdminAsync(fixture.Root, "glass-idle");
+        var (admin, _) = await CreateAdminAsync(fixture.App, "glass-idle");
         var earlier = DateTimeOffset.UtcNow.AddMinutes(-10);
-        var token = await AddSessionAsync(fixture.Root, admin.Id, s => s.LastSeenAt = earlier);
+        var token = await AddSessionAsync(fixture.App, admin.Id, s => s.LastSeenAt = earlier);
         using var client = Client();
 
         using (await GetAsync(client, "/settings", Outside, session: token))
@@ -123,14 +125,14 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
             Assert.NotEqual(earlier, await LastSeenAsync());
         }
 
-        Task<DateTimeOffset> LastSeenAsync() => WithDbAsync(fixture.Root, db =>
+        Task<DateTimeOffset> LastSeenAsync() => WithDbAsync(fixture.App, db =>
             db.AdminSessions.Where(s => s.AdminId == admin.Id).Select(s => s.LastSeenAt).SingleAsync(Ct));
     }
 
     [Fact]
     public async Task An_empty_password_is_refused_before_anything_else()
     {
-        await CreateAdminAsync(fixture.Root, "glass-empty");
+        await CreateAdminAsync(fixture.App, "glass-empty");
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
 
@@ -144,7 +146,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     [Fact]
     public async Task A_break_glass_token_works_from_outside_only_with_its_own_address_limit()
     {
-        var (admin, _) = await CreateAdminAsync(fixture.Root, "glass-token");
+        var (admin, _) = await CreateAdminAsync(fixture.App, "glass-token");
         var plain = await NewTokenAsync(admin.Id, null);
         var limited = await NewTokenAsync(admin.Id, "203.0.113.0/24");
         using var client = Client();
@@ -166,8 +168,8 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     public async Task An_external_admin_works_only_inside_its_deadline(string state, bool allowed)
     {
         var name = "ext-" + state.Replace(", ", "-", StringComparison.Ordinal);
-        var (admin, _) = await CreateAdminAsync(fixture.Root, name);
-        await WithDbAsync(fixture.Root, async db =>
+        var (admin, _) = await CreateAdminAsync(fixture.App, name);
+        await WithDbAsync(fixture.App, async db =>
         {
             var row = await db.Admins.SingleAsync(a => a.Id == admin.Id, Ct);
             row.PasswordHash = null;
@@ -177,7 +179,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
             db.AdminLinks.Add(new AdminLink { AdminId = admin.Id, Provider = "entra", Issuer = "iss", Subject = name, Grant = LinkGrants.Cli });
             return await db.SaveChangesAsync(Ct);
         });
-        var session = await AddSessionAsync(fixture.Root, admin.Id);
+        var session = await AddSessionAsync(fixture.App, admin.Id);
         var token = await NewTokenAsync(admin.Id, null);
         using var client = Client();
 
@@ -196,10 +198,10 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     [Fact]
     public async Task A_paused_token_polling_away_does_not_block_its_address()
     {
-        var (glass, _) = await CreateAdminAsync(fixture.Root, "glass-neighbour");
+        var (glass, _) = await CreateAdminAsync(fixture.App, "glass-neighbour");
         var good = await NewTokenAsync(glass.Id, null);
-        var (paused, _) = await CreateAdminAsync(fixture.Root, "ext-paused-poller");
-        await WithDbAsync(fixture.Root, async db =>
+        var (paused, _) = await CreateAdminAsync(fixture.App, "ext-paused-poller");
+        await WithDbAsync(fixture.App, async db =>
         {
             await db.Admins.Where(a => a.Id == paused.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.PasswordHash, (string?)null), Ct);
             db.AdminLinks.Add(new AdminLink { AdminId = paused.Id, Provider = "entra", Issuer = "iss", Subject = "poller", Grant = LinkGrants.Cli });
@@ -218,7 +220,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         using var neighbour = await GetAsync(client, "/api/v1/hosts", host, bearer: good);
         Assert.Equal(HttpStatusCode.OK, neighbour.StatusCode);
         var actor = "token " + pausedToken[..8];
-        Assert.Equal(1, await WithDbAsync(fixture.Root, db => db.Audit.CountAsync(a => a.Action == "apitoken.refused" && a.Actor == actor, Ct)));
+        Assert.Equal(1, await WithDbAsync(fixture.App, db => db.Audit.CountAsync(a => a.Action == "apitoken.refused" && a.Actor == actor, Ct)));
     }
 
     private HttpClient Client() => fixture.App.CreateClient(new WebApplicationFactoryClientOptions
@@ -246,7 +248,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
     }
 
     private async Task<string> NewTokenAsync(int adminId, string? networks) =>
-        await WithDbAsync(fixture.Root, async db =>
+        await WithDbAsync(fixture.App, async db =>
             (await ApiTokens.CreateAsync(db, adminId, "test", null, "token " + Guid.NewGuid().ToString("N")[..6], 1, networks, TimeProvider.System, Ct)).Token);
 
     private static DefaultHttpContext WithCookie(DefaultHttpContext http, string setCookie)

@@ -21,7 +21,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         var after = await AdminAsync(admin.Id);
         Assert.InRange(after.AuthorizedUntil!.Value - DateTimeOffset.UtcNow, TimeSpan.FromHours(7.9), TimeSpan.FromHours(8));
         Assert.Null(after.GraceUsedAt);
-        var renewed = await WithDbAsync(fixture.Root, db => db.AdminSessions.SingleAsync(s => s.Id == AdminSessionsHash(session), Ct));
+        var renewed = await WithDbAsync(fixture.App, db => db.AdminSessions.SingleAsync(s => s.Id == AdminSessionsHash(session), Ct));
         Assert.Equal((ProvidersFixture.ShipIssuer, "new-sid"), (renewed.ProviderIssuer, renewed.ProviderSid));
         Assert.NotNull(renewed.IdTokenProtected);
         Assert.NotNull(renewed.CheckedAt);
@@ -31,14 +31,14 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     public async Task Renewals_of_two_sessions_both_apply()
     {
         var (admin, session, seen) = await ExternalAdminAsync("ren-twice");
-        var other = await AddSessionAsync(fixture.Root, admin.Id);
+        var other = await AddSessionAsync(fixture.App, admin.Id);
         var now = DateTimeOffset.UtcNow;
 
         Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.Renewed, now));
         Assert.True(await ApplyAsync(await AttemptAsync(admin, other, seen), RenewalResult.Renewed, now.AddSeconds(1)));
 
         Assert.Equal(now.AddSeconds(1) + TimeSpan.FromHours(8), (await AdminAsync(admin.Id)).AuthorizedUntil);
-        Assert.NotNull(await WithDbAsync(fixture.Root, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(other)).Select(s => s.CheckedAt).SingleAsync(Ct)));
+        Assert.NotNull(await WithDbAsync(fixture.App, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(other)).Select(s => s.CheckedAt).SingleAsync(Ct)));
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     {
         var (admin, session, seen) = await ExternalAdminAsync("ren-" + change.Replace(' ', '-'));
         var attempt = await AttemptAsync(admin, session, seen);
-        await WithDbAsync(fixture.Root, async db =>
+        await WithDbAsync(fixture.App, async db =>
         {
             var row = db.Admins.Where(a => a.Id == admin.Id);
             switch (change)
@@ -144,24 +144,24 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     public async Task End_access_revokes_everything_and_a_later_renewal_does_not_bring_tokens_back()
     {
         var (admin, session, seen) = await ExternalAdminAsync("end");
-        var other = await AddSessionAsync(fixture.Root, admin.Id);
-        await WithDbAsync(fixture.Root, async db =>
+        var other = await AddSessionAsync(fixture.App, admin.Id);
+        await WithDbAsync(fixture.App, async db =>
             (await Rigging.Web.Api.ApiTokens.CreateAsync(db, admin.Id, "t", null, "token", 1, null, TimeProvider.System, Ct)).Token);
         var fake = new FakeAccountCheck("ship", new RenewalAnswer(RenewalResult.EndAccess, "disabled at the provider"));
 
-        var answer = await fake.CheckAsync(await WithDbAsync(fixture.Root, db => db.AdminLinks.SingleAsync(l => l.AdminId == admin.Id, Ct)), Ct);
+        var answer = await fake.CheckAsync(await WithDbAsync(fixture.App, db => db.AdminLinks.SingleAsync(l => l.AdminId == admin.Id, Ct)), Ct);
         Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), answer.Result));
 
         var after = await AdminAsync(admin.Id);
         Assert.Null(after.AuthorizedUntil);
         Assert.NotNull(after.DeauthorizedAt);
-        Assert.Equal(2, await WithDbAsync(fixture.Root, db => db.AdminSessions.CountAsync(s => s.AdminId == admin.Id && s.RevokedAt != null, Ct)));
-        Assert.True(await WithDbAsync(fixture.Root, db => db.ApiTokens.Where(t => t.CreatedByAdminId == admin.Id).AllAsync(t => t.RevokedAt != null, Ct)));
+        Assert.Equal(2, await WithDbAsync(fixture.App, db => db.AdminSessions.CountAsync(s => s.AdminId == admin.Id && s.RevokedAt != null, Ct)));
+        Assert.True(await WithDbAsync(fixture.App, db => db.ApiTokens.Where(t => t.CreatedByAdminId == admin.Id).AllAsync(t => t.RevokedAt != null, Ct)));
 
         // An outage can't extend a deadline that's gone, and a later sign-in renews only the deadline.
         Assert.False(await ApplyAsync(await AttemptAsync(admin, null, seen), RenewalResult.Outage));
-        await WithDbAsync(fixture.Root, db => db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, DateTimeOffset.UtcNow.AddHours(1)), Ct));
-        Assert.True(await WithDbAsync(fixture.Root, db => db.ApiTokens.Where(t => t.CreatedByAdminId == admin.Id).AllAsync(t => t.RevokedAt != null, Ct)));
+        await WithDbAsync(fixture.App, db => db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.AuthorizedUntil, DateTimeOffset.UtcNow.AddHours(1)), Ct));
+        Assert.True(await WithDbAsync(fixture.App, db => db.ApiTokens.Where(t => t.CreatedByAdminId == admin.Id).AllAsync(t => t.RevokedAt != null, Ct)));
         Assert.NotNull(other);
     }
 
@@ -171,7 +171,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         var (admin, session, seen) = await ExternalAdminAsync("end-moved");
         var attempt = await AttemptAsync(admin, session, seen);
         // Moved to another provider meanwhile (admin link --replace).
-        await WithDbAsync(fixture.Root, db => db.AdminLinks.Where(l => l.AdminId == admin.Id)
+        await WithDbAsync(fixture.App, db => db.AdminLinks.Where(l => l.AdminId == admin.Id)
             .ExecuteUpdateAsync(s => s.SetProperty(l => l.Provider, "entra").SetProperty(l => l.Issuer, ProvidersFixture.EntraIssuer), Ct));
 
         Assert.False(await ApplyAsync(attempt, RenewalResult.EndAccess));
@@ -186,7 +186,7 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
     public async Task Sign_in_again_ends_only_that_session()
     {
         var (admin, session, seen) = await ExternalAdminAsync("again");
-        var other = await AddSessionAsync(fixture.Root, admin.Id);
+        var other = await AddSessionAsync(fixture.App, admin.Id);
 
         Assert.True(await ApplyAsync(await AttemptAsync(admin, session, seen), RenewalResult.SignInAgain));
 
@@ -249,8 +249,8 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         string name, DateTimeOffset? until = null, bool graceUsed = false)
     {
         var seen = until ?? DateTimeOffset.UtcNow.AddMinutes(10);
-        var (admin, _) = await CreateAdminAsync(fixture.Root, name);
-        await WithDbAsync(fixture.Root, async db =>
+        var (admin, _) = await CreateAdminAsync(fixture.App, name);
+        await WithDbAsync(fixture.App, async db =>
         {
             await db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(s => s
                 .SetProperty(a => a.PasswordHash, (string?)null)
@@ -262,13 +262,13 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
             });
             return await db.SaveChangesAsync(Ct);
         });
-        var session = await AddSessionAsync(fixture.Root, admin.Id);
+        var session = await AddSessionAsync(fixture.App, admin.Id);
         return (await AdminAsync(admin.Id), session, seen);
     }
 
     private async Task<RenewalAttempt> AttemptAsync(Admin admin, string? session, DateTimeOffset? seen) =>
         new(admin.Id, session is null ? null : AdminSessionsHash(session), DateTimeOffset.UtcNow.AddSeconds(-1), seen, admin.CredentialStamp,
-            (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation, "ship", ProvidersFixture.ShipIssuer, admin.UserName);
+            (await WithDbAsync(fixture.App, db => SsoSwitch.ReadAsync(db, Ct))).Generation, "ship", ProvidersFixture.ShipIssuer, admin.UserName);
 
     private async Task<bool> ApplyAsync(RenewalAttempt attempt, RenewalResult result, DateTimeOffset? now = null)
     {
@@ -282,10 +282,10 @@ public sealed class RenewalTests(ProvidersFixture fixture) : IClassFixture<Provi
         return await AuthorizationRenewal.ApplyAsync(db, settings, protection, attempt, answer, now ?? DateTimeOffset.UtcNow, Ct);
     }
 
-    private Task<Admin> AdminAsync(int id) => WithDbAsync(fixture.Root, db => db.Admins.AsNoTracking().SingleAsync(a => a.Id == id, Ct));
+    private Task<Admin> AdminAsync(int id) => WithDbAsync(fixture.App, db => db.Admins.AsNoTracking().SingleAsync(a => a.Id == id, Ct));
 
     private Task<DateTimeOffset?> SessionRevokedAtAsync(string token) =>
-        WithDbAsync(fixture.Root, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(token)).Select(s => s.RevokedAt).SingleAsync(Ct));
+        WithDbAsync(fixture.App, db => db.AdminSessions.Where(s => s.Id == AdminSessionsHash(token)).Select(s => s.RevokedAt).SingleAsync(Ct));
 
     private static string AdminSessionsHash(string token) => AdminSessions.HashToken(token);
 }
