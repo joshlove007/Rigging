@@ -402,7 +402,8 @@ internal static partial class ComposeRedactor
     private static bool IsHarmless(string key, string value) =>
         value is "true" or "false" or "null" or "~"
         || Number().IsMatch(value)
-        || (References().IsMatch(value) && !value.Contains(':', StringComparison.Ordinal))
+        // A reference with a default holds a literal value, with or without the colon.
+        || (References().IsMatch(value) && !value.Contains(':', StringComparison.Ordinal) && !Default().IsMatch(value))
         || ((value.StartsWith("/run/secrets/", StringComparison.Ordinal)
             || (key.EndsWith("_FILE", StringComparison.OrdinalIgnoreCase) && value.StartsWith('/'))) && !value.Contains(' ', StringComparison.Ordinal));
 

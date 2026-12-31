@@ -112,6 +112,22 @@ public sealed class ComposeRedactorTests
     }
 
     [Fact]
+    public void A_default_under_a_secret_sounding_name_goes_with_or_without_the_colon()
+    {
+        var made = ComposeRedactor.Redact("""
+            services:
+              a:
+                image: example/a
+                labels:
+                  widget.password: ${HP-CanaryNoColon}
+                  widget.key: ${HP:-CanaryColon}
+                  widget.token: ${HP}
+            """);
+        Assert.DoesNotContain("Canary", made, StringComparison.Ordinal);
+        Assert.Contains("widget.token: ${HP}", made!.Replace("\"", "", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void A_volume_or_network_with_a_secret_sounding_name_keeps_its_definition()
     {
         var made = ComposeRedactor.Redact("""
