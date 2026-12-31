@@ -44,7 +44,7 @@ else
                     <h2 class="rg-panel-title">@connection.Name</h2>
                     @* A live region: the state changes while the page sits there (Checking, then Working or Not working). *@
                     <span role="status" aria-atomic="true">
-                        <span aria-hidden="true"><Pill Text="@stateText" Tone="@stateTone" Title="@connection.Check?.Message" /></span>
+                        <span aria-hidden="true"><StatusBadge Label="@stateText" Status="@stateTone" Title="@connection.Check?.Message" /></span>
                         <span class="rg-visually-hidden">@connection.Name: @stateText@(connection.Check is { } said && !_checking.Contains(connection.Key) ? $". {said.Message}" : "")</span>
                     </span>
                 </header>
@@ -65,7 +65,7 @@ else
                         @if (field.Secret)
                         {
                             <dt>@Label(type, field)</dt>
-                            <dd><Pill Text="@(value?.Value is not null ? "Set" : connection.Locked ? "Can't be read" : "Not set")" Tone="@(value?.Value is not null ? Tone.Good : connection.Locked ? Tone.Bad : Tone.Warn)" /></dd>
+                            <dd><StatusBadge Label="@(value?.Value is not null ? "Set" : connection.Locked ? "Can't be read" : "Not set")" Status="@(value?.Value is not null ? Tone.Good : connection.Locked ? Tone.Bad : Tone.Warn)" /></dd>
                         }
                         else if (value?.Value is { } text)
                         {

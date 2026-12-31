@@ -932,34 +932,47 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 .rg-text-warn { color: var(--mud-palette-warning); }
 .rg-text-good { color: var(--mud-palette-success); }
 
-.rg-pill {
+/* Status (Components/Parts/StatusBadge.razor): the word in its colour after a dot. Ported from HomePort's
+   wwwroot/css/admin-pages.css at ae4644a4. Off is muted, Needs setup amber, OK green, Problem red. */
+.rg-status {
   display: inline-flex;
-  gap: 6px;
   align-items: center;
+  gap: 6px;
   max-width: 100%;
-  padding: 1px 10px 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--mud-palette-divider);
   font-size: .8125rem;
-  line-height: 1.6;
+  font-weight: 600;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.rg-pill-dot {
-  flex: none;
+.rg-status::before {
+  content: "";
+  flex-shrink: 0;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--mud-palette-text-disabled, #94a3b8);
+  background: currentColor;
 }
 
-.rg-pill.rg-tone-good .rg-pill-dot { background: var(--mud-palette-success); }
-.rg-pill.rg-tone-warn { border-color: var(--mud-palette-warning); color: var(--mud-palette-warning); }
-.rg-pill.rg-tone-warn .rg-pill-dot { background: var(--mud-palette-warning); }
-.rg-pill.rg-tone-bad { border-color: var(--mud-palette-error); color: var(--mud-palette-error); }
-.rg-pill.rg-tone-bad .rg-pill-dot { background: var(--mud-palette-error); }
+.rg-status-off {
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-status-setup {
+  color: var(--mud-palette-warning);
+}
+
+.rg-status-ok {
+  color: var(--mud-palette-success);
+}
+
+.rg-status-problem {
+  color: var(--mud-palette-error);
+}
+
+.rg-status-detail {
+  color: var(--mud-palette-text-secondary);
+  font-weight: 400;
+}
 
 .rg-issues {
   list-style: none;
@@ -1036,17 +1049,7 @@ a.rg-list-row:hover {
   display: block;
 }
 
-.rg-status-dot {
-  flex: none;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--mud-palette-error);
-}
 
-.rg-status-dot.rg-on {
-  background: var(--mud-palette-success);
-}
 
 .rg-table-scroll {
   overflow-x: auto;
@@ -1264,7 +1267,7 @@ a.rg-list-row:hover {
   overflow-wrap: anywhere;
 }
 
-.rg-container-card header .rg-pill, .rg-host-card header .rg-pill {
+.rg-container-card header .rg-status, .rg-host-card header .rg-status {
   flex: none;
 }
 
@@ -1432,18 +1435,7 @@ a.rg-list-row:hover {
   align-items: center;
 }
 
-.rg-dot {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--mud-palette-text-disabled, #94a3b8);
-}
 
-.rg-dot-on {
-  background: var(--mud-palette-success);
-}
 
 .rg-narrow-field {
   max-width: 480px;

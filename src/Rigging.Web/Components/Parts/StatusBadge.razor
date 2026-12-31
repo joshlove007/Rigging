@@ -1,0 +1,45 @@
+@* The one status look of the suite: Off, Needs setup, OK or Problem, each with its own colour and a dot, so it never
+   depends on colour alone. An optional detail follows in muted text ("OK · 200"). Ported from HomePort
+   (src/HomePort.Web/Components/Admin/StatusBadge.razor at ae4644a4, rules in its docs/development.md, "Status words").
+   Rigging's Tone is HomePort's AdminStatus: Neutral is Off, Warn is Needs setup, Good is OK and Bad is Problem. A page
+   names the state more exactly with Label and keeps the colour; Rigging's own words stay as labels until the suite
+   glossary settles them (cohesion item 8). Something that may come back by itself, such as a host that dropped its
+   connection, is Warn, not Bad. *@
+<span class="@($"rg-status rg-status-{Css}")" title="@Title">@Text@if (Detail is not null){<span class="rg-status-detail"> · @Detail</span>}</span>
+
+@code {
+    [Parameter, EditorRequired]
+    public Tone Status { get; set; }
+
+    [Parameter]
+    public string? Detail { get; set; }
+
+    /// <summary>
+    /// A more exact word for the same state, where the page's subject has one ("Online", "Expires soon"). The colour
+    /// and dot stay the status's own. An empty label shows the dot alone, next to text that already says the state.
+    /// </summary>
+    [Parameter]
+    public string? Label { get; set; }
+
+    /// <summary>A longer explanation on hover.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    private string Css => Status switch
+    {
+        Tone.Good => "ok",
+        Tone.Warn => "setup",
+        Tone.Bad => "problem",
+        _ => "off",
+    };
+
+    internal static string Words(Tone status) => status switch
+    {
+        Tone.Good => "OK",
+        Tone.Warn => "Needs setup",
+        Tone.Bad => "Problem",
+        _ => "Off",
+    };
+
+    private string Text => Label ?? Words(Status);
+}
