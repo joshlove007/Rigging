@@ -319,8 +319,12 @@ other's keys.
   only after reading the same new address twice, at most once an hour, and every move is a tier-0 alert.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
-  the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the
+  the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It keeps no cookies, and the control plane can't name a registry or image: the
   agent takes them from its own inventory. A registry learns that the host looked at the tag, as it does on a pull.
+  It's anonymous unless someone saved a sign-in for that registry (Settings > Image registries). That password is sealed
+  to the agent, kept in its secret store bound to the registry's address, never sent back, and used only after the
+  registry asks: over HTTPS, to the registry's own host or its token service (`auth.docker.io` for Docker Hub,
+  `gitlab.com` for `registry.gitlab.com`), never anywhere else a registry points and never after a redirect.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
   what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
   address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in

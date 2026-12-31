@@ -610,10 +610,18 @@ do that in Arcane for now (Rigging's own update policy comes later).
 
 Each host's agent asks its images' registries every 6 hours, and when you press **Check for updates** on an app's
 Containers tab (an image checked in the last 10 minutes isn't asked again). It only asks about the images of its own
-containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, without signing in, which
-doesn't count against Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
+containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, which doesn't count against
+Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
 again until the registry says it may (an hour if it doesn't say, a day at most).
 One check stops after 2 minutes; images it didn't reach say so and are checked next time. A registry can be on your LAN, but the token address it names can't be a local or private one on another host.
+
+**Private images** need a sign-in: **Settings > Image registries > Add Image registry**. Give the registry as your image
+names have it (`ghcr.io`, `registry.example.com:5000`, or `docker.io` for Docker Hub), a user name and an access token
+that can only read, and pick the host that runs those images. That host's agent keeps the token in its secret store and
+uses it only for images from that registry: it sends it when the registry asks for a sign-in, over HTTPS, to the
+registry itself or its token service (`auth.docker.io` for Docker Hub, `gitlab.com` for `registry.gitlab.com`). A
+registry that wants the password sent anywhere else doesn't get it, so a self-hosted GitLab whose registry has another
+host name than GitLab itself can't be checked yet. **Test** tries the sign-in without reading any image.
 
 What the Updates line on a container means:
 

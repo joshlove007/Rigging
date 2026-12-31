@@ -154,7 +154,7 @@ else
             @if (edit.Key is null && edit.Type.OnAgent)
             {
                 <MudSelect T="string" Value="@edit.HostId" ValueChanged="HostChanged" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy"
-                           HelperText="@(edit.Type.Kind == ConnectionKind.Containers ? "Pick the Docker host this Arcane manages" : "Any host that's usually on")">
+                           HelperText="@HostHelp(edit.Type.Kind)">
                     @foreach (var host in Receivers)
                     {
                         <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
@@ -383,6 +383,13 @@ else
         _generation[checkKey] = _generation.GetValueOrDefault(checkKey) + 1;
     }
 
+    private static string HostHelp(ConnectionKind kind) => kind switch
+    {
+        ConnectionKind.Containers => "Pick the Docker host this Arcane manages",
+        ConnectionKind.Registry => "Pick the host that runs these images: its agent only uses the sign-in for its own",
+        _ => "Any host that's usually on",
+    };
+
     /// <summary>The Name field's help: what the name is for, and why the first connection's can't change.</summary>
     internal static string NameHelp(ProviderType type, bool fixedName) => fixedName
         ? "Shown in Rigging. The first one keeps this name."
@@ -429,6 +436,7 @@ else
                 "url" when edit.Type.Id == ProviderCatalog.Arcane => "http://192.168.1.10:3552",
                 "url" when edit.Type.Id == ProviderCatalog.Unifi => "https://192.168.1.1",
                 "url" when edit.Type.Id == ProviderCatalog.SynologyProxy => "https://192.168.1.10:5001",
+                "url" when edit.Type.Id == ProviderCatalog.Registry => "ghcr.io",
                 "webUrl" => "https://containers.example.com",
                 "zones" => "subscription-id/resource-group/example.com",
                 "names" => "myhome",

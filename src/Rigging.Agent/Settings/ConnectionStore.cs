@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Inventory;
 using Rigging.Agent.Library;
 using Rigging.Agent.Secrets;
 using Rigging.Contracts;
@@ -48,6 +49,29 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     /// <summary>Connections of a kind, the first one first.</summary>
     public IReadOnlyList<ConnectionValues> List(ConnectionKind kind) =>
         [.. Ids().Select(Get).OfType<ConnectionValues>().Where(c => ProviderCatalog.Find(c.Provider)?.Kind == kind)];
+
+    /// <summary>
+    /// The sign-in saved for <paramref name="host"/> (a registry as image names have it, with its port), or null. The
+    /// password comes with the address it was saved for, so it can't reach any other registry.
+    /// </summary>
+    public RegistryLogin? RegistryLogin(string host) =>
+        List(ConnectionKind.Registry)
+            .Where(c => RegistryHost(c.Value("url")) == host)
+            .Select(c => c.Value("username") is { } user && c.Secret("password") is { } password ? new RegistryLogin(user, password) : null)
+            .FirstOrDefault(login => login is not null);
+
+    /// <summary>The registry an https address is, as <see cref="RegistryImage.Host"/> names it; null for anything else.</summary>
+    internal static string? RegistryHost(string? url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.UserInfo.Length > 0)
+        {
+            return null;
+        }
+
+        var host = uri.IsDefaultPort ? uri.IdnHost : $"{uri.IdnHost}:{uri.Port}";
+        host = host.ToLowerInvariant();
+        return host is "docker.io" or "index.docker.io" or "hub.docker.com" ? RegistryChecker.DockerHub : host;
+    }
 
     /// <summary>A saved secret field, or null; only for the address it was saved for.</summary>
     public string? Secret(string id, string field) => Get(id)?.Secret(field);
@@ -372,6 +396,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 throw new AgentRefusal("Enter the address with its secret.");
             }
 
+            if (provider == ProviderCatalog.Registry && RegistryHost(clean.GetValueOrDefault("url")) is null)
+            {
+                throw new AgentRefusal("Enter the registry's address, such as ghcr.io. It has to answer over https.");
+            }
+
             if (provider == ProviderCatalog.DuckDns && DuckDns.Names(clean.GetValueOrDefault("names")) is null)
             {
                 throw new AgentRefusal(BadNames);
@@ -530,6 +559,11 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             if (fields.Contains(key) && value.Trim() is { Length: > 0 and <= MaxValueLength } text)
             {
                 clean[key] = key == "url" || key == "webUrl" ? text.TrimEnd('/') : text;
+                // A registry is usually written the way image names write it, without https://.
+                if (provider == ProviderCatalog.Registry && key == "url" && !text.Contains("://", StringComparison.Ordinal))
+                {
+                    clean[key] = "https://" + clean[key];
+                }
             }
         }
 
