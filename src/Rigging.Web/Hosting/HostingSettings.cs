@@ -281,7 +281,7 @@ public sealed partial class HostingSettings : IDisposable
                 return (new(HostingOutcome.Refused, $"Rigging keeps up to {MaxEntries} sites. Remove one on Settings › Address and framing first."), false);
             }
 
-            if (!await _confirm.AllowsAsync(sessionId, ConfirmGroup.DockPairing, ct))
+            if (!await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(canonical), ct))
             {
                 return (new(HostingOutcome.NeedsStepUp), false);
             }
@@ -489,7 +489,7 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Unchanged);
             }
 
-            if (on && !await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct))
+            if (on && !await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(origin), ct))
             {
                 return new(HostingOutcome.NeedsStepUp);
             }
@@ -732,7 +732,10 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Refused, $"Rigging keeps up to {MaxEntries} here. Remove one first.");
             }
 
-            if (add && !await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct))
+            // Who may frame Rigging always asks, whatever the setting says; a proxy follows its group.
+            if (add && !(key == FrameAncestorsKey
+                    ? await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(value), ct)
+                    : await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct)))
             {
                 return new(HostingOutcome.NeedsStepUp);
             }

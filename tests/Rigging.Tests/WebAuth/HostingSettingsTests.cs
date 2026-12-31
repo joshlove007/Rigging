@@ -87,7 +87,7 @@ public sealed partial class HostingSettingsTests
         using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
 
         Assert.EndsWith("frame-ancestors https://compose.example.com", await CspAsync(client));
-        var added = await hosting.AddFrameAncestorAsync("https://HomePort.example.com", Admin, session, Ct);
+        var added = await AddSiteAsync(app, hosting, "https://HomePort.example.com", session);
         Assert.Equal(HostingOutcome.Saved, added.Outcome);
 
         Assert.Equal(
@@ -123,7 +123,7 @@ public sealed partial class HostingSettingsTests
         }
 
         var hosting = first.Services.GetRequiredService<HostingSettings>();
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(first, hosting, "https://homeport.example.com", session)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("172.18.0.0/16", Admin, session, Ct)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct)).Outcome);
         await first.DisposeAsync();
@@ -160,7 +160,9 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(HostingOutcome.Refused, (await hosting.AddTrustedProxyAsync("0.0.0.0/0", Admin, session, Ct)).Outcome);
 
         Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
+        // The group's confirm covers the proxy and the address, not who may frame Rigging.
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, "https://homeport.example.com", session)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct)).Outcome);
         // Another session's confirmation doesn't count.
@@ -169,6 +171,42 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(["settings.hosting.frame-ancestor.added", "settings.hosting.trusted-proxy.added", "public-url-changed"], alerts.Raised.Select(a => a.Kind));
         Assert.All(alerts.Raised, a => Assert.Equal("admin alex", a.Actor));
         Assert.Equal(["172.18.0.2/32"], hosting.TrustedProxyEntries.Select(e => e.Value));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Letting_a_site_frame_Rigging_always_asks_whatever_is_set(bool settingOff)
+    {
+        const string site = "https://homeport.example.com";
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var stepUp = app.Services.GetRequiredService<StepUp>();
+        var session = await FreshSessionAsync(app);
+        await ConfirmNewAsync(app, session, ConfirmScope.Setting);
+        var asksLess = settingOff
+            ? ConfirmPolicy.Default.WithSetting(on: false, ConfirmPolicy.Default.Hours)
+            : ConfirmPolicy.Default.With(ConfirmGroup.Address, ConfirmChoice.DontAsk);
+        Assert.Equal(ConfirmSaved.Saved, await stepUp.SetPolicyAsync(asksLess, Admin, session, Ct));
+        // The group no longer asks, so a trusted proxy goes straight through.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct)).Outcome);
+
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.NeedsStepUp,
+            (await hosting.PairAsync(site, "Home", ["theme"], gated: false, fullApp: true, Admin, session, Ct)).Result.Outcome);
+        // A confirm for another site, or for the setting, doesn't count.
+        await ConfirmFramingAsync(app, session, "https://other.example.com");
+        await ConfirmNewAsync(app, session, ConfirmScope.Setting);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
+        Assert.Equal("'none'", hosting.FrameAncestors);
+
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, site, session)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, false, Admin, session, Ct)).Outcome);
+        // The confirm that added the site was used up.
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetFullAppAsync(site, true, Admin, session, Ct)).Outcome);
+        await ConfirmFramingAsync(app, session, site);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, true, Admin, session, Ct)).Outcome);
     }
 
     [Fact]
@@ -284,7 +322,7 @@ public sealed partial class HostingSettingsTests
         await using var app = factory.WithWebHostBuilder(_ => { });
         var hosting = app.Services.GetRequiredService<HostingSettings>();
         var session = await FreshSessionAsync(app);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://one.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, "https://one.example.com", session)).Outcome);
 
         // Saved behind the cache's back, as another process would.
         await WithDbAsync(app, async db =>
@@ -294,7 +332,7 @@ public sealed partial class HostingSettingsTests
             await db.SaveChangesAsync(Ct);
         });
 
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://three.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, "https://three.example.com", session)).Outcome);
         Assert.Equal("https://one.example.com https://two.example.com https://three.example.com", hosting.FrameAncestors);
     }
 
@@ -393,7 +431,7 @@ public sealed partial class HostingSettingsTests
             await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct),
             await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct),
             await hosting.SetAgentAddressAsync("", Admin, session, Ct),
-            await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct),
+            await AddSiteAsync(app, hosting, "https://homeport.example.com", session),
             await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, Ct),
             await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct),
             await hosting.RemoveTrustedProxyAsync("172.18.0.2", Admin, Ct),
@@ -418,6 +456,32 @@ public sealed partial class HostingSettingsTests
         await WithDbAsync(app, async db =>
             rows = [.. (await db.Audit.AsNoTracking().ToListAsync(Ct)).Select(a => (a.Action, a.Actor))]);
         return rows;
+    }
+
+    /// <summary>Confirms it's the admin for letting <paramref name="site"/> frame Rigging, which always asks.</summary>
+    private static async Task ConfirmFramingAsync(WebApplicationFactory<Program> app, string session, string site)
+    {
+        Assert.Null(HostingSettings.CheckFrameAncestor(site, out var origin));
+        await ConfirmNewAsync(app, session, ConfirmScope.ForFraming(origin));
+    }
+
+    // With a recovery code each time: an authenticator code works once.
+    private static async Task ConfirmNewAsync(WebApplicationFactory<Program> app, string session, ConfirmScope scope)
+    {
+        var codes = Totp.NewRecoveryCodes();
+        var hashes = Totp.HashRecoveryCodes(codes);
+        await WithDbAsync(app, async db =>
+        {
+            var admin = await db.AdminSessions.Where(s => s.Id == session).Select(s => s.AdminId).SingleAsync(Ct);
+            await db.Admins.Where(a => a.Id == admin).ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryCodes, hashes), Ct);
+        });
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, codes[0], scope, Admin.Address, Ct));
+    }
+
+    private static async Task<HostingResult> AddSiteAsync(WebApplicationFactory<Program> app, HostingSettings hosting, string site, string session)
+    {
+        await ConfirmFramingAsync(app, session, site);
+        return await hosting.AddFrameAncestorAsync(site, Admin, session, Ct);
     }
 
     /// <summary>A session that has just confirmed it's the admin.</summary>

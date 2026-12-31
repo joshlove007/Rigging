@@ -18,8 +18,11 @@ internal interface IConfirmGate
     /// </summary>
     Task<bool> RequireAsync(ConfirmGroup group, CancellationToken ct);
 
-    /// <summary>Always asks: before the setting is changed to ask less.</summary>
-    Task<bool> RequireForSettingAsync(CancellationToken ct);
+    /// <summary>
+    /// Always asks, for a confirm made for exactly this change: before the setting is changed to ask less, or a site is
+    /// let frame Rigging.
+    /// </summary>
+    Task<bool> RequireNewAsync(ConfirmScope scope, CancellationToken ct);
 }
 
 internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvider authentication, IDialogService dialogs, IJSRuntime js)
@@ -35,8 +38,8 @@ internal sealed class DialogConfirmGate(StepUp stepUp, AuthenticationStateProvid
         return !await stepUp.NeedsAskingAsync(session, group, await DockedAsync(ct), ct) || await AskAsync(session, group, ct);
     }
 
-    public async Task<bool> RequireForSettingAsync(CancellationToken ct) =>
-        await AskAsync(await SessionIdAsync(), ConfirmScope.Setting, ct);
+    public async Task<bool> RequireNewAsync(ConfirmScope scope, CancellationToken ct) =>
+        await AskAsync(await SessionIdAsync(), scope, ct);
 
     // Only the session's id, which a live page keeps for its whole life; the session itself is checked in the database.
 #pragma warning disable BL0013

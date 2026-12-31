@@ -110,7 +110,7 @@ public sealed partial class DockPairingTests
         // The code is posted with anti-forgery protection, then the page shows the approval.
         var (cookie, form) = Antiforgery(page, html);
         using var confirm = await PostAsync(client, DockPairingNames.ConfirmPath, token, cookie,
-            [new(form.Name, form.Value), new("code", Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow))), new("return", PageUrl())]);
+            [new(form.Name, form.Value), new("code", Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow))), new("return", PageUrl()), new("host_origin", Host)]);
         Assert.Equal(HttpStatusCode.Redirect, confirm.StatusCode);
         Assert.Equal(PageUrl(), confirm.Headers.Location?.OriginalString);
         using var again = await GetAsync(client, PageUrl(), token);
@@ -142,12 +142,17 @@ public sealed partial class DockPairingTests
         Assert.Contains(await AuditActionsAsync(app), a => a == "dock.paired");
 
         // Approved again in place (§10.9): what's approved now replaces it, fewer things and no full app included.
+        // The confirm that paired it is used up, so this takes another.
+        using var asks = await GetAsync(client, PageUrl(), token);
+        Assert.DoesNotContain(">Allow<", await asks.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        await ConfirmAgainAsync(app, token);
         using var again = await AnswerAsync(client, token, PageUrl(), "allow", approve: ["navigate"], fullApp: false);
         Assert.Equal($"{Return}?state=abc123&result=allowed&capabilities=navigate&fullApp=0", again.Headers.Location?.OriginalString);
         Assert.Equal(["navigate"], hosting.ApprovalFor(Host)!.Capabilities);
         Assert.False(hosting.IsFullApp(Host));
 
         // The page starts from that approval.
+        await ConfirmAgainAsync(app, token);
         using var page = await GetAsync(client, PageUrl(), token);
         var html = await page.Content.ReadAsStringAsync(Ct);
         Assert.Contains("already paired", html, StringComparison.Ordinal);
@@ -276,8 +281,22 @@ public sealed partial class DockPairingTests
     {
         var (token, secret) = await AdminWithCodeAsync(app);
         Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(
-            AdminSessions.HashToken(token), Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow)), ConfirmGroup.DockPairing, null, Ct));
+            AdminSessions.HashToken(token), Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow)), ConfirmScope.ForFraming(Host), null, Ct));
         return (token, secret);
+    }
+
+    // With a recovery code: an authenticator code works once.
+    private static async Task ConfirmAgainAsync(WebApplicationFactory<Program> app, string token)
+    {
+        var session = AdminSessions.HashToken(token);
+        var codes = Totp.NewRecoveryCodes();
+        var hashes = Totp.HashRecoveryCodes(codes);
+        await WithDbAsync(app, async db =>
+        {
+            var admin = await db.AdminSessions.Where(s => s.Id == session).Select(s => s.AdminId).SingleAsync(Ct);
+            await db.Admins.Where(a => a.Id == admin).ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryCodes, hashes), Ct);
+        });
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, codes[0], ConfirmScope.ForFraming(Host), null, Ct));
     }
 
     private static async Task<HttpResponseMessage> GetAsync(HttpClient client, string path, string token)

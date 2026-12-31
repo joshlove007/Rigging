@@ -127,7 +127,7 @@ public sealed class StepUpTests
 
         // Every time: the confirm made for it works once, whatever the window says.
         Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, docked: false, Ct));
-        Assert.True(await stepUp.WouldAllowAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.True(await stepUp.HasNewAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
         Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Adopt, Ct));
@@ -219,7 +219,7 @@ public sealed class StepUpTests
     [Fact]
     public void The_setting_reads_back_and_orders_weaker_and_stronger()
     {
-        var policy = On8.With(ConfirmGroup.DockPairing, ConfirmChoice.EveryTime).With(ConfirmGroup.DynamicDns, ConfirmChoice.DontAsk);
+        var policy = On8.With(ConfirmGroup.HostAlerts, ConfirmChoice.EveryTime).With(ConfirmGroup.DynamicDns, ConfirmChoice.DontAsk);
         Assert.Equal(policy, ConfirmPolicy.Parse(policy.Serialize()));
         Assert.Equal(On8, ConfirmPolicy.Parse(null));
         Assert.Equal(On8, ConfirmPolicy.Parse("not json"));

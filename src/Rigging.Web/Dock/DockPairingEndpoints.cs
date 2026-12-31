@@ -158,16 +158,18 @@ internal static partial class DockPairingEndpoints
     private static async Task<IResult> ConfirmAsync(
         [FromForm(Name = DockPairingNames.CodeField)] string? code,
         [FromForm(Name = "return")] string? back,
+        [FromForm(Name = DockPairingNames.HostOrigin)] string? origin,
         HttpContext context,
         StepUp stepUp)
     {
-        if (back is null || !back.StartsWith(DockPairingNames.PagePath + "?", StringComparison.Ordinal) || SignInPaths.LocalOrHome(back) != back)
+        if (back is null || !back.StartsWith(DockPairingNames.PagePath + "?", StringComparison.Ordinal) || SignInPaths.LocalOrHome(back) != back
+            || HostingSettings.CheckFrameAncestor(origin, out var portal) is not null)
         {
             return Results.BadRequest();
         }
 
         var session = context.User.FindFirst(AdminClaims.SessionId)?.Value;
-        var confirmed = await stepUp.ConfirmCodeAsync(session, code, ConfirmGroup.DockPairing, context.Connection.RemoteIpAddress?.ToString(), CancellationToken.None);
+        var confirmed = await stepUp.ConfirmCodeAsync(session, code, ConfirmScope.ForFraming(portal), context.Connection.RemoteIpAddress?.ToString(), CancellationToken.None);
         return Results.LocalRedirect(confirmed ? back : back + "&" + ConnectDockWrongCode);
     }
 

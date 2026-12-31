@@ -12,7 +12,6 @@ public enum ConfirmGroup
     Adopt,
     Installs,
     HostAlerts,
-    DockPairing,
     Address,
     DynamicDns,
 }
@@ -30,7 +29,8 @@ public sealed record ConfirmGroupInfo(ConfirmGroup Group, string Key, string Lab
 
 /// <summary>
 /// "Confirm it's you before sensitive changes": on every <see cref="Hours"/> hours or off, and each group's own choice.
-/// Unsaved, or saved as something unreadable, is <see cref="Default"/>.
+/// Unsaved, or saved as something unreadable, is <see cref="Default"/>. Who may frame Rigging isn't a group: it always
+/// asks (<see cref="ConfirmScope.ForFraming"/>).
 /// </summary>
 public sealed class ConfirmPolicy : IEquatable<ConfirmPolicy>
 {
@@ -45,8 +45,7 @@ public sealed class ConfirmPolicy : IEquatable<ConfirmPolicy>
         new(ConfirmGroup.Adopt, "adopt", "Adopt all", "Adopt every app on a host at once."),
         new(ConfirmGroup.Installs, "installs", "Sensitive installs", "Install a tunnel or remote-access app (a way in from the internet), or SHIP Directory."),
         new(ConfirmGroup.HostAlerts, "host-alerts", "Host alerts", "Change or remove where a host's own alerts go."),
-        new(ConfirmGroup.DockPairing, "dock-pairing", "Dock pairing", "Allow a home portal to show Rigging. You still approve it on its own page."),
-        new(ConfirmGroup.Address, "address", "Address and proxy settings", "Rigging's addresses, the sites that may frame it, and trusted proxies."),
+        new(ConfirmGroup.Address, "address", "Address and proxy settings", "Rigging's public and agent addresses, and trusted proxies."),
         new(ConfirmGroup.DynamicDns, "dynamic-dns", "Dynamic DNS", "Keep another DNS record on your public address."),
     ];
 

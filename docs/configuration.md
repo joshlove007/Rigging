@@ -301,12 +301,13 @@ the setting:
 | Adopt all | Adopt every app on a host at once |
 | Sensitive installs | A tunnel or remote-access app (also from your own compose file), and SHIP Directory |
 | Host alerts | Save or remove where a host's own alerts go |
-| Dock pairing | Allow a home portal to show Rigging |
-| Address and proxy settings | Public and agent addresses, framing sites, **Everything works inside** (turning it on), trusted proxies |
+| Address and proxy settings | Public and agent addresses, trusted proxies |
 | Dynamic DNS | Keep another record on your public address |
 
 - Making any choice weaker (Off, more hours, Every time to Follow, Follow to Don't ask) asks right then, even inside the
   hours, is audited (`settings.confirm.weakened`) and raises a security alert. Only a signed-in admin can change it.
+- Changing who may frame Rigging always asks, with a confirm made for that change, whatever is set: pairing a home
+  portal, adding a framing site, and turning **Everything works inside** on (Dock protocol section 12.2).
 - Shown inside another site (docked in HomePort), every one of these still asks when your last confirm is more than 5
   minutes old, whatever is set.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
@@ -528,7 +529,7 @@ without an address:
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
 - Pair it from HomePort (Dock section 10): HomePort opens Rigging's pairing page, `/connect/dock` (the manifest names
-  it as `pairing.url`). A Rigging admin who has confirmed it's them ([Confirm it's you](#confirm-its-you)) sees HomePort's address, ticks what it may do
+  it as `pairing.url`). A Rigging admin who has just confirmed it's them (pairing always asks) sees HomePort's address, ticks what it may do
   (follow its light or dark mode, keep its address in step, show Rigging's menu, include Rigging in its search, open
   its search with Ctrl+K) and whether everything works inside it, then chooses **Allow** or **Cancel**. Allow adds the
   site to **Settings > Address and framing**, keeps what was ticked, is audited and raises an alert. Pairing again

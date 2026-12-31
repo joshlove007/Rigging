@@ -9,7 +9,7 @@
 @inject NavigationManager Navigation
 
 @* A home portal (a Dock host) asks to show Rigging inside it (Dock protocol §10). It opens this page top-level: it's
-   never framed (SecurityHeaders.TopLevelOnlyPaths). A Rigging admin who has confirmed it's them (the Dock pairing group) sees the portal's
+   never framed (SecurityHeaders.TopLevelOnlyPaths). A Rigging admin who has just confirmed it's them for this portal sees the portal's
    address and each capability it asks for, approves all or some of them (and whether everything works inside it), and
    Rigging sends the browser back to the portal with its state, the answer and the approved capabilities
    (DockPairingEndpoints). Nothing is saved before the admin allows it. Ported from SHIP's ConnectDock (SHIP 4b4dba06,
@@ -48,6 +48,7 @@
             <form method="post" action="@DockPairingNames.ConfirmPath" class="rg-signin-form">
                 <AntiforgeryToken />
                 <input type="hidden" name="return" value="@request.PagePath" />
+                <input type="hidden" name="@DockPairingNames.HostOrigin" value="@request.Origin" />
                 <label for="connect-code">Two-factor code</label>
                 <input id="connect-code" name="@DockPairingNames.CodeField" autocomplete="one-time-code" maxlength="16" required autofocus />
                 <button type="submit" class="rg-button">Confirm</button>
@@ -244,7 +245,9 @@
         }
 
         var session = (await AuthenticationState).User.FindFirst(Rigging.Web.Auth.AdminClaims.SessionId)?.Value;
-        if (!await StepUp.WouldAllowAsync(session, ConfirmGroup.DockPairing, CancellationToken.None))
+        // Pairing always asks, with a confirm made for this portal (Dock section 12.2).
+        var pairing = ConfirmScope.ForFraming(HostingSettings.CheckFrameAncestor(request.Origin, out var portal) is null ? portal : request.Origin);
+        if (!await StepUp.HasNewAsync(session, pairing, CancellationToken.None))
         {
             _stepUp = await StepUp.HowAsync(session, CancellationToken.None);
             if (_stepUp.Way == StepUpWay.None || session is null)
@@ -253,7 +256,7 @@
             }
             else if (_stepUp.Way == StepUpWay.Provider)
             {
-                _windowUrl = StepUp.WindowPath(StepUp.OpenWindow(session, ConfirmGroup.DockPairing), _stepUp.ProviderId!);
+                _windowUrl = StepUp.WindowPath(StepUp.OpenWindow(session, pairing), _stepUp.ProviderId!);
             }
 
             return;

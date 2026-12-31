@@ -59,8 +59,8 @@ public sealed partial class HostingSettingsTests
         await using var app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<ISecurityAlerts>(alerts)));
         var hosting = app.Services.GetRequiredService<HostingSettings>();
         var fresh = await FreshSessionAsync(app);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync(Home, Admin, fresh, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync(Other, Admin, fresh, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, Home, fresh)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(app, hosting, Other, fresh)).Outcome);
         Assert.True(hosting.IsFullApp(Home));
         alerts.Raised.Clear();
 
@@ -83,7 +83,7 @@ public sealed partial class HostingSettingsTests
         var (stale, code) = await SessionWithCodeAsync(app);
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetFullAppAsync(Home, true, Admin, stale, Ct)).Outcome);
         Assert.False(hosting.IsFullApp(Home));
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(stale, code, ConfirmGroup.Address, Admin.Address, Ct));
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(stale, code, ConfirmScope.ForFraming(Home), Admin.Address, Ct));
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, true, Admin, stale, Ct)).Outcome);
         Assert.True(hosting.IsFullApp(Home));
         Assert.Equal("settings.hosting.full-app.on", Assert.Single(alerts.Raised).Kind);
@@ -100,7 +100,7 @@ public sealed partial class HostingSettingsTests
         var first = factory.WithWebHostBuilder(_ => { });
         var hosting = first.Services.GetRequiredService<HostingSettings>();
         var session = await FreshSessionAsync(first);
-        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync(Home, Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(first, hosting, Home, session)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, false, Admin, null, Ct)).Outcome);
         await first.DisposeAsync();
 
@@ -111,7 +111,7 @@ public sealed partial class HostingSettingsTests
 
         // Removed and added again, the site starts from the default.
         Assert.Equal(HostingOutcome.Saved, (await again.RemoveFrameAncestorAsync(Home, Admin, Ct)).Outcome);
-        Assert.Equal(HostingOutcome.Saved, (await again.AddFrameAncestorAsync(Home, Admin, await FreshSessionAsync(second), Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await AddSiteAsync(second, again, Home, await FreshSessionAsync(second))).Outcome);
         Assert.True(again.IsFullApp(Home));
     }
 

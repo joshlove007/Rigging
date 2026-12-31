@@ -281,7 +281,7 @@
             }
 
             return (result, "Site added");
-        }, sensitive: true);
+        }, framing: Framing(typed));
     }
 
     private Task RemoveAncestorAsync(string value) =>
@@ -289,7 +289,7 @@
 
     private Task SetFullAppAsync(string value, bool on) =>
         RunAsync(async (actor, session) => (await Hosting.SetFullAppAsync(value, on, actor, session, _cts.Token),
-            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}"), sensitive: on);
+            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}"), framing: on ? Framing(value) : null);
 
     private Task AddProxyAsync(string? value)
     {
@@ -310,8 +310,14 @@
     private Task RemoveProxyAsync(string value) =>
         RunAsync(async (actor, _) => (await Hosting.RemoveTrustedProxyAsync(value, actor, _cts.Token), "Proxy removed"));
 
+    // Letting a site frame Rigging always asks, with a confirm made for it. Null for text that isn't a site: nothing is
+    // asked, and the change says what's wrong with it.
+    private static ConfirmScope? Framing(string? site) =>
+        HostingSettings.CheckFrameAncestor(site, out var origin) is null ? ConfirmScope.ForFraming(origin) : null;
+
     // Runs a change as the signed-in admin, after "Confirm it's you" for one that widens trust.
-    private async Task RunAsync(Func<Actor, string?, Task<(HostingResult Result, string Saved)>> change, bool sensitive = false)
+    private async Task RunAsync(
+        Func<Actor, string?, Task<(HostingResult Result, string Saved)>> change, bool sensitive = false, ConfirmScope? framing = null)
     {
         _busy = true;
         try
@@ -323,6 +329,11 @@
             }
 
             if (sensitive && !await Confirm.RequireAsync(ConfirmGroup.Address, _cts.Token))
+            {
+                return;
+            }
+
+            if (framing is { } scope && !await Confirm.RequireNewAsync(scope, _cts.Token))
             {
                 return;
             }

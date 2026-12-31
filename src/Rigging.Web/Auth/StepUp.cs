@@ -31,7 +31,9 @@ public enum ConfirmSaved
 
 /// <summary>
 /// The server's half of the "Confirm it's you" gate, asked by whatever makes a sensitive change. The other half, the
-/// dialog, is <see cref="Components.Parts.IConfirmGate"/>. The shared library replaces both later (OwnWaters C27).
+/// dialog, is <see cref="Components.Parts.IConfirmGate"/>. The shared library replaces both later (OwnWaters C27). Docked
+/// in another site's frame, a change also asks when the last confirm is more than five minutes old; only the gate knows
+/// about frames, so a page that makes a sensitive change has to call it first, not rely on this alone.
 /// </summary>
 internal interface IConfirmCheck
 {
@@ -40,6 +42,12 @@ internal interface IConfirmCheck
     /// uses the confirm up.
     /// </summary>
     Task<bool> AllowsAsync(string? sessionId, ConfirmGroup group, CancellationToken ct);
+
+    /// <summary>
+    /// For a change that always asks, whatever the setting or a group says: uses up a confirm made for exactly
+    /// <paramref name="scope"/>.
+    /// </summary>
+    Task<bool> AllowsNewAsync(string? sessionId, ConfirmScope scope, CancellationToken ct);
 }
 
 /// <summary>
@@ -68,14 +76,25 @@ internal sealed class ConfirmWindow(string id, string sessionId, ConfirmScope sc
     }
 }
 
-/// <summary>What a confirm is for: a group of changes, or the setting itself.</summary>
-public readonly record struct ConfirmScope(ConfirmGroup? Group)
+/// <summary>
+/// What a confirm is for: a group of changes, the setting itself, or letting one site frame Rigging
+/// (<paramref name="Framing"/>, its origin).
+/// </summary>
+public readonly record struct ConfirmScope(ConfirmGroup? Group, string? Framing = null)
 {
     public static readonly ConfirmScope Setting = new((ConfirmGroup?)null);
 
+    public static ConfirmScope ForFraming(string origin)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(origin);
+        return new(null, origin);
+    }
+
     public static implicit operator ConfirmScope(ConfirmGroup group) => new(group);
 
-    public override string ToString() => Group is { } group ? ConfirmPolicy.Info(group).Label : "the Confirm it's you setting";
+    public override string ToString() => Group is { } group ? ConfirmPolicy.Info(group).Label
+        : Framing is { } origin ? $"letting {origin} frame Rigging"
+        : "the Confirm it's you setting";
 }
 
 /// <summary>
@@ -169,26 +188,23 @@ internal sealed class StepUp(
         return choice == ConfirmChoice.Follow && policy.On && !Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours));
     }
 
+    public async Task<bool> AllowsNewAsync(string? sessionId, ConfirmScope scope, CancellationToken ct)
+    {
+        await using var services = scopes.CreateAsyncScope();
+        var db = services.ServiceProvider.GetRequiredService<RiggingDb>();
+        return await SessionAsync(db, sessionId, ct) is { } valid && Take(valid.Session.Id, scope);
+    }
+
     /// <summary>
-    /// Whether <see cref="AllowsAsync"/> would say yes now, using nothing up. For a page that shows its form only then
+    /// Whether <see cref="AllowsNewAsync"/> would say yes now, using nothing up. For a page that shows its form only then
     /// (Dock pairing).
     /// </summary>
-    public async Task<bool> WouldAllowAsync(string? sessionId, ConfirmGroup group, CancellationToken ct)
+    public async Task<bool> HasNewAsync(string? sessionId, ConfirmScope scope, CancellationToken ct)
     {
-        await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await SessionAsync(db, sessionId, ct) is not { } valid)
-        {
-            return false;
-        }
-
-        var policy = await PolicyAsync(db, ct);
-        return policy.ChoiceFor(group) switch
-        {
-            ConfirmChoice.DontAsk => true,
-            ConfirmChoice.EveryTime => _grants.TryGetValue((valid.Session.Id, group), out var at) && Within(at, GrantLifetime),
-            _ => !policy.On || Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)),
-        };
+        await using var services = scopes.CreateAsyncScope();
+        var db = services.ServiceProvider.GetRequiredService<RiggingDb>();
+        return await SessionAsync(db, sessionId, ct) is { } valid
+            && _grants.TryGetValue((valid.Session.Id, scope), out var at) && Within(at, GrantLifetime);
     }
 
     /// <summary>How the admin of this session confirms it's them.</summary>
