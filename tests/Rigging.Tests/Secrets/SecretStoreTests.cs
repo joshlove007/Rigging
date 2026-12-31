@@ -311,6 +311,74 @@ public sealed class SecretStoreTests : IDisposable
         Assert.False(File.Exists(store.KeyPath));
     }
 
+    [Fact]
+    public void Replacing_the_recovery_key_makes_the_old_one_stop_working()
+    {
+        var store = Store();
+        Assert.Throws<AgentRefusal>(() => store.ReplaceRecoveryKey());
+        store.Put("connections/duck-1/token", new(SecretKinds.Token, Value, [Use]));
+        var old = store.PendingRecoveryKey()!;
+        store.ForgetRecoveryKey();
+        var oldEnvelope = Envelope(store);
+
+        var replaced = store.ReplaceRecoveryKey();
+
+        Assert.NotEqual(old, replaced);
+        Assert.Equal(replaced, store.PendingRecoveryKey());
+        Assert.True(store.Info().RecoveryKeyPending);
+        Assert.Null(store.Info().RecoveryKeySavedAt);
+        Assert.Equal(Value, store.Get("connections/duck-1/token")!.Value);
+
+        // The data key changed too: the old key and an older copy of its wrap can't open the store as it is now.
+        Assert.NotEqual(oldEnvelope["machineKey"].GetString(), Envelope(store)["machineKey"].GetString());
+        var mixed = Envelope(store);
+        mixed["recoveryKey"] = oldEnvelope["recoveryKey"];
+        File.Delete(store.KeyPath);
+        var live = File.ReadAllText(store.StorePath);
+        File.WriteAllText(store.StorePath, JsonSerializer.Serialize(mixed));
+        Assert.Throws<AgentRefusal>(() => store.Restore(old));
+        File.WriteAllText(store.StorePath, live);
+        Assert.Throws<AgentRefusal>(() => store.ReplaceRecoveryKey());
+        Assert.Throws<AgentRefusal>(() => store.Restore(old));
+        Store().Restore(replaced);
+        Assert.Equal(Value, Store().Get("connections/duck-1/token")!.Value);
+    }
+
+    [Fact]
+    public void A_replaced_recovery_key_is_handed_over_sealed()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var store = Store();
+        store.Put("settings/dns-client-secret", new(SecretKinds.ClientSecret, Value, []));
+        var old = SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!);
+        using var receiver = X25519DiffieHellman.GenerateKey();
+        var ops = new StoreOperations(store, "h1", "unused");
+
+        var result = ops.Recovery(new(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()), Replace: true));
+
+        Assert.True(result.Ok, result.Message);
+        var key = SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), result.SealedKey!, StoreRecoveryArgs.SecretContext("h1"));
+        Assert.NotEqual(old, key);
+        Assert.Equal(SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!), key);
+    }
+
+    private static Dictionary<string, JsonElement> Envelope(SecretStore store) =>
+        JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(File.ReadAllText(store.StorePath))!;
+
+    [Fact]
+    public void Saying_a_key_was_saved_forgets_only_the_key_that_was_shown()
+    {
+        var store = Store();
+        store.Put("settings/a", new(SecretKinds.Other, "x", []));
+        var first = SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!);
+        var second = SecretStore.FormatRecoveryKey(store.ReplaceRecoveryKey());
+
+        Assert.False(store.ForgetRecoveryKey(StoreRecoveryArgs.KeyHash(first)));
+        Assert.True(store.Info().RecoveryKeyPending);
+        Assert.True(store.ForgetRecoveryKey(StoreRecoveryArgs.KeyHash(second)));
+        Assert.False(store.Info().RecoveryKeyPending);
+    }
+
     private static void CopyFolder(string from, string to)
     {
         foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))

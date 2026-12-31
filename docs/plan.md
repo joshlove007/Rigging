@@ -15,8 +15,9 @@ Docker, so nobody chases expiry dates or keeps renewal scripts alive. No particu
 - A one-time recovery key rebuilds the store on a new machine.
 - **Built (stage 1a):** each agent keeps its secrets in one AES-256-GCM store in its state folder, moves the secret
   files of older agents into it, and reports each secret's name, kind, dates, expiry and what uses it, never its value.
-  An admin is shown the recovery key once on the host's page, and unlocks a restored store there with it (or with
-  `rigging-agent store restore`). Details in
+  An admin is shown the recovery key once on the host's page, can replace it there, and unlocks a restored store there
+  with it (or with `rigging-agent store restore`). Each of those first asks for a fresh second factor: an
+  authenticator code, or signing in again at the provider. Details in
   [security-model.md](security-model.md#the-agents-secret-store).
 - Optional copies go to Vaultwarden (or Bitwarden) or Azure Key Vault. Rigging's store stays the source of truth.
 

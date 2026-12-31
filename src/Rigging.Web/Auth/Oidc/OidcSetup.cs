@@ -47,7 +47,7 @@ internal static partial class OidcSetup
     public static void MapRiggingOidc(this IEndpointRouteBuilder app)
     {
         OidcBackChannelLogout.Map(app);
-        app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
+        app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, string? stepup, StepUp stepUp, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
         {
             if (settings.Provider(provider) is not { Enabled: true } found)
             {
@@ -76,6 +76,17 @@ internal static partial class OidcSetup
                 }
 
                 properties.Items[OidcEvents.LinkItem] = session;
+            }
+            else if (stepup is not null)
+            {
+                // Confirming it's them before a sensitive action, for this session only (StepUp).
+                var session = http.User.FindFirst(AdminClaims.SessionId)?.Value;
+                if (!stepUp.IntentMatches(stepup, session))
+                {
+                    return Results.Redirect(SignInPaths.LocalOrHome(returnUrl));
+                }
+
+                properties.Items[OidcEvents.StepUpItem] = session;
             }
             try
             {

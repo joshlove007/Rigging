@@ -29,6 +29,7 @@ internal sealed partial class OidcEvents(
     Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection,
     Profiles.AvatarHttp avatars,
     AccountLinker linker,
+    StepUp stepUp,
     ILogger<OidcEvents> logger) : OpenIdConnectEvents
 {
     public const string ReturnUrlItem = "rigging.returnUrl";
@@ -36,6 +37,7 @@ internal sealed partial class OidcEvents(
     public const string GenerationItem = "rigging.generation";
     public const string AttemptItem = "rigging.attempt";
     public const string LinkItem = "rigging.link";
+    public const string StepUpItem = "rigging.stepup";
 
     private const int MaxTokenResponseBytes = 256 * 1024;
 
@@ -46,6 +48,13 @@ internal sealed partial class OidcEvents(
         if (ProviderOf(context.Scheme.Name)?.TwoFactorAcr is { } acr)
         {
             context.ProtocolMessage.AcrValues = acr;
+        }
+
+        // A step-up must be a sign-in made just now, not a provider session from earlier.
+        if (context.Properties.Items.ContainsKey(StepUpItem))
+        {
+            context.ProtocolMessage.Prompt = OpenIdConnectPrompt.Login;
+            context.ProtocolMessage.MaxAge = "0";
         }
 
         // The browser goes to the provider's sign-in page only over https, whatever discovery says. Thrown, so the
@@ -183,9 +192,22 @@ internal sealed partial class OidcEvents(
         }
 
         var now = time.GetUtcNow();
-        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now);
+        var steppingUp = items.TryGetValue(StepUpItem, out var stepUpSession) && stepUpSession is not null;
+        // For a step-up, the person must have signed in just now (auth_time within the allowed skew).
+        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now,
+            MaxAgeSeconds: steppingUp ? 0 : null);
         if (IdTokenRules.Refusal(header, claims, expect) is { } rule)
         {
+            if (steppingUp)
+            {
+                // Still signed in: back to the page, with the failed step-up on record rather than a failed sign-in.
+                await stepUp.RefusedAsync(db, stepUpSession!, $"{provider.Id}: ID token refused ({rule})",
+                    http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
+                await NavigationPage.WriteAsync(http, SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var away) ? away : null),
+                    "That didn't confirm it's you. Sign in again at the provider when it asks.");
+                return;
+            }
+
             await FailAsync(http, provider, $"ID token refused ({rule})", Attempt(context.Properties));
             return;
         }
@@ -217,6 +239,17 @@ internal sealed partial class OidcEvents(
         claims = await WithUserInfoAsync(context, provider, claims);
 
         var groups = GroupMapping.FromClaims(claims.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal), provider.GroupClaim);
+        if (steppingUp)
+        {
+            var confirmed = await stepUp.ConfirmProviderAsync(
+                db, stepUpSession!, provider, subject, groups, mfa,
+                Ticks(items, StartedItem) is { } begun ? new DateTimeOffset(begun, TimeSpan.Zero) : now, Ticks(items, GenerationItem) ?? -1,
+                http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
+            await NavigationPage.WriteAsync(http, SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var back) ? back : null),
+                confirmed ? "Confirmed." : "That didn't confirm it's you.");
+            return;
+        }
+
         if (items.TryGetValue(LinkItem, out var linking) && linking is not null)
         {
             // "Link my account" from the account page, not a sign-in.
