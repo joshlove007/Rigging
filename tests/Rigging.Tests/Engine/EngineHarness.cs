@@ -40,6 +40,9 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public FakeUniFi UniFi { get; } = new();
 
+    /// <summary>Registries as the agent's update check sees them: every manifest HEAD answers with <see cref="FakeRegistry.Digest"/>.</summary>
+    public FakeRegistry Registry { get; } = new();
+
     public StringWriter AgentLog { get; } = new();
 
     /// <summary>The agent's DNS records, for what only runs inside an operation (ACME challenges).</summary>
@@ -101,6 +104,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         };
         var key = state.LoadSigningKey();
         var router = h.UniFi.Operations(store, state.Directory);
+        var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System);
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
         {
             Dns = dns,
@@ -112,9 +116,10 @@ internal sealed class EngineHarness : IAsyncDisposable
             Apps = apps,
             Jobs = jobs,
             Router = router,
+            Images = images,
             Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId, state.SealingKeyPath),
         };
-        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router]);
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router, images]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();

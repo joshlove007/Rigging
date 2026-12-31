@@ -18,7 +18,7 @@ changes is audited.
 > admin can start, stop, restart and redeploy apps [through Arcane](docs/configuration.md#arcane), install Uptime Kuma or
 > whoami, manage Rigging's own [Azure DNS records](docs/configuration.md#dns-records-azure-dns), manage
 > [UniFi port forwards](docs/configuration.md#router-unifi) and
-> [publish an app](docs/configuration.md#wiring-an-app) in one step. The design is in [docs/design.md](docs/design.md).
+> [publish an app](docs/configuration.md#rigging-an-app) in one step. The design is in [docs/design.md](docs/design.md).
 
 ## Quick start
 

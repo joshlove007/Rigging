@@ -90,7 +90,7 @@ public static class ApiSetup
     {
         ArgumentNullException.ThrowIfNull(app);
         app.UseMcpOriginCheck();
-        app.UseFramedTokensNotice(SecurityHeaders.FrameAncestors(app.Configuration));
+        app.UseFramedTokensNotice(() => app.Services.GetRequiredService<HostingSettings>().FrameAncestors);
         app.MapApiV1();
         app.MapOpenApi("/openapi/{documentName}.json")
             .RequireAuthorization(ApiAuth.ReadPolicy)

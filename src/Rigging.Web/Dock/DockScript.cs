@@ -43,10 +43,29 @@ internal static class DockScript
             .AllowAnonymous()
             .ExcludeFromDescription();
 
-    /// <summary>The paired host origins dock.js may speak to, space-separated; empty when framing is off.</summary>
-    public static string HostOrigins(IConfiguration config)
+    /// <summary>The host origins where everything works inside (Dock §12.2), space-separated; empty when there are none.</summary>
+    public static string FullAppOrigins(Hosting.HostingSettings hosting)
     {
-        var ancestors = Hosting.SecurityHeaders.FrameAncestors(config);
+        ArgumentNullException.ThrowIfNull(hosting);
+        var full = hosting.FullAppAncestors;
+        return full == "'none'" ? string.Empty : full;
+    }
+
+    /// <summary>
+    /// The capabilities the pairing page approved, per host, as <c>origin=token,token</c> separated by spaces (an origin
+    /// with nothing after the <c>=</c> may use none). A host added by hand isn't listed, and may use them all (§10.8).
+    /// </summary>
+    public static string ApprovedCapabilities(Hosting.HostingSettings hosting)
+    {
+        ArgumentNullException.ThrowIfNull(hosting);
+        return string.Join(' ', hosting.DockApprovals.Select(a => $"{a.Origin}={string.Join(',', a.Capabilities.Where(Capabilities.Contains))}"));
+    }
+
+    /// <summary>The paired host origins dock.js may speak to, space-separated; empty when framing is off.</summary>
+    public static string HostOrigins(Hosting.HostingSettings hosting)
+    {
+        ArgumentNullException.ThrowIfNull(hosting);
+        var ancestors = hosting.FrameAncestors;
         return ancestors == "'none'" ? string.Empty : ancestors;
     }
 }

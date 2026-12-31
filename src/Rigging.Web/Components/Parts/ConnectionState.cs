@@ -4,24 +4,28 @@ using ConnectionInfo = Rigging.Web.Connections.ConnectionInfo;
 namespace Rigging.Web.Components.Parts;
 
 /// <summary>
-/// What a connection's card says about it. Never surer than Rigging is: "Working" only after a try that worked,
-/// "Saved, not checked" when it hasn't been tried since Rigging started, and a locked secret store before anything else.
+/// What a connection's card says about it. Never surer than Rigging is: "OK" only after a try that worked,
+/// a dash ("not checked yet") when it hasn't been tried since Rigging started, and a locked secret store before anything else.
 /// </summary>
 public static class ConnectionState
 {
     /// <param name="checking">A try of it is running now.</param>
-    public static (string Label, Tone Tone) Of(ConnectionInfo connection, bool checking)
+    /// <summary>
+    /// A connection in the suite's status words (OwnWaters docs/glossary.md, D4): OK, Needs setup, Problem, or a dash
+    /// while it hasn't been tried. The detail says more after the dot ("Problem · store locked").
+    /// </summary>
+    public static (string Label, Tone Tone, string? Detail) Of(ConnectionInfo connection, bool checking)
     {
         ArgumentNullException.ThrowIfNull(connection);
         return connection switch
         {
-            { Store: Rigging.Contracts.SecretStoreStates.Damaged } => ("Store damaged", Tone.Bad),
-            { Locked: true } => ("Store locked", Tone.Bad),
-            { Configured: false } => ("Needs setup", Tone.Warn),
-            _ when checking => ("Checking…", Tone.Neutral),
-            { Check: null } => ("Saved, not checked", Tone.Neutral),
-            { Check.Ok: true } => ("Working", Tone.Good),
-            _ => ("Not working", Tone.Bad),
+            { Store: Rigging.Contracts.SecretStoreStates.Damaged } => ("Problem", Tone.Bad, "store damaged"),
+            { Locked: true } => ("Problem", Tone.Bad, "store locked"),
+            { Configured: false } => ("Needs setup", Tone.Warn, null),
+            _ when checking => (AppFacts.Unknown, Tone.Neutral, "checking…"),
+            { Check: null } => (AppFacts.Unknown, Tone.Neutral, "not checked yet"),
+            { Check.Ok: true } => ("OK", Tone.Good, null),
+            _ => ("Problem", Tone.Bad, null),
         };
     }
 
@@ -32,7 +36,7 @@ public static class ConnectionState
     public static bool Saved(ConnectionInfo connection) => connection is { Configured: true } or { Locked: true };
 
     /// <summary>
-    /// What a settings tile says about a kind of connection: the worst of them first, and "Working" only when every
+    /// What a settings tile says about a kind of connection: the worst of them first, and "OK" only when every
     /// one was tried and worked. Null when none is saved.
     /// </summary>
     /// <param name="working">The detail when all of them work, such as "Arcane on josh-pc".</param>
@@ -48,18 +52,18 @@ public static class ConnectionState
 
         if (saved.FirstOrDefault(c => c.Locked) is { } locked)
         {
-            return (locked.Store == Rigging.Contracts.SecretStoreStates.Damaged ? "Store damaged" : "Store locked", Tone.Bad, locked.StoreProblem!);
+            return ("Problem", Tone.Bad, locked.StoreProblem!);
         }
 
         if (saved.FirstOrDefault(c => c.Check is { Ok: false }) is { } failing)
         {
-            return ("Not working", Tone.Bad, $"{Where(failing)}: {failing.Check!.Message}");
+            return ("Problem", Tone.Bad, $"{Where(failing)}: {failing.Check!.Message}");
         }
 
         var untried = saved.Where(c => c.Check is null).ToList();
-        return untried.Count == 0 ? ("Working", Tone.Good, working)
-            : untried.All(c => checking?.Contains(c.Key) == true) ? ("Checking…", Tone.Neutral, working)
-            : ("Saved, not checked", Tone.Neutral, working);
+        return untried.Count == 0 ? ("OK", Tone.Good, working)
+            : untried.All(c => checking?.Contains(c.Key) == true) ? (AppFacts.Unknown, Tone.Neutral, $"Checking… {working}")
+            : (AppFacts.Unknown, Tone.Neutral, $"Not checked yet. {working}");
     }
 
     /// <summary>

@@ -138,7 +138,7 @@ else
                                         <span class="rg-chips"><a class="rg-row-link" href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
                                         @if (dns?.State == DnsState.WrongIp)
                                         {
-                                            <StatusBadge Label="Wrong address" Status="Tone.Warn" Title="@dns.Text" />
+                                            <StatusBadge Label="Problem" Detail="wrong address" Status="Tone.Bad" Title="@dns.Text" />
                                         }</span>
                                     }
                                     else

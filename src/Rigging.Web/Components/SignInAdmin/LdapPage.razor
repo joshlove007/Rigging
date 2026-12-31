@@ -15,11 +15,11 @@
 <MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">LDAP / Active Directory</MudText>
 
-<Rigging.Web.Components.Tokens.TopLevelOnly>
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
     <ChildContent>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                People sign in on the sign-in page with their directory name and password, then Rigging's authenticator code.
+                People sign in on the sign-in page with their directory name and password, then Rigging's two-factor code.
                 A new account waits for <code>admin approve &lt;name&gt;</code>. Encrypted connections only. Local admin passwords are never
                 sent to the directory.
             </MudText>
@@ -138,11 +138,13 @@
 
     // What the bar saves. A typed password counts as a change without being copied anywhere. The CA certificate and the
     // test sign-in apply at once and aren't part of the form.
-    private object Snapshot => new
+    private object Snapshot => Form(!string.IsNullOrEmpty(_password));
+
+    private object Form(bool password) => new
     {
         _enabled, _hosts, _baseDn, _bindUser, _type, _startTls, _prefix, _suffix, _directoryOnly, _autoCreate,
         Groups = _groups.Select(g => g.Name ?? string.Empty).ToArray(),
-        Password = !string.IsNullOrEmpty(_password),
+        Password = password,
     };
 
     private void Discard()
@@ -260,6 +262,11 @@
 
     private async Task SaveAsync()
     {
+        // Copy the form before anything waits, save the copy, then take it as saved (HomePort's copy-then-take): what's
+        // typed while the save runs stays, and still counts as unsaved.
+        var draft = Draft();
+        var password = _password;
+        var sent = Form(password: false);
         _busy = true;
         try
         {
@@ -268,14 +275,16 @@
                 return;
             }
 
-            if (await Store.SaveLdapAsync(Draft(), _password, actor, Client.Address) is { } refused)
+            if (await Store.SaveLdapAsync(draft, password, actor, Client.Address) is { } refused)
             {
                 _message = (false, refused);
                 return;
             }
 
             _message = null;
-            Load();
+            // A stored password isn't shown again; one typed meanwhile stays.
+            _password = _password == password ? null : _password;
+            _saved.Take(sent);
             Snackbar.Add("Directory sign-in saved", Severity.Normal);
         }
         finally

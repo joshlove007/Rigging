@@ -14,8 +14,8 @@
 
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Users</MudText>
 
-@* Never inside a frame: this is where admins are added, approved and reset. *@
-<Rigging.Web.Components.Tokens.TopLevelOnly>
+@* Inside a frame only where everything works inside (Dock §12.2): SecurityHeaders.FullAppPaths and TopLevelOnly FullApp. *@
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
     <ChildContent>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudSimpleTable Dense="true">
@@ -84,7 +84,7 @@
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
             <MudText Typo="Typo.h6" HtmlTag="h2">Add a local admin</MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                A local admin signs in with a password and an authenticator code. Admins from a sign-in provider appear here
+                A local admin signs in with a password and a two-factor code. Admins from a sign-in provider appear here
                 after their first sign-in.
             </MudText>
             <div class="rg-field-row">

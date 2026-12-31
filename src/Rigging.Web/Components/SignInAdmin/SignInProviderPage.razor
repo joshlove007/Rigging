@@ -22,7 +22,7 @@ else
 {
     <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">@_stored.Name <span class="rg-muted">(@SignInSettingsPage.Kind(_stored.Preset))</span></MudText>
 
-    <Rigging.Web.Components.Tokens.TopLevelOnly>
+    <Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
         <ChildContent>
             <MudPaper Outlined="true" Class="pa-6 rg-settings">
                 <MudSwitch @bind-Value="_enabled" Color="Color.Primary" Label="On: show it on the sign-in page" />

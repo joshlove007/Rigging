@@ -193,14 +193,12 @@ else
                                 <td data-label="App"><span><a class="rg-row-link" href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a> <span class="rg-muted rg-small">on @row.HostName</span></span></td>
                                 <td data-label="Who gets in">@(!route.Enabled ? "Turned off" : !route.Served ? "Not being served" : route.Summary ?? route.Mode ?? "unknown")</td>
                                 <td data-label="DNS">
-                                    <StatusBadge Status="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => Tone.Good, Rigging.Web.Status.DnsState.WrongIp => Tone.Warn, Rigging.Web.Status.DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
-                                          Label="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => "OK", Rigging.Web.Status.DnsState.WrongIp => "Wrong address", Rigging.Web.Status.DnsState.DoesNotResolve => "Missing", _ => "Not checked" })"
-                                          Title="@dns?.Text" />
+                                    @{ var dnsWords = AppFacts.Dns(dns?.State); }
+                                    <StatusBadge Status="dnsWords.Tone" Label="@dnsWords.Label" Detail="@dnsWords.Detail" Title="@dns?.Text" />
                                 </td>
                                 <td data-label="Certificate">
-                                    <StatusBadge Status="@(certificate?.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked or null => Tone.Neutral, _ => Tone.Bad })"
-                                          Label="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } or null => "Not checked", _ => "Problem" })"
-                                          Title="@certificate?.Text" />
+                                    @{ var certificateWords = AppFacts.Certificate(certificate); }
+                                    <StatusBadge Status="certificateWords.Tone" Label="@certificateWords.Label" Detail="@certificateWords.Detail" Title="@certificate?.Text" />
                                 </td>
                             </tr>
                         }
