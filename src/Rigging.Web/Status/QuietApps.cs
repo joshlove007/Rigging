@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Rigging.Contracts;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
 using Rigging.Web.Settings;
@@ -6,43 +8,61 @@ using Rigging.Web.Settings;
 namespace Rigging.Web.Status;
 
 /// <summary>
-/// Apps an admin said not to list, or alert about, while they're down (UX-011). Kept until they're shown again, or seen
-/// running properly, so the next time one goes down it's news. Stored as settings, <c>quiet:&lt;host id&gt;:&lt;app id&gt;</c>;
-/// the value says who can see it recover: <see cref="ContainersDown"/> or <see cref="GateOnly"/>.
+/// Apps an admin said not to list, or alert about, while they're down (UX-011). Stored as settings,
+/// <c>quiet:&lt;host id&gt;:&lt;app id&gt;</c>, with the containers that were down or unhealthy then. The quiet ends when the
+/// admin says so, when those are running properly again, or when a container that was fine breaks: that's news. With no
+/// containers in it, only HomePort's gate was complaining, and the status report ends it when the gate stops.
 /// </summary>
 public static class QuietApps
 {
     public const string QuietAction = "app.quiet";
     public const string ShownAction = "app.unquiet";
 
-    /// <summary>
-    /// Its containers weren't all well: every inventory can see them recover (<see cref="Health.HealthWatch"/>),
-    /// whether or not anyone is looking.
-    /// </summary>
-    public const string ContainersDown = "containers";
-
-    /// <summary>Only HomePort's gate called it unhealthy, so only the status report can see that end.</summary>
-    public const string GateOnly = "gate";
-
     private const string Prefix = "quiet:";
 
-    /// <returns>The quieted apps, each with <see cref="ContainersDown"/> or <see cref="GateOnly"/>.</returns>
-    public static async Task<IReadOnlyDictionary<(string HostId, string AppId), string?>> ListAsync(RiggingDb db, CancellationToken ct)
+    /// <summary>Not running, or failing its health check.</summary>
+    public static bool IsDown(ContainerInfo container)
+    {
+        ArgumentNullException.ThrowIfNull(container);
+        return container.State != ContainerState.Running || container.Health == HealthState.Unhealthy;
+    }
+
+    /// <summary>The names of the containers that are down now, finished one-shot steps aside.</summary>
+    public static IReadOnlyList<string> Down(IEnumerable<ContainerInfo> containers, IReadOnlyList<string>? finished) =>
+        [.. containers.Where(IsDown).Select(AppGrouping.ContainerName).Except(finished ?? [], StringComparer.Ordinal)];
+
+    /// <returns>The quieted apps, each with the containers that were down when it was quieted.</returns>
+    public static async Task<IReadOnlyDictionary<(string HostId, string AppId), IReadOnlySet<string>>> ListAsync(
+        RiggingDb db, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         var settings = await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith(Prefix)).Select(s => new { s.Key, s.Value })
             .ToListAsync(ct);
         // Host ids have no colon; app ids (compose:photos) do.
         return settings.Select(s => (Parts: s.Key[Prefix.Length..].Split(':', 2), s.Value)).Where(s => s.Parts.Length == 2)
-            .ToDictionary(s => (s.Parts[0], s.Parts[1]), s => s.Value);
+            .ToDictionary(s => (s.Parts[0], s.Parts[1]), s => (IReadOnlySet<string>)Names(s.Value));
     }
 
     /// <param name="name">The app and its host, for the audit; untrusted text.</param>
-    /// <param name="why"><see cref="ContainersDown"/> or <see cref="GateOnly"/>.</param>
+    /// <param name="down">The containers <see cref="Down"/> names now.</param>
     public static Task QuietAsync(
-        RiggingDb db, string hostId, string appId, string name, string why, string actor, string? address, CancellationToken ct) =>
-        HomePortSettings.WriteAsync(db, Key(hostId, appId), s => s.Value = why, actor, address, QuietAction,
-            Details(hostId, appId, name), ct);
+        RiggingDb db, string hostId, string appId, string name, IReadOnlyList<string> down, string actor, string? address,
+        CancellationToken ct) =>
+        HomePortSettings.WriteAsync(db, Key(hostId, appId), s => s.Value = JsonSerializer.Serialize(down), actor, address,
+            QuietAction, Details(hostId, appId, name), ct);
+
+    // A value Rigging can't read names nothing, so the first container down ends the quiet.
+    private static HashSet<string> Names(string? json)
+    {
+        try
+        {
+            return new(JsonSerializer.Deserialize<string[]>(json ?? "[]") ?? [], StringComparer.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return new(StringComparer.Ordinal);
+        }
+    }
 
     public static async Task ShowAsync(
         RiggingDb db, string hostId, string appId, string name, string actor, string? address, CancellationToken ct)

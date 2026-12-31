@@ -129,7 +129,9 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             // A running moment in a crash loop, or a failure not yet old enough to say, isn't a recovery.
             var sick = steps.Where(s => s.Problems.Any(p => p.Kind != HealthProblemKind.OutOfMemory))
                 .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
-            var quieted = await QuietedAsync(db, hostId, hostName, snapshot, sick, ct);
+            var fresh = steps.Where(s => s.Problems.Any(p => s.Earlier?.Problems.Contains(p.Kind) != true))
+                .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
+            var quieted = await QuietedAsync(db, hostId, hostName, snapshot, sick, fresh, ct);
             foreach (var (container, earlier, track, problems) in steps)
             {
                 var name = Clean(container.Name);
@@ -180,24 +182,30 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
         }
     }
 
-    // The containers of the host's quieted apps, after listing again those that have recovered.
+    // The containers of the host's quieted apps, after ending the quiet of those that recovered or where something that
+    // was fine broke. It happens here, on every inventory, so it doesn't wait for anyone to look.
     private static async Task<HashSet<string>> QuietedAsync(
-        RiggingDb db, string hostId, string hostName, InventorySnapshot snapshot, HashSet<string> sick, CancellationToken ct)
+        RiggingDb db, string hostId, string hostName, InventorySnapshot snapshot, HashSet<string> sick, HashSet<string> fresh,
+        CancellationToken ct)
     {
         var quiet = await QuietApps.ListAsync(db, ct);
         var containers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var app in AppGrouping.Group(snapshot))
         {
-            if (!quiet.TryGetValue((hostId, app.Id), out var why))
+            if (!quiet.TryGetValue((hostId, app.Id), out var down))
             {
                 continue;
             }
 
             var finished = StatusColumns.FinishedSteps(app.Containers, new HashSet<string>(StringComparer.Ordinal));
-            if (why == QuietApps.ContainersDown && app.Containers.Except(finished).All(c =>
-                c is { State: ContainerState.Running, Health: HealthState.None or HealthState.Healthy } && !sick.Contains(c.Name)))
+            var counted = app.Containers.Except(finished).ToList();
+            var broke = counted.Any(c => !down.Contains(AppGrouping.ContainerName(c)) && (QuietApps.IsDown(c) || fresh.Contains(c.Name)));
+            var recovered = down.Count > 0 && counted.All(c =>
+                c is { State: ContainerState.Running, Health: HealthState.None or HealthState.Healthy } && !sick.Contains(c.Name));
+            if (broke || recovered)
             {
-                await QuietApps.ShowAsync(db, hostId, app.Id, $"{app.Name} on {hostName} is running again", Actor, null, ct);
+                var why = broke ? "had something else break" : "is running again";
+                await QuietApps.ShowAsync(db, hostId, app.Id, $"{app.Name} on {hostName} {why}", Actor, null, ct);
             }
             else
             {

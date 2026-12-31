@@ -316,9 +316,9 @@ public sealed partial class StatusService(
         foreach (var status in statuses)
         {
             var name = hostNames.GetValueOrDefault(status.HostId, status.HostId);
-            var muted = quiet.TryGetValue((status.HostId, status.AppId), out var why);
-            // The gate answers again, so it's listed again next time. Containers that recover are seen by HealthWatch.
-            if (muted && why == QuietApps.GateOnly && homePort is not { GateApps: null }
+            var muted = quiet.TryGetValue((status.HostId, status.AppId), out var down);
+            // Quieted for the gate alone, which answers again, so it's listed again next time. HealthWatch sees the containers.
+            if (muted && down!.Count == 0 && homePort is not { GateApps: null }
                 && status.Health.Overall is HealthVerdict.Healthy or HealthVerdict.NoCheck)
             {
                 await QuietApps.ShowAsync(db, status.HostId, status.AppId, $"{status.Name} on {name} is running again",

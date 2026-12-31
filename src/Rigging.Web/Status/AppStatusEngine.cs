@@ -74,17 +74,20 @@ public static class AppStatusEngine
                 [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))])
             {
                 // Not while the gate's routes are unknown: one of them may lead here.
-                StoppedOnPurpose = health.Overall == HealthVerdict.NotRunning && upstreamHosts is not null && !routes.Any(r => r.Enabled)
+                StoppedOnPurpose = health.Overall == HealthVerdict.NotRunning && upstreamHosts is not null
+                    // A route that only may lead here counts too: better listed than a dead address hidden.
+                    && !gateMatches.Any(m => m.Gate.Enabled)
                     && app.App.Containers.All(StoppedCleanly),
             };
         })];
     }
 
     // Exit 0, or the signals a stop sends (SIGTERM, then SIGKILL). A crash, or an exit code Rigging wasn't told, isn't;
-    // nor is the out-of-memory killer (137 too) or a start Docker couldn't make.
+    // nor is the out-of-memory killer or a start Docker couldn't make. The killer exits 137 too, so that one needs the
+    // runtime facts, which older agents don't send.
     private static bool StoppedCleanly(ContainerInfo container) =>
         container is { State: ContainerState.Exited, Inspected: true, ExitCode: 0 or 137 or 143 }
-        && container.Runtime is null or { OomKilled: false, StartFailed: false };
+        && (container.Runtime is { OomKilled: false, StartFailed: false } || (container.Runtime is null && container.ExitCode != 137));
 
     /// <summary>The public host names Compute will report, so the caller knows what to resolve and probe first.</summary>
     public static IReadOnlyList<string> HostNamesToCheck(
