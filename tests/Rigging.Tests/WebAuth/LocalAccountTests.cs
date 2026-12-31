@@ -15,13 +15,13 @@ public sealed class LocalAccountTests
     public async Task A_recovery_code_signs_in_once_and_remember_me_off_keeps_only_a_browser_session()
     {
         await using var factory = new RiggingFactory();
-        var (admin, _) = await CreateAdminAsync(factory, "josh");
+        var (admin, _) = await CreateAdminAsync(factory, "alex");
         var codes = Totp.NewRecoveryCodes();
         await WithDbAsync(factory, db => db.Admins.ExecuteUpdateAsync(s => s.SetProperty(a => a.RecoveryCodes, Totp.HashRecoveryCodes(codes)), Ct));
 
         using (var client = Client(factory))
         {
-            using var password = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = "josh", ["Password"] = Password });
+            using var password = await PostFormAsync(client, "/signin", "signin", new() { ["UserName"] = "alex", ["Password"] = Password });
             using var code = await PostFormAsync(client, "/signin/code", "signin-code", new() { ["Code"] = codes[0] });
             Assert.Equal(HttpStatusCode.Redirect, code.StatusCode);
             var cookie = code.Headers.GetValues("Set-Cookie").Single(c => c.StartsWith("__Host-rigging=", StringComparison.Ordinal));
@@ -29,7 +29,7 @@ public sealed class LocalAccountTests
         }
 
         using var again = Client(factory);
-        using var secondPassword = await PostFormAsync(again, "/signin", "signin", new() { ["UserName"] = "josh", ["Password"] = Password, ["Remember"] = "true" });
+        using var secondPassword = await PostFormAsync(again, "/signin", "signin", new() { ["UserName"] = "alex", ["Password"] = Password, ["Remember"] = "true" });
         using var reused = await PostFormAsync(again, "/signin/code", "signin-code", new() { ["Code"] = codes[0] });
         Assert.Equal(HttpStatusCode.OK, reused.StatusCode);
         using var fresh = await PostFormAsync(again, "/signin/code", "signin-code", new() { ["Code"] = codes[1] });
@@ -65,7 +65,7 @@ public sealed class LocalAccountTests
     {
         await using var factory = new RiggingFactory();
         using var client = Client(factory);
-        var (admin, _) = await CreateAdminAsync(factory, "josh");
+        var (admin, _) = await CreateAdminAsync(factory, "alex");
         var store = factory.Services.GetRequiredService<LocalSignInStore>();
         Assert.Null(await store.SaveAsync(
             store.Current with { Recovery = true, MailHost = "mail.example.com", MailFrom = "rigging@example.com", MailSecurity = MailSettings.SecurityTls },

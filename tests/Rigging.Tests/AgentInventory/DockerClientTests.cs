@@ -192,7 +192,7 @@ public sealed class DockerClientTests
 
     [Theory]
     [InlineData("tcp://192.168.0.10:2375")]
-    [InlineData("ssh://josh@nas")]
+    [InlineData("ssh://alex@nas")]
     [InlineData("unix://")]
     [InlineData("npipe://docker_engine")]
     [InlineData("npipe:////other-host/pipe/docker_engine")]
