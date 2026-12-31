@@ -12,6 +12,7 @@
 @inject Rigging.Web.Agents.Hosts HostList
 @inject AgentConnections Agents
 @inject TimeProvider Time
+@inject Rigging.Web.Expiry.ExpiryService Expiry
 
 <PageTitle>Overview · Rigging</PageTitle>
 
@@ -53,6 +54,12 @@ else
         .DistinctBy(p => (p.Route.Host, p.Route.PathPrefix))
         .OrderBy(p => p.Route.Host, StringComparer.Ordinal).ThenBy(p => p.Route.PathPrefix, StringComparer.Ordinal).ToList();
     var certificates = apps.SelectMany(a => a.Status.Certificates).Where(c => c.DaysLeft is not null).OrderBy(c => c.DaysLeft).ToList();
+    // The inventory also knows Rigging's own name and keeps checking while nobody looks; the live status is fresher.
+    var nextCertificate = _expiry?.Items
+        .Where(i => i.Key.StartsWith(Rigging.Web.Expiry.TlsExpirySource.SourceId + ":", StringComparison.Ordinal) && i.ExpiresAt is not null)
+        .Select(i => (Days: Rigging.Web.Expiry.ExpiryRules.DaysLeft(i.ExpiresAt!.Value, Time.GetUtcNow()), i.Name))
+        .Concat(certificates.Select(c => (Days: c.DaysLeft!.Value, Name: c.Host)))
+        .OrderBy(c => c.Days).Select(c => ((int, string)?)c).FirstOrDefault();
     var issues = Issues();
 
     <div class="rg-stats">
@@ -71,12 +78,12 @@ else
             <span class="rg-stat-value">@published.Count</span>
             <span class="rg-stat-note">@(Report.HomePort.Configured ? "behind HomePort's gate" : "connect HomePort to see")</span>
         </a>
-        <a class="rg-stat" href="#reachable">
+        <a class="rg-stat" href="@ExpiryView.Path">
             <span class="rg-stat-label">Next certificate expiry</span>
-            @if (certificates.Count > 0)
+            @if (nextCertificate is (var days, var certificateName))
             {
-                <span class="rg-stat-value">@Format.Count(certificates[0].DaysLeft!.Value, "day")</span>
-                <span class="rg-stat-note @(certificates[0].DaysLeft < 14 ? "rg-text-warn" : "")">@certificates[0].Host</span>
+                <span class="rg-stat-value">@(days < 0 ? "Expired" : Format.Count(days, "day"))</span>
+                <span class="rg-stat-note @(days < 14 ? "rg-text-warn" : "")">@certificateName</span>
             }
             else
             {
@@ -195,10 +202,12 @@ else
     private IReadOnlyList<HostSummary>? _hosts;
     private IReadOnlyDictionary<string, HostFacts> _facts = new Dictionary<string, HostFacts>();
     private IReadOnlyList<Issue> _strays = [];
+    private Rigging.Web.Expiry.ExpiryReport? _expiry;
     private DateTimeOffset? _extrasFor;
 
     protected override async Task OnReportAsync()
     {
+        _expiry = Expiry.Latest;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _hosts = await HostList.ListAsync(db, Closed);
@@ -209,6 +218,12 @@ else
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         await base.OnAfterRenderAsync(firstRender);
+        if (firstRender && Expiry.Latest is null)
+        {
+            // Rigging has only just started: the first list is worked out without holding up the page.
+            _ = LoadExpiryAsync();
+        }
+
         if (_hosts is null || Report is null || _extrasFor == Report.ComputedAt)
         {
             return;
@@ -231,7 +246,22 @@ else
     private IReadOnlyList<Issue> Issues()
     {
         var offline = _hosts!.Where(h => !h.Connected).Select(h => (h.Id, h.Name)).ToList();
-        return [.. Attention.Find(Report!, offline).Concat(_strays).OrderByDescending(i => i.Tone)];
+        var expiring = _expiry is null ? []
+            : ExpiryView.Summary(ExpiryView.Issues(_expiry.Items, Report!.Apps.Select(a => a.Status), Time.GetUtcNow()));
+        return [.. Attention.Find(Report!, offline).Concat(expiring).Concat(_strays).OrderByDescending(i => i.Tone)];
+    }
+
+    private async Task LoadExpiryAsync()
+    {
+        try
+        {
+            _expiry = await Expiry.GetAsync(Closed);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception)
+        {
+            // The page closed, or the check failed: it's shown once the scheduled check has run.
+        }
     }
 
     // Gate routes that are down and point at no app Rigging knows: the leftovers of removed or moved apps.

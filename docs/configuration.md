@@ -460,6 +460,32 @@ value saved in the UI wins over the matching environment variable; clear the fie
 connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
 too. There's no approval step on the host.
 
+## Certificates and secrets that expire
+
+**Settings > Expiring** lists every certificate and secret Rigging knows about: its name, kind, where it's used, the
+date it expires, the days left and a status (OK, soon, urgent, expired, or unknown when nobody knows the date).
+
+| What | Where the date comes from |
+| --- | --- |
+| The TLS certificate on each app's web address and on Rigging's own (`Rigging:PublicUrl`, when it's `https`) | A connected agent (the edge host's first) opens a TLS connection with the name and reads the certificate's end date and issuer. Names that share a certificate, like a wildcard, are one row |
+| Sign-in providers' client secrets | The end date entered on the provider's page |
+| Sign-in providers' certificates | The certificate's own end date |
+| API tokens | Their end date. Ones that ended more than 30 days ago drop off |
+| Enrollment codes not used yet | Their end date (listed only, no warnings) |
+| Connection secrets (Azure DNS client secret, DuckDNS token, Arcane and UniFi API keys, HomePort service token, DSM password) | Nobody can tell, so **Set date** lets you enter when it expires, or when you want to replace it ("rotate by") |
+
+Rigging checks every hour, also when nobody has a page open, and **Check now** checks at once. It warns once when
+something has **30, 14 or 3 days** left and once when it has expired (a "rotate by" date that's passed shows as
+overdue): on the overview, on the page of each app that uses it, and as an entry in the audit log. For TLS certificates
+the first warning is at **21 days**: Let's Encrypt certificates renew themselves at about 30 days left, so a warning
+then would come with every healthy renewal. A threshold longer than the whole life of the thing is skipped, so a 7-day
+API token only warns at 3 days. A renewed certificate, or a later
+date set by hand, starts the warnings over. Rigging sees only names and dates, never a secret's value; a date set by
+hand is stored with the item's name and kind and nothing else.
+
+Where Rigging can act (a sign-in provider, API tokens, a connection's settings) the row links straight to that page;
+otherwise it gives the steps. Rigging doesn't renew certificates or rotate secrets yet (see [plan.md](plan.md)).
+
 ## DuckDNS (free names)
 
 No domain? Add a **DuckDNS (free)** DNS connection under **Connections**: sign in at [duckdns.org](https://www.duckdns.org),
