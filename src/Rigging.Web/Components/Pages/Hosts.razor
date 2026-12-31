@@ -218,13 +218,17 @@ else
             @OfflineAfter.Describe(_reconnectingFor)@(_offlineSaved ? "" : $" (the server's setting{(AgentSettings.Value.ReconnectingFor is null ? ", by default" : "")})").
         </p>
         <div class="d-flex gap-2 align-center flex-wrap">
-            <MudNumericField T="int" @bind-Value="_offlineAmount" Label="Offline after" Min="1" Max="10080" Variant="Variant.Outlined"
-                             Margin="Margin.Dense" Style="max-width: 10rem" Error="@(_offlineError is not null)" ErrorText="@_offlineError" />
-            <MudSelect T="string" @bind-Value="_offlineUnit" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width: 10rem" Label="Unit">
-                <MudSelectItem T="string" Value="@("minutes")">minutes</MudSelectItem>
-                <MudSelectItem T="string" Value="@("hours")">hours</MudSelectItem>
-                <MudSelectItem T="string" Value="@("days")">days</MudSelectItem>
-            </MudSelect>
+            <div class="rg-short-field">
+                <MudNumericField T="int" @bind-Value="_offlineAmount" Label="Offline after" Min="1" Max="10080" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" Error="@(_offlineError is not null)" ErrorText="@_offlineError" />
+            </div>
+            <div class="rg-short-field">
+                <MudSelect T="string" @bind-Value="_offlineUnit" Variant="Variant.Outlined" Margin="Margin.Dense" Label="Unit">
+                    <MudSelectItem T="string" Value="@("minutes")">minutes</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("hours")">hours</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("days")">days</MudSelectItem>
+                </MudSelect>
+            </div>
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_offlineBusy || OfflineChoice == _reconnectingFor)"
                        OnClick="@(() => SaveOfflineAsync(reset: false))">Save</MudButton>
             @if (_offlineSaved)
@@ -244,10 +248,14 @@ else
             @AgentTiming.Describe(Timing.Wait) for an answer. Changes count at once.
         </p>
         <div class="d-flex gap-2 align-center flex-wrap">
-            <MudNumericField T="int" @bind-Value="_refreshSeconds" Label="Ask every (seconds)" Min="1" Max="600" Variant="Variant.Outlined"
-                             Margin="Margin.Dense" Style="max-width: 12rem" Error="@(_refreshError is not null)" ErrorText="@_refreshError" />
-            <MudNumericField T="int" @bind-Value="_waitSeconds" Label="Wait up to (seconds)" Min="1" Max="300" Variant="Variant.Outlined"
-                             Margin="Margin.Dense" Style="max-width: 12rem" Error="@(_waitError is not null)" ErrorText="@_waitError" />
+            <div class="rg-short-field">
+                <MudNumericField T="int" @bind-Value="_refreshSeconds" Label="Ask every (seconds)" Min="1" Max="600" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" Error="@(_refreshError is not null)" ErrorText="@_refreshError" />
+            </div>
+            <div class="rg-short-field">
+                <MudNumericField T="int" @bind-Value="_waitSeconds" Label="Wait up to (seconds)" Min="1" Max="300" Variant="Variant.Outlined"
+                                 Margin="Margin.Dense" Error="@(_waitError is not null)" ErrorText="@_waitError" />
+            </div>
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_timingBusy || !TimingChanged)"
                        OnClick="@(() => SaveTimingAsync(reset: false))">Save</MudButton>
             @if (Timing.RefreshSaved || Timing.WaitSaved)

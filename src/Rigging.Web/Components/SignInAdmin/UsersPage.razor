@@ -18,7 +18,8 @@
 <Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
     <ChildContent>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
-            <MudSimpleTable Dense="true">
+            <div class="rg-table-scroll">
+            <table class="rg-table rg-table-cards rg-users">
                 <thead>
                     <tr><th></th><th>Name</th><th>Signs in with</th><th>Last sign-in</th><th>State</th><th></th></tr>
                 </thead>
@@ -26,13 +27,13 @@
                     @foreach (var user in _users)
                     {
                         <tr>
-                            <td><UserAvatar Picture="@user.Admin.Picture" Name="@user.Name" Size="Size.Small" /></td>
+                            <td class="rg-avatar-cell"><UserAvatar Picture="@user.Admin.Picture" Name="@user.Name" Size="Size.Small" /></td>
                             <td>
                                 @user.Name
                                 <div class="rg-muted">@user.Admin.UserName@(user.Admin.Email is { } email ? $" · {email}" : "")</div>
                             </td>
-                            <td>@user.Methods</td>
-                            <td class="rg-nowrap">@if (user.Admin.LastSignInAt is { } last)
+                            <td data-label="Signs in with">@user.Methods</td>
+                            <td data-label="Last sign-in" class="rg-nowrap">@if (user.Admin.LastSignInAt is { } last)
                                 {
                                     <LocalTime Value="@last.UtcDateTime" Focusable="false" />
                                 }
@@ -40,10 +41,10 @@
                                 {
                                     <span>Never</span>
                                 }</td>
-                            <td>
+                            <td data-label="State">
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(user.Admin)">@State(user.Admin)</MudChip>
                             </td>
-                            <td>
+                            <td class="rg-row-actions">
                                 @if (user.Admin.Id != _me)
                                 {
                                     <MudMenu Icon="@Icons.Material.Filled.MoreVert" AriaLabel="@($"Actions for {user.Admin.UserName}")">
@@ -78,7 +79,8 @@
                         </tr>
                     }
                 </tbody>
-            </MudSimpleTable>
+            </table>
+            </div>
         </MudPaper>
 
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">

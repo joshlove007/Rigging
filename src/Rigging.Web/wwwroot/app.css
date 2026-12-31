@@ -994,6 +994,65 @@ a.rg-list-row:hover {
   color: var(--mud-palette-primary);
 }
 
+/* A link inside a sentence looks like one. In a coloured alert it keeps the alert's colour. */
+.mud-main-content :is(p, li, .rg-small, .rg-muted) a:not([class]) {
+  color: var(--mud-palette-primary);
+  text-decoration: underline;
+}
+
+.mud-main-content .mud-alert a:not([class]) {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.mud-alert-message {
+  min-width: 0;
+}
+
+.mud-alert .rg-code-block {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.rg-short-field {
+  flex: none;
+  width: 12rem;
+}
+
+.rg-fit-table td code {
+  overflow-wrap: anywhere;
+}
+
+.rg-list-row .rg-grow.rg-site-name {
+  flex-basis: 14rem;
+  overflow-wrap: anywhere;
+}
+
+.mud-main-content input[type="file"]::file-selector-button {
+  font: inherit;
+  margin-right: 10px;
+  padding: 4px 12px;
+  border-radius: var(--rg-radius-md);
+  border: 1px solid var(--mud-palette-divider);
+  background: transparent;
+  color: var(--mud-palette-text-primary);
+  cursor: pointer;
+}
+
+/* On a phone a table is a list: an avatar column and empty cells would be rows of nothing. */
+@media (max-width: 700px) {
+  .rg-users td.rg-avatar-cell {
+    display: none;
+  }
+}
+
+@media (max-width: 599.98px) {
+  .mud-table-cell:has(> .rg-nothing) {
+    display: none !important;
+  }
+}
+
 .rg-app-link {
   text-decoration: none;
   color: var(--mud-palette-text-primary) !important;

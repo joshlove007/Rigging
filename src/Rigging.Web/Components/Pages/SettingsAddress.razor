@@ -191,8 +191,8 @@
         <ul class="rg-list mb-3">
             @foreach (var entry in entries)
             {
-                <li class="rg-list-row">
-                    <span class="rg-grow"><code>@entry.Value</code></span>
+                <li class="rg-list-row flex-wrap">
+                    <span class="rg-grow rg-site-name"><code>@entry.Value</code></span>
                     @if (fullApp)
                     {
                         @* Compose's sites show their choice read-only, part of the Compose floor. *@

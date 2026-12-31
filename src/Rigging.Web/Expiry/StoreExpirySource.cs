@@ -89,7 +89,10 @@ internal sealed class StoreExpirySource : IExpirySource
             if (store.State == SecretStoreStates.Open)
             {
                 // Whatever the agent sent is checked here: one odd entry is left out, never the whole list.
-                items.AddRange((store.Items ?? []).Where(i => i is { Name.Length: > 0, Kind: not null }).Select(i => Item(hostId, hostName, i)));
+                // Names under "rigging/" are the agent's own workings (SecretStore.ReservedPrefix): nobody replaces those.
+                items.AddRange((store.Items ?? []).Where(i => i is { Name.Length: > 0, Kind: not null }
+                        && !i.Name.StartsWith("rigging/", StringComparison.Ordinal))
+                    .Select(i => Item(hostId, hostName, i)));
             }
         }
 

@@ -13,13 +13,13 @@
 @* Adopt all of a host's compose projects (docs/design-host-control.md A.5, A.8): the list of what will and won't be
    adopted and why, then one click, which needs a fresh step-up. Nothing in Docker changes. *@
 
-<MudPaper Outlined="true" Class="pa-6 mt-6" aria-labelledby="adopt-all">
-    <MudText Typo="Typo.h6" HtmlTag="h2" id="adopt-all">Adopt all of a host's apps</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-2">
-        Adopting lets a host's own agent start, stop and restart an app later, without Arcane. It changes nothing in Docker now.
-    </MudText>
-    @if (_hosts.Count > 0)
-    {
+@if (_hosts.Count > 0)
+{
+    <MudPaper Outlined="true" Class="pa-6 mt-6" aria-labelledby="adopt-all">
+        <MudText Typo="Typo.h6" HtmlTag="h2" id="adopt-all">Adopt all of a host's apps</MudText>
+        <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+            Adopting lets a host's own agent start, stop and restart an app later, without Arcane. It changes nothing in Docker now.
+        </MudText>
         <MudSelect T="string" Value="_hostId" ValueChanged="PickAsync" Label="Host" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2">
             @foreach (var host in _hosts)
             {
@@ -48,10 +48,14 @@
                     }
                 </tbody>
             </MudSimpleTable>
+            @if (status.Projects.Any(p => p.Problems.Any(x => x.Contains("Settings > Containers", StringComparison.Ordinal))))
+            {
+                <p class="rg-small"><a href="/settings/containers">Open Settings &gt; Container managers</a></p>
+            }
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || ready.Count == 0)" OnClick="AdoptAllAsync">Adopt @ready.Count</MudButton>
         }
-    }
-</MudPaper>
+    </MudPaper>
+}
 
 @code {
     [CascadingParameter]
