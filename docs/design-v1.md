@@ -6,7 +6,7 @@ design.md; "v1 §3" points here. Each open question in v1 §10 has a recommended
 every answer is in.
 
 **Isolation:** a replacement for this design's isolation parts is proposed in
-[design-isolation.md](design-isolation.md) (2026-12-30). Until Josh approves it, both stand as proposals.
+[design-isolation.md](design-isolation.md) (2026-12-30). Until it's approved, both stand as proposals.
 
 **Sequencing:** Josh has made **sign-in** the priority before v1: LDAP, plus SSO with Entra ID now and with SHIP once
 its OIDC provider ships (after SHIP 1.2, which is framed account pages). It gets its own design,
