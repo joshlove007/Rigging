@@ -244,6 +244,10 @@ combined with any other scope, and never with a write scope (a token asking for 
     `removedByAdmin: true`, because an Admin just asked for it. HomePort sets `removedByAdmin` back to false when it
     stores that token. The action needs a Rigging Admin and a fresh step-up (**Confirm it's you**), and it's in the
     audit log.
+  - That one handover lasts until HomePort has stored a token. Rigging remembers the `removedAt` the Admin chose to
+    override, and keeps retrying, with backoff, while the `GET` shows that same `removedAt`, so a `503` on the first
+    try doesn't re-record the old removal and stop. A newer `removedAt` means an Admin removed it again: Rigging stops
+    and records the new removal.
   - **Nothing else clears it.** A `GET` showing `none` without `removedByAdmin` is never enough, since a restore looks
     exactly like that. Only `connectedAt` later than the recorded `removedAt`, or the Admin's Reconnect in Rigging.
   - Rigging compares only HomePort's two timestamps with each other, never with its own clock, so a clock difference
