@@ -526,6 +526,29 @@ never a secret's value; a date set by hand is stored with the item's name and ki
 Where Rigging can act (a sign-in provider, API tokens, a connection's settings) the row links straight to that page;
 otherwise it gives the steps. Rigging doesn't renew certificates or rotate secrets yet (see [plan.md](plan.md)).
 
+## Alerts
+
+**Settings > Alerts** sends alerts by email, to a webhook or to ntfy, straight from Rigging, so they work without
+HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
+back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
+paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
+tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+warnings (see above) can be switched off. Anything else alerts at most once per thing every 10 minutes.
+
+| Channel | What it needs |
+| --- | --- |
+| Email | The mail server on **Settings > Sign-in > Local accounts**, and the admins to send to. Each gets their own email at the address on their account; a disabled admin gets no more |
+| Webhook | An `https` address and a signing secret of at least 16 characters. Rigging posts JSON (`id`, `event`, `title`, `text`, `time`, `tier0`, `test`, `source`) with `X-Rigging-Event` and `X-Rigging-Signature-256: sha256=<hex HMAC-SHA256 of the body>` |
+| ntfy | A server (`https://ntfy.sh` or your own), a topic and, for a server that needs one, an access token. On ntfy.sh anyone who knows the topic can read it, so pick a long random one |
+
+The webhook address, signing secret, ntfy topic and token are stored encrypted in Rigging's database and never shown
+again or written to the audit log; leave a field empty to keep what's stored. Changing the ntfy server drops its token
+unless you type it again. Alerts only go to `https` addresses; never to this computer, link-local or cloud metadata
+addresses; and to private (LAN) addresses only with **Allow LAN addresses** on. Redirects aren't followed. **Send
+test** sends a test alert through a saved channel and shows the result. A failed delivery is retried after 10 seconds
+and a minute, then audited with the channel and reason. The page lists the latest deliveries. Alerts waiting to be
+sent when Rigging stops are lost; the audit log has the events.
+
 ## DuckDNS (free names)
 
 No domain? Add a **DuckDNS (free)** DNS connection under **Connections**: sign in at [duckdns.org](https://www.duckdns.org),

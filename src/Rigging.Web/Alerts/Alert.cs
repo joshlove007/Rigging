@@ -1,0 +1,66 @@
+namespace Rigging.Web.Alerts;
+
+/// <summary>The kinds of event that alert the admins (adapted from HomePort's <c>SecurityEvent</c>).</summary>
+internal enum AlertEvent
+{
+    /// <summary>An admin added, approved, re-enabled, disabled, linked or reset (tier 0).</summary>
+    AdminChange,
+
+    /// <summary>Sign-in providers or local sign-in options changed (tier 0).</summary>
+    SignInChange,
+
+    /// <summary>A host was paired or removed (tier 0).</summary>
+    HostPairing,
+
+    /// <summary>A connection's credentials, HomePort's token or a secret store's recovery key changed (tier 0).</summary>
+    Credential,
+
+    /// <summary>Where alerts go changed (tier 0, sent to the old and the new channels).</summary>
+    AlertsChanged,
+
+    /// <summary>A certificate or secret is close to expiring.</summary>
+    ExpiryWarning,
+
+    Test,
+}
+
+/// <summary>
+/// One alert, as every channel sends it. Built only from account and host names, counts and Rigging's own words, never
+/// from an audit detail or any value that could be a secret.
+/// </summary>
+/// <param name="ThrottleKey">At most one alert per key per <see cref="AlertSender.ThrottleWindow"/> (tier 0 isn't throttled).</param>
+internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTimeOffset Time, string ThrottleKey)
+{
+    public Guid Id { get; init; } = Guid.NewGuid();
+
+    /// <summary>
+    /// The A and B lists of the Logbook design (docs/design-events.md): changes to Rigging's own trust. Always sent by
+    /// Rigging directly, whatever the event switches say, and ahead of anything else.
+    /// </summary>
+    public bool Tier0 => IsTier0(Event);
+
+    public static bool IsTier0(AlertEvent kind) => kind is AlertEvent.AdminChange or AlertEvent.SignInChange
+        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged;
+
+    public static string Key(AlertEvent kind) => kind switch
+    {
+        AlertEvent.AdminChange => "admin-change",
+        AlertEvent.SignInChange => "signin-change",
+        AlertEvent.HostPairing => "host-pairing",
+        AlertEvent.Credential => "credential",
+        AlertEvent.AlertsChanged => "alerts-changed",
+        AlertEvent.ExpiryWarning => "expiry-warning",
+        _ => "test",
+    };
+
+    public static string Words(AlertEvent kind) => kind switch
+    {
+        AlertEvent.AdminChange => "Admin changes",
+        AlertEvent.SignInChange => "Sign-in changes",
+        AlertEvent.HostPairing => "Hosts paired or removed",
+        AlertEvent.Credential => "Credentials changed",
+        AlertEvent.AlertsChanged => "Alert settings changed",
+        AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
+        _ => "Test",
+    };
+}
