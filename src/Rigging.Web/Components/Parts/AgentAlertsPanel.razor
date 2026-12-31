@@ -13,7 +13,7 @@
    compromised. Saving or removing a target asks for your second factor; moving a working one takes 15 minutes. *@
 
 <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="agent-alerts">
-    <header class="rg-card-head">
+    <header class="rg-card-head" tabindex="-1" @ref="_top">
         <MudText Typo="Typo.h6" HtmlTag="h2" id="agent-alerts">Alerts from each host's agent</MudText>
         @if (_view is { } badge)
         {
@@ -184,6 +184,19 @@
         if (_hosts.Count > 0)
         {
             await PickAsync((_hosts.FirstOrDefault(h => h.Id == RequestedHost) ?? _hosts[0]).Id);
+        }
+    }
+
+    private ElementReference _top;
+    private bool _shown;
+
+    // A link clicked inside Rigging doesn't scroll to its #agent-alerts by itself, so bring the card into view.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_shown && RequestedHost is not null && _hostId is not null && (_view is not null || _problem is not null))
+        {
+            _shown = true;
+            await _top.FocusAsync();
         }
     }
 
