@@ -1,0 +1,8 @@
+# What apply needs on top (stage 3): pulling by digest and Compose's create. Not offered to anyone yet.
+-allowPOST=(/v[\d.]+)?/containers/create
+-allowPOST=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/rename
+-allowPOST=(/v[\d.]+)?/images/create
+-allowPOST=(/v[\d.]+)?/networks/create
+-allowPOST=(/v[\d.]+)?/volumes/create
+-allowGET=(/v[\d.]+)?/images/[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*/json
+-allowGET=(/v[\d.]+)?/networks/[a-zA-Z0-9][a-zA-Z0-9_.-]*

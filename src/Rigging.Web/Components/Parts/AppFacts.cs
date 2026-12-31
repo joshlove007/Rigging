@@ -24,6 +24,9 @@ public static class Links
         $"/rig?host={Uri.EscapeDataString(hostId)}&app={Uri.EscapeDataString(appId)}";
 
     public static string Host(string hostId) => $"/hosts/{Uri.EscapeDataString(hostId)}";
+
+    /// <summary>Arcane's page for a container, opened on its logs or stats; the page's address already has a query.</summary>
+    public static string ArcaneTab(string containerUrl, string tab) => $"{containerUrl}&tab={tab}";
 }
 
 /// <summary>Turns an app's status into plain words. Names inside are untrusted text: show them as text only.</summary>
@@ -237,6 +240,11 @@ public static class AppFacts
             {
                 issues.Add(new Issue(Tone.Bad, $"Certificate problem at {certificate.Host}", certificate.Text, reach, "See certificate"));
             }
+        }
+
+        if (app.Backups.Failed)
+        {
+            issues.Add(new Issue(Tone.Warn, $"{app.Name}'s last backup failed", app.Backups.Text, Links.App(app.HostId, app.AppId), "See backups"));
         }
 
         var unserved = app.Route.Routes.Any(r => r is { Enabled: true, Served: false });

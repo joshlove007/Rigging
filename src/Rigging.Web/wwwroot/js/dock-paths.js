@@ -33,22 +33,35 @@ export function safePath(path, origin) {
 
 const under = (path, list) => list.some(p => path === p || path.startsWith(p + '/'));
 
+// Case as the server ignores it: upper then lower, so a letter such as the long s (U+017F) counts as the s it
+// uppercases to, which lower-casing alone would leave as it is.
+const fold = text => text.toUpperCase().toLowerCase();
+
+// The page a path means, for matching: decoded (/settings/sign%2Din is /settings/sign-in), an encoded slash or
+// backslash read as a slash, doubled and trailing slashes dropped. Null when it can't be decoded, or when decoding
+// turns up a "." or ".." segment, which no page of Rigging's has.
+function pageOf(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const segments = fold(decoded).split(/[\\/]+/).filter(s => s !== '');
+  if (segments.some(s => s === '.' || s === '..')) return null;
+  return '/' + segments.join('/');
+}
+
 // The URL for a path the host may send the frame to, or null. Rigging's own checks still run there: the page is
 // routed and authorized as usual, and a change that asks you to confirm it's you still asks.
 export function allowedPath(path, origin, fullApp) {
   const url = safePath(path, origin);
   if (url === null) return null;
-  let lower;
-  try {
-    // Blazor routes the decoded path, so /settings/sign%2Din is /settings/sign-in. Trailing slashes don't hide a page.
-    lower = decodeURIComponent(url.pathname).toLowerCase().replace(/\/+$/, '') || '/';
-  } catch {
-    return null;
-  }
-  if (under(lower, NEVER)) return null;
-  if (!fullApp && under(lower, FULL_APP_ONLY)) return null;
+  const page = pageOf(url.pathname);
+  if (page === null || under(page, NEVER)) return null;
+  if (!fullApp && under(page, FULL_APP_ONLY)) return null;
   for (const name of url.searchParams.keys()) {
-    if (ACTION_PARAMETERS.includes(name.toLowerCase())) return null;
+    if (ACTION_PARAMETERS.includes(fold(name))) return null;
   }
   return url;
 }

@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Apps;
 using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.HomePort;
@@ -291,7 +292,8 @@ public sealed partial class StatusService(
 
         var now = time.GetUtcNow();
         var statuses = AppStatusEngine.Compute(
-            inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected });
+            inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected },
+            await BackupCoverage.ReadAllAsync(db, ct));
         // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
         // never stop the status of every host.
         var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();

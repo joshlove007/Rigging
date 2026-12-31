@@ -76,11 +76,13 @@ Pairing works like SHIP pairing its broker: a one-time code, no shared long-term
    its id and compares the secret in constant time. A wrong secret counts only against the code its id names, which
    is burned after five; a submission with an unknown id burns nothing, so junk sent to the pair endpoint can't use up
    live codes (the endpoint is also rate-limited per address).
-2. On the host the admin runs the agent once with that code. The command first creates the state folder owned by the
-   agent image's user (uid 1654), because Docker would otherwise create a missing folder owned by root and the agent
-   couldn't write its keys:
-   `sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code 7KQ2-K7QX-M2PD`
-   `pair` checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
+2. On the host the admin runs one command, which starts the agent for good with `run --url … --code …`; it pairs
+   on its first start and remembers the code's hash, so a restart never sends it again. On Linux the command first
+   creates the state folder owned by the agent image's user (uid 1654), because Docker would otherwise create a
+   missing folder owned by root and the agent couldn't write its keys, and gives the agent the Docker socket's group.
+   On Docker Desktop it uses a named volume. It never points an agent's container at a loopback address: Docker
+   Desktop gets `host.docker.internal`, and elsewhere Rigging asks for an address. `pair` alone still works, and
+   checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
 3. The agent creates its keys and sends its public keys and the code. The control plane answers with its public key and
    the host id.
 4. Both sides show the same **6-word fingerprint** of the keys: the control plane's signing key, the agent's signing
@@ -141,6 +143,8 @@ can't forge (§5.3).
 | `images.updates` | Read | `images.updates` | Which digest each of the host's own images' tags points at now, from its registry: anonymous manifest `HEAD`, at most every 6 hours per image, backing off on 429 (FEAT-003) |
 | `cert.ensure`, `cert.status` | Write / read | `cert.status` | Watch an existing certificate, or ACME DNS-01 later |
 | `route.upsert`, `route.delete` | Write | | Proxies the agent writes to (Caddy, Traefik files, NPM). The HomePort gate goes through HomePort |
+| `arcane.backups` | Read | ✅ | Each app's volumes and writable host folders, and when Arcane last backed each up, from its project and volume backup records. Read only; Arcane keeps the repository password |
+| `arcane.backup` | Write | ✅ | "Back up now" for one app, through Arcane (its project backup, stopped for the copy, then volumes outside it). Never stops Arcane or Rigging |
 | `backup.run`, `backup.restore` | Write | | After v1. Restore always goes to a new volume first |
 | `lock`, `unlock`, `approvers add`, `plans show`, `plans approve` | Local CLI only | | The control plane can't call them |
 
@@ -293,7 +297,7 @@ An **app** is a compose project, or a standalone container. For each, the contro
 | Tab | HomePort `GET /api/admin/v1/tabs` | Tab name and category |
 | Sign-in | Two separate things: what the app **supports** (built-in index: OIDC, gate only, its own) and what's **configured**, which v0 can't see inside the app and shows as "unknown" (v1 learns it from Rigging's own wiring record) | "Supports OIDC; configured: unknown", "Sign-in: HomePort gate". Never "SSO" unless it's verified |
 | Health | Docker health check, plus HomePort's gate health | ✅ / ❌ / "no check" |
-| Backups | Not known in v0 | "unknown", never "not set up" (the backup adapter comes after v1) |
+| Backups | What Arcane recorded for the app's volumes and host folders (`arcane.backups`) | "Backed up 3 hours ago, with a copy off this host" / "No Arcane backup of pgdata". "unknown" when it can't be checked, never "no backup" |
 | Exposure | Any published port bound to a non-loopback address (`0.0.0.0`, `::`, or a specific LAN or public address), on the default bridge, risk flags, any container Docker couldn't inspect, and a Docker network (other than `host` and `none`) whose subnet isn't private or special-use space (RFC 1918, RFC 6598, loopback, link-local, IPv6 ULA), with a free private range to use instead when Rigging can find one. A network no container is on is a note above the table. Report only: Rigging doesn't change networks | Warnings, e.g. "reachable from the LAN on port 8989, bypassing the gate" |
 
 Recognition uses a small built-in index of image names to app names, icons, categories, a suggested address and a

@@ -13,6 +13,8 @@ public sealed class ContainerMappingTests
         ["arr_cache"] = Samples.Volume("volume-arr_cache.json"),
     };
 
+    private static readonly DateTimeOffset VolumeMade = new(2026, 11, 30, 18, 4, 10, TimeSpan.Zero);
+
     [Fact]
     public void Maps_a_running_compose_container()
     {
@@ -40,9 +42,9 @@ public sealed class ContainerMappingTests
 
         Assert.Equal(
         [
-            new MountInfo(MountKind.Volume, "/cache", null, "arr_cache", "local", null, true),
+            new MountInfo(MountKind.Volume, "/cache", null, "arr_cache", "local", null, true, VolumeMade),
             new MountInfo(MountKind.Bind, "/config", "/path/to/docker/sonarr", null, null, null, false),
-            new MountInfo(MountKind.Volume, "/data", ":/path/to/media", "arr_media", "local", "nfs", false),
+            new MountInfo(MountKind.Volume, "/data", ":/path/to/media", "arr_media", "local", "nfs", false, VolumeMade),
             new MountInfo(MountKind.Tmpfs, "/run", null, null, null, null, false),
         ], info.Mounts);
 
@@ -89,6 +91,37 @@ public sealed class ContainerMappingTests
         Assert.True(info.Risk.Devices);
         Assert.Equal(["NET_ADMIN", "SYS_PTRACE"], info.Risk.CapAdd);
         Assert.Equal("host", Assert.Single(info.Networks).Name);
+    }
+
+    [Fact]
+    public void Maps_the_ways_a_container_loosens_its_isolation()
+    {
+        var container = JsonSerializer.Deserialize<DockerContainer>(
+            """
+            {"Id":"abc","Name":"/x","HostConfig":{"IpcMode":"host","UsernsMode":"host","CgroupnsMode":"host",
+             "PidMode":"container:abc123","DeviceCgroupRules":["c *:* rmw"],
+             "SecurityOpt":["seccomp=unconfined","apparmor:unconfined","label=type:spc_t","no-new-privileges"],
+             "MaskedPaths":[],"ReadonlyPaths":[]}}
+            """, JsonSerializerOptions.Web)!;
+
+        var risk = ContainerMapper.Map(container, SonarrVolumes, null).Risk;
+        Assert.True(risk is { HostIpc: true, HostUserns: true, HostCgroup: true, ContainerPid: true, Devices: true, HostPid: false });
+        Assert.Equal(["AppArmor unconfined", "SELinux confinement off", "seccomp unconfined", "unmasked system paths"], risk.Unconfined);
+        Assert.Contains("host IPC", risk.Loosened());
+
+        // With cgroup 1, sharing the host's cgroup namespace is Docker's default.
+        Assert.False(ContainerMapper.Map(container, SonarrVolumes, null, cgroupHostIsDefault: true).Risk.HostCgroup);
+        Assert.Empty(ContainerMapper.Map(Samples.Container("container-published.json"), SonarrVolumes, null).Risk.Loosened());
+
+        // As inspect reports an ordinary container, a privileged one, and one joined to another's network and IPC.
+        RiskFlags Risk(string hostConfig) => ContainerMapper.Map(JsonSerializer.Deserialize<DockerContainer>(
+            $$"""{"Id":"abc","Name":"/x","HostConfig":{{hostConfig}}}""", JsonSerializerOptions.Web)!, SonarrVolumes, null).Risk;
+        Assert.Empty(Risk("""{"MaskedPaths":["/proc/kcore"],"ReadonlyPaths":["/proc/sys"],"IpcMode":"private"}""").Loosened());
+        Assert.Empty(Risk("""{"Privileged":true,"MaskedPaths":null,"ReadonlyPaths":null}""").Loosened());
+        Assert.Equal(["unmasked system paths"], Risk("""{"MaskedPaths":["/proc/kcore"],"ReadonlyPaths":[]}""").Loosened());
+        var joined = Risk("""{"NetworkMode":"container:vaultwarden","IpcMode":"container:abc123"}""");
+        Assert.Equal(("vaultwarden", "abc123"), (joined.NetworkContainer, joined.IpcContainer));
+        Assert.Equal(["another container's network", "another container's IPC"], joined.Loosened());
     }
 
     [Fact]

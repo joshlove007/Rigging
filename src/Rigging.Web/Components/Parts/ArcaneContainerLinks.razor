@@ -1,0 +1,15 @@
+@* One container's pages in Arcane. Its logs and shell stay there: Rigging only links. *@
+<span class="d-inline-flex flex-wrap gap-4 rg-small">
+    <a href="@Links.ArcaneTab(Url, "logs")" target="_blank" rel="noopener noreferrer" aria-label="@($"Logs of {Name} in Arcane")">Logs</a>
+    <a href="@Links.ArcaneTab(Url, "stats")" target="_blank" rel="noopener noreferrer" aria-label="@($"Stats of {Name} in Arcane")">Stats</a>
+    <a href="@Url" target="_blank" rel="noopener noreferrer" aria-label="@($"Open {Name} in Arcane")">Open in Arcane<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
+</span>
+
+@code {
+    /// <summary>The container's page in Arcane, with its <c>env</c> query.</summary>
+    [Parameter, EditorRequired]
+    public string Url { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string Name { get; set; } = default!;
+}

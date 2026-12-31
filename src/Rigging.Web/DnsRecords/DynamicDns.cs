@@ -282,7 +282,7 @@ internal sealed partial class DynamicDnsWatcher(
     private async Task<DynamicDnsCheck> MoveAsync(
         RiggingDb db, DynamicDnsSettings settings, State state, IPAddress address, string? changed, CancellationToken ct)
     {
-        var (updated, failed, problems) = await MoveRecordsAsync(state.Pending, address, settings.Keep, ct);
+        var (updated, failed, problems, why) = await MoveRecordsAsync(state.Pending, address, settings.Keep, ct);
         var fresh = problems.Except(state.Problems, StringComparer.Ordinal).ToList();
         foreach (var name in fresh)
         {
@@ -290,7 +290,7 @@ internal sealed partial class DynamicDnsWatcher(
                 $"{name} was changed outside Rigging, so dynamic DNS left it alone. Untick it, or point it back at your public IP.", null);
         }
 
-        var what = Summary(updated, failed, problems);
+        var what = Summary(updated, failed, problems, why);
         if (changed is not null || updated.Count > 0)
         {
             // Rigging's own words: the alert (AlertWatcher) quotes them.
@@ -312,13 +312,18 @@ internal sealed partial class DynamicDnsWatcher(
         return check;
     }
 
-    internal static string Summary(IReadOnlyList<string> updated, IReadOnlyList<string> failed, IReadOnlyList<string>? problems = null)
+    internal static string Summary(
+        IReadOnlyList<string> updated, IReadOnlyList<string> failed, IReadOnlyList<string>? problems = null, string? why = null)
     {
         var text = new StringBuilder();
         text.Append(updated.Count == 0 ? "No record needed changing." : $"Updated {Names(updated)}.");
         if (failed.Count > 0)
         {
             text.Append(CultureInfo.InvariantCulture, $" Couldn't update {Names(failed)} yet; Rigging tries again in 5 minutes.");
+            if (why is not null)
+            {
+                text.Append(' ').Append(why);
+            }
         }
 
         if (problems is { Count: > 0 })
@@ -335,12 +340,14 @@ internal sealed partial class DynamicDnsWatcher(
 
     // Rigging's own A records, the kept ones, and DuckDNS names, that point at an old address; each moves only while
     // it's still exactly that (dns.follow checks on the agent).
-    private async Task<(List<string> Updated, List<string> Failed, List<string> Problems)> MoveRecordsAsync(
+    private async Task<(List<string> Updated, List<string> Failed, List<string> Problems, string? Why)> MoveRecordsAsync(
         IReadOnlyList<string> pending, IPAddress address, IReadOnlyList<string> keep, CancellationToken ct)
     {
         var updated = new List<string>();
         var failed = new List<string>();
         var problems = new List<string>();
+        // Why the first record that didn't move didn't, in the agent's words.
+        string? why = null;
         var actor = new Actor(Actor);
         var to = address.ToString();
         foreach (var zone in await dns.ZonesAsync(ct))
@@ -389,11 +396,12 @@ internal sealed partial class DynamicDnsWatcher(
                 else
                 {
                     failed.Add(record.FullName);
+                    why ??= change.Message;
                 }
             }
         }
 
-        return (updated, failed, problems);
+        return (updated, failed, problems, why);
     }
 
     private static bool IsDuck(string zone) => zone.EndsWith(".duckdns.org", StringComparison.OrdinalIgnoreCase);

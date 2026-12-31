@@ -18,6 +18,10 @@ internal sealed class DockerSystemInfo
     public string? OperatingSystem { get; init; }
     public string? Architecture { get; init; }
     public string? DockerRootDir { get; init; }
+
+    /// <summary>"1" or "2". With cgroup 1, sharing the host's cgroup namespace is Docker's default.</summary>
+    public string? CgroupVersion { get; init; }
+
     public long? MemTotal { get; init; }
     public string? SystemTime { get; init; }
 }
@@ -101,6 +105,23 @@ internal sealed class DockerHostConfig
     public bool Privileged { get; init; }
     public string? NetworkMode { get; init; }
     public string? PidMode { get; init; }
+    public string? IpcMode { get; init; }
+    public string? UsernsMode { get; init; }
+    public string? CgroupnsMode { get; init; }
+
+    /// <summary><c>--security-opt</c> values; only whether they loosen a profile is kept (a seccomp one is whole JSON).</summary>
+    public IReadOnlyList<string>? SecurityOpt { get; init; }
+
+    /// <summary>
+    /// What Docker hides or makes read-only inside the container. Empty (not missing) on a container that isn't
+    /// privileged means <c>--security-opt systempaths=unconfined</c>, which Docker and Compose don't keep in
+    /// <see cref="SecurityOpt"/>.
+    /// </summary>
+    public IReadOnlyList<string>? MaskedPaths { get; init; }
+
+    public IReadOnlyList<string>? ReadonlyPaths { get; init; }
+
+    public IReadOnlyList<string>? DeviceCgroupRules { get; init; }
     public IReadOnlyList<string>? CapAdd { get; init; }
     public IReadOnlyList<DockerDevice>? Devices { get; init; }
 
@@ -155,6 +176,7 @@ internal sealed class DockerMount
 
 internal sealed class DockerVolume
 {
+    public string? CreatedAt { get; init; }
     public string? Driver { get; init; }
     public DockerVolumeOptions? Options { get; init; }
 }

@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Rigging.Contracts;
@@ -6,7 +7,7 @@ namespace Rigging.Web.Certificates;
 
 /// <summary>
 /// The checks Rigging runs on a chain before it sends it (C26, "Check before publishing"): it reads as PEM, the leaf
-/// has the request's key and exactly its names, it's valid now, and each certificate signed the one before it. Whether
+/// has the request's key and exactly its names (no address or email beside them), it's valid now, and each certificate signed the one before it. Whether
 /// HomePort trusts the authority is HomePort's to say (<c>certificates.not-trusted</c>).
 /// </summary>
 internal static class ChainCheck
@@ -39,7 +40,7 @@ internal static class ChainCheck
             }
 
             var san = leaf.Extensions.OfType<X509SubjectAlternativeNameExtension>().SelectMany(e => e.EnumerateDnsNames());
-            if (!SigningRequests.SameNames(san, names))
+            if (!OnlyDnsNames(leaf) || !SigningRequests.SameNames(san, names))
             {
                 return (null, "The certificate's names aren't exactly the ones asked for.");
             }
@@ -58,7 +59,7 @@ internal static class ChainCheck
 
             return (new Leaf(Convert.ToHexStringLower(SHA256.HashData(leaf.RawData)), notBefore, notAfter), null);
         }
-        catch (CryptographicException)
+        catch (Exception e) when (e is CryptographicException or AsnContentException)
         {
             return (null, "The chain can't be read.");
         }
@@ -83,6 +84,26 @@ internal static class ChainCheck
         {
             return null;
         }
+    }
+
+    // Everything the certificate is for must be a DNS name: an IP or email address is a mismatch to HomePort too.
+    private static bool OnlyDnsNames(X509Certificate2 leaf)
+    {
+        foreach (var extension in leaf.Extensions.Where(e => e.Oid?.Value == "2.5.29.17"))
+        {
+            var entries = new AsnReader(extension.RawData, AsnEncodingRules.BER).ReadSequence();
+            while (entries.HasData)
+            {
+                if (!entries.PeekTag().HasSameClassAndValue(new Asn1Tag(TagClass.ContextSpecific, 2)))
+                {
+                    return false;
+                }
+
+                entries.ReadEncodedValue();
+            }
+        }
+
+        return true;
     }
 
     // Each one issued by the next: the chain is built with the last one as its only root, so every signature is checked.

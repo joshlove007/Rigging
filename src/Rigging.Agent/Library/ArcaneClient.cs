@@ -9,9 +9,12 @@ namespace Rigging.Agent.Library;
 /// A deploy that didn't work. <see cref="Exception.Message"/> is a fixed sentence that may go to the control plane;
 /// <see cref="Detail"/> is Arcane's own words, shown only on the host.
 /// </summary>
-internal sealed class ArcaneException(string message, string? detail = null) : Exception(message)
+internal sealed class ArcaneException(string message, string? detail = null, bool notFound = false) : Exception(message)
 {
     public string? Detail { get; } = detail;
+
+    /// <summary>Arcane answered 404: what was asked for, or the whole route, isn't there.</summary>
+    public bool NotFound { get; } = notFound;
 }
 
 /// <summary>
@@ -24,6 +27,12 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
 
     private readonly string _containers =
         $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}/containers";
+
+    private readonly string _volumes =
+        $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}/volumes";
+
+    // The newest runs are enough: coverage is about the last one that worked.
+    private const int Runs = 50;
 
     /// <summary>No redirects, so the key only ever goes to the configured address.</summary>
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false };
@@ -163,6 +172,81 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
     public Task RedeployAsync(string projectId, TextWriter progress, CancellationToken ct) =>
         DeployAsync(projectId, "redeploy", "{}", progress, ct);
 
+    /// <summary>The project's backups, newest first. Arcane has these from 3.2.</summary>
+    public async Task<IReadOnlyList<ArcaneRun>> ProjectBackupsAsync(string projectId, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get,
+            $"{_projects}/{Uri.EscapeDataString(projectId)}/backups?start=0&limit={Runs}", null, "projects:read", ct, NoBackupApi);
+        return ArcaneRun.ReadList(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    public async Task<ArcaneRun> ProjectBackupAsync(string projectId, string backupId, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get,
+            $"{_projects}/{Uri.EscapeDataString(projectId)}/backups/{Uri.EscapeDataString(backupId)}", null, "projects:read", ct,
+            NoBackupApi);
+        return ArcaneRun.ReadOne(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    public async Task<IReadOnlyList<ArcaneRun>> VolumeBackupsAsync(string volume, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get,
+            $"{_volumes}/{Uri.EscapeDataString(volume)}/backups?start=0&limit={Runs}&sort=createdAt&order=desc", null,
+            "volumes:read", ct, NoBackupApi);
+        return ArcaneRun.ReadList(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    /// <summary>What a project backup can include: each volume's and bind mount's key.</summary>
+    public async Task<IReadOnlyList<ArcaneProjectVolume>> ProjectBackupOptionsAsync(string projectId, CancellationToken ct)
+    {
+        using var response = await SendAsync(HttpMethod.Get,
+            $"{_projects}/{Uri.EscapeDataString(projectId)}/backup-options", null, "projects:backup", ct, NoBackupApi);
+        return ArcaneRun.ReadOptions(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    /// <summary>Starts a backup of a project's files and volumes and returns it, still running.</summary>
+    /// <param name="volumes">The compose keys to include; null leaves Arcane's own choice (every named volume).</param>
+    public async Task<ArcaneRun> StartProjectBackupAsync(
+        string projectId, bool stopContainers, ArcaneRun? like, IReadOnlyList<string>? volumes, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object>(StringComparer.Ordinal) { ["stopContainers"] = stopContainers };
+        AddDestination(body, like);
+        if (volumes is not null)
+        {
+            body["volumes"] = volumes;
+        }
+
+        using var content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        using var response = await SendAsync(HttpMethod.Post, $"{_projects}/{Uri.EscapeDataString(projectId)}/backups", content,
+            stopContainers ? "projects:backup (and projects:down, projects:deploy to stop the app)" : "projects:backup", ct,
+            NoBackupApi, BackupBusy);
+        return ArcaneRun.ReadOne(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    public async Task<ArcaneRun> StartVolumeBackupAsync(string volume, ArcaneRun? like, CancellationToken ct)
+    {
+        var body = new Dictionary<string, object>(StringComparer.Ordinal);
+        AddDestination(body, like);
+        using var content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+        using var response = await SendAsync(HttpMethod.Post, $"{_volumes}/{Uri.EscapeDataString(volume)}/backups", content,
+            "volumes:backup", ct, NoBackupApi, BackupBusy);
+        return ArcaneRun.ReadOne(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    private const string NoBackupApi = "Arcane has no backups here: check the environment, and that Arcane is 3.2 or newer.";
+
+    private const string BackupBusy = "Arcane is already backing that up, or changing it. Try again when it's done.";
+
+    // A copy off this host is made again when the last backup had one.
+    private static void AddDestination(Dictionary<string, object> body, ArcaneRun? like)
+    {
+        if (like is { RemoteDestination: { } remote })
+        {
+            body["destination"] = like.Destination;
+            body["s3DestinationId"] = remote;
+        }
+    }
+
     private async Task DeployAsync(string projectId, string action, string body, TextWriter progress, CancellationToken ct)
     {
         using var options = new StringContent(body, Encoding.UTF8, "application/json");
@@ -201,7 +285,8 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
     }
 
     private async Task<HttpResponseMessage> SendAsync(
-        HttpMethod method, string address, HttpContent? content, string permission, CancellationToken ct)
+        HttpMethod method, string address, HttpContent? content, string permission, CancellationToken ct,
+        string? notFound = null, string? conflict = null)
     {
         using var request = new HttpRequestMessage(method, address) { Content = content };
         request.Headers.Add("X-API-Key", apiKey);
@@ -219,10 +304,11 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
                 HttpStatusCode.Unauthorized => "Arcane didn't accept the API key.",
                 HttpStatusCode.Forbidden =>
                     $"The Arcane API key lacks the {permission} permission on environment {environment}. Add it in Arcane.",
-                HttpStatusCode.Conflict => "Arcane already has a project with that name.",
-                HttpStatusCode.NotFound => "Arcane has no such environment or address. Rigging needs Arcane 3.",
+                HttpStatusCode.Conflict => conflict ?? "Arcane already has a project with that name.",
+                HttpStatusCode.NotFound => notFound ?? "Arcane has no such environment or address. Rigging needs Arcane 3.",
                 _ => $"Arcane refused the request (HTTP {(int)response.StatusCode}).",
-            }, $"HTTP {(int)response.StatusCode} {detail[..Math.Min(detail.Length, 2000)]}");
+            }, $"HTTP {(int)response.StatusCode} {detail[..Math.Min(detail.Length, 2000)]}",
+                response.StatusCode == HttpStatusCode.NotFound);
         }
     }
 }

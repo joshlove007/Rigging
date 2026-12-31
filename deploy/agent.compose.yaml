@@ -1,10 +1,9 @@
 # The Rigging agent for one host (docs/design.md §4.1). It holds this host's Docker socket and makes only outbound
 # connections to the control plane. v0 is read-only: its Docker client can only send GET requests.
 #
-# Pair first (deploy/README.md; the pair command creates /var/lib/rigging-agent for the agent's user, uid 1654).
-# Set group_add below to the Docker socket's group, then: docker compose -f agent.compose.yaml up -d
-# This is the same service the Hosts page shows, with comments.
-
+# Hosts > Add host gives a single docker command that does all of this. This file is for running the agent with
+# Compose instead: pair first (deploy/README.md, "Prefer Compose?"), set group_add below to the Docker socket's group,
+# then: docker compose -f agent.compose.yaml up -d
 # Its own project name, so it never treats the control plane's containers as its own orphans.
 name: rigging-agent
 

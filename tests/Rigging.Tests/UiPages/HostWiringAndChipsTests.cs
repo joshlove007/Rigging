@@ -93,19 +93,6 @@ public sealed class HostWiringAndChipsTests
     }
 
     [Fact]
-    public void The_compose_service_only_asks_for_what_v0_uses()
-    {
-        var compose = Rigging.Web.Agents.AgentSetupText.Compose("joshlove007/rigging-agent");
-        var volumes = compose.Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("- /", StringComparison.Ordinal)).ToList();
-
-        Assert.Equal(["- /var/run/docker.sock:/var/run/docker.sock:ro", "- /var/lib/rigging-agent:/state  # where the pair command saved the keys"], volumes);
-        Assert.Contains("group_add:", compose, StringComparison.Ordinal);
-        Assert.Contains($"Find it on the host with: {Rigging.Web.Agents.AgentSetupText.SocketGroupCommand}", compose, StringComparison.Ordinal);
-        Assert.Contains("\"0\" is right on Docker Desktop", compose, StringComparison.Ordinal);
-        Assert.Equal("stat -c %g /var/run/docker.sock", Rigging.Web.Agents.AgentSetupText.SocketGroupCommand);
-    }
-
-    [Fact]
     public void A_route_set_that_is_only_partly_served_is_a_warning_and_a_problem()
     {
         var app = Compute(null, Host("h1", Snapshot(Container("quiet", "traefik/whoami")))).App("container:quiet");

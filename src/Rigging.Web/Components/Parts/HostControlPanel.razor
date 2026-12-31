@@ -80,6 +80,7 @@
                 <p>Writes not available on this host. To allow them, add these lines to the socket proxy's <code>command:</code> in its compose file on the host, then restart it:</p>
                 <CopyBox Label="Socket proxy lines" Value="@string.Join("\n", status.ProxyLines)" />
                 <p class="rg-muted rg-small">They're the one Rigging setting that lives in a compose file, on purpose: the outer fence has to sit where Rigging can't change it.</p>
+                <p class="rg-muted rg-small">The proxy checks the path only, not what comes after a <code>?</code>. So with the delete line, anything that can use the proxy could force-remove any running container and its anonymous volumes. Rigging's agent never asks for that, but the proxy can't stop it.</p>
             }
 
             <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Folders compose projects may live in</MudText>
@@ -112,7 +113,14 @@
                 @foreach (var change in status.Pending)
                 {
                     <div class="d-flex align-center gap-2">
-                        <span>@Words(change) at @change.EffectiveAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)</span>
+                        @if (change.Warning == AgentAlertWarnings.Failed)
+                        {
+                            <span>@Words(change): the warning couldn't be delivered, so this won't happen. Check the alert target, then ask again.</span>
+                        }
+                        else
+                        {
+                            <span>@Words(change) at @change.EffectiveAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)@(change.Warning == AgentAlertWarnings.Sending ? ", once its warning is delivered" : "")</span>
+                        }
                         <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(change.Kind, change.Value, cancel: true)">Cancel</MudButton>
                     </div>
                 }
