@@ -12,6 +12,9 @@ public sealed record ComposeArgs(string Project, string Sealed, string? Plan = n
     /// <summary>The longest compose file and <c>.env</c>, in characters.</summary>
     public const int MaxText = 24_000;
 
+    /// <summary>The most the file's JSON form, aliases written out, may be.</summary>
+    public const int MaxDocument = 200_000;
+
     /// <summary>What the sealed source for a host is bound to.</summary>
     public static string Context(string hostId) => $"{hostId}|compose";
 }

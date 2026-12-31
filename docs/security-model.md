@@ -226,8 +226,8 @@ This is the one place the control plane sends a compose file, so the agent is th
   anyway" for these.
 - **Folders and volumes are the app's own.** A folder must be inside `<allowed folder>/<project>`, which the agent has to
   see, with no files or links in it yet and no other container using it. No mounted folder may sit inside another that
-  the file lets an app write, or that app could swap it for a link to anywhere. Named volumes get a random ending, so
-  none is ever reused.
+  the file lets an app write, or that app could swap it for a link to anywhere. Volumes and networks, the default one
+  too, get a random ending: Compose takes over one that already has the name, so none is ever reused or joined.
 - **What runs is what was checked.** The agent resolves every variable from the pasted `.env` itself, checks the result,
   and writes a new compose file from it; the pasted text never reaches Arcane. After the start it checks the containers
   in Docker, and alerts if one has more access than was checked.
