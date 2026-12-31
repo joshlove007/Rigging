@@ -917,6 +917,23 @@ Advanced > Reverse Proxy), adds HTTPS rules when asked, and changes or removes o
 has edited since. DSM picks the certificate by name from its certificate list, so a wildcard certificate is easiest.
 DSM's WebAPI for this isn't published by Synology and may change between DSM versions.
 
+## Rigging's own Caddy
+
+Optional. On a host with Arcane set up, an admin can have the agent deploy [Caddy](https://caddyserver.com) (Apache-2.0,
+pinned by digest) as the Compose project `rigging-edge`. Nothing is made until someone asks for it, and no existing
+container or DSM rule is changed.
+
+- **Ports.** It takes 443, and 80 to redirect to it. Where something else holds 443 (DSM on a Synology NAS) it takes
+  8443, and a plain HTTP port on the computer itself (8480) that DSM can send a name to.
+- **Names and certificates.** Each name gets its own certificate from the agent's DNS-01 (the zone has to be set up on
+  that host's agent). Keys are made and kept on the host, and the agent renews them.
+- **Admin API.** A Unix socket in the agent's state folder, shared with that container only. Never a port.
+- **No sign-in.** Caddy lets everyone through to each app's own sign-in, and removes identity headers a visitor sends.
+- The agent has to find its state folder on the host, which it reads from its own container's mounts.
+- The Arcane key needs `projects:delete` as well to update or remove it.
+- A DSM rule that sends a name to Caddy is removed first. While DSM can't remove it, the route and Caddy stay, and the
+  page says why.
+
 ## Arcane
 
 Optional. With Arcane set up on a host (under **Settings > Container managers**, or with the variables below), Rigging installs from the

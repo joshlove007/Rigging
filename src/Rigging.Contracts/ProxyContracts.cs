@@ -14,9 +14,13 @@ public sealed record ProxyRuleList(
 
 /// <summary><c>proxy.save</c>: adds an HTTPS rule for a name, or changes the one Rigging made for it.</summary>
 /// <param name="ConnectionId">Null for the first reverse proxy.</param>
+/// <param name="Front">
+/// For Rigging's Caddy (<see cref="EdgeNames.ConnectionId"/>) on a port other than 443: also have the reverse proxy on
+/// this host send the name to it. Null keeps what the route had.
+/// </param>
 public sealed record ProxySaveArgs(
     string? ConnectionId, string SourceHost, string DestinationScheme, string DestinationHost, int DestinationPort,
-    string Description, int SourcePort = 443);
+    string Description, int SourcePort = 443, bool? Front = null);
 
 /// <summary>
 /// <c>proxy.delete</c>: removes a rule Rigging made, by id or else by the name and port it's for.

@@ -294,6 +294,7 @@ internal sealed class AgentState(string directory)
             (Path.Combine(Directory, Secrets.SecretStore.KeyFileName), false),
             (Path.Combine(Directory, Stacks.ProjectRegistry.FileName), false),
             (Path.Combine(journal, Stacks.StackJournal.FileName), false),
+            (Path.Combine(Directory, Edge.EdgeOperations.Folder), true),
         ];
 
         // Settings, secrets and record ownership are read from these, only once their folder is known not to be a link.

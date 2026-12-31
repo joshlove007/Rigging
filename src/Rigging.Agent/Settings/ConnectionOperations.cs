@@ -100,7 +100,11 @@ internal sealed class RegistryTest(RegistryChecker registries) : IProviderTest
 internal sealed class ConnectionOperations(
     ConnectionStore store, AgentSettings defaults, IReadOnlyList<IProviderTest> tests, string hostId, string sealingKeyPath)
 {
-    public AgentConnectionList List() => new(store.Views(), SealedSecrets.IsSupported && File.Exists(sealingKeyPath));
+    /// <summary>Rigging's own Caddy, which isn't saved as a connection: it's there when it's set up.</summary>
+    public Func<AgentConnection?> Edge { get; init; } = () => null;
+
+    public AgentConnectionList List() => new(Edge() is { } edge ? [.. store.Views(), edge] : store.Views(),
+        SealedSecrets.IsSupported && File.Exists(sealingKeyPath));
 
     public ConnectionReply Save(ConnectionArgs args)
     {
@@ -150,6 +154,12 @@ internal sealed class ConnectionOperations(
         }
 
         var clear = args.ClearSecrets ?? [];
+        if (args.Provider == ProviderCatalog.CaddyEdge)
+        {
+            var (answers, said) = await test.TestAsync(
+                new(EdgeNames.ConnectionId, args.Provider, "Caddy", new Dictionary<string, string>(), _ => null), ct);
+            return new(answers, said);
+        }
 
         // The first Azure DNS and Arcane connections are tested as they'd be saved, environment included.
         ConnectionValues connection;

@@ -177,6 +177,14 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
         throw new ArcaneException("Arcane's answer to creating the project made no sense. Check its address.");
     }
 
+    /// <summary>Takes a project down and deletes it and its files. Its volumes stay.</summary>
+    public async Task DestroyProjectAsync(string projectId, CancellationToken ct)
+    {
+        using var content = new StringContent("""{"removeFiles":true,"removeVolumes":false}""", Encoding.UTF8, "application/json");
+        using var response = await SendAsync(HttpMethod.Delete, $"{_projects}/{Uri.EscapeDataString(projectId)}", content,
+            "projects:delete", ct);
+    }
+
     /// <summary>Runs <c>up</c> and follows Arcane's progress stream until it says done.</summary>
     public Task UpAsync(string projectId, TextWriter progress, CancellationToken ct) =>
         DeployAsync(projectId, "up", """{"pullPolicy":"missing"}""", progress, ct);
