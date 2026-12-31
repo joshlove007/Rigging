@@ -18,6 +18,8 @@ internal sealed class AppBackupOperations(
 
     private const string Unreachable = "The agent couldn't reach Arcane.";
 
+    private const string NoProjectBackups = "This Arcane has no project backups (3.2 or newer has them)";
+
     /// <summary>How long one coverage check may take; apps left over are reported as not checked.</summary>
     internal TimeSpan CheckLimit { get; init; } = TimeSpan.FromSeconds(150);
 
@@ -26,7 +28,8 @@ internal sealed class AppBackupOperations(
     public void Dispose() => handler.Dispose();
 
     /// <summary>One thing an app keeps data in.</summary>
-    internal sealed record AppData(DataKind Kind, string Name, string At);
+    /// <param name="Since">When a volume was made: a backup from before then is of another volume of the same name.</param>
+    internal sealed record AppData(DataKind Kind, string Name, string At, DateTimeOffset? Since = null);
 
     public async Task<BackupCoverageReport> CoverageAsync(CancellationToken ct)
     {
@@ -102,18 +105,35 @@ internal sealed class AppBackupOperations(
         var project = args.Project is { } name ? (await client.ListProjectsAsync(ct)).FirstOrDefault(p => p.Is(name)) : null;
         var volumes = data.Where(d => d.Kind == DataKind.Volume).ToList();
         var folders = data.Where(d => d.Kind == DataKind.Folder).ToList();
+
+        // Arcane 3.0 and 3.1 have volume backups but no project ones: the volumes are still copied.
+        IReadOnlyList<ArcaneRun> projectRuns = [];
+        var oldArcane = false;
+        if (project is not null)
+        {
+            try
+            {
+                projectRuns = await client.ProjectBackupsAsync(project.Id, ct);
+            }
+            catch (ArcaneException e) when (e.NotFound)
+            {
+                (project, oldArcane) = (null, true);
+            }
+        }
+
         if (project is null && volumes.Count == 0)
         {
             throw new AgentRefusal(folders.Count == 0
                 ? "There's nothing to back up: the app keeps no data in volumes or folders."
-                : $"Arcane can't back this up from here: its data is in folders on the host ({Names(folders)}) and it has no Arcane project.");
+                : $"Arcane can't back this up from here: its data is in folders on the host ({Names(folders)}) and "
+                    + (oldArcane ? "this Arcane has no project backups (3.2 or newer has them)." : "it has no Arcane project."));
         }
 
         var done = new List<string>();
         ArcaneRun? whole = null;
         if (project is not null)
         {
-            whole = await BackUpProjectAsync(client, project, containers, data, ct);
+            whole = await BackUpProjectAsync(client, project, Newest(projectRuns), containers, data, ct);
             done.Add($"the Arcane project {project.Name}");
         }
 
@@ -127,7 +147,7 @@ internal sealed class AppBackupOperations(
             {
                 var last = Newest(await client.VolumeBackupsAsync(volume.Name, ct));
                 var started = await client.StartVolumeBackupAsync(volume.Name, last, ct);
-                await FollowAsync(started, $"volume {volume.Name}", async token =>
+                await FollowAsync(started, $"volume {volume.Name}", last, async token =>
                     (await client.VolumeBackupsAsync(volume.Name, token)).FirstOrDefault(r => r.Id == started.Id), ct);
                 copied.Add(volume);
             }
@@ -149,6 +169,11 @@ internal sealed class AppBackupOperations(
         }
 
         var message = $"Backed up {string.Join(" and ", done)}.";
+        if (oldArcane)
+        {
+            message += $" {NoProjectBackups}, so the compose files weren't copied.";
+        }
+
         if (copied.Count > 0 && containers.Any(c => c.State == ContainerState.Running))
         {
             message += " Volumes outside a project backup were copied while the app ran.";
@@ -164,10 +189,9 @@ internal sealed class AppBackupOperations(
     }
 
     private async Task<ArcaneRun> BackUpProjectAsync(
-        ArcaneClient client, ArcaneProject project, List<ContainerInfo> containers, List<AppData> data, CancellationToken ct)
+        ArcaneClient client, ArcaneProject project, ArcaneRun? last, List<ContainerInfo> containers, List<AppData> data,
+        CancellationToken ct)
     {
-        var last = Newest(await client.ProjectBackupsAsync(project.Id, ct));
-
         // Arcane leaves bind mounts out unless they're named, so the ones the last backup had are named again.
         var binds = last?.Volumes.Where(v => v.Included && v.Kind == "bind").Select(v => v.Key).ToHashSet(StringComparer.Ordinal) ?? [];
         List<string>? include = null;
@@ -181,12 +205,31 @@ internal sealed class AppBackupOperations(
         // Stopped for the copy, so a database in it is whole. Never Arcane or Rigging, which couldn't finish the job.
         var stop = data.Count > 0 && !containers.Any(c => AppActions.IsProtected(c.Image.Reference));
         var started = await client.StartProjectBackupAsync(project.Id, stop, last, include, ct);
-        return await FollowAsync(started, $"project {project.Name}",
-            async token => await client.ProjectBackupAsync(project.Id, started.Id, token), ct);
+        try
+        {
+            return await FollowAsync(started, $"project {project.Name}", last,
+                async token => await client.ProjectBackupAsync(project.Id, started.Id, token), ct);
+        }
+        catch (AgentRefusal refusal) when (stop)
+        {
+            // Arcane starts what it stopped, but a failed backup is when to check.
+            var now = (await docker().InventoryListAsync(ct)).Containers;
+            var down = containers.Where(c => c.State == ContainerState.Running
+                    && !now.Any(n => n.Name == c.Name && n.State == ContainerState.Running))
+                .Select(c => c.Name.TrimStart('/')).ToList();
+            if (down.Count == 0)
+            {
+                throw;
+            }
+
+            throw new AgentRefusal($"{refusal.Message} Check the app: {ReadCommands.TerminalSafe(string.Join(", ", down.Take(5)))} "
+                + $"{(down.Count == 1 ? "isn't" : "aren't")} running.");
+        }
     }
 
+    /// <param name="like">The backup this one was asked to be like, with a copy off the host if it had one.</param>
     private async Task<ArcaneRun> FollowAsync(
-        ArcaneRun run, string what, Func<CancellationToken, Task<ArcaneRun?>> read, CancellationToken ct)
+        ArcaneRun run, string what, ArcaneRun? like, Func<CancellationToken, Task<ArcaneRun?>> read, CancellationToken ct)
     {
         var lost = 0;
         while (run.Running)
@@ -215,7 +258,8 @@ internal sealed class AppBackupOperations(
             }
         }
 
-        if (!run.Usable)
+        var onlyHere = run.CopyFailed || (run.Usable && !run.Remote && like?.RemoteDestination is not null);
+        if (onlyHere || !run.Usable)
         {
             if (run.Error is { } error)
             {
@@ -223,13 +267,15 @@ internal sealed class AppBackupOperations(
                 await log.WriteLineAsync(line.AsMemory(), ct);
             }
 
-            throw new AgentRefusal($"Arcane's backup of the {ReadCommands.TerminalSafe(what)} failed. Its activity log says why.");
+            throw new AgentRefusal(onlyHere
+                ? $"Arcane copied the {ReadCommands.TerminalSafe(what)} on this host, but the copy off this host failed. Its activity log says why."
+                : $"Arcane's backup of the {ReadCommands.TerminalSafe(what)} failed. Its activity log says why.");
         }
 
         return run;
     }
 
-    private sealed record Runs(IReadOnlyList<ArcaneRun> All, string? Problem = null);
+    private sealed record Runs(IReadOnlyList<ArcaneRun> All, string? Problem = null, bool NoRoute = false);
 
     private static async Task<Runs> ReadAsync(Func<Task<IReadOnlyList<ArcaneRun>>> read)
     {
@@ -239,7 +285,7 @@ internal sealed class AppBackupOperations(
         }
         catch (ArcaneException e)
         {
-            return new([], e.Message);
+            return new([], e.Message, e.NotFound);
         }
     }
 
@@ -251,6 +297,13 @@ internal sealed class AppBackupOperations(
         var compose = containers[0].Compose?.Project;
         var project = compose is null ? null : projects.FirstOrDefault(p => p.Is(compose));
         var whole = project is null ? new Runs([]) : await ReadAsync(() => client.ProjectBackupsAsync(project.Id, ct));
+        string? note = null;
+        if (whole.NoRoute)
+        {
+            // Arcane 3.0 and 3.1: no project backups, so only volume ones count.
+            (project, whole, note) = (null, new Runs([]), $"{NoProjectBackups}, so only volumes can be backed up.");
+        }
+
         var problem = whole.Problem;
 
         var items = new List<DataBackup>();
@@ -269,12 +322,27 @@ internal sealed class AppBackupOperations(
 
             problem ??= own.Problem;
             var runs = own.All.Concat(project is null ? [] : whole.All.Where(r => Holds(r, item, containers, project))).ToList();
+            var unmatched = false;
+            if (item.Kind == DataKind.Volume)
+            {
+                // Matched by name only, so a backup older than the volume is of one since removed.
+                if (item.Since is { } since)
+                {
+                    runs.RemoveAll(r => r.CreatedAt < since);
+                }
+                else
+                {
+                    (runs, unmatched) = ([], true);
+                    problem ??= $"Docker didn't say when the volume {Shown(item)} was made, so its backups can't be matched to it.";
+                }
+            }
+
             var last = Newest(runs);
             var failed = runs.Where(r => r.Failed && (last is null || r.CreatedAt > last.CreatedAt))
                 .Select(r => (DateTimeOffset?)r.CreatedAt).Max();
             items.Add(new DataBackup(
                 item.Kind, item.Name, item.At, last?.CreatedAt, last?.Remote ?? false, failed, runs.Any(r => r.Running),
-                own.Problem is not null || whole.Problem is not null));
+                unmatched || own.Problem is not null || whole.Problem is not null));
         }
 
         var unseen = containers.FirstOrDefault(c => !c.Inspected);
@@ -283,8 +351,8 @@ internal sealed class AppBackupOperations(
             problem = $"Docker couldn't inspect {unseen.Name.TrimStart('/')}, so what it keeps isn't all known.";
         }
 
-        return new(appId, items, Newest(whole.All)?.CreatedAt, project is not null || data.Any(d => d.Kind == DataKind.Volume), problem,
-            unseen is not null);
+        return new(appId, items, Newest(whole.All)?.CreatedAt, project is not null || data.Any(d => d.Kind == DataKind.Volume),
+            problem ?? note, unseen is not null);
     }
 
     /// <summary>Whether a project backup has this volume or folder in it.</summary>
@@ -324,7 +392,8 @@ internal sealed class AppBackupOperations(
         [.. containers.SelectMany(c => c.Mounts)
             .Select(m => m switch
             {
-                { Kind: MountKind.Volume, VolumeName: { Length: > 0 } name } => new AppData(DataKind.Volume, name, m.Destination),
+                { Kind: MountKind.Volume, VolumeName: { Length: > 0 } name } =>
+                    new AppData(DataKind.Volume, name, m.Destination, m.VolumeCreatedAt),
                 { Kind: MountKind.Bind, ReadOnly: false, Source: { Length: > 0 } source } when !IsSystem(source) =>
                     new AppData(DataKind.Folder, source, m.Destination),
                 _ => null,

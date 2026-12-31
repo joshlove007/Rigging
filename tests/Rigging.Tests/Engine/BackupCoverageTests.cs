@@ -105,6 +105,72 @@ public sealed class BackupCoverageTests
     }
 
     [Fact]
+    public async Task A_backup_whose_copy_off_the_host_failed_is_not_backed_up()
+    {
+        await using var h = await StartAsync();
+        var arcane = new Arcane(h) { CopyError = "upload refused" };
+        arcane.ProjectRuns.Add(Run("r1", "2026-05-30T01:00:00Z", destination: "local_s3", volumes: [("data", "who_data", "named", true)]));
+        // As Arcane records a partial one: succeeded, kept on the host only, with the error.
+        arcane.ProjectRuns.Insert(0, Run("r2", "2026-05-31T01:00:00Z", error: "upload refused", volumes: [("data", "who_data", "named", true)]));
+
+        await h.Get<BackupCoverage>().CheckNowAsync(h.HostId, h.Ct);
+        var who = (await h.Get<BackupCoverage>().ForAsync(h.HostId, h.Ct))!.Apps.Single(a => a.AppId == "compose:who");
+        var volume = who.Data.Single(d => d.Kind == DataKind.Volume);
+        Assert.Equal(DateTimeOffset.Parse("2026-05-30T01:00:00Z", System.Globalization.CultureInfo.InvariantCulture), volume.LastBackup);
+        Assert.NotNull(volume.LastFailure);
+
+        var result = await h.Get<AppsService>().BackUpAsync(h.HostId, "compose:who", EngineHarness.Admin, null, h.Ct);
+
+        Assert.Equal(JobStates.Failed, result.State);
+        Assert.Contains("the copy off this host failed", result.Message, StringComparison.Ordinal);
+        // The partial run didn't turn the copy off the host off: it's asked for again.
+        var started = Assert.Single(h.Arcane.Requests, r => r.Line.StartsWith("POST ", StringComparison.Ordinal));
+        using var body = JsonDocument.Parse(started.Body);
+        Assert.Equal("local_s3", body.RootElement.GetProperty("destination").GetString());
+    }
+
+    [Fact]
+    public async Task A_volume_made_again_does_not_inherit_the_old_ones_backups()
+    {
+        await using var h = await StartAsync();
+        var arcane = new Arcane(h);
+        arcane.ProjectRuns.Add(Run("r1", "2026-05-30T01:00:00Z", volumes: [("data", "who_data", "named", true)]));
+        h.Docker.Containers = () =>
+        [
+            FakeDocker.Container("who", "traefik/whoami", "who") with
+            {
+                Mounts = [Volume("who_data", "/data", new DateTimeOffset(2026, 5, 31, 0, 0, 0, TimeSpan.Zero))],
+            },
+        ];
+        await h.Get<Rigging.Web.Agents.InventoryRefresh>().RefreshNowAsync(h.HostId, h.Ct);
+
+        await h.Get<BackupCoverage>().CheckNowAsync(h.HostId, h.Ct);
+
+        var checks = (await h.Get<BackupCoverage>().ForAsync(h.HostId, h.Ct))!;
+        Assert.Null(Assert.Single(checks.Apps.Single().Data).LastBackup);
+        Assert.Equal(BackupState.None, BackupStatuses.Of(checks, "compose:who", Now).State);
+    }
+
+    [Fact]
+    public async Task An_Arcane_without_project_backups_still_counts_and_copies_volumes()
+    {
+        await using var h = await StartAsync();
+        var arcane = new Arcane(h) { NoProjectBackups = true };
+
+        await h.Get<BackupCoverage>().CheckNowAsync(h.HostId, h.Ct);
+        var who = (await h.Get<BackupCoverage>().ForAsync(h.HostId, h.Ct))!.Apps.Single(a => a.AppId == "compose:who");
+        Assert.True(who.CanBackUp);
+        Assert.Contains("no project backups", who.Problem, StringComparison.Ordinal);
+        Assert.DoesNotContain(who.Data, d => d.Unchecked);
+
+        var result = await h.Get<AppsService>().BackUpAsync(h.HostId, "compose:who", EngineHarness.Admin, null, h.Ct);
+
+        Assert.Equal(JobStates.Succeeded, result.State);
+        Assert.StartsWith("Backed up volume who_data. This Arcane has no project backups", result.Message, StringComparison.Ordinal);
+        Assert.Contains("/srv/who", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sockets_read_only_folders_and_system_paths_are_not_an_apps_data()
     {
         var container = FakeDocker.Container("x", "x:1") with
@@ -122,11 +188,14 @@ public sealed class BackupCoverageTests
     private static MountInfo Bind(string source, string at, bool readOnly = false) =>
         new(MountKind.Bind, at, source, null, null, null, readOnly);
 
-    private static MountInfo Volume(string name, string at) => new(MountKind.Volume, at, null, name, "local", null, false);
+    private static readonly DateTimeOffset Made = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+    private static MountInfo Volume(string name, string at, DateTimeOffset? made = null) =>
+        new(MountKind.Volume, at, null, name, "local", null, false, made ?? Made);
 
     private static object Run(
         string id, string createdAt, string status = "succeeded", string destination = "local", bool remoteGone = false,
-        (string Key, string Name, string Kind, bool Included)[]? volumes = null) => new
+        (string Key, string Name, string Kind, bool Included)[]? volumes = null, string? error = null) => new
         {
             id,
             createdAt,
@@ -137,6 +206,7 @@ public sealed class BackupCoverageTests
             remoteSnapshotId = destination == "local" ? null : "remote-" + id,
             remoteAvailable = destination == "local" ? (bool?)null : !remoteGone,
             files = true,
+            error,
             volumes = (volumes ?? []).Select(v => new { key = v.Key, name = v.Name, kind = v.Kind, included = v.Included }),
         };
 
@@ -155,6 +225,12 @@ public sealed class BackupCoverageTests
 
         public string NewRunStatus { get; set; } = "succeeded";
 
+        /// <summary>Set, a new run succeeds on the host and fails to copy off it.</summary>
+        public string? CopyError { get; set; }
+
+        /// <summary>No project backup routes, as on Arcane 3.0 and 3.1.</summary>
+        public bool NoProjectBackups { get; init; }
+
         private (HttpStatusCode, string)? Answer(string method, string path, string body)
         {
             if (!path.Contains("/backup", StringComparison.Ordinal))
@@ -167,6 +243,11 @@ public sealed class BackupCoverageTests
                 return (HttpStatusCode.Forbidden, "{}");
             }
 
+            if (NoProjectBackups && path.Contains("/projects/", StringComparison.Ordinal))
+            {
+                return (HttpStatusCode.NotFound, "{}");
+            }
+
             var parts = path.Split('?')[0].Split('/');
             var at = Array.IndexOf(parts, "backups");
             var owner = parts[at - 1];
@@ -176,7 +257,10 @@ public sealed class BackupCoverageTests
             {
                 var id = $"new-{++_next}";
                 var holds = parts[at - 2] == "projects" ? new[] { ("data", "who_data", "named", true) } : null;
-                list.Insert(0, Run(id, "2026-06-01T11:00:00Z", NewRunStatus, volumes: holds));
+                // As Arcane records it: where it was asked to go, or on the host only when the copy off it failed.
+                using var asked = JsonDocument.Parse(body);
+                var destination = CopyError is null && asked.RootElement.TryGetProperty("destination", out var to) ? to.GetString()! : "local";
+                list.Insert(0, Run(id, "2026-06-01T11:00:00Z", NewRunStatus, destination, volumes: holds, error: CopyError));
                 return (HttpStatusCode.Accepted, Data(Run(id, "2026-06-01T11:00:00Z", "running")));
             }
 

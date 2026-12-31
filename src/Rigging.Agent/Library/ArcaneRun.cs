@@ -15,12 +15,18 @@ internal sealed record ArcaneRun(
 {
     public bool Running => Status == "running";
 
-    public bool Failed => Status == "failed";
+    /// <summary>
+    /// Arcane calls a run succeeded when the copy on this host worked and the one off it didn't, and says so in
+    /// <see cref="Error"/>. That isn't a backup to count.
+    /// </summary>
+    public bool CopyFailed => Status == "succeeded" && Error is { Length: > 0 };
+
+    public bool Failed => Status == "failed" || CopyFailed;
 
     public bool Remote => Destination != "local" && HasRemoteSnapshot;
 
     /// <summary>It worked and can still be read from somewhere.</summary>
-    public bool Usable => Status == "succeeded" && (Destination != "s3" || Remote);
+    public bool Usable => Status == "succeeded" && !CopyFailed && (Destination != "s3" || Remote);
 
     /// <summary>The remote storage to copy to again, when this one has a copy off the host.</summary>
     public string? RemoteDestination => Remote && S3DestinationId is { Length: > 0 } id ? id : null;

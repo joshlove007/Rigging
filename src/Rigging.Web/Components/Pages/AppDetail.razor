@@ -614,6 +614,10 @@ else
                     }
                 </ul>
             }
+            @if (AppBackup?.Problem is { } appProblem && backup.State != BackupState.Unknown)
+            {
+                <p class="rg-small rg-muted">@appProblem</p>
+            }
             <div class="rg-actions">
                 @if (CanBackUp)
                 {
@@ -994,10 +998,7 @@ else
         try
         {
             var (hostId, appId, name) = (HostId, AppId, _row.Status.Name);
-            var message = _details?.ArcaneProject is not null
-                ? $"Arcane copies the project's files and volumes. {name} may stop while it does, then starts again."
-                : "Arcane copies its volumes while it runs. A database copied this way may not restore cleanly.";
-            if (!await Confirm.AskAsync($"Back up {name}?", message, "Back up now"))
+            if (!await Confirm.AskAsync($"Back up {name}?", BackupWarning(name), "Back up now"))
             {
                 return;
             }
@@ -1015,6 +1016,11 @@ else
             _asking = false;
         }
     }
+
+    // What backing up does to the app, said before it's asked for.
+    private string BackupWarning(string name) => _details?.ArcaneProject is not null
+        ? $"Arcane copies the project's files and volumes. {name} may stop while it does, then starts again."
+        : "Arcane copies its volumes while it runs. A database copied this way may not restore cleanly.";
 
     /// <summary>True when the backup succeeded.</summary>
     private async Task<bool> BackUpAsync(string hostId, string appId, Rigging.Web.Engine.Actor actor)
@@ -1098,7 +1104,8 @@ else
             if (action == AppAction.Redeploy && CanBackUp)
             {
                 var status = Rigging.Web.Status.BackupStatuses.Of(_backups, appId, Time.GetUtcNow());
-                if (await Confirm.ChooseAsync(title, $"{message} {status.Text.TrimEnd('.')}.", $"Back up, then {yes.ToLowerInvariant()}", yes)
+                if (await Confirm.ChooseAsync(title, $"{message} {status.Text.TrimEnd('.')}. If you back up first: {BackupWarning(name)}",
+                        $"Back up, then {yes.ToLowerInvariant()}", yes)
                     is not { } choice)
                 {
                     return;

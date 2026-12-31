@@ -819,11 +819,14 @@ Arcane.
 Arcane makes and keeps the backups. Set their schedules, remote storage and restores in Arcane. Rigging reads what
 Arcane recorded, about once an hour, and each app's page says when every volume and host folder it uses was last backed
 up, and whether that copy is off the host. An app is only as backed up as its oldest one. If Rigging can't check, it
-says **unknown**, never "no backup". Project backups need Arcane 3.2 or newer.
+says **unknown**, never "no backup". Project backups need Arcane 3.2 or newer; on 3.0 and 3.1 only volumes are counted
+and copied. A backup whose copy off the host failed doesn't count, and neither does one made before the volume it's
+named after (a volume removed and made again starts with none).
 
 **Back up now** (also offered before a redeploy) backs up the app's Arcane project, stopping it for the copy so a
 database in it is whole, then any volume that isn't in the project backup. Without an Arcane project only its volumes
-are copied, while the app runs. A copy off the host is made when the last backup had one.
+are copied, while the app runs. A copy off the host is made when the last backup had one, and if that copy fails, Back
+up now fails and the redeploy doesn't happen.
 
 Host folders (bind mounts) are only in a backup when they're inside the project's folder, or you chose them for the
 project's backup in Arcane. Rigging lists the others as having no Arcane backup, though something else on the host may

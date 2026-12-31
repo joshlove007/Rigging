@@ -244,12 +244,14 @@ internal static class ContainerMapper
             case "bind":
                 return new MountInfo(MountKind.Bind, mount.Destination, mount.Source, null, null, null, readOnly);
             case "volume":
-                var options = mount is { Driver: "local", Name: not null } && volumes.TryGetValue(mount.Name, out var volume)
-                    ? volume.Options
+                var local = mount is { Driver: "local", Name: not null } && volumes.TryGetValue(mount.Name, out var volume)
+                    ? volume
                     : null;
                 return new MountInfo(
-                    MountKind.Volume, mount.Destination, CheckedDevice(options?.Device), mount.Name, mount.Driver,
-                    CheckedVolumeType(options?.Type), readOnly);
+                    MountKind.Volume, mount.Destination, CheckedDevice(local?.Options?.Device), mount.Name, mount.Driver,
+                    CheckedVolumeType(local?.Options?.Type), readOnly,
+                    DateTimeOffset.TryParse(local?.CreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var made)
+                        ? made : null);
             case "tmpfs":
                 return new MountInfo(MountKind.Tmpfs, mount.Destination, null, null, null, null, readOnly);
             default:
