@@ -245,10 +245,10 @@ and no contact address is sent. Let's Encrypt's production directory is the defa
 
 ## Library installs and app actions (optional)
 
-An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, deploy an admin's own compose
+An agent with an Arcane key can install a built-in app as a new Arcane project, deploy an admin's own compose
 file as one (below), and start, stop, restart or redeploy the apps on its host
 ([configuration.md](configuration.md#arcane)). For a recipe the agent takes only its exact built-in text, so the control
-plane chooses no more than the recipe, the project name and the port; for actions it
+plane chooses no more than the recipe, the project name and the port (a password the recipe needs is made by the agent and only goes to Arcane); for actions it
 names an app, and the agent finds that app's containers itself. It refuses to stop Rigging or Arcane, and to redeploy
 an app whose containers keep data in their writable layers (which a recreate loses) unless the admin chose "Redeploy
 anyway" ([design.md §4.3](design.md#43-operations)). Arcane, and any

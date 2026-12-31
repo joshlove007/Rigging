@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Contracts;
@@ -64,5 +65,25 @@ public sealed class LibraryInstallerTests : IDisposable
         Assert.Equal(LibraryStates.Failed, done.State);
         Assert.DoesNotContain("secret-path", done.Message, StringComparison.Ordinal);
         Assert.Contains("secret-path", _log.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_recipes_password_is_made_here_and_shown_nowhere()
+    {
+        var immich = Recipe.All.Single(r => r.Id == "immich").Compose("who", 8124);
+        _arcane.Stream = """{"done":true}""" + "\n";
+
+        var started = _library.Request(new("who", immich, LibraryRules.Hash(immich)))!;
+        await _jobs.WaitAsync(started.Code!, TimeSpan.FromSeconds(10), Ct);
+        var done = _library.Request(new(Code: started.Code))!;
+
+        Assert.Equal(LibraryStates.Running, done.State);
+        var sent = JsonElement.Parse(Regex.Match(_arcane.Requests[0].Body, @"\{""name"".*\}").Value);
+        Assert.Equal(immich, sent.GetProperty("composeContent").GetString());
+        var env = sent.GetProperty("envContent").GetString()!;
+        var password = Regex.Match(env, "RIGGING_ENV_DB_PASSWORD='([A-Za-z0-9]{32})'").Groups[1].Value;
+        Assert.NotEmpty(password);
+        Assert.Matches("RIGGING_VOLUME_SUFFIX='[0-9a-f]{6}'", env);
+        Assert.DoesNotContain(password, _log + done.Message, StringComparison.Ordinal);
     }
 }

@@ -6,11 +6,26 @@ namespace Rigging.Contracts;
 /// One of the built-in apps the Library installs. Its compose text is an embedded file in <c>Recipes/</c>, shared by
 /// both sides: the agent deploys no other text.
 /// </summary>
-public sealed record Recipe(string Id, string Name, string Summary, int DefaultPort)
+/// <param name="FirstRun">What to do, or know, before opening it to others.</param>
+public sealed record Recipe(string Id, string Name, string Summary, int DefaultPort, string? FirstRun = null)
 {
     public static readonly IReadOnlyList<Recipe> All =
     [
-        new("uptime-kuma", "Uptime Kuma", "Watches your sites and services and tells you when one goes down.", 3001),
+        new("vaultwarden", "Vaultwarden", "A password manager that works with the Bitwarden apps.", 8222,
+            "It needs https, so rig it first. Then make your account and turn sign-ups off (SIGNUPS_ALLOWED=false in its "
+            + "compose file in Arcane): until you do, anyone who can reach it can make one."),
+        new("immich", "Immich", "Photos and videos, with apps for your phone.", 2283,
+            "Wants 4 GB of memory or more and downloads several GB. The first visitor becomes admin. Photos are kept in a "
+            + "Docker volume."),
+        new("forgejo", "Forgejo", "Git hosting for your own code.", 3000,
+            "Finish its setup page before rigging it: whoever does becomes admin. Turn off self-registration there if it's "
+            + "only for you. Git over SSH isn't set up."),
+        new("actual", "Actual Budget", "Budgeting for a home or a small office.", 5006,
+            "It needs https, so rig it first, and open it right away: the first visitor sets the password."),
+        new("audiobookshelf", "Audiobookshelf", "Your audiobooks and podcasts.", 13378,
+            "The first visitor makes the admin account, so do that before rigging it. Add books by uploading them in the app."),
+        new("uptime-kuma", "Uptime Kuma", "Watches your sites and services and tells you when one goes down.", 3001,
+            "The first visitor makes the admin account, so do that before rigging it."),
         new("whoami", "whoami", "A tiny web server that echoes each request, for trying things out.", 8000),
     ];
 

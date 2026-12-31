@@ -57,6 +57,10 @@ else
             <section class="rg-panel" aria-label="@recipe.Name">
                 <h2 class="rg-panel-title">@recipe.Name</h2>
                 <p class="rg-uses">@recipe.Summary</p>
+                @if (recipe.FirstRun is not null)
+                {
+                    <p class="rg-small"><strong>After installing:</strong> @recipe.FirstRun</p>
+                }
                 <div class="rg-form-grid">
                     <MudTextField T="string" @bind-Value="form.Project" Immediate="true" Label="Project name" Variant="Variant.Outlined"
                                   Margin="Margin.Dense" Disabled="_busy" autocomplete="off" />
@@ -79,7 +83,7 @@ else
                     {
                         <div class="rg-waiting mb-2">
                             <MudProgressCircular Size="Size.Small" Indeterminate="true" />
-                            <span>Installing: Arcane is pulling the image and starting it…</span>
+                            <span>Installing: Arcane is pulling what it needs and starting it…</span>
                         </div>
                     }
                     else if (result.State == LibraryStates.Running)
