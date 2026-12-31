@@ -201,6 +201,24 @@ else if (_options is { } options)
     }
     <div class="rg-grid-main">
         <div>
+            @if (AsksService)
+            {
+                <section class="rg-panel mb-3" aria-labelledby="part">
+                    <h2 id="part" class="rg-panel-title">Which part of @suggestion.AppName should people open?</h2>
+                    <MudRadioGroup T="string" Value="@_service" ValueChanged="ChooseService">
+                        @foreach (var service in suggestion.Services)
+                        {
+                            <div>
+                                <MudRadio T="string" Value="@service.Name" Color="Color.Primary" Disabled="@(service.Choice.Upstream is null)">
+                                    <span class="rg-strong">@service.Name</span>
+                                    <span class="rg-small rg-muted ml-2">@ServiceDetail(service)</span>
+                                </MudRadio>
+                            </div>
+                        }
+                    </MudRadioGroup>
+                </section>
+            }
+
             <section class="rg-panel mb-3" aria-labelledby="address">
                 <h2 id="address" class="rg-panel-title">Web address</h2>
                 <MudTextField T="string" @bind-Value="_host" Immediate="true" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined"
@@ -315,7 +333,7 @@ else if (_options is { } options)
             <details class="rg-notes mb-3" open="@(suggestion.Upstream is null && suggestion.Gap != UpstreamGap.None && _homePort)">
                 <summary>Advanced: where it listens, where DNS points and what's checked</summary>
                 <MudTextField T="string" @bind-Value="_upstream" Immediate="true" Label="Where the app listens" Placeholder="Rigging picks it" Variant="Variant.Outlined"
-                              Margin="Margin.Dense" HelperText="@suggestion.UpstreamNote" Class="mt-2" autocomplete="off" />
+                              Margin="Margin.Dense" HelperText="@Suggested().Note" Class="mt-2" autocomplete="off" />
                 <MudTextField T="string" @bind-Value="_dnsTarget" Immediate="true" Label="A new DNS record points to" Placeholder="Your public IP or HomePort's name"
                               Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
                 @if (Proxy is not null)
@@ -351,7 +369,7 @@ else if (_options is { } options)
                     </li>
                 }
                 <li class="rg-hop rg-hop-container">
-                    <span class="rg-hop-via">@suggestion.AppName</span><span>@(string.IsNullOrWhiteSpace(_upstream) ? "Rigging finds where it listens" : _upstream)</span>
+                    <span class="rg-hop-via">@(ChosenService is { } part && part.Choice.Upstream == _upstream ? $"{suggestion.AppName}: {part.Name}" : suggestion.AppName)</span><span>@(string.IsNullOrWhiteSpace(_upstream) ? (ChooseFrom is null ? "Rigging finds where it listens" : "Choose a part") : _upstream)</span>
                 </li>
             </ol>
             @if (_tab && _homePort)
@@ -399,7 +417,7 @@ else if (_options is { } options)
     private WireRun? _run;
     private string? _host, _tabName, _upstream, _dnsTarget, _proxyTarget, _health, _routedUpstream, _newCategory;
     private string _category = "", _access = WireAccess.SignIn, _proxy = "", _portal = "";
-    private string? _arcaneUrl;
+    private string? _arcaneUrl, _service;
     private bool _arcaneAsked;
     private bool _dns = true, _gate = true, _tab = true;
     private int _group;
@@ -422,13 +440,57 @@ else if (_options is { } options)
         ? new WireProxy(p.HostId, p.ConnectionId, string.IsNullOrWhiteSpace(_proxyTarget) ? null : _proxyTarget.Trim())
         : null;
 
+    private IReadOnlyList<RigService> OpenServices =>
+        [.. (_options?.Suggestion.Services ?? []).Where(s => s.Choice.Upstream is not null)];
+
+    private RigService? ChosenService => OpenServices.FirstOrDefault(s => s.Name == _service);
+
+    // Only when something has to be sent to the app, and there's more than one place to send it.
+    private bool AsksService => OpenServices.Count > 0 && _options!.Suggestion.Services.Count > 1
+        && ((_gate && _homePort) || ChosenProxy() is { Target: null });
+
+    private string? ChooseFrom => OpenServices.Count > 1 && ChosenService is null ? _options!.Suggestion.AppName : null;
+
+    // What Rigging would use: the chosen service's place, else the app's.
+    private UpstreamChoice Suggested() => ChosenService?.Choice
+        ?? new(_options!.Suggestion.Upstream, _options.Suggestion.UpstreamNote, _options.Suggestion.Gap);
+
+    private void ChooseService(string name)
+    {
+        _service = name;
+        _upstream = ChosenService?.Choice.Upstream;
+    }
+
+    // One part that can be opened is chosen already, as is the one HomePort sends to now. Otherwise a person says.
+    private void PreselectService()
+    {
+        var open = OpenServices;
+        if (open.Count == 0)
+        {
+            _service = null;
+            return;
+        }
+
+        var pick = open.Count == 1 ? open[0]
+            : open.FirstOrDefault(s => s.Name == _service) ?? open.FirstOrDefault(s => s.Choice.Upstream == _routedUpstream);
+        _service = pick?.Name;
+        _upstream = pick?.Choice.Upstream ?? _routedUpstream;
+    }
+
+    private static string ServiceDetail(RigService service) => service.Choice switch
+    {
+        { Upstream: { } upstream } => upstream,
+        { Gap: UpstreamGap.LoopbackOnly } => "only on 127.0.0.1, so nothing outside the host reaches it",
+        { Gap: UpstreamGap.NoLanAddress } => "needs the host's IP address",
+        _ => "no web port Rigging can reach",
+    };
+
     private RigBlock? Block()
     {
         var suggestion = _options!.Suggestion;
         return RigPreflight.Check(new RigForm(HostId!, _host, _tabName, _newCategory, _category == NewCategory, _homePort,
             suggestion.HomePortProblem, _gate, _tab, _dns, _options.Zones, _options.Proxies.Count, ChosenProxy(),
-            Proxy?.KnowsGate ?? false, _upstream, new UpstreamChoice(suggestion.Upstream, suggestion.UpstreamNote, suggestion.Gap),
-            _health, _record, _options.Taken));
+            Proxy?.KnowsGate ?? false, _upstream, Suggested(), _health, _record, _options.Taken, ChooseFrom));
     }
 
     protected override async Task OnInitializedAsync()
@@ -505,6 +567,8 @@ else if (_options is { } options)
                 _routedUpstream = report.Apps.FirstOrDefault(a => a.Status.HostId == HostId && a.Status.AppId == AppId)?.Status
                     .Route.Routes.FirstOrDefault(r => r.Host == _record?.Address)?.Upstream;
 
+                PreselectService();
+
                 // HomePort's gate is already decided for a rig it knows about; a retry mustn't send the name around it.
                 if (_record is { } known && HasHomePort(known))
                 {
@@ -545,6 +609,8 @@ else if (_options is { } options)
                 var before = _options!.Suggestion;
                 var beforeProxy = ProxyKey(_options.Proxy);
                 var after = options.Suggestion;
+                var suggested = Suggested().Upstream;
+                var untouched = string.IsNullOrWhiteSpace(_upstream) || _upstream == suggested;
                 (_options, _portal) = (options, portal);
                 await using var scope = Scopes.CreateAsyncScope();
                 var wasReady = _homePort;
@@ -556,7 +622,12 @@ else if (_options is { } options)
                 }
                 // What wasn't edited follows the new portal's suggestion.
                 _dnsTarget = _dnsTarget == before.DnsTarget ? after.DnsTarget : _dnsTarget;
-                _upstream = _upstream == before.Upstream ? after.Upstream : _upstream;
+                if (untouched)
+                {
+                    _upstream = after.Upstream;
+                    PreselectService();
+                }
+
                 if (_record is null)
                 {
                     _host = _host == before.HostName ? after.HostName : _host;
@@ -678,7 +749,9 @@ else if (_options is { } options)
     {
         var suggestion = _options!.Suggestion;
         // Only what was changed is passed on, so Rigging still picks the rest at run time.
-        var upstream = string.Equals(_upstream?.Trim(), suggestion.Upstream, StringComparison.Ordinal) ? null : _upstream;
+        // A chosen service is always said, or the run would pick from the whole app.
+        var upstream = ChosenService is { } part ? (string.IsNullOrWhiteSpace(_upstream) ? part.Choice.Upstream : _upstream)
+            : string.Equals(_upstream?.Trim(), suggestion.Upstream, StringComparison.Ordinal) ? null : _upstream;
         var target = string.Equals(_dnsTarget?.Trim(), suggestion.DnsTarget, StringComparison.Ordinal) ? null : _dnsTarget;
         var name = string.IsNullOrWhiteSpace(_tabName) ? suggestion.TabName : _tabName.Trim();
         return Pipeline.Start(new WireRequest(HostId!, AppId!, _host!, name.Length > 50 ? name[..50] : name, _group,
@@ -789,6 +862,8 @@ else if (_options is { } options)
         var wasReady = _homePort;
         var chosen = (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health);
         var listed = _options is { Categories.Count: > 0 };
+        var service = _service;
+        var untouched = before is not null && (string.IsNullOrWhiteSpace(_upstream) || _upstream == Suggested().Upstream);
         (_arcaneAsked, _arcaneUrl) = (false, null);
         await LoadAsync(before is not null && _portal.Length > 0 ? _portal : null);
         if (before is null || _options is not { } options)
@@ -799,7 +874,12 @@ else if (_options is { } options)
         var (host, upstream, target, proxy, gate, tab, category) = (_host, _upstream, _dnsTarget, _proxy, _gate, _tab, _category);
         (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health) = chosen;
         _host = _record is null && _host == before.HostName ? host : _host;
-        _upstream = _upstream == before.Upstream ? upstream : _upstream;
+        _service = service;
+        if (untouched)
+        {
+            _upstream = upstream;
+            PreselectService();
+        }
         _dnsTarget = _dnsTarget == before.DnsTarget ? target : _dnsTarget;
         // A choice of "None" stays; a proxy that's gone doesn't.
         _proxy = _record is null && (_proxy == beforeProxy || (_proxy.Length > 0 && options.Proxies.All(p => ProxyKey(p) != _proxy)))

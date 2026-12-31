@@ -22,11 +22,12 @@ internal sealed record RigBlock(string Text, bool Major = false, params RigFix[]
 /// <param name="Suggested">What Rigging would use, or why it can't tell.</param>
 /// <param name="Record">What an earlier rig of this app made.</param>
 /// <param name="Taken">Names other apps are rigged at.</param>
+/// <param name="ChooseFrom">The app's name, when several of its services could be opened and none is chosen.</param>
 internal sealed record RigForm(
     string HostId, string? Host, string? TabName, string? Category, bool NewCategory,
     bool HomePort, string? HomePortProblem, bool Gate, bool Tab, bool Dns, IReadOnlyList<string> Zones,
     int Proxies, WireProxy? Proxy, bool ProxyKnowsGate, string? Upstream, UpstreamChoice Suggested, string? HealthPath,
-    WiringRecord? Record, IReadOnlySet<string> Taken);
+    WiringRecord? Record, IReadOnlySet<string> Taken, string? ChooseFrom = null);
 
 /// <summary>
 /// What's already known to make a rig fail, or make nothing, before the button is pressed. It mirrors the checks in
@@ -127,6 +128,11 @@ internal static class RigPreflight
         }
 
         var typed = form.Upstream?.Trim();
+        if (string.IsNullOrEmpty(typed) && form.ChooseFrom is { } app)
+        {
+            return new($"Choose which part of {app} people should open.");
+        }
+
         if (string.IsNullOrEmpty(typed))
         {
             // Cleared by hand: Rigging picks it again.
