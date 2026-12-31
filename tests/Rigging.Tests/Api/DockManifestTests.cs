@@ -230,9 +230,9 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         await SetAsync(true);
         Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
 
-        // An install that turned the old "show navigation in HomePort's top bar" switch on stored "true": still in the bar.
-        await using (var scope = framed.Services.CreateAsyncScope())
+        async Task StoreRawAsync(string? value)
         {
+            await using var scope = framed.Services.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
             var row = await db.Settings.AsTracking().SingleOrDefaultAsync(s => s.Key == Rigging.Web.Settings.DockSettings.Key, Ct);
             if (row is null)
@@ -241,10 +241,15 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
                 db.Settings.Add(row);
             }
 
-            row.Value = "true";
+            row.Value = value;
             await db.SaveChangesAsync(Ct);
         }
 
+        // Rows the old switch left: on stored "true", which still means HomePort's bar.
+        await StoreRawAsync("true");
         Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
+        // Turned on and then off again, the old switch left the row with a null value: that admin chose the side menu.
+        await StoreRawAsync(null);
+        Assert.DoesNotContain("rigging-dock-nav", await PageAsync(), StringComparison.Ordinal);
     }
 }
