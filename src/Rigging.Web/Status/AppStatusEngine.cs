@@ -80,9 +80,11 @@ public static class AppStatusEngine
         })];
     }
 
-    // Exit 0, or the signals a stop sends (SIGTERM, then SIGKILL). A crash, or an exit code Rigging wasn't told, isn't.
+    // Exit 0, or the signals a stop sends (SIGTERM, then SIGKILL). A crash, or an exit code Rigging wasn't told, isn't;
+    // nor is the out-of-memory killer (137 too) or a start Docker couldn't make.
     private static bool StoppedCleanly(ContainerInfo container) =>
-        container is { State: ContainerState.Exited, Inspected: true, ExitCode: 0 or 137 or 143 };
+        container is { State: ContainerState.Exited, Inspected: true, ExitCode: 0 or 137 or 143 }
+        && container.Runtime is null or { OomKilled: false, StartFailed: false };
 
     /// <summary>The public host names Compute will report, so the caller knows what to resolve and probe first.</summary>
     public static IReadOnlyList<string> HostNamesToCheck(

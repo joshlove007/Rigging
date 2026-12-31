@@ -48,6 +48,13 @@ public sealed class QuietAppTests
         Assert.False(One(null, Stopped("web", 0, "media"), Stopped("db", 1, "media")).StoppedOnPurpose);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Running_out_of_memory_or_failing_to_start_is_not_a_stop_on_purpose(bool outOfMemory, bool startFailed) =>
+        Assert.False(One(null, Stopped("web", 137) with { Runtime = new ContainerRuntime(0, outOfMemory, null, null, startFailed) })
+            .StoppedOnPurpose);
+
     [Fact]
     public void Nothing_is_taken_as_on_purpose_while_homeports_routes_are_unknown() =>
         Assert.False(One(new HomePortSnapshot(null, null, Now, "no answer"), Stopped("web", 0)).StoppedOnPurpose);

@@ -78,7 +78,9 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     public bool MemoryConfirmed(string hostId) => _lowMemory.GetValueOrDefault(hostId) >= 2;
 
     /// <summary>Attention items for a host's container problems, each linking to the host.</summary>
-    public IEnumerable<Issue> Issues(string hostId, string hostName) => Problems(hostId).Select(p => new Issue(
+    /// <param name="quieted">Containers of apps an admin quieted: not listed.</param>
+    public IEnumerable<Issue> Issues(string hostId, string hostName, IReadOnlySet<string>? quieted = null) =>
+        Problems(hostId).Where(p => quieted?.Contains(p.Container) != true).Select(p => new Issue(
         p.Kind is HealthProblemKind.CrashLoop or HealthProblemKind.OutOfMemory ? Tone.Bad : Tone.Warn,
         $"{hostName}: {p.Container} {Words(p.Kind)}", p.Detail, Links.Host(hostId), "Open host"));
 

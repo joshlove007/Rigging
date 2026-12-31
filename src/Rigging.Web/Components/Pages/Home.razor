@@ -356,9 +356,12 @@ else
             Time.GetUtcNow(), fold: true);
         // Disk, memory, clock and Docker problems from each host's agent (read only).
         var health = _hosts!.SelectMany(h => HostHealthCheck.Issues(h.Id, h.Name, _facts.GetValueOrDefault(h.Id), Agents.Clock(h.Id), h.Connected,
-            HealthWatch.MemoryConfirmed(h.Id)).Concat(h.Connected ? HealthWatch.Issues(h.Id, h.Name) : []));
+            HealthWatch.MemoryConfirmed(h.Id)).Concat(h.Connected ? HealthWatch.Issues(h.Id, h.Name, QuietedOn(h.Id)) : []));
         return [.. _stores.Concat(Waiting(Pipeline.Waiting())).Concat(found).Concat(health).Concat(_strays).OrderByDescending(i => i.Tone)];
     }
+
+    private HashSet<string> QuietedOn(string hostId) => Report!.Apps.Where(a => a.Status.Quiet && a.Status.HostId == hostId)
+        .SelectMany(a => a.Status.Containers).ToHashSet(StringComparer.Ordinal);
 
     private async Task LoadExpiryAsync()
     {
