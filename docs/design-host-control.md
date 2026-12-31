@@ -1,6 +1,6 @@
 # Rigging design: container writes without Arcane, and the optional host plugin
 
-**Status: Proposed, 2026-12-30. Nothing here is built until Josh approves it.** It answers two decisions Josh made
+**Status: Approved, 2026-12-30.** It answers two decisions the owner made
 after the feature-gap review (FEAT-001, FEAT-004, FEAT-012 to FEAT-014):
 
 1. **Yes** to the agent's own narrow container writes (start, stop, restart, apply, remove), only for projects Rigging
@@ -444,7 +444,7 @@ can't read or change that target, so a compromised Rigging can't silence it.
 | 2 | `stack.start`, `stop`, `restart`, then `remove`, on hosts without Arcane, with alerts, rate limits and the cool-down |
 | 3 | `stack.apply` and updates with backup check, health check and rollback; Library installs on Arcane-less hosts; isolation without Arcane (#108 stage 3) |
 | 4 | Plugin full mode on Debian and Ubuntu: `host.firewall.apply`, `host.reboot`, `host.service.restart`, `host.smart.test`, then `host.updates.apply` |
-| 5 | DSM: plugin read-only, then `host.firewall.apply` and `host.reboot`; only after a backup and with Josh's OK for the NAS |
+| 5 | DSM: plugin read-only, then `host.firewall.apply` and `host.reboot`; only after a backup and with the owner's OK for the NAS |
 | Later | Hand over to Arcane, `host.backup.schedule`, `host.ssh.keys` (if wanted), other platforms |
 
 ## Testing
@@ -468,11 +468,11 @@ can't read or change that target, so a compromised Rigging can't silence it.
   still active afterwards, rate limits surviving a restart, firewall undo after 2 minutes without "Keep these rules"
   (also across a handler restart), a reboot inside the window keeping only the last confirmed rules, and uninstall
   leaving nothing but the audit copy.
-- **DSM:** only on Josh's NAS, after a backup, read-only first, and the firewall op checked against the manual rule
+- **DSM:** only on the owner's NAS, after a backup, read-only first, and the firewall op checked against the manual rule
   #108 produces.
 - Unit tests for every guard, in the style of today's agent tests.
 
-## Open questions for Josh
+## Open questions for the owner
 
 1. **Require a working alert target before writes can be turned on?** *Recommended: yes. It's what makes "alert
    whenever that power is used" true even when the control plane is compromised.*
