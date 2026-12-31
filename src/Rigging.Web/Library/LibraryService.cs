@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.Status;
@@ -16,8 +17,8 @@ public sealed record LibraryHost(string HostId, string HostName);
 public sealed record LibraryHosts(IReadOnlyList<LibraryHost> Hosts, IReadOnlyList<string> Notes);
 
 /// <summary>Installs the bundled recipes, and admins' own compose files, through a host's Arcane, audited.</summary>
-public sealed class LibraryService(
-    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, TimeProvider time)
+internal sealed class LibraryService(
+    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, StepUp stepUp, TimeProvider time)
 {
     internal TimeSpan PollEvery { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -74,10 +75,13 @@ public sealed class LibraryService(
         }
     }
 
-    /// <summary>Deploys the compose file as checked (<paramref name="plan"/>) and follows it, like <see cref="InstallAsync"/>.</summary>
+    /// <summary>
+    /// Deploys the compose file as checked (<paramref name="plan"/>) and follows it, like <see cref="InstallAsync"/>. One
+    /// that runs a tunnel or remote-access client opens a way in, so it needs a fresh step-up and is audited as a tunnel.
+    /// </summary>
     public async Task<LibraryDeployResult> DeployComposeAsync(
-        string hostId, string project, string yaml, string env, string plan, Actor actor, Action<LibraryDeployResult>? progress,
-        CancellationToken ct)
+        string hostId, string project, string yaml, string env, string plan, Actor actor, string? sessionId,
+        Action<LibraryDeployResult>? progress, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
         LibraryDeployResult Refused(string message) => new(true, LibraryStates.Refused, Message: message);
@@ -94,9 +98,32 @@ public sealed class LibraryService(
             return Refused("There's no such host.");
         }
 
+        // Asked here, not taken from the page: whether this file opens a way in is the agent's to say.
+        ComposeCheck check;
+        try
+        {
+            check = await agents.AskAsync<ComposeCheck>(hostId, AgentOps.ComposeCheck, args, ct);
+        }
+        catch (AgentCallException e)
+        {
+            return Refused(AgentMessages.Describe(e.Code));
+        }
+
+        if (check.Plan != plan)
+        {
+            return Refused(check.Message ?? "Something changed since you checked it. Check it again.");
+        }
+
+        if (check.OpensWayIn && !stepUp.IsFresh(sessionId))
+        {
+            return Refused("Confirm it's you first: this needs your second factor.");
+        }
+
+        var action = check.OpensWayIn ? TunnelService.Action : "library.compose";
+
         // Never the file or the .env: either can hold passwords.
         var what = $"{project} from a compose file ({plan[..Math.Min(plan.Length, 15)]}), {AgentAudit.Agent(host.Name, host.Id)}";
-        AgentAudit.Add(db, time, actor.Name, "library.compose", what, actor.Address);
+        AgentAudit.Add(db, time, actor.Name, action, what, actor.Address);
         await db.SaveChangesAsync(ct);
 
         LibraryDeployResult result;
@@ -110,7 +137,7 @@ public sealed class LibraryService(
         }
 
         result = await FollowAsync(hostId, result, progress, ct);
-        AgentAudit.Add(db, time, actor.Name, "library.compose.result", $"{what}: {result.State}. {result.Message}", actor.Address);
+        AgentAudit.Add(db, time, actor.Name, $"{action}.result", $"{what}: {result.State}. {result.Message}", actor.Address);
         await db.SaveChangesAsync(CancellationToken.None);
         status.MarkStale();
         return result;
@@ -160,7 +187,7 @@ public sealed class LibraryService(
         }
     }
 
-    private async Task<LibraryDeployResult> FollowAsync(
+    internal async Task<LibraryDeployResult> FollowAsync(
         string hostId, LibraryDeployResult result, Action<LibraryDeployResult>? progress, CancellationToken ct)
     {
         progress?.Invoke(result);

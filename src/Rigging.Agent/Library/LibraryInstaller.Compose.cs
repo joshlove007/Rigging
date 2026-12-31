@@ -27,6 +27,13 @@ internal sealed partial class LibraryInstaller
     /// <summary>Sends the agent's own alert, so a deploy is never silent.</summary>
     public Action<AgentAlert>? Alert { get; init; }
 
+    /// <summary>Whether this host's own alerts work; opening a way in needs them.</summary>
+    public Func<bool> AlertsWorking { get; init; } = () => false;
+
+    // Step-up is the control plane's check. This is the agent's: a way in is never opened where nothing could say so.
+    private const string NoAlerts =
+        "Set up this host's own alerts first (on the host's page), so it can tell you when a way in from the internet is opened.";
+
     public async Task<ComposeCheck?> CheckAsync(ComposeArgs args, CancellationToken ct)
     {
         if (!Valid(args))
@@ -42,7 +49,8 @@ internal sealed partial class LibraryInstaller
 
         var verdict = await VerdictAsync(args.Project, source, ct);
         return new(problem is null, verdict.Findings, verdict.Services,
-            verdict.Rendered is { } rendered ? PlanOf(args.Project, rendered) : null, problem);
+            verdict.Rendered is { } rendered ? PlanOf(args.Project, rendered) : null,
+            problem ?? (verdict.OpensWayIn && !AlertsWorking() ? NoAlerts : null), verdict.OpensWayIn);
     }
 
     /// <summary>Checks again, and only if it's still what was looked at, starts the deploy. Null for unusable arguments.</summary>
@@ -77,15 +85,22 @@ internal sealed partial class LibraryInstaller
             return Refused("Something changed since you checked it. Check it again.");
         }
 
+        if (verdict.OpensWayIn && !AlertsWorking())
+        {
+            return Refused(NoAlerts);
+        }
+
         var (compose, env) = Written(args.Project, rendered);
         var images = string.Join(", ", verdict.Services.Select(s => ReadCommands.TerminalSafe(s.Image)));
         var what = $"install {args.Project} from a compose file ({plan[7..15]})";
         var job = jobs.Start(what, $"library:{args.Project}", DeployLimit, ct => DeployOwnAsync(settings, args.Project, compose, env, ct));
         if (job.State == JobStates.Running)
         {
-            Alert?.Invoke(new AgentAlert("app deployed from a compose file",
-                $"Rigging is deploying {args.Project} on this host from a compose file someone pasted in Rigging (images: {images}). If that wasn't you, check who has admin access.",
-                Urgent: false));
+            Alert?.Invoke(verdict.OpensWayIn
+                ? WayIn($"Rigging is deploying {args.Project} on this host from a pasted compose file that runs a tunnel or remote-access client (images: {images}). It can let people in from outside without your router. If that wasn't you, stop it in Arcane.")
+                : new AgentAlert("app deployed from a compose file",
+                    $"Rigging is deploying {args.Project} on this host from a compose file someone pasted in Rigging (images: {images}). If that wasn't you, check who has admin access.",
+                    Urgent: false));
         }
 
         return Status(job, true);

@@ -184,6 +184,25 @@ public sealed class ComposeTests
         }
     }
 
+    [Theory]
+    [InlineData("cloudflare/cloudflared:2026.1.0", true)]
+    [InlineData("docker.io/tailscale/tailscale", true)]
+    [InlineData("ngrok/ngrok:3", true)]
+    [InlineData("ghcr.io/fatedier/frpc:v0.61.0", true)]
+    [InlineData("jpillora/chisel@sha256:0000000000000000000000000000000000000000000000000000000000000000", true)]
+    [InlineData("fosrl/newt", true)]
+    [InlineData("netbirdio/netbird:latest", true)]
+    [InlineData("${IMAGE:-erisamoe/cloudflared}", true)]
+    [InlineData("nginx:1.27", false)]
+    [InlineData("example/newton:1", false)]
+    public void Tunnel_and_remote_access_clients_are_known_by_their_image(string image, bool opensWayIn)
+    {
+        var verdict = Check($"services:\n  web:\n    image: \"{image}\"\n");
+
+        Assert.Equal(opensWayIn, verdict.OpensWayIn);
+        Assert.Equal(opensWayIn, verdict.Findings.Any(f => f.Text.Contains("from the internet", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void A_taken_port_is_refused_and_messages_never_quote_the_env()
     {
@@ -310,6 +329,26 @@ public sealed class ComposeTests
         var names = Regex.Matches(sent.GetProperty("composeContent").GetString()!, @"name: ""media_(\w+)_[0-9a-f]{6}""")
             .Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal);
         Assert.Equal(networks, string.Join(' ', names));
+    }
+
+    [Fact]
+    public async Task A_way_in_is_never_opened_where_no_alert_could_say_so()
+    {
+        var arcane = new FakeArcane();
+        using var jobs = new AgentJobs(TextWriter.Null, TimeProvider.System);
+        var source = new ComposeSource(ComposeYaml.ToDocument("services:\n  web:\n    image: cloudflare/cloudflared:1\n").Document!, "");
+        using var installer = new LibraryInstaller(() => new ArcaneSettings("http://arcane.test:3552", null, ApiKey: arcane.ApiKey),
+            () => new FakeDocker(), arcane, jobs, TextWriter.Null)
+        {
+            Unseal = _ => JsonSerializer.Serialize(source),
+        };
+
+        var check = await installer.CheckAsync(new("way", "box"), Ct);
+        Assert.Contains("alerts first", check!.Message, StringComparison.Ordinal);
+        var refused = await installer.ComposeAsync(new("way", "box", check.Plan), Ct);
+        Assert.Equal(LibraryStates.Refused, refused!.State);
+        Assert.Contains("alerts first", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(arcane.Requests);
     }
 
     [Fact]

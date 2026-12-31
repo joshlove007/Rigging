@@ -26,7 +26,8 @@ internal sealed record RenderedCompose(JsonObject Model, IReadOnlyDictionary<str
 
 /// <summary>What the check found. <see cref="Rendered"/> is null when something is refused.</summary>
 internal sealed record ComposeVerdict(
-    IReadOnlyList<ComposeFinding> Findings, IReadOnlyList<ComposeServiceInfo> Services, RenderedCompose? Rendered);
+    IReadOnlyList<ComposeFinding> Findings, IReadOnlyList<ComposeServiceInfo> Services, RenderedCompose? Rendered,
+    bool OpensWayIn = false);
 
 /// <summary>
 /// The agent's own check of an admin's compose file, the guard that holds even if the control plane is compromised
@@ -100,6 +101,7 @@ internal sealed partial class ComposePolicy
     private readonly HashSet<string> _services = new(StringComparer.Ordinal);
     private readonly List<(string? Service, string Path, bool Writable, string Shown)> _binds = [];
     private string? _service;
+    private bool _opensWayIn;
 
     private ComposePolicy(
         string project, IReadOnlyDictionary<string, string> env, IReadOnlyList<string> folders,
@@ -143,7 +145,8 @@ internal sealed partial class ComposePolicy
 
         var findings = policy._findings.Distinct().OrderByDescending(f => f.Refused).ToList();
         return new(findings, services,
-            model is not null && !findings.Any(f => f.Refused) ? new(model, policy._used, [.. policy._volumes]) : null);
+            model is not null && !findings.Any(f => f.Refused) ? new(model, policy._used, [.. policy._volumes]) : null,
+            policy._opensWayIn);
     }
 
     /// <summary>A project's <c>.env</c> with the value of every variable Rigging wrote hidden.</summary>
@@ -639,6 +642,12 @@ internal sealed partial class ComposePolicy
             && (!name.Contains(':', StringComparison.Ordinal) || name.EndsWith(":latest", StringComparison.Ordinal)))
         {
             Warn($"`{Short(image.Raw)}` has no fixed version, so what you get can change.");
+        }
+
+        if (IsTunnelImage(image.Resolved))
+        {
+            _opensWayIn = true;
+            Warn($"`{Short(image.Raw)}` can open a way into your network from the internet, without your router.");
         }
 
         return image.Value;
@@ -1383,6 +1392,19 @@ internal sealed partial class ComposePolicy
 
     [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}\z")]
     private static partial Regex LabelName();
+
+    // Tunnel and remote-access clients, by the image's repository. A renamed or re-tagged copy gets past this.
+    private static bool IsTunnelImage(string image)
+    {
+        var repository = image.Split('@')[0];
+        var colon = repository.IndexOf(':', repository.LastIndexOf('/') + 1);
+        return TunnelImage().IsMatch(colon < 0 ? repository : repository[..colon]);
+    }
+
+    [GeneratedRegex(
+        @"cloudflared|cloudflare-?tunnel|tailscale|ngrok|zerotier|netbird|twingate|(^|/)(frp|frpc|frps|chisel|newt|olm|zrok|playit|playit-agent|netclient|rathole|inlets|bore|boringproxy|localtunnel|warp|cloudflare-warp)($|/)",
+        RegexOptions.IgnoreCase)]
+    private static partial Regex TunnelImage();
 
     [GeneratedRegex(@"^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}\z")]
     private static partial Regex ImageReference();

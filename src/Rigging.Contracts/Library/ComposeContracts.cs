@@ -32,10 +32,14 @@ public sealed record ComposeFinding(bool Refused, string Text, string? Service =
 /// <summary>A service as the person wrote it (unresolved, so no <c>.env</c> value is in it).</summary>
 public sealed record ComposeServiceInfo(string Name, string Image, IReadOnlyList<string> Ports, IReadOnlyList<string> Volumes);
 
+/// <param name="OpensWayIn">
+/// An image in it is a tunnel or remote-access client, so installing it needs step-up like the Cloudflare Tunnel does.
+/// Matched by the image's name.
+/// </param>
 /// <summary>The answer to <c>compose.check</c>.</summary>
 /// <param name="Configured">Whether this agent has an Arcane address and a readable API key.</param>
 /// <param name="Plan">The hash of what would be deployed; null when something is refused.</param>
 /// <param name="Message">Why nothing could be checked.</param>
 public sealed record ComposeCheck(
     bool Configured, IReadOnlyList<ComposeFinding> Findings, IReadOnlyList<ComposeServiceInfo> Services,
-    string? Plan = null, string? Message = null);
+    string? Plan = null, string? Message = null, bool OpensWayIn = false);

@@ -442,6 +442,11 @@ internal sealed class AgentChannel(
                     && await Library.ComposeAsync(mine, ct) is { } deployed
                     ? Ok(await ChangedAsync(Task.FromResult(deployed), r => $"compose.deploy {mine.Project}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.TunnelDeploy when Library is not null:
+                return ChannelMessages.ReadBody<TunnelArgs>(args) is { Project: not null } tunnel
+                    && await Library.TunnelAsync(tunnel, ct) is { } opened
+                    ? Ok(await ChangedAsync(Task.FromResult(opened), r => $"tunnel.deploy {tunnel.Project}: {r.State}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.RouterOverview when Router is not null:
                 return Ok(await Router.OverviewAsync(ChannelMessages.ReadBody<RouterArgs>(args) ?? new RouterArgs(), ct));
             case AgentOps.RouterForwardSave when Router is not null:

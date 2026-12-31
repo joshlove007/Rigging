@@ -53,6 +53,9 @@ public static class AgentOps
     /// <summary>Deploys an admin's own compose file through Arcane, after the agent's own checks.</summary>
     public const string ComposeDeploy = "compose.deploy";
 
+    /// <summary>Installs a Cloudflare Tunnel connector with a sealed token.</summary>
+    public const string TunnelDeploy = "tunnel.deploy";
+
     public const string ArcaneProjects = "arcane.projects";
 
     /// <summary>Starts, stops, restarts or redeploys one app through Arcane.</summary>
@@ -157,7 +160,7 @@ public static class AgentOps
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
         StackStart, StackStop, StackRestart, StackRemove,
