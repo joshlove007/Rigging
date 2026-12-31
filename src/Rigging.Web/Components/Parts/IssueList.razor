@@ -1,8 +1,9 @@
 @* Problems in plain words, each with the page that deals with it. *@
+@inject Rigging.Web.Framing.FramedSubmits Guard
 <ul class="rg-issues">
     @foreach (var issue in Issues)
     {
-        <li class="rg-issue rg-tone-@issue.Tone.ToString().ToLowerInvariant()">
+        <li class="rg-issue rg-tone-@issue.Tone.ToString().ToLowerInvariant()" data-rg-submit="apps.quiet">
             <MudIcon Icon="@IconOf(issue.Tone)" Class="rg-issue-icon" />
             <div class="rg-issue-text">
                 <div class="rg-strong">@issue.Title</div>
@@ -11,7 +12,7 @@
             @if (issue.App is not null && OnQuiet.HasDelegate)
             {
                 <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Class="rg-nowrap" Disabled="Busy"
-                           OnClick="() => OnQuiet.InvokeAsync(issue)" title="Stop listing it until it's running properly again"
+                           OnClick="@(() => Guard.RunAsync("apps.quiet", () => OnQuiet.InvokeAsync(issue)))" title="Stop listing it until it's running properly again"
                            aria-label="@($"Quiet: {issue.Title}")">Quiet</MudButton>
             }
             @if (issue.Href is not null)

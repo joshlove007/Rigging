@@ -9,6 +9,7 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Reverse proxy · Rigging</PageTitle>
 
@@ -109,9 +110,12 @@ else
                                      Label="@($"Also have DSM send this name to Caddy, so it needs no :{caddy.Status.HttpsPort}")" />
                     }
                 }
-                <div class="rg-actions mb-3">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !form.Complete)" OnClick="SaveAsync">@(_busy ? "Saving…" : "Save")</MudButton>
-                    <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _form = null">Cancel</MudButton>
+                <div class="mb-3" data-rg-submit="proxy.save">
+                    <p class="rg-small rg-muted">Saves the rule: <strong>@form.Source</strong> to @form.Scheme://@form.Target, port @form.Port.</p>
+                    <div class="rg-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !form.Complete)" OnClick="@(() => Guard.RunAsync("proxy.save", SaveAsync))">@(_busy ? "Saving…" : "Save")</MudButton>
+                        <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _form = null" data-rg-safe>Cancel</MudButton>
+                    </div>
                 </div>
             }
             @if (_result is { } result)

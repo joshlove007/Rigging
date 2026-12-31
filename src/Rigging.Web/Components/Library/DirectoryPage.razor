@@ -16,6 +16,7 @@
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject ISnackbar Snackbar
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Install SHIP Directory · Rigging</PageTitle>
 
@@ -109,7 +110,7 @@ else
 
         @if (_stepUp is { } need)
         {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
+            <StepUpPrompt What="install the directory" Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
         }
 
         @if (_result is { } result)
@@ -140,8 +141,11 @@ else
 
         @if (_result?.State != LibraryStates.Running)
         {
-            <div class="rg-actions mt-3">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanInstall)" OnClick="InstallAsync">Install</MudButton>
+            <div class="mt-3" data-rg-submit="library.directory">
+                <p class="rg-small">Installs a directory, with its first account, on <strong>@HostName</strong>.</p>
+                <div class="rg-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanInstall)" OnClick="@(() => Guard.RunAsync("library.directory", InstallAsync))">Install</MudButton>
+                </div>
             </div>
         }
 

@@ -11,6 +11,7 @@
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>DNS · Rigging</PageTitle>
 
@@ -80,11 +81,11 @@ else
 
     @if (Duck)
     {
-        <section class="rg-panel mb-4" aria-labelledby="add">
+        <section class="rg-panel mb-4" aria-labelledby="add" data-rg-submit="dns.duck">
             <h2 id="add" class="rg-panel-title">Set the address</h2>
             <div class="rg-field-row">
                 <MudTextField T="string" @bind-Value="_duckAddress" Label="Public IP address" Placeholder="Leave empty to use this host's" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SetDuckAsync">Set address</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("dns.duck", SetDuckAsync))">Set address</MudButton>
             </div>
             <div class="rg-muted rg-small">@_view.Zone and every name under it share one address, so apps need no records of their own.</div>
         </section>
@@ -93,19 +94,21 @@ else
     {
     <section class="rg-panel mb-4" aria-labelledby="add">
         <h2 id="add" class="rg-panel-title">@(_editing is null ? "Add a record" : $"Change {_editing}")</h2>
-        <div class="rg-field-row">
-            <MudTextField T="string" @bind-Value="_name" Label="Name" Placeholder="photos" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_editing is not null"
-                          Adornment="Adornment.End" AdornmentText="@($".{_view.Zone}")" Immediate="true" autocomplete="off" />
-            <MudTextField T="string" @bind-Value="_target" Label="Points to" Placeholder="home.example.com or 203.0.113.7" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_target))" OnClick="SaveAsync">
-                @(_editing is null ? "Add" : "Save")
-            </MudButton>
-            @if (_editing is not null)
-            {
-                <MudButton Variant="Variant.Text" OnClick="CancelEdit">Cancel</MudButton>
-            }
+        <div data-rg-submit="dns.save">
+            <div class="rg-field-row">
+                <MudTextField T="string" @bind-Value="_name" Label="Name" Placeholder="photos" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_editing is not null"
+                              Adornment="Adornment.End" AdornmentText="@($".{_view.Zone}")" Immediate="true" autocomplete="off" />
+                <MudTextField T="string" @bind-Value="_target" Label="Points to" Placeholder="home.example.com or 203.0.113.7" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_target))" OnClick="@(() => Guard.RunAsync("dns.save", SaveAsync))">
+                    @(_editing is null ? "Add" : "Save")
+                </MudButton>
+                @if (_editing is not null)
+                {
+                    <MudButton Variant="Variant.Text" OnClick="CancelEdit">Cancel</MudButton>
+                }
+            </div>
+            <div class="rg-muted rg-small">A host name makes a CNAME record, an IPv4 address an A record. Changes take effect right away.</div>
         </div>
-        <div class="rg-muted rg-small">A host name makes a CNAME record, an IPv4 address an A record. Changes take effect right away.</div>
     </section>
     }
 

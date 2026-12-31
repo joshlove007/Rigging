@@ -5,6 +5,7 @@
 @inject Rigging.Web.Hosting.HostingSettings Hosting
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
+@inject Rigging.Web.Framing.FramedPostTokens PostTokens
 @using Microsoft.EntityFrameworkCore
 @using OwnWaters.UI.Theme
 
@@ -18,6 +19,7 @@
 <MudPopoverProvider />
 <MudDialogProvider />
 <MudSnackbarProvider />
+<Rigging.Web.Components.Parts.FramedSubmitGuard />
 
 @* First in the tab order. js/rows.js moves the focus, so the address doesn't change. *@
 <a class="rg-skip" href="#main">Skip to content</a>
@@ -62,14 +64,21 @@
                 }
                 <MudMenuItem Href="/account">Your account</MudMenuItem>
                 @* Plain form posts, so signing out works the same with or without the live connection. *@
-                <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
+                <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form" data-rg-submit="signout">
                     <AntiforgeryToken />
+                    <input type="hidden" name="rg_guard" data-rg-token="@PostTokens.Issue("signout")" />
                     <button type="submit" class="rg-menu-button">Sign out</button>
                 </form>
-                <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form">
-                    <AntiforgeryToken />
-                    <button type="submit" class="rg-menu-button">Sign out everywhere</button>
-                </form>
+                @* Ending every session stays out of frames (Components/Parts/AccountCard.razor). *@
+                <Rigging.Web.Components.Tokens.TopLevelOnly>
+                    <ChildContent>
+                        <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form" data-rg-submit="signout">
+                            <AntiforgeryToken />
+                            <input type="hidden" name="rg_guard" data-rg-token="@PostTokens.Issue("signout")" />
+                            <button type="submit" class="rg-menu-button">Sign out everywhere</button>
+                        </form>
+                    </ChildContent>
+                </Rigging.Web.Components.Tokens.TopLevelOnly>
             </ChildContent>
         </MudMenu>
     </MudAppBar>
@@ -128,7 +137,7 @@
                        OnClick="ToggleDrawer">Menu</MudButton>
             @* Times on every page in the viewer's own time zone (UX-016). *@
             <main id="main" tabindex="-1">
-                <BrowserZone>@Body</BrowserZone>
+                <BrowserZone><Rigging.Web.Components.Parts.FramedRefusalBoundary>@Body</Rigging.Web.Components.Parts.FramedRefusalBoundary></BrowserZone>
             </main>
         </MudContainer>
     </MudMainContent>

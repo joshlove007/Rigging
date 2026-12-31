@@ -1,5 +1,6 @@
 @* The signed-in admin and the sign-out buttons. Docked, Rigging's header (and its account menu) is hidden. *@
-<section class="rg-panel mt-4" aria-labelledby="account">
+@inject Rigging.Web.Framing.FramedPostTokens PostTokens
+<section class="rg-panel mt-4" aria-labelledby="account" data-rg-submit="signout">
     <h2 id="account" class="rg-panel-title">Your account</h2>
     <p>Signed in as <strong>@_name</strong>.</p>
     <div class="rg-actions">
@@ -7,12 +8,23 @@
         @* Plain form posts, so signing out works with or without the live connection. *@
         <form method="post" action="@SignInPaths.SignOut">
             <AntiforgeryToken />
+            <input type="hidden" name="rg_guard" data-rg-token="@PostTokens.Issue("signout")" />
             <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Outlined" Color="Color.Primary">Sign out</MudButton>
         </form>
-        <form method="post" action="@SignInPaths.SignOutEverywhere">
-            <AntiforgeryToken />
-            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" Color="Color.Primary">Sign out everywhere</MudButton>
-        </form>
+        @* Ending every session stays out of frames: a plain form can't ask for a new factor where the browser can't see
+           what covers it (Dock §12.2). *@
+        <Rigging.Web.Components.Tokens.TopLevelOnly>
+            <ChildContent>
+                <form method="post" action="@SignInPaths.SignOutEverywhere">
+                    <AntiforgeryToken />
+                    <input type="hidden" name="rg_guard" data-rg-token="@PostTokens.Issue("signout")" />
+                    <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" Color="Color.Primary">Sign out everywhere</MudButton>
+                </form>
+            </ChildContent>
+            <Otherwise>
+                <a class="rg-button rg-button-link" href="/settings" target="_blank" rel="noopener">Sign out everywhere in a new tab</a>
+            </Otherwise>
+        </Rigging.Web.Components.Tokens.TopLevelOnly>
     </div>
 </section>
 

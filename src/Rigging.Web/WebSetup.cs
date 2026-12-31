@@ -47,6 +47,9 @@ internal static partial class WebSetup
         services.AddHttpContextAccessor();
         services.AddScoped<CircuitClient>();
         services.AddScoped<CircuitHandler, CircuitClientHandler>();
+        services.AddScoped<Framing.FramedSubmits>();
+        services.AddScoped<CircuitHandler, Framing.FramedSubmitCircuitHandler>();
+        services.AddSingleton<Framing.FramedPostTokens>();
 
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));

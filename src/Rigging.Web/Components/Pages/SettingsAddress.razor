@@ -24,7 +24,7 @@
     <ChildContent>
         @if (_stepUp is { } need)
         {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="CancelStepUp" />
+            <StepUpPrompt What="change the address and framing settings" Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="CancelStepUp" />
         }
 
         <MudPaper Outlined="true" Class="pa-6 rg-settings" aria-labelledby="address-public">

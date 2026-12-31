@@ -152,6 +152,7 @@ internal sealed class AlertSettingsStore(IServiceScopeFactory scopes, IDataProte
         AlertSettings draft, AlertSecretsInput input, string actor, string? address, CancellationToken ct,
         Func<RiggingDb, AlertConfig, AlertConfig, Task>? inTransaction = null)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(draft);
         ArgumentNullException.ThrowIfNull(input);
         var current = await ReadAsync(ct);

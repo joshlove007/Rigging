@@ -69,6 +69,7 @@ public static class WiringStore
 
     public static async Task DeleteAsync(RiggingDb db, string key, string actor, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         await db.Settings.Where(s => s.Key == key).ExecuteDeleteAsync(ct);
         // A copy this context still tracks would stop the same key being added again.

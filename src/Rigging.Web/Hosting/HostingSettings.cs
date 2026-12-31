@@ -408,6 +408,7 @@ public sealed partial class HostingSettings : IDisposable
 
     public Task<HostingResult> AddFrameAncestorAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         if (CheckFrameAncestor(value, out var origin) is { } problem)
         {
             return Task.FromResult(new HostingResult(HostingOutcome.Refused, problem));
@@ -419,6 +420,7 @@ public sealed partial class HostingSettings : IDisposable
 
     public Task<HostingResult> RemoveFrameAncestorAsync(string? value, Actor actor, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         if (CheckFrameAncestor(value, out var origin) is not null)
         {
             return Task.FromResult(new HostingResult(HostingOutcome.Unchanged));
@@ -430,6 +432,7 @@ public sealed partial class HostingSettings : IDisposable
 
     public Task<HostingResult> AddTrustedProxyAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         if (CheckProxy(value, out var network) is { } problem)
         {
             return Task.FromResult(new HostingResult(HostingOutcome.Refused, problem));
@@ -447,6 +450,7 @@ public sealed partial class HostingSettings : IDisposable
 
     public Task<HostingResult> RemoveTrustedProxyAsync(string? value, Actor actor, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         if (CheckProxy(value, out var network) is not null)
         {
             return Task.FromResult(new HostingResult(HostingOutcome.Unchanged));
@@ -463,6 +467,7 @@ public sealed partial class HostingSettings : IDisposable
     /// </summary>
     public async Task<HostingResult> SetFullAppAsync(string? value, bool on, Actor actor, string? sessionId, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         if (CheckFrameAncestor(value, out var origin) is { } problem)
         {
@@ -537,6 +542,7 @@ public sealed partial class HostingSettings : IDisposable
     /// </summary>
     public async Task<HostingResult> SetPublicAddressAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         Uri? saved = null;
         if (!string.IsNullOrWhiteSpace(value))
@@ -630,6 +636,7 @@ public sealed partial class HostingSettings : IDisposable
     /// </summary>
     public async Task<HostingResult> SetAgentAddressAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         Uri? saved = null;
         if (!string.IsNullOrWhiteSpace(value))

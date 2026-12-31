@@ -118,6 +118,7 @@ internal sealed class LdapCertificateAuthority(string certsDirectory, bool remov
     /// </summary>
     public async Task<(bool Saved, string? Error)> SaveAsync(byte[] upload, CancellationToken cancellationToken)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         if (CustomCertificateAuthority.Parse(upload) is not { } certificates)
         {
             return (false, "Upload a CA certificate (PEM or DER, at most 64 KB) without a private key.");
@@ -163,6 +164,7 @@ internal sealed class LdapCertificateAuthority(string certsDirectory, bool remov
 
     public void Remove()
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         File.Delete(FilePath);
         Forget();
     }

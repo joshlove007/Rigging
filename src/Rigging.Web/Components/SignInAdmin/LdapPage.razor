@@ -9,6 +9,8 @@
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 
 <PageTitle>LDAP · Sign-in · Rigging</PageTitle>
 
@@ -47,25 +49,27 @@
                 <MudAlert Severity="Severity.Warning" Class="mt-2">Local admin passwords then only work when the directory can't be reached. Make sure a directory sign-in works before turning this on.</MudAlert>
             }
 
-            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">CA certificate</MudText>
-            <MudText Typo="Typo.body2" Class="rg-muted">
-                @(_ca.State switch
-                {
-                    LdapTrustState.Ready => "A CA certificate is uploaded: the server must chain to it.",
-                    LdapTrustState.Error => $"The uploaded CA certificate can't be read ({_ca.Error}); LDAPS is refused.",
-                    _ => "None: the system's trusted CAs apply. Upload your domain's root CA for AD CS.",
-                })
-            </MudText>
-            <div class="rg-field-row mt-2">
-                <MudFileUpload T="IBrowserFile" Accept=".pem,.crt,.cer,.der" FilesChanged="UploadCaAsync">
-                    <CustomContent>
-                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Upload CA certificate</MudButton>
-                    </CustomContent>
-                </MudFileUpload>
-                @if (_ca.State != LdapTrustState.None)
-                {
-                    <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveCaAsync">Remove</MudButton>
-                }
+            <div data-rg-submit="ldap.ca">
+                <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">CA certificate</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted">
+                    @(_ca.State switch
+                    {
+                        LdapTrustState.Ready => "A CA certificate is uploaded: the server must chain to it.",
+                        LdapTrustState.Error => $"The uploaded CA certificate can't be read ({_ca.Error}); LDAPS is refused.",
+                        _ => "None: the system's trusted CAs apply. Upload your domain's root CA for AD CS.",
+                    })
+                </MudText>
+                <div class="rg-field-row mt-2">
+                    <MudFileUpload T="IBrowserFile" Accept=".pem,.crt,.cer,.der" FilesChanged="UploadCaAsync">
+                        <CustomContent>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Upload CA certificate</MudButton>
+                        </CustomContent>
+                    </MudFileUpload>
+                    @if (_ca.State != LdapTrustState.None)
+                    {
+                        <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="@(() => Guard.RunAsync("ldap.ca", RemoveCaAsync))">Remove</MudButton>
+                    }
+                </div>
             </div>
 
             <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Groups that make an admin</MudText>
@@ -100,7 +104,7 @@
                 <MudAlert Severity="@(test.Ok ? Severity.Success : Severity.Error)" Class="mt-2">@test.Text</MudAlert>
             }
         </MudPaper>
-        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
+        <UnsavedChangesBar What="directory sign-in" Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
     </ChildContent>
     <Otherwise>
         <a class="rg-button rg-button-link" href="/settings/sign-in/ldap" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
@@ -327,6 +331,12 @@
         await using (var stream = file.OpenReadStream(CustomCertificateAuthority.MaxFileBytes))
         {
             await stream.CopyToAsync(buffer);
+        }
+
+        // Choosing a file isn't a click the Dock §12.2 guard can see: the question is the submit.
+        if (!await Confirm.AskAsync("Trust this CA certificate?", $"The directory server's certificate must then chain to {file.Name}.", "Trust it"))
+        {
+            return;
         }
 
         var (saved, error) = await Authority.SaveAsync(buffer.ToArray(), CancellationToken.None);

@@ -1971,3 +1971,23 @@ a.rg-link { color: var(--mud-palette-primary); text-decoration: underline; }
 
 /* A jump to a section stops below the top bar, not under it. */
 #agent-alerts, .rg-card-head[tabindex] { scroll-margin-top: 5rem; }
+
+/* What the framed click guard (js/framed-guard.js) says about a press that didn't count. No shadow: it would count as
+   covering a button. */
+.rg-guard-hint {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2000;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 12px 16px;
+  border: 1px solid var(--mud-palette-warning);
+  border-radius: var(--rg-radius-md);
+  background: var(--mud-palette-surface);
+  color: var(--mud-palette-text-primary);
+}
+
+.rg-guard-hint-top { top: 16px; bottom: auto; }
+.rg-guard-hint-away { top: -9999px; bottom: auto; }

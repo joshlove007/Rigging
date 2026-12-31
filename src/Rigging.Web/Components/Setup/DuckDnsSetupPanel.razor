@@ -5,6 +5,7 @@
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @* "I don't have a domain": a free DuckDNS name, connected and pointed at the host in one step. The token goes
    straight to the chosen host's agent. *@
@@ -44,23 +45,26 @@
             <li>Type a name, such as <code>myhome</code>, and press <em>add domain</em>.</li>
             <li>Copy the <em>token</em> at the top of that page and paste it here with your name.</li>
         </ol>
-        <div class="rg-field-row">
-            @if (_receivers.Count > 1)
-            {
-                <MudSelect T="string" @bind-Value="_hostId" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
-                    @foreach (var host in _receivers)
-                    {
-                        <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
-                    }
-                </MudSelect>
-            }
-            <MudTextField T="string" @bind-Value="_name" Label="Your DuckDNS name" Placeholder="myhome" Adornment="Adornment.End" AdornmentText=".duckdns.org"
-                          Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" Disabled="_busy" />
-            <MudTextField T="string" @bind-Value="_token" Label="Token" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense"
-                          Immediate="true" autocomplete="off" Disabled="_busy" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_token))" OnClick="ConnectAsync">
-                @(_busy ? "Connecting…" : "Connect and point it here")
-            </MudButton>
+        <div data-rg-submit="duckdns.connect">
+            <p class="rg-small">Connects your DuckDNS name with its token and points it at this network.</p>
+            <div class="rg-field-row">
+                @if (_receivers.Count > 1)
+                {
+                    <MudSelect T="string" @bind-Value="_hostId" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
+                        @foreach (var host in _receivers)
+                        {
+                            <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                <MudTextField T="string" @bind-Value="_name" Label="Your DuckDNS name" Placeholder="myhome" Adornment="Adornment.End" AdornmentText=".duckdns.org"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" Disabled="_busy" />
+                <MudTextField T="string" @bind-Value="_token" Label="Token" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Immediate="true" autocomplete="off" Disabled="_busy" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_token))" OnClick="@(() => Guard.RunAsync("duckdns.connect", ConnectAsync))">
+                    @(_busy ? "Connecting…" : "Connect and point it here")
+                </MudButton>
+            </div>
         </div>
         @if (_result is { Ok: false } failed)
         {

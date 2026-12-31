@@ -19,7 +19,8 @@ public sealed class UxQuickWinsTests
     public async Task A_second_question_while_one_is_open_gets_no_second_dialog_and_counts_as_cancel()
     {
         var dialogs = FakeDialogs.Create(out var fake);
-        var confirm = new ConfirmDialogs(dialogs);
+        var page = new Rigging.Web.Framing.FramedSubmits(null!, TimeProvider.System) { TopLevel = true };
+        var confirm = new ConfirmDialogs(dialogs, page);
 
         var first = confirm.AskAsync("Restart uxlab?", "It's unavailable for a moment.", "Restart");
         var second = await confirm.AskAsync("Restart uxlab?", "It's unavailable for a moment.", "Restart");

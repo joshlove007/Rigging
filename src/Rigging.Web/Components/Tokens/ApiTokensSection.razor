@@ -9,24 +9,27 @@
 @inject Rigging.Web.Hosting.PublicUrl RiggingUrl
 @inject IJSRuntime JS
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @* API tokens for /api/v1 and /mcp. A new token is shown once, here, and never again: only its prefix is kept. *@
 <MudPaper Outlined="true" Class="pa-6 rg-settings">
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Tokens let scripts and AI agents read Rigging through its API (/api/v1) and MCP (/mcp). In this version they can only
-        read. A token acts for you, and stops working when it expires, is revoked, or your account is disabled.
-    </MudText>
+    <div data-rg-submit="tokens.create">
+        <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+            Tokens let scripts and AI agents read Rigging through its API (/api/v1) and MCP (/mcp). In this version they can only
+            read. A token acts for you, and stops working when it expires, is revoked, or your account is disabled.
+        </MudText>
 
-    <div class="rg-field-row">
-        <MudTextField @bind-Value="_name" Label="Name" Placeholder="Claude Code on my laptop" Variant="Variant.Outlined"
-                      MaxLength="@ApiTokens.NameMaxLength" Error="@(_nameError is not null)" ErrorText="@_nameError" autocomplete="off" />
-        <MudSelect T="int" @bind-Value="_days" Label="Expires after" Variant="Variant.Outlined" Class="rg-token-days">
-            @foreach (var days in DayChoices)
-            {
-                <MudSelectItem Value="days">@(days == 1 ? "1 day" : $"{days} days")</MudSelectItem>
-            }
-        </MudSelect>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync">Create token</MudButton>
+        <div class="rg-field-row">
+            <MudTextField @bind-Value="_name" Label="Name" Placeholder="Claude Code on my laptop" Variant="Variant.Outlined"
+                          MaxLength="@ApiTokens.NameMaxLength" Error="@(_nameError is not null)" ErrorText="@_nameError" autocomplete="off" />
+            <MudSelect T="int" @bind-Value="_days" Label="Expires after" Variant="Variant.Outlined" Class="rg-token-days">
+                @foreach (var days in DayChoices)
+                {
+                    <MudSelectItem Value="days">@(days == 1 ? "1 day" : $"{days} days")</MudSelectItem>
+                }
+            </MudSelect>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("tokens.create", CreateAsync))">Create token</MudButton>
+        </div>
     </div>
     <MudTextField @bind-Value="_networks" Label="Only from (optional)" Placeholder="192.168.1.0/24, 2001:db8:1:2::/64"
                   Variant="Variant.Outlined" Class="mt-2" autocomplete="off"

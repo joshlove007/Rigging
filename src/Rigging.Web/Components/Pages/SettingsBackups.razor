@@ -47,7 +47,7 @@
     {
         <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mb-4 rg-settings">@message.Text</MudAlert>
     }
-    <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="LoadAsync" />
+    <UnsavedChangesBar What="backup times and how many are kept" Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="LoadAsync" />
 }
 
 <section class="rg-panel" aria-labelledby="list">

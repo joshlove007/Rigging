@@ -10,6 +10,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 @* Adopt all of a host's compose projects (docs/design-host-control.md A.5, A.8): the list of what will and won't be
    adopted and why, then one click, which needs a fresh step-up. Nothing in Docker changes. *@
 
@@ -28,7 +29,7 @@
         </MudSelect>
         @if (_stepUp is { } need)
         {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => _stepUp = null" />
+            <StepUpPrompt What="adopt these apps" Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => _stepUp = null" />
         }
         @if (_problem is { } problem)
         {
@@ -52,7 +53,10 @@
             {
                 <p class="rg-small mb-2"><a href="/settings/containers">Open Settings &gt; Container managers</a></p>
             }
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || ready.Count == 0)" OnClick="AdoptAllAsync">Adopt @ready.Count</MudButton>
+            <div data-rg-submit="stack.adopt-all">
+                <p class="rg-small">Adopts the @ready.Count compose projects marked above, so this host's agent can change them later.</p>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || ready.Count == 0)" OnClick="@(() => Guard.RunAsync("stack.adopt-all", AdoptAllAsync))">Adopt @ready.Count</MudButton>
+            </div>
         }
     </MudPaper>
 }

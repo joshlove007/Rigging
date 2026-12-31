@@ -75,6 +75,7 @@ public static class PublicAddressSettings
     public static Task SetAsync(
         RiggingDb db, IReadOnlyList<IPAddress> addresses, string actor, string? address, CancellationToken cancellationToken = default)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(addresses);
         var value = addresses.Count == 0 ? null : string.Join(",", addresses);

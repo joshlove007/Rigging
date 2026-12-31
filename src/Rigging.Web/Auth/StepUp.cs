@@ -122,6 +122,7 @@ internal sealed class StepUp(IServiceScopeFactory scopes, IDataProtectionProvide
 
             attempt.Succeeded();
             Confirm(sessionId);
+            Framing.FramedSubmit.CodeConfirmed();
             return true;
         }
         finally

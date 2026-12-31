@@ -163,6 +163,7 @@ public static partial class HostWirings
     /// <summary>Saves a host's wiring and audits the change as <c>host.wiring</c>, from <paramref name="address"/> when known.</summary>
     public static async Task SetAsync(RiggingDb db, string hostId, HostWiring wiring, string actor, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(wiring);
         var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId && !h.Removed, ct)

@@ -4,6 +4,7 @@
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <section class="rg-panel" aria-labelledby="docked">
     <h2 id="docked" class="rg-panel-title">When docked in HomePort</h2>
@@ -12,9 +13,11 @@
                Label="Keep Rigging's own side menu when docked" />
     <p class="rg-small rg-muted">For the older look: the menu stays at the side of the frame and HomePort's bar shows no Rigging sections.</p>
 
-    <MudSwitch T="bool" Value="@(_search == SearchCoverage.Everything)" ValueChanged="SaveSearchAsync" Color="Color.Primary"
-               Disabled="_busy" Class="mt-3" Label="Let HomePort's search (Ctrl+K) find apps, containers and hosts" />
-    <p class="rg-small rg-muted">Off, it finds Rigging's pages only. It searches as you, while you're signed in to Rigging, shows names only and keeps nothing you type.</p>
+    <div class="mt-3" data-rg-submit="dock.search">
+        <MudSwitch T="bool" Value="@(_search == SearchCoverage.Everything)" ValueChanged="@((bool on) => Guard.RunAsync("dock.search", () => SaveSearchAsync(on)))" Color="Color.Primary"
+                   Disabled="_busy" Label="Let HomePort's search (Ctrl+K) find apps, containers and hosts" />
+        <p class="rg-small rg-muted">Off, it finds Rigging's pages only. It searches as you, while you're signed in to Rigging, shows names only and keeps nothing you type.</p>
+    </div>
 </section>
 
 @code {

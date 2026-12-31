@@ -67,6 +67,7 @@ internal sealed partial class SignInPageStore(IServiceScopeFactory scopes, strin
     public async Task<string?> SaveAsync(
         SignInPageSettings draft, byte[]? upload, bool removeBackground, string actor, string? address, CancellationToken ct = default)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         // One save at a time, so the photo a save keeps can't be the one another just deleted.
         await _saving.WaitAsync(ct);
         try

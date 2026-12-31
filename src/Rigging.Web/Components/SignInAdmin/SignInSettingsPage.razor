@@ -8,6 +8,7 @@
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject Rigging.Web.Hosting.PublicUrl PublicUrl
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Sign-in · Rigging</PageTitle>
 
@@ -66,17 +67,20 @@
                 </MudSimpleTable>
             }
 
-            <div class="rg-field-row">
-                <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
-                    @foreach (var preset in ProviderPreset.All)
-                    {
-                        <MudSelectItem Value="@preset.Id">@preset.Kind</MudSelectItem>
-                    }
-                    <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
-                </MudSelect>
-                <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
-                              Error="@(_idError is not null)" ErrorText="@_idError" autocomplete="off" />
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync">Add provider</MudButton>
+            <div data-rg-submit="signin.add">
+                <p class="rg-small rg-muted">Adds a sign-in provider, a new way for people to become admins here.</p>
+                <div class="rg-field-row">
+                    <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
+                        @foreach (var preset in ProviderPreset.All)
+                        {
+                            <MudSelectItem Value="@preset.Id">@preset.Kind</MudSelectItem>
+                        }
+                        <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
+                    </MudSelect>
+                    <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
+                                  Error="@(_idError is not null)" ErrorText="@_idError" autocomplete="off" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("signin.add", AddAsync))">Add provider</MudButton>
+                </div>
             </div>
         </MudPaper>
 
@@ -101,7 +105,7 @@
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/ldap">Set up LDAP</MudButton>
         </MudPaper>
 
-        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" data-rg-submit="signin.auto">
             <MudText Typo="Typo.h6" HtmlTag="h2">Automatic sign-in</MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
                 The sign-in page goes straight to this provider. <a href="/signin?local=1">/signin?local=1</a> always shows the
@@ -115,7 +119,7 @@
                         <MudSelectItem Value="@provider.Id">@provider.Name</MudSelectItem>
                     }
                 </MudSelect>
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAutoAsync">Save</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("signin.auto", SaveAutoAsync))">Save</MudButton>
             </div>
         </MudPaper>
     </ChildContent>

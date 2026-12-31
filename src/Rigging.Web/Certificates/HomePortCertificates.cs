@@ -75,6 +75,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
 
     public async Task SetTestModeAsync(bool on, Actor actor, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -450,6 +451,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
     public async Task<CertResult> RenewAsync(
         string portalId, string id, IReadOnlyList<string>? names, bool newKey, Actor actor, CancellationToken ct, bool scheduled = false)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         // The scheduled run waits its turn; a click is told to try again.
         if (scheduled)
