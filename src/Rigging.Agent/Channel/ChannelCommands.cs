@@ -104,6 +104,21 @@ internal static class ChannelCommands
         return 0;
     }
 
+    // Until Ctrl+C or Docker's stop.
+    private static async Task UntilStoppedAsync()
+    {
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Stop(PosixSignalContext context)
+        {
+            context.Cancel = true;
+            stopped.TrySetResult();
+        }
+
+        using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+        await stopped.Task;
+    }
+
     /// <summary><c>run [--url &lt;url&gt; --code &lt;code&gt;] [--state &lt;folder&gt;]</c></summary>
     public static async Task<int> RunAsync(string[] args)
     {
@@ -126,6 +141,16 @@ internal static class ChannelCommands
         }
 
         var pairing = state.ReadPairing();
+        if ((pairing is null || !File.Exists(state.SigningKeyPath)) && Option(args, "--code") is not null)
+        {
+            // The one command's code was turned down and there's nothing older to run with. Stay up, so the log ends on
+            // the reason; exiting would only have Docker restart it over and over.
+            await Console.Out.WriteLineAsync(
+                "Not paired: Rigging turned the code down. Make a new command in Rigging (Hosts > Add host) and run it here.");
+            await UntilStoppedAsync();
+            return 0;
+        }
+
         if (pairing is null || !File.Exists(state.SigningKeyPath))
         {
             await Console.Error.WriteLineAsync($"Not paired yet: no pairing in {state.Directory}. Run rigging-agent pair first.");
