@@ -21,6 +21,14 @@ internal static partial class SecretMask
         "secrets", "extends", "env_file",
     };
 
+    /// <summary>Whether a name or a value mentions something secret, or a flag that takes a password.</summary>
+    internal static bool Mentions(string text) =>
+        SecretName().IsMatch(text) || CredentialFlag().IsMatch(text) || text.Contains("-----BEGIN", StringComparison.Ordinal);
+
+    /// <summary>Whether the text holds something shaped like a secret: a password in an address, a token, a long random string.</summary>
+    internal static bool HasSecretShape(string text) =>
+        text.Contains("-----BEGIN", StringComparison.Ordinal) || Scrub(text) != text;
+
     public static string Apply(string text)
     {
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');

@@ -502,6 +502,12 @@ internal sealed class AgentChannel(
                     ? Ok(await ChangedAsync(Stacks.LifecycleAsync(op, act, ct),
                         r => $"{op} {act.Project}{(act.Service is null ? "" : $" {act.Service}")}{(act.Plan is null ? " (plan)" : "")}: {ReadCommands.TerminalSafe(r.Message)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StackExport when Stacks is not null:
+                // Blanked on the way out; the host's log still says which project's files were asked for.
+                return ReadStack(args) is { } export
+                    ? Ok(await ChangedAsync(Stacks.ExportAsync(export, ct),
+                        r => $"stack.export {export.Project}: {r.Files.Count(f => f.Text is not null)} compose file(s), values blanked"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.StackSettings when Stacks is not null:
                 return ChannelMessages.ReadBody<StackSettingsArgs>(args) is { Kind.Length: > 0 and <= 40, Value: not null and { Length: <= 400 } } change
                     ? Ok(await ChangedAsync(Stacks.SettingsAsync(change), r => $"stack.settings {ReadCommands.TerminalSafe(change.Kind)} {ReadCommands.TerminalSafe(change.Value)}{(change.Cancel ? " cancel" : "")}: {r.Message}"))

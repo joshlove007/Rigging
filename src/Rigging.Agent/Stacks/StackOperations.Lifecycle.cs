@@ -131,7 +131,7 @@ internal sealed partial class StackOperations
 
         if (!alerts.IsWorking)
         {
-            return Refuse(StackCodes.WritesOff, "This host has no working alert target, so Rigging won't change containers. Set one up in Settings > Alerts.");
+            return Refuse(StackCodes.WritesOff, $"This host has no working alert target, so Rigging won't change containers. Set one up in {AgentAlertWords.Where}.");
         }
 
         var inventory = await operations.InventoryListAsync(ct);

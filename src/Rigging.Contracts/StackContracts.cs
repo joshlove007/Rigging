@@ -136,3 +136,19 @@ public sealed record StackStatus(
     DateTimeOffset Now,
     string? RegistryProblem = null,
     bool WritesOn = false);
+
+/// <summary>What the disaster recovery export leaves where a value was.</summary>
+public static class ComposeExport
+{
+    /// <summary>A required variable that isn't set, so Compose refuses to start until the value is filled in.</summary>
+    public const string Blank = "${RIGGING_BLANKED:?left out of Rigging's export, fill it in}";
+}
+
+/// <summary>One compose file, blanked; <see cref="Text"/> is null when it isn't included, and <see cref="Note"/> says why.</summary>
+/// <param name="Name">Where it is on the host, or its name in Arcane.</param>
+public sealed record StackExportFile(string Name, string? Text, string? Note = null);
+
+/// <summary><c>stack.export</c>: one project's compose files and the variable names of its <c>.env</c>, never a value.</summary>
+/// <param name="Source">"adopted" or "arcane", or null when the agent has no compose file for it.</param>
+public sealed record StackExportReply(
+    string Project, string? Source, IReadOnlyList<StackExportFile> Files, IReadOnlyList<string> EnvNames, string? Problem = null);

@@ -536,7 +536,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 if (AlertsWorking?.Invoke() != true)
                 {
                     return Result(DnsStates.Refused, fqdn,
-                        "Set up this host's own alerts first (on the host's page), so it can tell you when a record is added to its dynamic DNS list.");
+                        $"Set up this host's own alerts first ({AgentAlertWords.Where}), so it can tell you when a record is added to its dynamic DNS list.");
                 }
 
                 using var azure = Client(dns);

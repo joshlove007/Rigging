@@ -127,6 +127,43 @@ public sealed partial class StackOperationsTests : IDisposable
     }
 
     [Fact]
+    public async Task The_export_of_an_adopted_project_blanks_values_and_gives_only_env_names()
+    {
+        await AllowFolder();
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                environment:
+                  DB_PASSWORD: ${DB_PASSWORD}
+                  UPLOAD: CanaryLiteral
+                command: ["start", "--key", "CanaryFromEnv"]
+            """;
+        _files[Folder + "/immich/.env"] = "DB_PASSWORD=CanaryFromEnv\nTZ=CanaryZone\n";
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+
+        var export = await ops.ExportAsync(new("immich"), TestContext.Current.CancellationToken);
+        Assert.Equal((StackSources.Adopted, (string?)null), (export.Source, export.Problem));
+        Assert.Equal(["DB_PASSWORD", "TZ"], export.EnvNames);
+        var file = Assert.Single(export.Files);
+        Assert.Equal((ComposePath, (string?)null), (file.Name, file.Note));
+        Assert.Contains("${DB_PASSWORD}", file.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Canary", file.Text, StringComparison.Ordinal);
+
+        // Gone from the disk: the copy kept at adoption, still blanked.
+        _files.Clear();
+        var kept = Assert.Single((await ops.ExportAsync(new("immich"), TestContext.Current.CancellationToken)).Files);
+        Assert.Contains("copy kept", kept.Note, StringComparison.Ordinal);
+        Assert.DoesNotContain("Canary", kept.Text, StringComparison.Ordinal);
+
+        // Neither adopted nor Arcane's: nothing is read.
+        var other = await ops.ExportAsync(new("elsewhere"), TestContext.Current.CancellationToken);
+        Assert.Empty(other.Files);
+        Assert.Contains("isn't adopted", other.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_plan_whose_basis_moved_is_refused()
     {
         await AllowFolder();

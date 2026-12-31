@@ -6,6 +6,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Library\Recipes\*.yaml" LogicalName="Rigging.Contracts.Library.Recipes.%(Filename).yaml" />
+    <!-- Not in Recipes/: the Recipes workflow starts every file there, and this one has values to fill in and no image yet. -->
+    <EmbeddedResource Include="Library\Directory\ship-directory.yaml" LogicalName="Rigging.Contracts.Library.Directory.ship-directory.yaml" />
   </ItemGroup>
 
   <!-- The SMTP client in Mail/ is shared by Rigging's own alerts and the agent's (FEAT-008), not a contract. -->

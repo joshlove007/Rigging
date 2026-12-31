@@ -294,6 +294,8 @@ public sealed class BackupTests
         Assert.Contains("Back up now", body, StringComparison.Ordinal);
         Assert.Contains("Not the encryption keys", body, StringComparison.Ordinal);
         Assert.Contains("Not what the agents keep on their hosts", body, StringComparison.Ordinal);
+        Assert.Contains("Disaster recovery export", body, StringComparison.Ordinal);
+        Assert.Contains("Lose the passphrase and the file is useless.", body, StringComparison.Ordinal);
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;

@@ -18,7 +18,8 @@ public sealed record LibraryHosts(IReadOnlyList<LibraryHost> Hosts, IReadOnlyLis
 
 /// <summary>Installs the bundled recipes, and admins' own compose files, through a host's Arcane, audited.</summary>
 internal sealed class LibraryService(
-    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, StepUp stepUp, TimeProvider time)
+    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, StepUp stepUp, DirectoryRecipe directory,
+    TimeProvider time)
 {
     internal TimeSpan PollEvery { get; init; } = TimeSpan.FromSeconds(2);
 
@@ -235,8 +236,54 @@ internal sealed class LibraryService(
             return Refused("There's no such host.");
         }
 
-        var compose = recipe.Compose(project, port);
         var what = $"{recipe.Id} as {project} on port {port}, {AgentAudit.Agent(host.Name, host.Id)}";
+        return await DeployRecipeAsync(db, host.Id, project, recipe.Compose(project, port), what, actor, progress, ct);
+    }
+
+    /// <summary>
+    /// Installs SHIP Directory and follows it, like <see cref="InstallAsync"/>. It makes the place every sign-in is checked
+    /// against, under a name that can't change, so it needs a fresh step-up (OwnWaters contract C28).
+    /// </summary>
+    public async Task<LibraryDeployResult> InstallDirectoryAsync(
+        string hostId, string realm, string firstUser, int? ldap, int ldaps, Actor actor, string? sessionId,
+        Action<LibraryDeployResult>? progress, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        LibraryDeployResult Refused(string message) => new(true, LibraryStates.Refused, Message: message);
+        if (!stepUp.IsFresh(sessionId))
+        {
+            return Refused("Confirm it's you first: this needs your second factor.");
+        }
+
+        if (directory.Image is null)
+        {
+            return Refused("SHIP Directory isn't released yet, so it can't be installed.");
+        }
+
+        if (!DirectoryRecipe.IsRealm(realm) || !DirectoryRecipe.IsFirstUser(firstUser) || !DirectoryRecipe.ArePorts(ldap, ldaps))
+        {
+            return Refused("Check the directory name, the user name and the ports.");
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        if (await hosts.GetAsync(db, hostId, ct) is not { } host)
+        {
+            return Refused("There's no such host.");
+        }
+
+        var ports = ldap is null ? $"port {ldaps}" : $"ports {ldap} and {ldaps}";
+        var what = $"{DirectoryRecipe.Project} for {realm}, first user {firstUser}, {ports}, "
+            + AgentAudit.Agent(host.Name, host.Id);
+        return await DeployRecipeAsync(
+            db, host.Id, DirectoryRecipe.Project, directory.Compose(realm, firstUser, ldap, ldaps), what, actor, progress, ct);
+    }
+
+    private async Task<LibraryDeployResult> DeployRecipeAsync(
+        RiggingDb db, string hostId, string project, string compose, string what, Actor actor,
+        Action<LibraryDeployResult>? progress, CancellationToken ct)
+    {
+        LibraryDeployResult Refused(string message) => new(true, LibraryStates.Refused, Message: message);
         AgentAudit.Add(db, time, actor.Name, "library.install", what, actor.Address);
         await db.SaveChangesAsync(ct);
 

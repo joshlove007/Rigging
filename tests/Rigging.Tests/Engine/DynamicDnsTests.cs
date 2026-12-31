@@ -266,6 +266,8 @@ public sealed class DynamicDnsTests
         var refused = await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct);
         Assert.Equal(DnsStates.Refused, refused.State);
         Assert.StartsWith("Set up this host's own alerts first", refused.Message, StringComparison.Ordinal);
+        Assert.Contains(AgentAlertWords.Where, refused.Message, StringComparison.Ordinal);
+        Assert.True(Rigging.Web.Components.Parts.HostAlertRefusal.IsAbout(refused.Message));
         Assert.Empty(h.AgentAlerts);
 
         h.AgentAlertsWorking = true;

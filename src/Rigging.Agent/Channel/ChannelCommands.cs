@@ -290,6 +290,7 @@ internal static class ChannelCommands
             {
                 Writes = dockerWrites,
                 Jobs = jobs,
+                ArcaneCompose = apps.RawComposeAsync,
             };
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);

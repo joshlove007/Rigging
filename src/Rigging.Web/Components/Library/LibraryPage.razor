@@ -11,6 +11,7 @@
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject DirectoryRecipe DirectoryApp
 
 <PageTitle>Install apps · Rigging</PageTitle>
 
@@ -20,6 +21,12 @@
     <MudButton Href="/library/compose" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.UploadFile">
         Use your own compose file
     </MudButton>
+    @if (DirectoryApp.Image is not null)
+    {
+        <MudButton Href="/library/install/ship-directory" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Group">
+            Install SHIP Directory
+        </MudButton>
+    }
     <MudButton Href="/library/tunnel" Variant="Variant.Text" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.CloudQueue">
         Reach apps without a port forward
     </MudButton>

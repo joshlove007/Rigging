@@ -29,6 +29,10 @@ public static class Links
 
     public static string Host(string hostId) => $"/hosts/{Uri.EscapeDataString(hostId)}";
 
+    /// <summary>Where a host's own alerts are set, with that host already picked.</summary>
+    public static string AgentAlerts(string? hostId) =>
+        "/settings/alerts" + (string.IsNullOrEmpty(hostId) ? "" : $"?host={Uri.EscapeDataString(hostId)}") + "#agent-alerts";
+
     /// <summary>Arcane's page for a container, opened on its logs or stats; the page's address already has a query.</summary>
     public static string ArcaneTab(string containerUrl, string tab) => $"{containerUrl}&tab={tab}";
 }

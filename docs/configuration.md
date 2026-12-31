@@ -424,7 +424,8 @@ changes it (Azure DNS has no dynamic DNS of its own). Switch it on, and pick whe
 **Also keep these records on my address** lists the A records in Rigging's zones that Rigging didn't make and that
 point at your public IP now, such as a `*` wildcard or the domain itself. Tick one and it moves along with Rigging's
 own records. Ticking asks you to confirm it's you (a two-factor code, or signing in again), and ticking and unticking
-are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (on the host's page): the host's agent
+are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (**Settings > Alerts**, under
+*Alerts from each host's agent*): the host's agent
 alerts you through them straight away, shows the record as **Waiting** for 15 minutes (with **Cancel**), and alerts you
 again when it starts following. Unticking is immediate. A ticked record that someone points somewhere else is never overwritten: it
 shows **Problem** on the card and is audited once (`dns.public-address.kept-changed`).
@@ -672,7 +673,7 @@ damaged database, not against losing the volume or the machine. Copy `backups` a
 your NAS's own backup task, for example), and keep those copies private: they hold password hashes and the keys
 that decrypt Rigging's secrets.
 
-Restoring from the page and exports come later (see [plan.md](plan.md)). To restore by hand:
+Restoring from the page comes later (see [plan.md](plan.md)). To restore by hand:
 
 1. Stop Rigging.
 2. Copy the backup over `rigging.db`, and delete any `rigging.db-wal` and `rigging.db-shm` beside it.
@@ -682,6 +683,45 @@ Restoring from the page and exports come later (see [plan.md](plan.md)). To rest
 
 Use a backup from the same version of Rigging or an older one. A backup made by a newer version can't be restored
 onto an older one, because its database may already have been upgraded past what the older version knows.
+
+## Disaster recovery export
+
+**Settings > Backups > Disaster recovery export** downloads one file to rebuild your apps and routes on a new
+computer, without a Rigging to restore into. It's a zip holding:
+
+- `README.md`: what's in it, what it can't rebuild, how to rebuild, and what couldn't be read this time.
+- `inventory.md` and `records.json`: the hosts, each app's images with their digests, ports, volumes, folders and
+  networks, the DNS records, reverse proxy rules, HomePort routes and tabs, port forwards, and what **Rig** made.
+- `compose/<host>/<app>/`: the compose files of apps that are [adopted](security-model.md#the-project-registry-and-container-writes-optional) or managed by Arcane, with their
+  values blanked, and `env.example` with the variable names of their `.env`. No `.env` file is included.
+
+It can't rebuild app data, passwords and keys, or HomePort's and the router's own settings. Back those up
+separately.
+
+The agent blanks each compose file before it leaves the host: every literal environment value and build argument,
+inline configs, and whatever else looks like a password or key or is called one (in a command, health check, label,
+driver option or address), plus copies of those passwords elsewhere in the file. References such as `${DB_PASSWORD}` stay,
+without their defaults. Comments and `x-` sections are dropped. **It can't recognise every secret**: one typed
+straight into a command or label with nothing to say it's secret stays, so treat the file as private. A file the
+agent can't read with certainty is left out, and the page says which. Each blanked value reads
+`${RIGGING_BLANKED:?...}`, so Compose won't start until you've filled it in.
+
+Each download needs a passphrase (at least 12 characters, typed twice), a fresh second factor, and is written to the
+audit log, which raises an [alert](#alerts) like a credential change does. Rigging doesn't keep the passphrase: **if you lose it, the file is useless.** There's no API for the
+export.
+
+The file is in the [age](https://age-encryption.org) format (a passphrase with scrypt, work factor 2^17), so it
+opens on any computer with `age` installed, no Rigging needed:
+
+```
+age -d -o recovery.zip rigging-recovery-<time>.zip.age
+unzip recovery.zip -d recovery
+```
+
+An app that isn't adopted and isn't in Arcane is listed without its compose file, and so is every app on a host that
+isn't connected (the rest of what's listed for it is as of its last report) or whose agent is older than this
+feature. Adopted and Arcane apps that are taken down are included. An app with no containers left that is neither
+isn't known to Rigging, so it can't be in the export, and neither can taken-down apps on a host that isn't connected.
 
 ## HomePort certificates
 
@@ -735,9 +775,10 @@ otherwise it gives the steps. Rigging doesn't renew certificates or rotate secre
 **Settings > Alerts** sends alerts by email, to a webhook or to ntfy, straight from Rigging, so they work without
 HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
-paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
-tokens; Rigging's public address and the address for agents, the sites that may frame it (Dock pairing included) and
-the proxies it believes; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys, new API
+tokens and downloads of the disaster recovery export; Rigging's public address and the address for agents, the sites
+that may frame it (Dock pairing included) and the proxies it believes; and changes to where alerts go. When alerts are
+moved elsewhere, the old channels are told too. Expiry
 warnings (see above), container problems (see Health over time) and changes made outside Rigging (see Drift) can be
 switched off. A public IP change or a held
 one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.
@@ -920,6 +961,41 @@ project's compose file in Arcane, add these lines under the `vaultwarden` servic
       SIGNUPS_ALLOWED: "false"
 ```
 
+### SHIP Directory
+
+[SHIP Directory](https://github.com/joshlove007/SHIP-Directory) is a Samba Active Directory and SHIP's broker in one
+container. SHIP's setup can link to Rigging to install it (the link is OwnWaters contract C28):
+
+```text
+https://<rigging>/library/install/ship-directory?realm=home.example.com&firstUser=ann&returnUrl=<SHIP's page>
+```
+
+**It can't be installed yet:** SHIP Directory hasn't published its first image, so the button is off. A later version of
+Rigging pins that image and turns it on.
+
+The link only fills in the boxes, and nothing in it is secret. You check the directory name (**it can never be changed
+later**), the first person's user name and the port, click **Install** and confirm it's you with your second factor.
+Rigging installs the project `ship-directory` through Arcane, with a new volume for `/data`.
+
+Only LDAPS is published, on 636. Tick **Also publish plain LDAP** for an app that can't use LDAPS and needs 389
+(StartTLS). When a container already has 636 or 389, Rigging picks 6360 or 3890. It can't see a port that a program
+outside Docker holds; the install then fails and says so, and you remove the project in Arcane before trying other ports.
+
+The directory's certificate names only `dc1.<directory name>`, `dc1` and `localhost`. For apps that connect by the
+computer's name or address, add `SD_LDAPS_NAMES` (for example `nas.example.com,192.168.1.10`) under the service's
+`environment` in Arcane and redeploy.
+
+The first person's password is made inside the container, in `/data/secrets/users`. Rigging never reads it:
+
+```sh
+docker exec ship-directory cat /data/secrets/users/<user name>.password
+```
+
+**Back to SHIP** is offered only when the link's `returnUrl` has the same scheme, host and port as the address saved for
+SHIP under **Settings > Sign-in**. With no SHIP sign-in saved, go back to SHIP yourself.
+
+This is the apps-only profile (LDAPS, and LDAP if you ask). The full domain controller needs a network of its own and isn't offered.
+
 ### Your own compose file
 
 **Install apps > Use your own compose file** takes a compose file, and a `.env` if it needs one, pasted or uploaded (up
@@ -947,8 +1023,8 @@ into the compose file. A value with `$` in it needs single quotes. Rigging keeps
 
 **Install apps > Reach apps without a port forward** installs Cloudflare's connector (`cloudflared`) through Arcane,
 for a tunnel you made in Cloudflare. Your domain's DNS has to be at Cloudflare. Paste the tunnel's token (or the command
-Cloudflare shows) and confirm it's you with your second factor. The host's own alerts must be set up first (on the
-host's page), so the agent can say a way in was opened. Then, in Cloudflare, add each name as a public hostname
+Cloudflare shows) and confirm it's you with your second factor. The host's own alerts must be set up first
+(**Settings > Alerts**, under *Alerts from each host's agent*), so the agent can say a way in was opened. Then, in Cloudflare, add each name as a public hostname
 pointing at your reverse proxy, not at the app, so the proxy's sign-in still applies.
 
 The token is sent encrypted to the host, kept only in that project's `.env` in Arcane, and hidden on the app's

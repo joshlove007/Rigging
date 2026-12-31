@@ -21,12 +21,15 @@ public static class EngineSetup
         services.AddSingleton<NetworkService>();
         services.AddSingleton<DnsRecords.DynamicDnsWatcher>();
         services.AddHostedService(sp => sp.GetRequiredService<DnsRecords.DynamicDnsWatcher>());
+        services.AddSingleton(Contracts.DirectoryRecipe.Current);
+        services.AddSingleton<DirectoryDrafts>();
         services.AddSingleton<LibraryService>();
         services.AddSingleton<TunnelService>();
         services.AddSingleton<BackupCoverage>();
         services.AddHostedService(sp => sp.GetRequiredService<BackupCoverage>());
         services.AddSingleton<AppsService>();
         services.AddSingleton<StacksService>();
+        services.AddSingleton<Recovery.RecoveryExportService>();
         services.AddSingleton<WirePipeline>();
         services.AddSingleton<Drift.DriftWatcher>();
         services.AddHostedService(sp => sp.GetRequiredService<Drift.DriftWatcher>());

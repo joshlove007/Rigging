@@ -82,6 +82,7 @@ public sealed class AlertsTests
     [InlineData("host.paired", "host-pairing")]
     [InlineData("connections.save", "credential")]
     [InlineData("store.recovery.show", "credential")]
+    [InlineData("recovery.exported", "credential")]
     [InlineData("alerts.settings", "alerts-changed")]
     [InlineData("settings.hosting.public-url", "access-change")]
     [InlineData("settings.hosting.agent-url", "access-change")]
