@@ -161,6 +161,10 @@
 @code {
     private const string Path = "/settings/alerts";
 
+    // A link from somewhere that needs a host's alerts says which host.
+    [SupplyParameterFromQuery(Name = "host")]
+    public string? RequestedHost { get; set; }
+
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
@@ -179,7 +183,7 @@
         _hosts = await Admin.HostsAsync(_cts.Token);
         if (_hosts.Count > 0)
         {
-            await PickAsync(_hosts[0].Id);
+            await PickAsync((_hosts.FirstOrDefault(h => h.Id == RequestedHost) ?? _hosts[0]).Id);
         }
     }
 

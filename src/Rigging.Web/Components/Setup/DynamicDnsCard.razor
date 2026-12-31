@@ -67,8 +67,9 @@
         {
             <p class="rg-muted rg-small">
                 Records Rigging didn't make that point at your public IP now, such as a <code>*</code> wildcard or the
-                domain itself. Tick one and it moves with Rigging's own. Ticking asks you to confirm it's you, needs the
-                host's own alerts set up, and takes effect 15 minutes later; the host alerts you when it's asked for and
+                domain itself. Tick one and it moves with Rigging's own. Ticking asks you to confirm it's you, needs
+                <a class="rg-link" href="@Links.AgentAlerts(_candidates[0].HostId)">the host's own alerts</a>
+                (@AgentAlertWords.Where), and takes effect 15 minutes later; the host alerts you when it's asked for and
                 when it starts.
             </p>
             @foreach (var c in _candidates)
@@ -176,7 +177,7 @@
 
             if (problem is not null)
             {
-                Snackbar.Add(problem, Severity.Error);
+                Snackbar.Refused(Navigation, problem, _candidates?.FirstOrDefault(c => c.FullName == name)?.HostId);
             }
             else
             {

@@ -2008,3 +2008,7 @@ html[data-rg-apple] .rg-key-cmd {
     display: none;
   }
 }
+
+/* A link inside a sentence must look like one, in a warning too. */
+a.rg-link { color: var(--mud-palette-primary); text-decoration: underline; }
+.mud-alert a.rg-link { color: inherit; font-weight: 600; }

@@ -62,7 +62,7 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
         var widening = StackSettingKinds.IsWidening(args.Kind) && !args.Cancel;
         if (widening && !alerts.IsWorking)
         {
-            return new(false, "Set up this host's alert target and test it first (Settings > Alerts): a change like this is only made after a warning there.", StackCodes.NotAllowed);
+            return new(false, $"Set up this host's alert target and test it first ({AgentAlertWords.Where}): a change like this is only made after a warning there.", StackCodes.NotAllowed);
         }
 
         AgentAlert alert;

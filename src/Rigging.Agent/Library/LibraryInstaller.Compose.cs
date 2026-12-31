@@ -32,7 +32,7 @@ internal sealed partial class LibraryInstaller
 
     // Step-up is the control plane's check. This is the agent's: a way in is never opened where nothing could say so.
     private const string NoAlerts =
-        "Set up this host's own alerts first (on the host's page), so it can tell you when a way in from the internet is opened.";
+        $"Set up this host's own alerts first ({AgentAlertWords.Where}), so it can tell you when a way in from the internet is opened.";
 
     public async Task<ComposeCheck?> CheckAsync(ComposeArgs args, CancellationToken ct)
     {

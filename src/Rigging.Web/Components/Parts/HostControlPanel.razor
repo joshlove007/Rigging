@@ -59,7 +59,11 @@
 
             @if (!status.AlertsWorking)
             {
-                <MudAlert Severity="Severity.Warning" Class="mb-2">This host's agent has no working alert target yet. Set it up under Alerts from each host's agent on the <a href="/settings/alerts">Alerts</a> page: writes need it.</MudAlert>
+                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                    This host's agent has no working alert target yet, and writes need it.
+                    <a class="rg-link" href="@Links.AgentAlerts(_hostId)">@HostAlertRefusal.LinkText</a>
+                    (@AgentAlertWords.Where).
+                </MudAlert>
             }
 
             <MudSwitch T="bool" Value="status.WritesOn" ValueChanged="SwitchAsync" Color="Color.Primary"
