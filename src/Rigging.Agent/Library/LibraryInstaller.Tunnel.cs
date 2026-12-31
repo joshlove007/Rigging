@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Rigging.Agent.Alerts;
+using Rigging.Agent.Secrets;
 using Rigging.Contracts;
 
 namespace Rigging.Agent.Library;
@@ -13,10 +14,26 @@ internal sealed partial class LibraryInstaller
     /// <summary>Opens a token sealed to this agent; throws when it can't.</summary>
     public Func<string, string>? UnsealTunnel { get; init; }
 
-    /// <summary>Keeps a project's tunnel token in the agent's secret store.</summary>
-    public Action<string, string>? KeepToken { get; init; }
-
     private static AgentAlert WayIn(string text) => new("a way in from the internet is being added", text);
+
+    /// <summary>Removes the token copies an earlier agent kept in its secret store: nothing reads them.</summary>
+    internal static void DropTunnelTokens(SecretStore store)
+    {
+        var copies = store.List($"{SecretStore.ReservedPrefix}tunnel/");
+        if (copies.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            store.ChangeReserved(copies.ToDictionary(c => c.Name, _ => (SecretPut?)null));
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            // Tried again when the agent next starts.
+        }
+    }
 
     public async Task<LibraryDeployResult?> TunnelAsync(TunnelArgs args, CancellationToken ct)
     {
@@ -58,17 +75,13 @@ internal sealed partial class LibraryInstaller
             return Refused($"This computer already has an app called {args.Project}. Pick another name.");
         }
 
-        try
-        {
-            KeepToken?.Invoke(args.Project, token);
-        }
-        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException or CryptographicException)
-        {
-            return Refused("The agent couldn't keep the token in its secret store. Check Settings > Secrets for this host.");
-        }
-
         var compose = TunnelRules.Compose(args.Project);
-        var env = DotEnv.Write([new("RIGGING_ENV_TUNNEL_TOKEN", token)]);
+        // The token goes to Arcane with the app and nowhere else, so removing the app is the end of it here.
+        var env = DotEnv.Write(
+        [
+            new("RIGGING_ENV_TUNNEL_TOKEN", token),
+            new("RIGGING_NETWORK_SUFFIX", Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3))),
+        ]);
         var job = jobs.Start($"install {args.Project}", $"library:{args.Project}", DeployLimit,
             ct => DeployOwnAsync(settings, args.Project, compose, env, ct));
         if (job.State == JobStates.Running)

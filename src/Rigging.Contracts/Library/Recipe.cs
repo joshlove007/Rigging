@@ -7,13 +7,19 @@ namespace Rigging.Contracts;
 /// both sides: the agent deploys no other text.
 /// </summary>
 /// <param name="FirstRun">What to do, or know, before opening it to others.</param>
-public sealed record Recipe(string Id, string Name, string Summary, int DefaultPort, string? FirstRun = null)
+/// <param name="Warning">What's open to others once it's installed; shown with the install's result too.</param>
+/// <param name="WarningFix">The compose lines that close it, shown under the warning.</param>
+public sealed record Recipe(
+    string Id, string Name, string Summary, int DefaultPort, string? FirstRun = null, string? Warning = null, string? WarningFix = null)
 {
     public static readonly IReadOnlyList<Recipe> All =
     [
         new("vaultwarden", "Vaultwarden", "A password manager that works with the Bitwarden apps.", 8222,
-            "It needs https, so rig it first. Then make your account and turn sign-ups off (SIGNUPS_ALLOWED=false in its "
-            + "compose file in Arcane): until you do, anyone who can reach it can make one."),
+            "It needs https, so rig it first. Then make your account, and turn sign-ups off.",
+            "It installs with sign-ups on: until you turn them off, anyone who can reach it, on your home network or through a web "
+            + "address you rig, can make an account. Once you have yours, open the project's compose file in Arcane, add these "
+            + "lines under the vaultwarden service and redeploy. Your account and passwords are kept.",
+            "    environment:\n      SIGNUPS_ALLOWED: \"false\""),
         new("immich", "Immich", "Photos and videos, with apps for your phone.", 2283,
             "Wants 4 GB of memory or more and downloads several GB. The first visitor becomes admin. Photos are kept in a "
             + "Docker volume."),

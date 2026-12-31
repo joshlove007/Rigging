@@ -470,8 +470,9 @@ On *Hosts* (the pencil next to a host) you say whether HomePort runs there, and 
 Rigging finds a host's LAN address (private IPv4) from, in order: the agent's own network interfaces when it can see the
 host's (it runs on the host, or in a container on the host's network); what the pairing command read on the host
 (`RIGGING_HOST_ADDRESS`, which goes stale if the address changes); and, failing those, the address the agent connects
-from, unless that is a proxy, Docker or Rigging's own gateway. An address found on two hosts, or typed for another host,
-is used for neither. Changes to what's found are audited (`host.address.detected`), as is what you type. What happens
+from, unless that is a proxy, Docker or Rigging's own gateway. An address found on two hosts is used for neither, and
+one typed for a host isn't taken from another host's report. The host's page says why a found address isn't used.
+Changes to what's found are audited (`host.address.detected`), as is what you type. What happens
 without an address:
 
 - **Without the host's addresses**, gate routes to an IP address or host name match no app on this host. Its apps
@@ -874,9 +875,18 @@ runs.
 
 The *Library* installs a built-in app (Vaultwarden, Immich, Forgejo, Actual Budget, Audiobookshelf, Uptime
 Kuma or whoami) as a new project as soon as you ask, with every image pinned by digest. A password an app needs (Immich's
-database) is made on the host and kept in that project's `.env` in Arcane. Rigging can't remove what it
-installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying
-the same name again.
+database) is made on the host and kept in that project's `.env` in Arcane. Each install's network gets a random ending,
+as a pasted file's does, so it never joins one that's already there. Rigging can't remove what it installed yet, so use
+Arcane for that. A failed install can leave the project in Arcane: delete it there before trying the same name again.
+
+**Vaultwarden starts with sign-ups on**, because your first account needs them. Until you turn them off, anyone who can
+reach it, on your home network or through a web address you rig, can make an account. Once you have yours, open the
+project's compose file in Arcane, add these lines under the `vaultwarden` service and redeploy:
+
+```yaml
+    environment:
+      SIGNUPS_ALLOWED: "false"
+```
 
 ### Your own compose file
 
@@ -909,10 +919,10 @@ Cloudflare shows) and confirm it's you with your second factor. The host's own a
 host's page), so the agent can say a way in was opened. Then, in Cloudflare, add each name as a public hostname
 pointing at your reverse proxy, not at the app, so the proxy's sign-in still applies.
 
-The token is sent encrypted to the host, kept in the agent's secret store and in that project's `.env` in Arcane, and
-hidden on the app's page. Cloudflare handles https for these names, so it can see the traffic. Rigging doesn't write the
-hostnames, and its router checks don't see them. A pasted compose file that runs a tunnel or remote-access client asks
-for the second factor too.
+The token is sent encrypted to the host, kept only in that project's `.env` in Arcane, and hidden on the app's
+page. Earlier agents also kept a copy in the secret store; an updated agent removes it when it starts. Cloudflare
+handles https for these names, so it can see the traffic. Rigging doesn't write the hostnames, and its router checks
+don't see them. A pasted compose file that runs a tunnel or remote-access client asks for the second factor too.
 
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or

@@ -62,7 +62,7 @@ else
                           Disabled="_busy" autocomplete="off" />
             <MudTextField T="string" @bind-Value="_token" Immediate="true" Label="Tunnel token" Variant="Variant.Outlined" Margin="Margin.Dense"
                           InputType="InputType.Password" MaxLength="TunnelRules.MaxPasted" Disabled="_busy" autocomplete="off"
-                          HelperText="Sent encrypted to the host and kept in its secret store" />
+                          HelperText="Sent encrypted to the host, where Arcane keeps it with the app" />
         </div>
 
         @if (_stepUp is { } need)

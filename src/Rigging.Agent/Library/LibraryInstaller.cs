@@ -52,23 +52,25 @@ internal sealed partial class LibraryInstaller(
         }
 
         var env = RecipeEnv(compose);
+        // Arcane's words about a recipe with a password could quote it, so only one without goes to this host's log.
+        var hasPassword = compose.Contains("${RIGGING_ENV_", StringComparison.Ordinal);
         var job = jobs.Start($"install {project}", $"library:{project}", DeployLimit,
-            ct => env is null ? DeployAsync(settings, project, compose, ct) : DeployOwnAsync(settings, project, compose, env, ct));
+            ct => hasPassword ? DeployOwnAsync(settings, project, compose, env, ct) : DeployAsync(settings, project, compose, ct, env));
         return Status(job, true);
     }
 
-    // The passwords and volume endings a recipe asks for, made here so they never leave this host. A new ending means a
-    // new password never meets a database made with an old one.
+    // The passwords and name endings a recipe asks for, made here so they never leave this host. A new ending means a new
+    // password never meets a database made with an old one, and an install never joins a network that's already there.
     private static string? RecipeEnv(string compose)
     {
         var values = RecipeVariable().Matches(compose).Select(m => m.Groups["name"].Value).Distinct(StringComparer.Ordinal)
-            .ToDictionary(name => name, name => name == "RIGGING_VOLUME_SUFFIX"
+            .ToDictionary(name => name, name => name.EndsWith("_SUFFIX", StringComparison.Ordinal)
                 ? Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(3))
                 : RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", 32));
         return values.Count == 0 ? null : DotEnv.Write(values);
     }
 
-    [GeneratedRegex(@"\$\{(?<name>RIGGING_ENV_[A-Z0-9_]+|RIGGING_VOLUME_SUFFIX)\}")]
+    [GeneratedRegex(@"\$\{(?<name>RIGGING_ENV_[A-Z0-9_]+|RIGGING_(VOLUME|NETWORK)_SUFFIX)\}")]
     private static partial Regex RecipeVariable();
 
     private static LibraryDeployResult Status(JobResult job, bool configured)

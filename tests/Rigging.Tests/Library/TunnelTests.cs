@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Secrets;
 using Rigging.Contracts;
 using Rigging.Tests.Engine;
 using Rigging.Web.Library;
@@ -32,7 +35,12 @@ public sealed class TunnelTests
         var compose = TunnelRules.Compose("tunnel");
         Assert.Matches("image: cloudflare/cloudflared:[0-9.]+@sha256:[0-9a-f]{64}\n", compose);
 
-        var (document, problem) = ComposeYaml.ToDocument(compose.Replace("    labels:\n      com.getarcaneapp.arcane.updater: \"false\"\n", "", StringComparison.Ordinal));
+        const string Network = "    name: \"tunnel_default_${RIGGING_NETWORK_SUFFIX}\"\n";
+        Assert.Contains($"\nnetworks:\n  default:\n{Network}", compose, StringComparison.Ordinal);
+
+        var (document, problem) = ComposeYaml.ToDocument(compose
+            .Replace("    labels:\n      com.getarcaneapp.arcane.updater: \"false\"\n", "", StringComparison.Ordinal)
+            .Replace(Network, "", StringComparison.Ordinal));
         Assert.Null(problem);
         var verdict = ComposePolicy.Check("tunnel", document!, "RIGGING_ENV_TUNNEL_TOKEN=x\n", [], [], _ => FolderState.Unseen);
         Assert.DoesNotContain(verdict.Findings, f => f.Refused);
@@ -41,7 +49,7 @@ public sealed class TunnelTests
     }
 
     [Fact]
-    public async Task The_token_is_kept_in_the_store_and_goes_only_to_Arcanes_env()
+    public async Task The_token_goes_only_to_Arcanes_env()
     {
         var arcane = new FakeArcane();
         var log = new StringWriter();
@@ -50,7 +58,6 @@ public sealed class TunnelTests
         {
             Containers = () => arcane.Requests.Count < 2 ? [] : [FakeDocker.Container("tunnel-cloudflared-1", "cloudflare/cloudflared", "tunnel")],
         };
-        var kept = new List<(string, string)>();
         var alertsWork = false;
         var alerts = new List<AgentAlert>();
         using var installer = new LibraryInstaller(() => new ArcaneSettings("http://arcane.test:3552", null, ApiKey: arcane.ApiKey),
@@ -58,21 +65,18 @@ public sealed class TunnelTests
         {
             VerifyDelay = TimeSpan.Zero,
             UnsealTunnel = box => box == "box" ? Token : throw new CryptographicException(),
-            KeepToken = (project, token) => kept.Add((project, token)),
             Alert = alerts.Add,
             AlertsWorking = () => alertsWork,
         };
 
-        // With nowhere to send the warning, nothing is opened or kept.
+        // With nowhere to send the warning, nothing is opened.
         var silent = await installer.TunnelAsync(new("tunnel", "box"), Ct);
         Assert.Equal(LibraryStates.Refused, silent!.State);
         Assert.Contains("alerts first", silent.Message, StringComparison.Ordinal);
-        Assert.Empty(kept);
         Assert.Empty(arcane.Requests);
         alertsWork = true;
 
         Assert.Equal(LibraryStates.Refused, (await installer.TunnelAsync(new("tunnel", "other"), Ct))!.State);
-        Assert.Empty(kept);
         Assert.Empty(arcane.Requests);
 
         arcane.Stream = """{"done":true}""" + "\n";
@@ -80,8 +84,33 @@ public sealed class TunnelTests
         await jobs.WaitAsync(started!.Code!, TimeSpan.FromSeconds(10), Ct);
 
         Assert.Equal(LibraryStates.Running, installer.Request(new(Code: started.Code))!.State);
-        Assert.Equal(("tunnel", Token), Assert.Single(kept));
         Assert.Contains("RIGGING_ENV_TUNNEL_TOKEN=", arcane.Requests[0].Body, StringComparison.Ordinal);
+        var sent = JsonElement.Parse(Regex.Match(arcane.Requests[0].Body, @"\{""name"".*\}").Value);
+        Assert.Matches("RIGGING_NETWORK_SUFFIX='[0-9a-f]{6}'", sent.GetProperty("envContent").GetString());
         Assert.DoesNotContain(Token, log + Assert.Single(alerts).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Copies_an_earlier_agent_kept_are_removed_and_nothing_else()
+    {
+        var state = Directory.CreateTempSubdirectory("rigging-tunnel-").FullName;
+        try
+        {
+            var store = new SecretStore(state, TimeProvider.System);
+            store.ChangeReserved(new Dictionary<string, SecretPut?>
+            {
+                ["rigging/tunnel/tunnel"] = new(SecretKinds.Token, Token, []),
+                ["rigging/registry-hmac"] = new(SecretKinds.Other, "key", []),
+            });
+            store.Put("connections/tunnel/token", new(SecretKinds.Token, "other", []));
+
+            LibraryInstaller.DropTunnelTokens(store);
+
+            Assert.Equal(["connections/tunnel/token", "rigging/registry-hmac"], store.List().Select(s => s.Name).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(state, recursive: true);
+        }
     }
 }

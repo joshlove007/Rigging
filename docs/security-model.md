@@ -35,10 +35,11 @@ wiring plans (design §5) come in v1.
    flags. Its inventory never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
    There's simply no field for the rest. With the host's facts it reports the host's own LAN address when it can see it;
-   Rigging takes only private IPv4 addresses from that, and uses none that two hosts claim or that was typed for
-   another. A found address is also where Rig points the gate or proxy, so a compromised agent could claim an address
-   that no other host has typed or reported; typing a host's address settles it. A container Docker can't inspect is marked "not inspected", so its risk shows
-   as unknown, not as safe. The one exception is an app's page: with Arcane set up, the agent reads that project's
+   Rigging takes only private IPv4 addresses from that. It doesn't use a found address that another host also reported
+   or has typed. So a report can't move an address to another host, but two reports of one address leave neither using
+   it until it's typed (each host's page says why). A found address is also where Rig points the gate or proxy, and one
+   that nothing else reports or has typed is taken on the agent's word; typing a host's address settles it. A container
+   Docker can't inspect is marked "not inspected", so its risk shows as unknown, not as safe. The one exception is an app's page: with Arcane set up, the agent reads that project's
    compose file and `.env` through Arcane (`arcane.app`) and masks secret-looking values before sending them. Masking
    is a safeguard, not a guarantee: it can't recognise every secret.
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.

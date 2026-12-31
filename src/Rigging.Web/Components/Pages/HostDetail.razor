@@ -79,6 +79,13 @@ else
                           Margin="Margin.Dense" autocomplete="off" HelperText="@(_detected.Count > 0
                               ? $"Rigging found {string.Join(", ", _detected)} and uses it while this is empty."
                               : "Used for links to apps and for rigging them. Separate several with commas.")" />
+            @if (string.IsNullOrWhiteSpace(_addresses))
+            {
+                @foreach (var conflict in _conflicts)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@conflict.Reason</MudAlert>
+                }
+            }
             @if (_suggested is not null && string.IsNullOrWhiteSpace(_addresses) && !_detected.Contains(_suggested))
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">
@@ -300,6 +307,7 @@ else
     private string? _stepUpCode;
     private string? _addresses;
     private IReadOnlyList<string> _detected = [];
+    private IReadOnlyList<AddressConflict> _conflicts = [];
     private bool _edge;
     private string? _edgeContainer;
     private string? _editError;
@@ -320,7 +328,7 @@ else
 
         var id = _loadedId = HostId;
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
-        _detected = [];
+        (_detected, _conflicts) = ([], []);
         (_secrets, _recoveryKey, _unlockKey, _unlockError) = (null, null, null, null);
         (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
         _report = Status.Latest;
@@ -339,7 +347,7 @@ else
 
             (_host, _report) = (host, report);
             (_addresses, _edge, _edgeContainer) = (string.Join(", ", wiring.Typed), wiring.RunsEdge, wiring.EdgeContainer);
-            _detected = InUse(wiring);
+            (_detected, _conflicts) = (Usable(wiring), wiring.Conflicts);
             if (json is not null && ReadSnapshot(json) is { } snapshot)
             {
                 (_networks, _containers, _secrets) = (snapshot.Networks, snapshot.Containers ?? [], snapshot.Secrets);
@@ -432,7 +440,7 @@ else
             return;
         }
 
-        (_host, _report, _facts, _detected) = (host, report, facts, InUse(wiring));
+        (_host, _report, _facts, _detected, _conflicts) = (host, report, facts, Usable(wiring), wiring.Conflicts);
         if (json is not null && ReadSnapshot(json) is { } snapshot)
         {
             (_networks, _containers, _secrets) = (snapshot.Networks, snapshot.Containers ?? [], snapshot.Secrets);
@@ -453,9 +461,9 @@ else
         }
     }
 
-    // What Rigging found that it would use with nothing typed (none when another host claims it too); with something
-    // typed, everything it found.
-    private static IReadOnlyList<string> InUse(HostWiring wiring) => wiring.Typed.Count == 0 ? wiring.Addresses : wiring.Detected;
+    // What Rigging found and would use with nothing typed: not what another host has too.
+    private static IReadOnlyList<string> Usable(HostWiring wiring) =>
+        [.. wiring.Detected.Except(wiring.Conflicts.Select(c => c.Address), StringComparer.Ordinal)];
 
     // The IP most HomePort gate routes use for ports this host publishes: almost always the host's own address.
     private async Task<string?> SuggestAddressAsync()
@@ -516,7 +524,7 @@ else
             if (id == HostId)
             {
                 _addresses = string.Join(", ", wiring.Addresses);
-                _detected = InUse(saved);
+                (_detected, _conflicts) = (Usable(saved), saved.Conflicts);
                 _suggested = null;
                 _report = report;
             }

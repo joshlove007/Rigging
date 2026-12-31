@@ -236,6 +236,8 @@ internal static class ChannelCommands
                 // The agent still runs: until the move works, its old secret files are used as before.
                 await Console.Out.WriteLineAsync("The agent couldn't move its secrets into the secret store this time.");
             }
+
+            LibraryInstaller.DropTunnelTokens(secrets);
             using var duckHandler = DnsRecords.CreateHandler();
             var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
             using var home = new HomeAddress(HomeAddress.CreateHandler(), TimeProvider.System);
@@ -280,11 +282,6 @@ internal static class ChannelCommands
                 Alert = alerts.Send,
                 AlertsWorking = () => alerts.IsWorking,
                 UnsealTunnel = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, TunnelArgs.Context(pairing.HostId)),
-                KeepToken = (project, token) => secrets.ChangeReserved(new Dictionary<string, SecretPut?>
-                {
-                    [$"{SecretStore.ReservedPrefix}tunnel/{project}"] =
-                        new(SecretKinds.Token, token, [new(SecretUses.Connection, $"tunnel-{project}", "Cloudflare Tunnel")]),
-                }),
             };
             var homeLoop = dns.WatchHomeAsync(stop.Token);
             using var dockerWrites = DockerWriteClient.FromEnvironment();

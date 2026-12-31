@@ -46,9 +46,12 @@ public sealed class LibraryInstallerTests : IDisposable
         Assert.Equal(LibraryStates.Running, _library.Request(new(Code: started.Code))!.State);
         Assert.Equal(["POST /api/agents/0/projects", "POST /api/agents/0/projects/p1/deploy?action=up"],
             _arcane.Requests.Select(r => r.Line));
-        Assert.Contains(JsonSerializer.Serialize(new { name = "who", composeContent = _compose }), _arcane.Requests[0].Body,
-            StringComparison.Ordinal);
+        var sent = Sent();
+        Assert.Equal(_compose, sent.GetProperty("composeContent").GetString());
+        Assert.Matches("^RIGGING_NETWORK_SUFFIX='[0-9a-f]{6}'\n?$", sent.GetProperty("envContent").GetString());
     }
+
+    private JsonElement Sent() => JsonElement.Parse(Regex.Match(_arcane.Requests[0].Body, @"\{""name"".*\}").Value);
 
     [Fact]
     public async Task Only_recipes_with_a_matching_hash_are_deployed_and_Arcanes_words_stay_in_the_log()
@@ -78,12 +81,13 @@ public sealed class LibraryInstallerTests : IDisposable
         var done = _library.Request(new(Code: started.Code))!;
 
         Assert.Equal(LibraryStates.Running, done.State);
-        var sent = JsonElement.Parse(Regex.Match(_arcane.Requests[0].Body, @"\{""name"".*\}").Value);
+        var sent = Sent();
         Assert.Equal(immich, sent.GetProperty("composeContent").GetString());
         var env = sent.GetProperty("envContent").GetString()!;
         var password = Regex.Match(env, "RIGGING_ENV_DB_PASSWORD='([A-Za-z0-9]{32})'").Groups[1].Value;
         Assert.NotEmpty(password);
         Assert.Matches("RIGGING_VOLUME_SUFFIX='[0-9a-f]{6}'", env);
+        Assert.Matches("RIGGING_NETWORK_SUFFIX='[0-9a-f]{6}'", env);
         Assert.DoesNotContain(password, _log + done.Message, StringComparison.Ordinal);
     }
 }

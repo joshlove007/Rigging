@@ -103,6 +103,10 @@ public sealed class HostAddressTests
         await Report("h2", "192.168.1.10");
         Assert.Empty((await Wiring("h1")).Addresses);
         Assert.Empty((await Wiring("h2")).Addresses);
+        // And each says why, naming the other.
+        Assert.Equal(new AddressConflict("192.168.1.10", "pi", false), Assert.Single((await Wiring("h1")).Conflicts));
+        Assert.Equal(new AddressConflict("192.168.1.10", "nas", false), Assert.Single((await Wiring("h2")).Conflicts));
+        Assert.Contains("can't tell which is right", (await Wiring("h1")).Conflicts[0].Reason, StringComparison.Ordinal);
 
         // Typed wins, and takes the address from anyone who only claims it.
         await AgentTestHost.WithDbAsync(app, async db =>
@@ -113,6 +117,9 @@ public sealed class HostAddressTests
         Assert.False((await Wiring("h1")).FromDetection);
         Assert.Equal(["192.168.1.10"], (await Wiring("h1")).Addresses);
         Assert.Empty((await Wiring("h2")).Addresses);
+        // Clearing what was typed would bring the clash back, so the host that typed it is still told of it.
+        Assert.False(Assert.Single((await Wiring("h1")).Conflicts).Typed);
+        Assert.Equal(new AddressConflict("192.168.1.10", "nas", true), Assert.Single((await Wiring("h2")).Conflicts));
 
         Assert.True(await AgentTestHost.WithDbAsync(app, db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, "h2", null, ct)));
         Assert.False(await AgentTestHost.WithDbAsync(app, db => db.Settings.AnyAsync(s => s.Key == HostWirings.DetectedKey("h2"), ct)));
