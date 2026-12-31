@@ -34,11 +34,11 @@ internal static class ApiEndpoints
 
         api.MapGet("/apps", async (string? limit, string? cursor, ApiReads reads, CancellationToken ct) =>
                 Answer(await reads.AppsAsync(limit, cursor, ct)))
-            .WithName("apps.list").WithSummary("Every app's wired status (design §6.2)").Produces<Page<AppStatus>>();
+            .WithName("apps.list").WithSummary("Every app's rigged status (design §6.2)").Produces<Page<AppStatus>>();
 
         api.MapGet("/apps/{hostId}/{appId}", async (string hostId, string appId, ApiReads reads, CancellationToken ct) =>
                 Answer(await reads.AppAsync(hostId, appId, ct)))
-            .WithName("apps.get").WithSummary("One app's wired status").Produces<AppStatus>();
+            .WithName("apps.get").WithSummary("One app's rigged status").Produces<AppStatus>();
 
         api.MapGet("/audit", async (string? since, string? limit, string? cursor, ApiReads reads, CancellationToken ct) =>
                 Answer(await reads.AuditAsync(since, limit, cursor, ct)))

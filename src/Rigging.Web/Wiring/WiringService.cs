@@ -26,16 +26,21 @@ public static class WireAccess
 
     public static readonly IReadOnlyList<string> All = [SignIn, LanOpen, LanOnly, Public];
 
+    /// <summary>The access mode's name in the suite glossary (OwnWaters docs/glossary.md, D2).</summary>
+    public static string Name(string access) => access switch
+    {
+        LanOpen => "No sign-in at home, sign-in from outside",
+        LanOnly => "Only from home, no sign-in",
+        Public => "Anyone on the internet, no sign-in",
+        _ => "Everyone signs in",
+    };
+
+    /// <summary>The mode, and who gets in where a sign-in is asked for, for a plan's line.</summary>
     public static string Describe(string access, int group)
     {
         var who = group == 0 ? "Admins only" : $"group level {group} and above";
-        return access switch
-        {
-            LanOpen => $"no sign-in on the LAN, {who} from outside",
-            LanOnly => "LAN only",
-            Public => "public",
-            _ => who,
-        };
+        var name = Name(access).ToLowerInvariant();
+        return access is LanOnly or Public ? name : $"{name} (who gets in: {who})";
     }
 }
 

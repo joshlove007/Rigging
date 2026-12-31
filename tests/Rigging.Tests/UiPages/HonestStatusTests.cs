@@ -36,11 +36,11 @@ public sealed class HonestStatusTests
     [Fact]
     public void A_connection_card_says_working_only_after_a_try_that_worked()
     {
-        Assert.Equal(("Saved, not checked", Tone.Neutral), ConnectionState.Of(Arcane(), checking: false));
-        Assert.Equal(("Checking…", Tone.Neutral), ConnectionState.Of(Arcane(), checking: true));
-        Assert.Equal(("Working", Tone.Good), ConnectionState.Of(Arcane(check: Tried(true)), checking: false));
-        Assert.Equal(("Not working", Tone.Bad), ConnectionState.Of(Arcane(check: Tried(false)), checking: false));
-        Assert.Equal(("Needs setup", Tone.Warn), ConnectionState.Of(Arcane(configured: false), checking: false));
+        Assert.Equal(("—", Tone.Neutral, "not checked yet"), ConnectionState.Of(Arcane(), checking: false));
+        Assert.Equal(("—", Tone.Neutral, "checking…"), ConnectionState.Of(Arcane(), checking: true));
+        Assert.Equal(("OK", Tone.Good, null), ConnectionState.Of(Arcane(check: Tried(true)), checking: false));
+        Assert.Equal(("Problem", Tone.Bad, null), ConnectionState.Of(Arcane(check: Tried(false)), checking: false));
+        Assert.Equal(("Needs setup", Tone.Warn, null), ConnectionState.Of(Arcane(configured: false), checking: false));
     }
 
     [Fact]
@@ -89,8 +89,8 @@ public sealed class HonestStatusTests
         var locked = Arcane(configured: false, store: SecretStoreStates.Locked);
         var damaged = Arcane(configured: false, store: SecretStoreStates.Damaged);
 
-        Assert.Equal(("Store locked", Tone.Bad), ConnectionState.Of(locked, checking: false));
-        Assert.Equal(("Store damaged", Tone.Bad), ConnectionState.Of(damaged, checking: false));
+        Assert.Equal(("Problem", Tone.Bad, "store locked"), ConnectionState.Of(locked, checking: false));
+        Assert.Equal(("Problem", Tone.Bad, "store damaged"), ConnectionState.Of(damaged, checking: false));
         Assert.Contains("locked", locked.StoreProblem, StringComparison.Ordinal);
         Assert.Contains("josh-pc", locked.StoreProblem, StringComparison.Ordinal);
         Assert.DoesNotContain("API key", locked.StoreProblem, StringComparison.Ordinal);
@@ -125,13 +125,13 @@ public sealed class HonestStatusTests
     public void A_settings_tile_shows_the_worst_of_its_connections()
     {
         Assert.Null(ConnectionState.Tile([], "Arcane on josh-pc"));
-        Assert.Equal(("Working", Tone.Good, "Arcane on josh-pc"),
+        Assert.Equal(("OK", Tone.Good, "Arcane on josh-pc"),
             ConnectionState.Tile([Arcane(check: Tried(true))], "Arcane on josh-pc"));
-        Assert.Equal("Saved, not checked", ConnectionState.Tile([Arcane(check: Tried(true)), Arcane(key: "h1/b")], "x")!.Value.State);
-        Assert.Equal("Checking…", ConnectionState.Tile([Arcane(key: "h1/b")], "x", new HashSet<string> { "h1/b" })!.Value.State);
-        Assert.Equal(("Not working", Tone.Bad, "Arcane on josh-pc: refused"),
+        Assert.Equal(("—", Tone.Neutral, "Not checked yet. x"), ConnectionState.Tile([Arcane(check: Tried(true)), Arcane(key: "h1/b")], "x"));
+        Assert.Equal(("—", Tone.Neutral, "Checking… x"), ConnectionState.Tile([Arcane(key: "h1/b")], "x", new HashSet<string> { "h1/b" }));
+        Assert.Equal(("Problem", Tone.Bad, "Arcane on josh-pc: refused"),
             ConnectionState.Tile([Arcane(check: Tried(true)), Arcane(check: Tried(false, "refused"), key: "h1/b")], "x"));
-        Assert.Equal("Store locked",
+        Assert.Equal("Problem",
             ConnectionState.Tile([Arcane(check: Tried(false)), Arcane(configured: false, store: SecretStoreStates.Locked, key: "h1/b")], "x")!.Value.State);
     }
 

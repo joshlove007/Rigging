@@ -1,8 +1,9 @@
 # Contract C26: certificates for HomePort, through HomePort's API
 
-Status: **Plan.** Registered as C26 in OwnWaters `docs/contracts.md`. Version 1, draft. Nothing here is built until the
-text is agreed by HomePort, signed off by Suite, and Josh OKs the details. His API choice sets the direction; it is not a
-sign-off on this text. Josh chose an API over a shared folder (2026-12-30): people set up
+Status: **Agreed.** Registered as C26 in OwnWaters `docs/contracts.md`. Version 1. HomePort's final text is
+[HomePort `docs/admin-api.md` at 8c1787fe](https://github.com/joshlove007/HomePort/blob/8c1787fe9339d765e33d526f1d49f8375bbc74ad/docs/admin-api.md#certificates), from [HomePort #302](https://github.com/joshlove007/HomePort/pull/302); where this page and that file
+differ, that file wins. Rigging's side (the HomePort certificate adapter and the agent's `cert.issue`) is built; HomePort's
+API isn't live yet. Josh chose an API over a shared folder (2026-12-30): people set up
 their hosts in many ways, and Rigging needs an adapter per reverse proxy anyway, so HomePort is one more adapter that
 works on any host.
 
@@ -34,7 +35,14 @@ it and switches to it without a restart.
 
 ## API (HomePort)
 
-HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outline. Paths are written in full.
+The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at 8c1787fe](https://github.com/joshlove007/HomePort/blob/8c1787fe9339d765e33d526f1d49f8375bbc74ad/docs/admin-api.md#certificates). This is the outline. Paths are written in full.
+
+0. `GET /api/admin/v1/gate/capabilities` (scope `gate:read`, `certificates:read` or `certificates:write`) says whether
+   the API is there: `families.certificates` with `"features": ["requests"]` and `"kinds": ["public"]`. `public` is a
+   certificate from an authority the system HomePort runs on trusts; other kinds may follow. The family is left out
+   when HomePort can't keep certificates, for example because it can't write to its key folder. A `404`, or no
+   `certificates` family, means there's no certificate API: Rigging does nothing and shows "Needs setup". A missing
+   `gate`, `tabs` or other family isn't an error.
 
 1. `POST /api/admin/v1/certificates/requests` with `{ id, names[], newKey? }` returns `{ requestId, csr }`.
    - `id` is a plain lowercase name, `[a-z0-9][a-z0-9-]{0,62}`.
@@ -47,7 +55,15 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
    - **Retries:** a repeat call for the same `id` and the same `names` while a request is pending returns that same
      request. A call with different `names` while one is pending answers `409`, unless `newKey` is set. `newKey: true`
      always creates a fresh key and deletes the old pending one. HomePort's `Idempotency-Key` header works too.
-   - At most 10 pending requests per token. Pending requests expire after 7 days, and their keys are deleted.
+   - At most 10 pending requests per token (`409 certificates.too-many-requests`). Pending requests expire after 7
+     days, and their keys are deleted. HomePort keeps at most 100 certificates: an `id` that would be one more is
+     `409 certificates.too-many`.
+   - **A request whose key is gone isn't waiting any more**, for example after a restore on a new server, because keys
+     aren't in backups. A `POST` for its `id` makes a new one (`201`), also with `newKey: false` and with other `names`.
+     The old request's `PUT` answers `404 certificates.request-not-found`. So Rigging never gets a CSR signed that
+     HomePort can't use. Rigging always has the CSR from the latest `POST` answer signed, never one it stored.
+   - After `409 idempotency.answer-lost`, Rigging sends the request again with `newKey: false` and a new
+     `Idempotency-Key`, and gets the pending request with its CSR.
 2. `PUT /api/admin/v1/certificates/requests/{requestId}/chain` with the full chain as PEM (leaf first, 64 KiB at most)
    returns the result of the checks.
    - HomePort checks that:
@@ -78,16 +94,30 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
 3. `GET /api/admin/v1/certificates` returns per `id`:
    - `owner`, `names`, `issuer`, `notBefore`, `notAfter`, `fingerprint` (SHA-256 of the leaf's DER, 64 lowercase hex
      digits) and `inUse`;
-   - `state`: `ok`, `pending`, `needs-certificate`, `refused` or `expired`;
-   - `previous`, with the same certificate fields, and any pending request;
+   - `state`: for an `id` that has had a certificate, the first of `needs-certificate`, `expired` and `ok`; for one
+     that never had one, the first of `needs-certificate`, `refused` and `pending`;
+   - `previous`, with the same certificate fields (`previous.fingerprint` always), and any pending request;
+   - for an `id` that never had a certificate, `names`, `fingerprint` and the other certificate fields are `null`, and
+     the names asked for are in `pending`. `pending` is `null` when the request lost its key. Rigging reads the names
+     from `pending` when `names` is `null`, and treats a lost key like `needs-certificate`: it starts with a new `POST`;
+   - `inUse` is `false` while HomePort doesn't listen on HTTPS itself. That isn't a failed handover;
    - the last refusal, as a code and a plain sentence, never what was sent.
-4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key.
+4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key. When there's
+   none left (an Admin deleted it first, say), it answers `404 certificates.no-previous`, which Rigging treats as done.
 5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. It refuses for the last one
    while HTTPS is on.
 
 Both `DELETE`s need `If-Match` with the certificate's `ETag`. Without it, or with `If-Match: *`, the answer is
 `428 precondition-required`. A stale one is `412 precondition-failed` with the current `ETag`. The `ETag` covers the
 certificate, its chain, `previous` and `pending`, not `state`, `inUse`, `usedFor` or the last refusal.
+
+The codes Rigging acts on are exactly HomePort's: `owner.not-yours`, `certificates.not-found`,
+`certificates.no-previous`, `certificates.request-not-found`, `certificates.request-pending`, `certificates.request-used`,
+`certificates.too-many-requests`, `certificates.too-many`, `certificates.last-one`, `request.too-large`,
+`certificates.invalid-id`, `certificates.invalid-names`, `certificates.name-not-allowed`, `certificates.invalid-chain`,
+`certificates.key-mismatch`, `certificates.names-mismatch`, `certificates.not-valid-now`, `certificates.not-trusted` and
+`precondition-required`, plus the common `auth.*`, `idempotency.*`, `precondition-failed` and `rate-limited`. A chain
+from a private authority is `422 certificates.not-trusted`.
 
 HomePort audits every change. Each install raises a security alert of the same kind as C23's `trusted-change`. A
 normal renewal of the same `id` and names is marked routine, so admins can quiet it; a new `id` or new names never is.
@@ -159,8 +189,8 @@ same set of names, to 5 per 7 days at the time of writing (check before building
 - never lets `newKey` shrink a certificate's names: a request with `newKey` for an existing `id` must list at least the
   names that certificate covers today, unless an admin removes names in Rigging.
 
-## Open before building
+## Open
 
-- HomePort agrees this text and Suite signs off on it.
-- The exact request and response shapes in HomePort `docs/admin-api.md`.
+- HomePort builds the API; Rigging's adapter is tested against a fake HomePort that follows HomePort's text until then.
+- The real ACME client and the DNS-01 solvers in the agent (Rigging #133).
 - HTTP-01 per app through the gate: its own design.

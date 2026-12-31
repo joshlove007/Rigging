@@ -22,6 +22,7 @@ builder.AddAgents();
 builder.AddStatus();
 builder.Services.AddEngine();
 builder.AddExpiry();
+builder.AddCertificates();
 builder.AddBackups();
 builder.AddAlerts();
 builder.AddImageUpdates();

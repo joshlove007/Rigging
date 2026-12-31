@@ -101,7 +101,7 @@ else
     }
 
     <div class="rg-facts-strip">
-        <StatusBadge Label="@state" Status="tone" Title="@app.Health.Text" />
+        <StatusBadge Label="@state" Status="tone" Detail="@AppFacts.StateDetail(app)" Title="@app.Health.Text" />
         <span class="rg-muted">@app.Health.Text</span>
     </div>
 
@@ -195,10 +195,11 @@ else
                     @foreach (var container in row.Containers)
                     {
                         var containerState = StatusChips.ContainerState(container, app.Health);
+                        var (containerWord, containerDetail) = AppFacts.ContainerWords(containerState);
                         <article class="rg-container-card" @key="container.Id">
                             <header>
                                 <h3 class="rg-strong">@container.Name.TrimStart('/')</h3>
-                                <StatusBadge Label="@containerState" Status="@ContainerTone(container, containerState)" />
+                                <StatusBadge Label="@containerWord" Detail="@containerDetail" Status="@ContainerTone(container, containerState)" />
                             </header>
                             <dl class="rg-facts rg-facts-tight">
                                 <dt>Image</dt>
@@ -523,8 +524,8 @@ else
                 {
                     <dt>DNS</dt>
                     <dd>
-                        <StatusBadge Status="@(dns.State switch { DnsState.Resolves => Tone.Good, DnsState.WrongIp => Tone.Warn, DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
-                              Label="@(dns.State switch { DnsState.Resolves => "Resolves", DnsState.WrongIp => "Wrong address", DnsState.DoesNotResolve => "Missing", _ => "Not checked" })" />
+                        @{ var dnsWords = AppFacts.Dns(dns.State); }
+                        <StatusBadge Status="dnsWords.Tone" Label="@dnsWords.Label" Detail="@dnsWords.Detail" />
                         <div class="rg-small rg-muted">@dns.Text</div>
                     </dd>
                 }
@@ -533,8 +534,8 @@ else
                 {
                     <dt>Certificate</dt>
                     <dd>
-                        <StatusBadge Status="@(certificate.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked => Tone.Neutral, _ => Tone.Bad })"
-                              Label="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } => "Not checked", _ => "Problem" })" />
+                        @{ var certificateWords = AppFacts.Certificate(certificate); }
+                        <StatusBadge Status="certificateWords.Tone" Label="@certificateWords.Label" Detail="@certificateWords.Detail" />
                         <div class="rg-small rg-muted">@certificate.Text@(certificate.Issuer is { Length: > 0 } issuer ? $" · issued by {issuer}" : "")</div>
                     </dd>
                 }

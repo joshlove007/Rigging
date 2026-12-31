@@ -37,15 +37,15 @@ else
         @foreach (var connection in mine)
         {
             var type = ProviderCatalog.Find(connection.Provider)!;
-            var (stateText, stateTone) = ConnectionState.Of(connection, _checking.Contains(connection.Key));
+            var (stateText, stateTone, stateDetail) = ConnectionState.Of(connection, _checking.Contains(connection.Key));
             var storeLink = connection.HostId is { } storeHost ? $"{Links.Host(storeHost)}#secrets" : null;
             <section class="rg-panel" @key="connection.Key" aria-label="@connection.Name">
                 <header class="rg-card-head">
                     <h2 class="rg-panel-title">@connection.Name</h2>
                     @* A live region: the state changes while the page sits there (Checking, then Working or Not working). *@
                     <span role="status" aria-atomic="true">
-                        <span aria-hidden="true"><StatusBadge Label="@stateText" Status="@stateTone" Title="@connection.Check?.Message" /></span>
-                        <span class="rg-visually-hidden">@connection.Name: @stateText@(connection.Check is { } said && !_checking.Contains(connection.Key) ? $". {said.Message}" : "")</span>
+                        <span aria-hidden="true"><StatusBadge Label="@stateText" Status="@stateTone" Detail="@stateDetail" Title="@connection.Check?.Message" /></span>
+                        <span class="rg-visually-hidden">@connection.Name: @stateText@(stateDetail is null ? "" : $", {stateDetail}")@(connection.Check is { } said && !_checking.Contains(connection.Key) ? $". {said.Message}" : "")</span>
                     </span>
                 </header>
                 <p class="rg-muted rg-small">@(type.Name == connection.Name ? "" : $"{type.Name} · ")@(connection.HostName is null ? "Kept by Rigging" : $"Kept by the agent on {connection.HostName}")</p>

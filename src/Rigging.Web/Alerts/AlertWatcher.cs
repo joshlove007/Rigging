@@ -56,6 +56,9 @@ internal sealed partial class AlertWatcher(
         [DnsRecords.DynamicDnsWatcher.ChangedAction] = (AlertEvent.PublicAddressChanged, "Your public IP changed"),
         [DnsRecords.DynamicDnsWatcher.HeldAction] = (AlertEvent.PublicAddressChanged, "Dynamic DNS held a change"),
         [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
+
+        // Its detail is Rigging's own sentence too, and it goes with the same switch as expiry warnings.
+        [Certificates.HomePortCertificates.FailedAction] = (AlertEvent.ExpiryWarning, "A certificate couldn't be renewed"),
     };
 
     /// <summary>The alert for <paramref name="entry"/>, or null when it isn't one that alerts.</summary>
