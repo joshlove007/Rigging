@@ -123,7 +123,7 @@ internal sealed class RiggingTools(IServiceScopeFactory scopes)
             "Lists are { items, next }: pass next back as ?cursor=.", null),
         ["host"] = ("A paired host (rigging_get hosts, hosts/<id>). 'facts' is what its agent last reported.", typeof(HostView)),
         ["inventory"] = ("The host's last inventory (rigging_get hosts/<id>/inventory), redacted by the agent: no environment, commands or arbitrary labels.", typeof(InventoryView)),
-        ["app"] = ("One app's wired status (rigging_get apps, apps/<hostId>/<appId>): address, DNS, certificates, HomePort route and tab, sign-in, health, backups, exposure. Each column has a 'text' sentence.", typeof(AppStatus)),
+        ["app"] = ("One app's rigged status (rigging_get apps, apps/<hostId>/<appId>): address, DNS, certificates, HomePort route and tab, sign-in, health, backups, exposure. Each column has a 'text' sentence.", typeof(AppStatus)),
         ["audit"] = ("One audit entry (rigging_get audit?since=1h), newest first.", typeof(AuditView)),
     };
 

@@ -21,7 +21,7 @@ public static class Links
         $"/apps/{Uri.EscapeDataString(hostId)}/{Uri.EscapeDataString(appId)}" + (section switch { null => "", "containers" or "ports" => $"?tab={section}", _ => $"#{section}" });
 
     public static string Publish(string hostId, string appId) =>
-        $"/wire?host={Uri.EscapeDataString(hostId)}&app={Uri.EscapeDataString(appId)}";
+        $"/rig?host={Uri.EscapeDataString(hostId)}&app={Uri.EscapeDataString(appId)}";
 
     public static string Host(string hostId) => $"/hosts/{Uri.EscapeDataString(hostId)}";
 }
@@ -29,20 +29,83 @@ public static class Links
 /// <summary>Turns an app's status into plain words. Names inside are untrusted text: show them as text only.</summary>
 public static class AppFacts
 {
+    /// <summary>
+    /// An app's run state in the suite's container words (OwnWaters docs/glossary.md, D4): Running, Stopped or
+    /// Restarting, or a dash while nobody knows. <see cref="StateDetail"/> says more after the dot.
+    /// </summary>
     public static (string Label, Tone Tone) State(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
         return app.Health.Overall switch
         {
             HealthVerdict.NotRunning => ("Stopped", Tone.Bad),
-            HealthVerdict.PartlyRunning => ("Partly stopped", Tone.Bad),
-            HealthVerdict.Unhealthy => ("Unhealthy", Tone.Bad),
-            HealthVerdict.Starting => ("Starting", Tone.Warn),
-            HealthVerdict.Healthy => ("Healthy", Tone.Good),
-            HealthVerdict.Unknown when app.Health.Containers == ContainerHealth.Unknown => ("Unknown", Tone.Neutral),
+            HealthVerdict.PartlyRunning or HealthVerdict.Unhealthy => ("Running", Tone.Bad),
+            HealthVerdict.Starting => ("Running", Tone.Warn),
+            HealthVerdict.Unknown when app.Health.Containers == ContainerHealth.Unknown => (Unknown, Tone.Neutral),
             _ => ("Running", Tone.Good),
         };
     }
+
+    /// <summary>What follows the run state after a dot ("Running · unhealthy"); null when the word says it all.</summary>
+    public static string? StateDetail(AppStatus app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return app.Health.Overall switch
+        {
+            HealthVerdict.PartlyRunning => "some stopped",
+            HealthVerdict.Unhealthy => "unhealthy",
+            HealthVerdict.Starting => "starting",
+            HealthVerdict.Healthy => "healthy",
+            _ => null,
+        };
+    }
+
+    /// <summary>What a status shows while nobody knows it yet: a dash, never a fifth word (glossary, D4).</summary>
+    public const string Unknown = "—";
+
+    /// <summary>
+    /// One container's state chip (<see cref="StatusChips.ContainerState"/>, "running, healthy", "exited", "finished")
+    /// as the container words: Running, Restarting or Stopped, with the rest as the detail.
+    /// </summary>
+    public static (string Label, string? Detail) ContainerWords(string chip)
+    {
+        ArgumentNullException.ThrowIfNull(chip);
+        var parts = chip.Split(", ", 2);
+        return parts[0] switch
+        {
+            "running" => ("Running", parts.Length > 1 ? parts[1] : null),
+            "restarting" => ("Restarting", null),
+            "exited" => ("Stopped", null),
+            var other => ("Stopped", other),
+        };
+    }
+
+    /// <summary>A DNS check in the status words: OK, Problem with what's wrong, or a dash before it's checked.</summary>
+    public static (Tone Tone, string Label, string? Detail) Dns(DnsState? state) => state switch
+    {
+        DnsState.Resolves => (Tone.Good, "OK", null),
+        DnsState.WrongIp => (Tone.Bad, "Problem", "wrong address"),
+        DnsState.DoesNotResolve => (Tone.Bad, "Problem", "no record"),
+        _ => (Tone.Neutral, Unknown, "not checked"),
+    };
+
+    /// <summary>
+    /// A certificate check in the status words. One that expires soon is amber with its own words: renewal usually
+    /// fixes it by itself, so it isn't "Needs setup".
+    /// </summary>
+    public static (Tone Tone, string Label, string? Detail) Certificate(CertificateCheck? check) => check switch
+    {
+        { State: CertificateState.Valid, DaysLeft: { } days } => (Tone.Good, "OK", DaysText(days)),
+        { State: CertificateState.Valid } => (Tone.Good, "OK", null),
+        { State: CertificateState.Expiring, DaysLeft: { } days } => (Tone.Warn, "Expires soon", DaysText(days)),
+        { State: CertificateState.Expiring } => (Tone.Warn, "Expires soon", null),
+        null or { State: CertificateState.NotChecked } => (Tone.Neutral, Unknown, "not checked"),
+        { State: CertificateState.NameMismatch } => (Tone.Bad, "Problem", "wrong name"),
+        { State: CertificateState.Unreachable } => (Tone.Bad, "Problem", "can't be reached"),
+        _ => (Tone.Bad, "Problem", "not valid"),
+    };
+
+    private static string DaysText(int days) => days == 1 ? "1 day left" : $"{days} days left";
 
     /// <summary>A route's address, with its path for HomePort's path-mode apps; IPv6 hosts are bracketed.</summary>
     public static string RouteUrl(string host, string? pathPrefix = null) =>

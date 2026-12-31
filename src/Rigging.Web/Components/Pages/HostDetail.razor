@@ -147,9 +147,9 @@ else
                 <MudAlert Severity="Severity.Info" Class="mb-2">
                     @if (need.Way == StepUpWay.Code)
                     {
-                        <p>Confirm it's you: enter a code from your authenticator app.</p>
+                        <p>Confirm it's you: enter a two-factor code from your authenticator app.</p>
                         <div class="d-flex gap-2 align-center mt-2">
-                            <MudTextField T="string" @bind-Value="_stepUpCode" Label="Authenticator code" Variant="Variant.Outlined" Margin="Margin.Dense"
+                            <MudTextField T="string" @bind-Value="_stepUpCode" Label="Two-factor code" Variant="Variant.Outlined" Margin="Margin.Dense"
                                           InputMode="InputMode.numeric" autocomplete="one-time-code" MaxLength="6" />
                             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy" OnClick="ConfirmCodeAsync">Confirm</MudButton>
                             <MudButton Variant="Variant.Text" OnClick="CancelStepUp">Cancel</MudButton>
@@ -252,7 +252,7 @@ else
                             var access = AppFacts.Access(row);
                             <tr>
                                 <td data-label="App"><div class="rg-app-name"><AppIcon App="row.Status" /><a class="rg-strong rg-app-link rg-row-link" href="@Links.App(host.Id, row.Status.AppId)">@row.Status.Name</a></div></td>
-                                <td data-label="Status"><StatusBadge Label="@state" Status="tone" Title="@row.Status.Health.Text" /></td>
+                                <td data-label="Status"><StatusBadge Label="@state" Status="tone" Detail="@AppFacts.StateDetail(row.Status)" Title="@row.Status.Health.Text" /></td>
                                 <td data-label="Ports" class="rg-small">@(AppFacts.OpenPorts(row.Containers) is { Count: > 0 } ports ? string.Join(", ", ports) : "none")</td>
                                 <td data-label="Who can reach it"><StatusBadge Label="@access.Label" Status="access.Tone" Title="@access.Detail" /></td>
                             </tr>

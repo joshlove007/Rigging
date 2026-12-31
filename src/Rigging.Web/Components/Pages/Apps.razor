@@ -117,7 +117,7 @@ else
                             </td>
                             <td data-label="Status">
                                 <div class="rg-chips">
-                                    <StatusBadge Label="@state" Status="tone" Title="@app.Health.Text" />
+                                    <StatusBadge Label="@state" Status="tone" Detail="@AppFacts.StateDetail(app)" Title="@app.Health.Text" />
                                     @if (row.Containers.Any(c => !c.Inspected))
                                     {
                                         <StatusBadge Label="not inspected" Status="Tone.Warn" Title="Docker couldn't inspect a container." />

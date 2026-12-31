@@ -46,7 +46,8 @@ public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixt
         using var page = await GetWithSessionAsync(client, "/hosts", session);
         var html = await page.Content.ReadAsStringAsync(Ct);
 
-        Assert.Contains("<span class=\"rg-status rg-status-setup\">Offline</span>", html, StringComparison.Ordinal);
+        // The glossary's word for a state that fixes itself, in amber (cohesion item 8).
+        Assert.Matches("<span class=\"rg-status rg-status-setup\" title=\"[^\"]+\">Reconnecting</span>", html);
         Assert.DoesNotContain("rg-pill", html, StringComparison.Ordinal);
     }
 

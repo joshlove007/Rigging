@@ -268,12 +268,12 @@ With HomePort connected, Rigging shows for each app (on **Overview**, **Apps** a
 - its **tab**, once HomePort's admin API offers tabs (until then it says "unknown").
 
 Without HomePort these say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
-The only thing it ever asks to change is a wiring you start yourself ([Wiring an app](#wiring-an-app)).
+The only thing it ever asks to change is an app you rig yourself ([Rigging an app](#rigging-an-app)).
 
-### Wiring an app
+### Rigging an app
 
-Open the app under **Apps** and choose **Publish**. Rigging fills in everything; check the web address and who gets in,
-then press **Publish**. It runs four steps and shows each one:
+Open **Apps** and choose **Rig** on the app (or **Rig it** on its page). Rigging fills in everything; check the web
+address and who gets in, then press **Rig** with the app's name. It runs four steps and shows each one:
 
 1. **Find where the app listens**: its published port on the host's LAN address, else its container name on a network
    HomePort's container shares. The LAN address comes from the host's page under **Hosts**, or is inferred (for example
@@ -303,7 +303,7 @@ shows whether one is set, and lets you replace or remove it.
 ### The token: `read` and `gate:read` for status
 
 Make a **service token** for Rigging, owned by `rigging`. For status alone it needs only the two read scopes (add
-`config:plan` and `gate:write` to [wire apps](#wiring-an-app)):
+`config:plan` and `gate:write` to [rig apps](#rigging-an-app)):
 
 ```bash
 (umask 077; docker exec homeport dotnet HomePort.Web.dll admin create-token --for <your admin> \
@@ -320,7 +320,7 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
 - **Add no scopes you don't use.** `config:plan` only proposes changes, which a person approves. `gate:write` (which
   plans with gate steps need) also allows some direct gate writes, such as turning an app off or deleting one of
   Rigging's, so leave it off if you don't wire apps. Rigging never needs `config:apply` or `admin:high`: to skip
-  approvals, use [Apply without approval](#wiring-an-app).
+  approvals, use [Apply without approval](#rigging-an-app).
 - **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to

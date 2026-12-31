@@ -61,7 +61,7 @@ else
             <h2 id="router" class="rg-panel-title">@(router.Name ?? "Router")</h2>
             <dl class="rg-facts">
                 <dt>Internet</dt>
-                <dd><StatusBadge Label="@(router.WanStatus == "ok" ? "Connected" : router.WanStatus ?? "Unknown")" Status="@(router.WanStatus == "ok" ? Tone.Good : Tone.Warn)" /></dd>
+                <dd><StatusBadge Label="@(router.WanStatus == "ok" ? "OK" : router.WanStatus is null ? AppFacts.Unknown : "Reconnecting")" Detail="@(router.WanStatus is null or "ok" ? null : router.WanStatus)" Status="@(router.WanStatus == "ok" ? Tone.Good : router.WanStatus is null ? Tone.Neutral : Tone.Warn)" /></dd>
                 <dt>Public IP</dt>
                 <dd><code>@(router.PublicIp ?? "–")</code></dd>
                 <dt>Provider</dt>

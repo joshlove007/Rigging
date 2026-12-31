@@ -157,7 +157,7 @@ else
                 <header>
                     <MudIcon Icon="@Icons.Material.Outlined.Dns" Class="rg-host-icon" />
                     <h2 class="rg-grow">@host.Name</h2>
-                    <StatusBadge Label="@(host.Connected ? "Online" : "Offline")" Status="@(host.Connected ? Tone.Good : Tone.Warn)" />
+                    <StatusBadge Label="@(host.Connected ? "OK" : "Reconnecting")" Status="@(host.Connected ? Tone.Good : Tone.Warn)" Title="@(host.Connected ? null : "The agent isn't connected. It keeps trying by itself.")" />
                 </header>
                 <dl class="rg-facts rg-facts-tight">
                     <dt>System</dt>

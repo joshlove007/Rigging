@@ -92,7 +92,7 @@ public sealed class EnrollmentAndMigrationTests(RiggingFactory factory) : IClass
         using var page = await GetWithSessionAsync(client, "/settings", token);
         var html = await page.Content.ReadAsStringAsync(Ct);
 
-        Assert.Contains("Local (break-glass)", html, StringComparison.Ordinal);
+        Assert.Contains("Local account</td>", html, StringComparison.Ordinal);
         Assert.Contains("External sign-in is switched off (<code>admin sso off</code>)", html, StringComparison.Ordinal);
         Assert.Contains("overview", html, StringComparison.Ordinal);
     }

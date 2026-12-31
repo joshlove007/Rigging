@@ -66,7 +66,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         using var fromOutside = await GetAsync(client, "/settings", Outside, session: token);
 
         Assert.Equal(HttpStatusCode.OK, fromLan.StatusCode);
-        Assert.Contains("signed in with a local break-glass account", await fromLan.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Contains("signed in with a local account", await fromLan.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.Redirect, fromOutside.StatusCode);
         Assert.StartsWith(SignInPaths.SignIn, fromOutside.Headers.Location?.OriginalString, StringComparison.Ordinal);
     }
@@ -191,7 +191,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.Unauthorized, api.StatusCode);
         if (allowed)
         {
-            Assert.DoesNotContain("signed in with a local break-glass account", await page.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+            Assert.DoesNotContain("signed in with a local account", await page.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         }
     }
 
