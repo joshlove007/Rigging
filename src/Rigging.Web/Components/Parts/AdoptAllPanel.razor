@@ -50,7 +50,7 @@
             </MudSimpleTable>
             @if (status.Projects.Any(p => p.Problems.Any(x => x.Contains("Settings > Containers", StringComparison.Ordinal))))
             {
-                <p class="rg-small"><a href="/settings/containers">Open Settings &gt; Container managers</a></p>
+                <p class="rg-small mb-2"><a href="/settings/containers">Open Settings &gt; Container managers</a></p>
             }
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || ready.Count == 0)" OnClick="AdoptAllAsync">Adopt @ready.Count</MudButton>
         }

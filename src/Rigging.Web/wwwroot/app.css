@@ -1048,8 +1048,22 @@ a.rg-list-row:hover {
 }
 
 @media (max-width: 599.98px) {
+  /* The cell stays for its line under the row; its label and dash go. */
   .mud-table-cell:has(> .rg-nothing) {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+  }
+
+  .mud-table-cell:has(> .rg-nothing)::before, .mud-table-cell > .rg-nothing {
     display: none !important;
+  }
+
+  .rg-fit-table td {
+    padding-inline: 8px !important;
+  }
+
+  .rg-fit-table td code {
+    font-size: .75rem;
   }
 }
 
