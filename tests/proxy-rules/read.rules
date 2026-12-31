@@ -1,0 +1,11 @@
+# What the agent reads. On a host where the agent only reads (or Arcane does the writes), these are the whole list.
+-allowGET=(/v[\d.]+)?/_ping
+-allowHEAD=(/v[\d.]+)?/_ping
+-allowGET=(/v[\d.]+)?/version
+-allowGET=(/v[\d.]+)?/info
+-allowGET=(/v[\d.]+)?/containers/json
+-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json
+-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes
+-allowGET=(/v[\d.]+)?/volumes/[a-zA-Z0-9][a-zA-Z0-9_.-]*
+-allowGET=(/v[\d.]+)?/images/sha256:[a-f0-9]{64}/json
+-allowGET=(/v[\d.]+)?/networks
