@@ -1,0 +1,23 @@
+# The test project for the proxy rules: two services, two networks (one internal), a named volume and a bind.
+name: rgapply
+services:
+  web:
+    image: ${IMAGE}
+    command: ["sleep", "600"]
+    environment:
+      REV: ${REV}
+    volumes:
+      - data:/data
+      - ./files:/files:ro
+    networks: [front, back]
+    depends_on: [db]
+  db:
+    image: ${IMAGE}
+    command: ["sleep", "600"]
+    networks: [back]
+volumes:
+  data: {}
+networks:
+  front: {}
+  back:
+    internal: true
