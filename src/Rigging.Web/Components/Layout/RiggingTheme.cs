@@ -28,6 +28,7 @@ internal static class RiggingTheme
             AppbarHeight = Shared.LayoutProperties.AppbarHeight,
             DrawerWidthLeft = "240px",
         },
+        ZIndex = Shared.ZIndex,
         // The shared tokens' sizes, on the levels Rigging's pages use: h4 the page title, h6 a card's.
         Typography = new Typography
         {

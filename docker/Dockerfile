@@ -17,8 +17,9 @@ COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 COPY src/Rigging.Contracts/Rigging.Contracts.csproj src/Rigging.Contracts/
 COPY src/Rigging.Web/Rigging.Web.csproj src/Rigging.Web/
 # The library builds by its own rules and package versions (the nearest Directory files).
-COPY external/OwnWaters/Directory.Build.props external/OwnWaters/Directory.Packages.props external/OwnWaters/global.json \
-     external/OwnWaters/.editorconfig external/OwnWaters/
+COPY external/OwnWaters/Directory.Build.props external/OwnWaters/Directory.Build.targets \
+     external/OwnWaters/Directory.Packages.props external/OwnWaters/global.json external/OwnWaters/.editorconfig \
+     external/OwnWaters/
 COPY external/OwnWaters/src/OwnWaters.UI/OwnWaters.UI.csproj external/OwnWaters/src/OwnWaters.UI/packages.lock.json \
      external/OwnWaters/src/OwnWaters.UI/
 RUN dotnet restore src/Rigging.Web/Rigging.Web.csproj -a "$TARGETARCH"
@@ -44,9 +45,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 # Ubuntu chiseled: no shell, no package manager, runs as the non-root "app" user.
 FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled
-# Which OwnWaters library commit this image was built with (the submodule pointer).
+# Which OwnWaters library commit this image was built with (the submodule pointer), and its release tag if it has one,
+# which the System page shows.
 ARG LIB_REF=unknown
+ARG LIB_TAG=
 LABEL io.github.joshlove007.ownwaters.revision="$LIB_REF"
+ENV OWNWATERS_LIB_TAG="$LIB_TAG"
 COPY --from=slices /rootfs/ /
 WORKDIR /app
 COPY --from=build /app ./

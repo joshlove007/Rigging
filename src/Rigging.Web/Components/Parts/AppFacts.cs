@@ -13,7 +13,13 @@ public sealed record Issue(Tone Tone, string Title, string Detail, string? Href 
 {
     /// <summary>For an app that's down: the app, so it can be quieted from the list.</summary>
     public (string HostId, string AppId)? App { get; init; }
+
+    /// <summary>For a container's problem over time: whose it is, so it can go into its app's item.</summary>
+    public ContainerTrouble? Trouble { get; init; }
 }
+
+/// <summary>What one container of an app has been doing, as a sentence that names it.</summary>
+public sealed record ContainerTrouble(string HostId, string AppId, string Sentence);
 
 /// <summary>How an app is reached, for one line of a list: a short label and a sentence.</summary>
 public sealed record Access(string Label, Tone Tone, string Detail);
@@ -315,6 +321,34 @@ public static class AppFacts
 /// <summary>What the overview lists under "Needs attention", worst first.</summary>
 public static class Attention
 {
+    /// <summary>
+    /// One item for an app that's down: what's known about its containers over time (since when, what stopped them)
+    /// is added to what the item already says, not listed beside it. Problems of apps without such an item stay as they are.
+    /// </summary>
+    public static IReadOnlyList<Issue> Fold(IEnumerable<Issue> issues, IEnumerable<Issue> containerProblems)
+    {
+        var left = containerProblems.ToList();
+        var folded = issues.Select(issue =>
+        {
+            if (issue.App is not { } app)
+            {
+                return issue;
+            }
+
+            var its = left.Where(p => p.Trouble is { } t && (t.HostId, t.AppId) == app).ToList();
+            if (its.Count == 0)
+            {
+                return issue;
+            }
+
+            left.RemoveAll(its.Contains);
+            var sentences = string.Join(" ", its.Select(p => p.Trouble!.Sentence));
+            // The item's own words stay: they carry what HomePort's gate found and what is wrong right now.
+            return issue with { Detail = $"{issue.Detail.TrimEnd('.')}. {sentences}" };
+        }).ToList();
+        return [.. folded, .. left];
+    }
+
     /// <param name="offline">Paired hosts whose agent isn't connected, as (id, name).</param>
     public static IReadOnlyList<Issue> Find(StatusReport report, IReadOnlyList<(string Id, string Name)> offline)
     {
