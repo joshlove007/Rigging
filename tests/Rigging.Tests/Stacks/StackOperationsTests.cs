@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Rigging.Agent;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Secrets;
@@ -18,9 +19,11 @@ public sealed class StackOperationsTests : IDisposable
     private readonly string _state = Path.Combine(AppContext.BaseDirectory, $"stacks-{Guid.NewGuid():N}");
     private readonly ManualTime _time = new();
     private readonly SecretStore _store;
+    private readonly Mailbox _mail = new();
     private readonly AgentAlerts _alerts;
     private readonly HostControlSettings _settings;
     private readonly Dictionary<string, string> _files = new(StringComparer.Ordinal) { [ComposePath] = "services:\n  server:\n    image: ghcr.io/immich-app/immich-server\n" };
+    private readonly HashSet<string> _unreadable = new(StringComparer.Ordinal);
     private List<ContainerInfo> _containers;
     private ArcaneProjects _arcane = new(false, []);
     private IReadOnlyList<WriteCall> _probe = [new("POST /containers/{id}/start", ProbeStates.Blocked)];
@@ -29,7 +32,7 @@ public sealed class StackOperationsTests : IDisposable
     {
         Directory.CreateDirectory(_state);
         _store = new SecretStore(_state, _time);
-        _alerts = new AgentAlerts(_store, new NoTransport(), "host-1", Path.Combine(_state, "none"), _time, TextWriter.Null);
+        _alerts = new AgentAlerts(_store, _mail, "host-1", Path.Combine(_state, "none"), _time, TextWriter.Null) { RetryDelays = [] };
         _settings = new HostControlSettings(_store, _alerts, _time);
         _containers = [Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server:v1.120"), Container(DbId, "immich-db", "db", "postgres:16")];
     }
@@ -54,12 +57,38 @@ public sealed class StackOperationsTests : IDisposable
         new ProjectRegistry(_state, _store), _settings, _store, _alerts, _ => Task.FromResult(_probe), _time)
     {
         ReadFile = path => _files.TryGetValue(path, out var text) ? Encoding.UTF8.GetBytes(text) : null,
+        FileExists = path => _files.ContainsKey(path) || _unreadable.Contains(path),
+        FolderExists = _ => true,
     };
 
-    private void AllowFolder()
+    // A mailbox without a password needs no sealed secret, so a test can confirm it as a working alert target.
+    private async Task AlertsWorkAsync()
     {
-        Assert.True(_settings.Apply(new(StackSettingKinds.AddFolder, Folder)).Ok);
+        var saved = _alerts.Save(new AgentAlertSaveArgs(AgentAlertChannels.Email, new Dictionary<string, string>
+        {
+            ["host"] = "mail.example.com",
+            ["from"] = "rigging@example.com",
+            ["to"] = "admin@example.com",
+        }));
+        Assert.True(saved.Ok, saved.Message);
+        Assert.True((await _alerts.TestAsync(TestContext.Current.CancellationToken)).Ok);
+        var code = Regex.Match(_mail.Sent[^1].Text, "type this code in Rigging: ([A-Z0-9]+)").Groups[1].Value;
+        Assert.True(_alerts.Confirm(code).Ok);
+        await _alerts.Sending;
+    }
+
+    private async Task WidenAsync(string kind, string value, HostControlSettings? settings = null)
+    {
+        var reply = (settings ?? _settings).Apply(new(kind, value));
+        Assert.True(reply.Ok, reply.Message);
+        await _alerts.Sending;
         _time.Advance(HostControlSettings.CoolDown);
+    }
+
+    private async Task AllowFolder()
+    {
+        await AlertsWorkAsync();
+        await WidenAsync(StackSettingKinds.AddFolder, Folder);
     }
 
     private static async Task<StackReply> AdoptAsync(StackOperations ops)
@@ -72,7 +101,7 @@ public sealed class StackOperationsTests : IDisposable
     [Fact]
     public async Task Adopting_records_the_project_and_an_encrypted_snapshot_and_releasing_forgets_both()
     {
-        AllowFolder();
+        await AllowFolder();
         var ops = Ops();
         var adopted = await AdoptAsync(ops);
         Assert.True(adopted.Ok, adopted.Message);
@@ -100,7 +129,7 @@ public sealed class StackOperationsTests : IDisposable
     [Fact]
     public async Task A_plan_whose_basis_moved_is_refused()
     {
-        AllowFolder();
+        await AllowFolder();
         var ops = Ops();
         var plan = await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken);
         _containers[0] = Container(new string('c', 64), "immich-server", "server", "ghcr.io/immich-app/immich-server:v1.121");
@@ -120,7 +149,9 @@ public sealed class StackOperationsTests : IDisposable
         Assert.Contains("No folders are allowed", (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Message, StringComparison.Ordinal);
 
         // Folders wait 15 minutes.
+        await AlertsWorkAsync();
         _settings.Apply(new(StackSettingKinds.AddFolder, Folder));
+        await _alerts.Sending;
         Assert.False((await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Ok);
         _time.Advance(HostControlSettings.CoolDown);
         Assert.True((await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Ok);
@@ -145,8 +176,8 @@ public sealed class StackOperationsTests : IDisposable
     [Fact]
     public async Task A_compose_file_outside_the_allowed_folders_is_refused()
     {
-        _settings.Apply(new(StackSettingKinds.AddFolder, "/path/to/other"));
-        _time.Advance(HostControlSettings.CoolDown);
+        await AlertsWorkAsync();
+        await WidenAsync(StackSettingKinds.AddFolder, "/path/to/other");
         var reply = await Ops().AdoptAsync(new("immich"), TestContext.Current.CancellationToken);
         Assert.Contains("isn't inside an allowed folder", reply.Message, StringComparison.Ordinal);
         Assert.False(StackOperations.Inside("/path/to/other/../docker/x.yaml", ["/path/to/other"]));
@@ -156,7 +187,7 @@ public sealed class StackOperationsTests : IDisposable
     [Fact]
     public async Task An_edited_registry_is_damaged_and_never_written_over()
     {
-        AllowFolder();
+        await AllowFolder();
         var ops = Ops();
         await AdoptAsync(ops);
         var path = Path.Combine(_state, ProjectRegistry.FileName);
@@ -186,12 +217,14 @@ public sealed class StackOperationsTests : IDisposable
     }
 
     [Fact]
-    public void Settings_widen_only_after_the_cool_down_and_narrow_at_once()
+    public async Task Settings_widen_only_after_the_cool_down_and_narrow_at_once()
     {
+        await AlertsWorkAsync();
         Assert.True(_settings.Apply(new(StackSettingKinds.AddProtected, "ghcr.io/example/app")).Ok);
         Assert.Contains("ghcr.io/example/app", _settings.Current().Protected);
 
         _settings.Apply(new(StackSettingKinds.RemoveProtected, "ghcr.io/example/app"));
+        await _alerts.Sending;
         _time.Advance(HostControlSettings.CoolDown - TimeSpan.FromSeconds(1));
         Assert.Contains("ghcr.io/example/app", _settings.Current().Protected);
         _time.Advance(TimeSpan.FromSeconds(1));
@@ -209,10 +242,177 @@ public sealed class StackOperationsTests : IDisposable
         Assert.Equal("/path/to/x", HostControlSettings.Normalize(StackSettingKinds.AddFolder, "/path//to/x/"));
     }
 
-    private sealed class NoTransport : IAlertTransport
+    [Fact]
+    public async Task A_widening_is_refused_without_a_working_alert_target_and_narrowing_is_not()
     {
-        public Task<AlertResult> SendAsync(AlertTarget target, AgentAlert alert, CancellationToken ct) =>
-            Task.FromResult(new AlertResult(true, "ok", false));
+        var refused = _settings.Apply(new(StackSettingKinds.AddFolder, Folder));
+        Assert.False(refused.Ok);
+        Assert.Contains("alert target", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(_settings.Current().Pending);
+        Assert.True(_settings.Apply(new(StackSettingKinds.AddProtected, "example/app")).Ok);
+        Assert.False(_settings.Apply(new(StackSettingKinds.RemoveProtected, "example/app")).Ok);
+        Assert.Contains("example/app", _settings.Current().Protected);
+        await _alerts.Sending;
+    }
+
+    [Fact]
+    public async Task A_widening_whose_warning_never_arrived_does_not_happen()
+    {
+        await AlertsWorkAsync();
+        _mail.Down = true;
+        await WidenAsync(StackSettingKinds.AddFolder, Folder);
+        var state = _settings.Current();
+        Assert.Empty(state.Folders);
+        Assert.Equal(AgentAlertWarnings.Failed, Assert.Single(HostControlSettings.PendingOf(state)).Warning);
+
+        // Asking again warns again, and starts the 15 minutes over.
+        _mail.Down = false;
+        await WidenAsync(StackSettingKinds.AddFolder, Folder);
+        Assert.Equal([Folder], _settings.Current().Folders);
+    }
+
+    [Fact]
+    public async Task A_warning_lost_in_a_restart_is_sent_again_and_the_wait_starts_over()
+    {
+        await AlertsWorkAsync();
+        _mail.Stuck = true;
+        Assert.True(_settings.Apply(new(StackSettingKinds.AddFolder, Folder)).Ok);
+        _time.Advance(HostControlSettings.CoolDown);
+        Assert.Empty(_settings.Current().Folders);
+        await UntilAsync(() => _mail.Held);
+
+        _mail.Stuck = false;
+        _mail.Sent.Clear();
+        var restarted = new HostControlSettings(_store, _alerts, _time);
+        restarted.Resume();
+        await _mail.ArrivedAsync();
+        Assert.Equal("container setting widening asked for", Assert.Single(_mail.Sent).Title);
+        await UntilAsync(() => HostControlSettings.PendingOf(restarted.Current()).SingleOrDefault()?.Warning == AgentAlertWarnings.Delivered);
+        Assert.Empty(restarted.Current().Folders);
+        _time.Advance(HostControlSettings.CoolDown);
+        Assert.Equal([Folder], restarted.Current().Folders);
+    }
+
+    [Theory]
+    [InlineData("include:\n  - other.yaml\nservices: {}\n", "include")]
+    [InlineData("services:\n  a:\n    extends:\n      file: base.yaml\n      service: a\n", "extends")]
+    [InlineData("{services: {a: {\"extends\": {file: base.yaml, service: a}}}}", "extends")]
+    [InlineData("x-base: &b\n  extends:\n    file: base.yaml\n    service: a\nservices:\n  a:\n    <<: *b\n", "extends")]
+    [InlineData("x-all: &all\n  include: [other.yaml]\n<<: *all\nservices: {}\n", "include")]
+    [InlineData("services:\n  a:\n    label_file: labels\n", "label_file")]
+    [InlineData("services:\n  a:\n    env_file: ${SECRETS}/a.env\n", "variable")]
+    [InlineData("services:\n  a:\n    env_file: ../../elsewhere/a.env\n", "allowed folder")]
+    [InlineData("services:\n  a:\n    env_file: missing.env\n", "can't read")]
+    [InlineData("services: [", "isn't YAML")]
+    public async Task A_compose_file_that_reads_what_Rigging_cannot_track_is_refused(string yaml, string why)
+    {
+        await AllowFolder();
+        _files[ComposePath] = yaml;
+        var reply = await Ops().AdoptAsync(new("immich"), TestContext.Current.CancellationToken);
+        Assert.False(reply.Ok);
+        Assert.Contains(why, reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Env_files_are_hashed_into_the_plan_and_kept_in_the_snapshot()
+    {
+        await AllowFolder();
+        var app = Folder + "/immich/";
+        _files[ComposePath] = "services:\n  server:\n    env_file:\n      - ./server.env\n      - path: extra.env\n        required: false\n  db:\n    extends: server\n";
+        _files[app + "server.env"] = "A=1";
+        var ops = Ops();
+        async Task<string> Hash() => (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!.Hash;
+
+        var bare = await Hash();
+        _files[app + ".env"] = "PASSWORD=one";
+        var withEnv = await Hash();
+        _files[app + ".env"] = "PASSWORD=two";
+        var changed = await Hash();
+        _files[app + "server.env"] = "A=2";
+        var envFileChanged = await Hash();
+        Assert.Equal(4, new[] { bare, withEnv, changed, envFileChanged }.Distinct().Count());
+
+        _unreadable.Add(app + "extra.env");
+        Assert.Contains("can't read", (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Message, StringComparison.Ordinal);
+        _unreadable.Clear();
+
+        var adopted = await AdoptAsync(ops);
+        Assert.True(adopted.Ok, adopted.Message);
+        var entry = new ProjectRegistry(_state, _store).Find("immich")!;
+        Assert.Equal(
+            [app + ".env", ComposePath, app + "extra.env", app + "server.env"],
+            entry.Files.Select(f => f.Path).Order(StringComparer.Ordinal));
+        Assert.Empty(entry.Files.Single(f => f.Path == app + "extra.env").Hash);
+        Assert.Contains("PASSWORD=two", _store.Get(StackOperations.SnapshotPrefix + "immich")!.Value, StringComparison.Ordinal);
+        Assert.DoesNotContain("PASSWORD", File.ReadAllText(Path.Combine(_state, ProjectRegistry.FileName)), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("host IPC")]
+    [InlineData("host user namespace")]
+    [InlineData("host cgroups")]
+    [InlineData("another container's processes")]
+    [InlineData("seccomp unconfined")]
+    public async Task A_container_that_loosens_isolation_is_not_adopted(string what)
+    {
+        await AllowFolder();
+        var risk = new RiskFlags(false, false, false, false, false, [],
+            HostIpc: what == "host IPC", HostUserns: what == "host user namespace", HostCgroup: what == "host cgroups",
+            ContainerPid: what == "another container's processes", Unconfined: what == "seccomp unconfined" ? [what] : null);
+        _containers = [Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server", risk)];
+        var reply = await Ops().AdoptAsync(new("immich"), TestContext.Current.CancellationToken);
+        Assert.False(reply.Ok);
+        Assert.Contains(what, reply.Message, StringComparison.Ordinal);
+    }
+
+    private static async Task UntilAsync(Func<bool> done)
+    {
+        for (var i = 0; i < 500 && !done(); i++)
+        {
+            await Task.Delay(10, TestContext.Current.CancellationToken);
+        }
+
+        Assert.True(done());
+    }
+
+    private sealed class Mailbox : IAlertTransport
+    {
+        public List<AgentAlert> Sent { get; } = [];
+        public bool Down { get; set; }
+        public bool Stuck { get; set; }
+
+        /// <summary>A send is being held, never to be answered.</summary>
+        public bool Held { get; private set; }
+
+        public async Task<AlertResult> SendAsync(AlertTarget target, AgentAlert alert, CancellationToken ct)
+        {
+            if (Stuck)
+            {
+                // Never answers, as when the agent is stopped mid-send.
+                Held = true;
+                await new TaskCompletionSource().Task;
+            }
+
+            if (Down)
+            {
+                return new AlertResult(false, "down", false);
+            }
+
+            lock (Sent)
+            {
+                Sent.Add(alert);
+            }
+
+            return new AlertResult(true, "ok", false);
+        }
+
+        public Task ArrivedAsync() => UntilAsync(() =>
+        {
+            lock (Sent)
+            {
+                return Sent.Count > 0;
+            }
+        });
     }
 
     private sealed class FakeOperations(Func<List<ContainerInfo>> containers) : IAgentOperations

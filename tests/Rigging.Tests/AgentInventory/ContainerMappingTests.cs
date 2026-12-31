@@ -92,6 +92,26 @@ public sealed class ContainerMappingTests
     }
 
     [Fact]
+    public void Maps_the_ways_a_container_loosens_its_isolation()
+    {
+        var container = JsonSerializer.Deserialize<DockerContainer>(
+            """
+            {"Id":"abc","Name":"/x","HostConfig":{"IpcMode":"host","UsernsMode":"host","CgroupnsMode":"host",
+             "PidMode":"container:abc123","DeviceCgroupRules":["c *:* rmw"],
+             "SecurityOpt":["seccomp=unconfined","apparmor:unconfined","systempaths=unconfined","no-new-privileges"]}}
+            """, JsonSerializerOptions.Web)!;
+
+        var risk = ContainerMapper.Map(container, SonarrVolumes, null).Risk;
+        Assert.True(risk is { HostIpc: true, HostUserns: true, HostCgroup: true, ContainerPid: true, Devices: true, HostPid: false });
+        Assert.Equal(["AppArmor unconfined", "seccomp unconfined", "unmasked system paths"], risk.Unconfined);
+        Assert.Contains("host IPC", risk.Loosened());
+
+        // With cgroup 1, sharing the host's cgroup namespace is Docker's default.
+        Assert.False(ContainerMapper.Map(container, SonarrVolumes, null, cgroupHostIsDefault: true).Risk.HostCgroup);
+        Assert.Empty(ContainerMapper.Map(Samples.Container("container-published.json"), SonarrVolumes, null).Risk.Loosened());
+    }
+
+    [Fact]
     public void Untrusted_names_are_kept_as_data_and_escaped_in_json()
     {
         var info = ContainerMapper.Map(Samples.Container("container-risky.json"), SonarrVolumes, null);

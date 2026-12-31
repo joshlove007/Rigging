@@ -182,7 +182,29 @@ public sealed record RiskFlags(
     bool HostPid,
     bool DockerSocketMounted,
     bool Devices,
-    IReadOnlyList<string> CapAdd);
+    IReadOnlyList<string> CapAdd,
+    bool HostIpc = false,
+    bool HostUserns = false,
+    bool HostCgroup = false,
+    bool ContainerPid = false,
+    IReadOnlyList<string>? Unconfined = null)
+{
+    /// <summary>
+    /// The other ways a container steps out of Docker's isolation, in words: the host's IPC, user or cgroup namespace,
+    /// another container's processes, or a security profile turned off. Empty from an agent that didn't report them.
+    /// </summary>
+    public IReadOnlyList<string> Loosened() =>
+    [
+        .. new[]
+        {
+            HostIpc ? "host IPC" : null,
+            HostUserns ? "host user namespace" : null,
+            HostCgroup ? "host cgroups" : null,
+            ContainerPid ? "another container's processes" : null,
+        }.OfType<string>(),
+        .. Unconfined ?? [],
+    ];
+}
 
 /// <summary>What <c>cert.status</c> found when it opened a TLS connection to an address.</summary>
 /// <param name="NotBefore">When the certificate started to be valid; null from agents older than this field.</param>

@@ -118,6 +118,37 @@ public sealed partial class AgentAlertsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_warning_still_marked_as_sending_is_sent_again_on_start_and_the_wait_starts_over()
+    {
+        var first = await WorkingAsync();
+        Assert.True(first.Save(Ntfy(NewTopic)).Ok);
+        await first.Sending;
+        first.Dispose();
+
+        // As the store reads after a stop between saving the change and recording how its warning went.
+        var store = Store();
+        var pending = store.Get(AgentAlerts.PendingName)!;
+        store.ChangeReserved(new Dictionary<string, SecretPut?>
+        {
+            [AgentAlerts.PendingName] = new(pending.Kind,
+                pending.Value.Replace($"\"{AgentAlertWarnings.Delivered}\"", $"\"{AgentAlertWarnings.Sending}\"", StringComparison.Ordinal), pending.UsedBy),
+        });
+
+        _transport.Sent.Clear();
+        _time.Advance(AgentAlerts.CoolDown);
+        using var restarted = Alerts();
+        restarted.Resume();
+        await restarted.Sending;
+
+        var warning = Assert.Single(_transport.Sent);
+        Assert.Equal(Topic, warning.Target.Topic);
+        Assert.Contains("being moved", warning.Alert.Title, StringComparison.Ordinal);
+        var view = restarted.View();
+        Assert.Equal(AgentAlertWarnings.Delivered, view.Pending!.Warning);
+        Assert.Equal(_time.GetUtcNow() + AgentAlerts.CoolDown, view.Pending.EffectiveAt);
+    }
+
+    [Fact]
     public async Task Moving_a_working_target_warns_it_and_waits_fifteen_minutes_on_the_agents_clock()
     {
         using var alerts = await WorkingAsync();

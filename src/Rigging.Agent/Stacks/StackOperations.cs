@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Rigging.Agent.Alerts;
+using Rigging.Agent.Inventory;
 using Rigging.Agent.Secrets;
 using Rigging.Contracts;
 
@@ -32,6 +33,13 @@ internal sealed class StackOperations(
 
     /// <summary>Reads a compose file at its host path; null when it can't be read. Tests swap in their own.</summary>
     internal Func<string, byte[]?> ReadFile { get; init; } = ReadRegularFile;
+
+    /// <summary>Whether anything is at a host path, readable or not (a link counts). Tests swap in their own.</summary>
+    internal Func<string, bool> FileExists { get; init; } =
+        path => File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null;
+
+    /// <summary>Whether the agent sees a folder at a host path. Tests swap in their own.</summary>
+    internal Func<string, bool> FolderExists { get; init; } = Directory.Exists;
 
     private sealed record Snapshot(IReadOnlyDictionary<string, string> Files);
 
@@ -213,7 +221,7 @@ internal sealed class StackOperations(
                 risk.Privileged ? "privileged" : null, risk.HostNetwork ? "host network" : null, risk.HostPid ? "host PID" : null,
                 risk.DockerSocketMounted ? "the Docker socket" : null, risk.Devices ? "host devices" : null,
                 risk.CapAdd.Count > 0 ? "added capabilities" : null,
-            }.OfType<string>().ToList();
+            }.OfType<string>().Concat(risk.Loosened()).ToList();
             if (risky.Count > 0)
             {
                 problems.Add($"{name} uses {string.Join(", ", risky)}.");
@@ -228,6 +236,11 @@ internal sealed class StackOperations(
         var files = containers.SelectMany(c => c.Compose!.ConfigFiles).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         var snapshot = new Dictionary<string, string>(StringComparer.Ordinal);
         var recorded = new List<RegistryFile>();
+        if (containers.Any(c => c.LabelKeys.Contains("com.docker.compose.project.environment_file")))
+        {
+            problems.Add("It was started with --env-file, which Rigging doesn't track.");
+        }
+
         if (files.Count == 0)
         {
             problems.Add("Docker doesn't say which compose files made it.");
@@ -238,51 +251,7 @@ internal sealed class StackOperations(
         }
         else
         {
-            var workingDirs = containers.Select(c => c.Compose!.WorkingDir).OfType<string>().Distinct(StringComparer.Ordinal);
-            var envFiles = workingDirs.Select(d => d.TrimEnd('/') + "/.env").Where(e => !files.Contains(e));
-            var size = 0;
-            foreach (var (path, required) in files.Select(f => (f, true)).Concat(envFiles.Select(f => (f, false))))
-            {
-                if (!Inside(path, state.Folders))
-                {
-                    if (required)
-                    {
-                        problems.Add($"{path} isn't inside an allowed folder.");
-                    }
-
-                    continue;
-                }
-
-                if (ReadFile(path) is not { } bytes)
-                {
-                    if (required)
-                    {
-                        problems.Add($"The agent can't read {path}: mount the allowed folder into the agent at the same path, read-only.");
-                    }
-
-                    continue;
-                }
-
-                size += bytes.Length;
-                snapshot[path] = Encoding.UTF8.GetString(bytes);
-                if (required)
-                {
-                    try
-                    {
-                        recorded.Add(new RegistryFile(path, registry.FileHash(bytes)));
-                    }
-                    catch (AgentRefusal e)
-                    {
-                        problems.Add(e.Message);
-                        break;
-                    }
-                }
-            }
-
-            if (size > MaxSnapshotBytes)
-            {
-                problems.Add("Its compose files and .env are larger than 256 KB together.");
-            }
+            TrackFiles(containers, files, state, problems, snapshot, recorded);
         }
 
         if (problems.Count > 0)
@@ -306,6 +275,99 @@ internal sealed class StackOperations(
                     [.. of.Select(c => c.Id).Order(StringComparer.Ordinal)]);
             })]);
         return new(entry, new Snapshot(snapshot), [], services);
+    }
+
+    // Every file that shapes the project, hashed into the entry (and so into the plan's basis) and kept in the
+    // snapshot: the compose files, the .env beside the project (watched even while there's none), and each env_file.
+    // One that's there but can't be read, or reads files Rigging can't follow, stops the adoption.
+    private void TrackFiles(
+        IReadOnlyList<ContainerInfo> containers, IReadOnlyList<string> composeFiles, HostControlSettings.State state,
+        List<string> problems, Dictionary<string, string> snapshot, List<RegistryFile> recorded)
+    {
+        var projectDirs = containers
+            .Select(c => c.Compose!.WorkingDir ?? (c.Compose.ConfigFiles.Count > 0 ? c.Compose.ConfigFiles[0][..Math.Max(0, c.Compose.ConfigFiles[0].LastIndexOf('/'))] : null))
+            .OfType<string>().Select(d => d.TrimEnd('/')).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var size = 0;
+        var envFiles = new List<EnvFile>();
+
+        byte[]? Track(string path, bool required)
+        {
+            if (!seen.Add(path))
+            {
+                return null;
+            }
+
+            if (!Inside(path, state.Folders))
+            {
+                problems.Add($"{path} isn't inside an allowed folder.");
+                return null;
+            }
+
+            if (!required && !FileExists(path))
+            {
+                recorded.Add(new RegistryFile(path, ""));
+                return null;
+            }
+
+            if (ReadFile(path) is not { } bytes)
+            {
+                problems.Add($"The agent can't read {path}: it must be a plain file (not a link) of at most 256 KB, in a folder mounted into the agent at the same path, read-only.");
+                return null;
+            }
+
+            size += bytes.Length;
+            snapshot[path] = Encoding.UTF8.GetString(bytes);
+            try
+            {
+                recorded.Add(new RegistryFile(path, registry.FileHash(bytes)));
+            }
+            catch (AgentRefusal e)
+            {
+                problems.Add(e.Message);
+            }
+
+            return bytes;
+        }
+
+        foreach (var file in composeFiles)
+        {
+            if (Track(file, required: true) is { } bytes)
+            {
+                var (reads, problem) = ComposeFiles.Inspect(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+                if (problem is not null)
+                {
+                    problems.Add($"{file} {problem}.");
+                }
+
+                envFiles.AddRange(reads);
+            }
+        }
+
+        foreach (var dir in projectDirs)
+        {
+            // "No .env" is only worth recording when the agent can see the folder it would be in.
+            if (Inside(dir + "/.env", state.Folders) && !FolderExists(dir))
+            {
+                problems.Add($"The agent can't see {dir}: mount it into the agent at the same path, read-only.");
+            }
+
+            Track(dir + "/.env", required: false);
+        }
+
+        // Compose resolves a relative env_file against the project folder.
+        foreach (var env in envFiles.Distinct().OrderByDescending(e => e.Required).ThenBy(e => e.Path, StringComparer.Ordinal))
+        {
+            foreach (var dir in env.Path.StartsWith('/') ? [""] : projectDirs)
+            {
+                Track(ContainerMapper.NormalizePath(env.Path.StartsWith('/') ? env.Path : dir + "/" + env.Path), env.Required);
+            }
+        }
+
+        if (size > MaxSnapshotBytes)
+        {
+            problems.Add("Its compose and environment files are larger than 256 KB together.");
+        }
     }
 
     private StackPlan Plan(string op, RegistryEntry entry, IReadOnlyList<string> steps)

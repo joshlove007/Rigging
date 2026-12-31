@@ -24,7 +24,7 @@ internal static class ContainerMapper
     /// <param name="imageExposedPorts">The image's <c>ExposedPorts</c> keys, used when the container lists none.</param>
     public static ContainerInfo Map(
         DockerContainer container, IReadOnlyDictionary<string, DockerVolume> volumes, string? imageDigest, IReadOnlyList<string>? daemonSockets = null,
-        IReadOnlyList<string>? imageExposedPorts = null)
+        IReadOnlyList<string>? imageExposedPorts = null, bool cgroupHostIsDefault = false)
     {
         ArgumentNullException.ThrowIfNull(container);
         ArgumentNullException.ThrowIfNull(volumes);
@@ -47,7 +47,7 @@ internal static class ContainerMapper
             [.. mounts.OrderBy(m => m.Destination, StringComparer.Ordinal).Select(m => MapMount(m, volumes))],
             labels.Keys,
             labels.Allowed,
-            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets),
+            MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets, cgroupHostIsDefault),
             container.State?.ExitCode,
             ExposedPorts: MapExposedPorts(container.Config?.ExposedPorts is { Count: > 0 } own ? own : imageExposedPorts));
     }
@@ -287,7 +287,7 @@ internal static class ContainerMapper
 
     private static RiskFlags MapRisk(
         DockerHostConfig? host, IReadOnlyList<DockerMount> mounts, IReadOnlyDictionary<string, DockerVolume> volumes,
-        IReadOnlyList<string> daemonSockets) => new(
+        IReadOnlyList<string> daemonSockets, bool cgroupHostIsDefault) => new(
         host?.Privileged ?? false,
         host?.NetworkMode == "host",
         host?.PidMode == "host",
@@ -295,8 +295,46 @@ internal static class ContainerMapper
             || (NormalizePath(HostPath(m, volumes)) is { } path
                 && (IsDockerSocket(path) || daemonSockets.Any(socket => ContainsPath(path, socket))))
             || IsConfiguredPipe(m.Source, daemonSockets)),
-        host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true,
-        host?.CapAdd ?? []);
+        host?.Devices is { Count: > 0 } || host?.HasDeviceRequests == true || host?.DeviceCgroupRules is { Count: > 0 },
+        host?.CapAdd ?? [],
+        HostIpc: host?.IpcMode == "host",
+        HostUserns: host?.UsernsMode == "host",
+        HostCgroup: host?.CgroupnsMode == "host" && !cgroupHostIsDefault,
+        ContainerPid: host?.PidMode?.StartsWith("container:", StringComparison.Ordinal) == true,
+        Unconfined: Unconfined(host?.SecurityOpt));
+
+    // The security profiles --security-opt turns off or swaps: "seccomp=unconfined" (or the old "seccomp:unconfined").
+    // A seccomp profile of the container's own counts too, since it can allow anything. Null when nothing is loosened.
+    private static IReadOnlyList<string>? Unconfined(IReadOnlyList<string>? options)
+    {
+        var found = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var option in options ?? [])
+        {
+            var at = option.IndexOfAny(['=', ':']);
+            if (at < 0)
+            {
+                continue;
+            }
+
+            var (key, value) = (option[..at], option[(at + 1)..]);
+            var off = value == "unconfined";
+            var words = key switch
+            {
+                "seccomp" when off => "seccomp unconfined",
+                "seccomp" when value != "builtin" => "its own seccomp profile",
+                "apparmor" when off => "AppArmor unconfined",
+                "systempaths" when off => "unmasked system paths",
+                "label" when value == "disable" => "SELinux labels off",
+                _ => null,
+            };
+            if (words is not null)
+            {
+                found.Add(words);
+            }
+        }
+
+        return found.Count == 0 ? null : [.. found];
+    }
 
     // The host path a mount exposes: a bind's source, or the device of a local volume mounted with "o=bind". Ordinary
     // named volumes live in Docker's own storage and have none.

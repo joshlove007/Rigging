@@ -1031,6 +1031,7 @@ else
         if (container.Risk.DockerSocketMounted) risks.Add("Docker socket");
         if (container.Risk.Devices) risks.Add("devices");
         risks.AddRange(container.Risk.CapAdd);
+        risks.AddRange(container.Risk.Loosened());
         return risks;
     }
 }

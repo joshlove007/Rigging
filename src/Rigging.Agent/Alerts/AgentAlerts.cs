@@ -157,9 +157,7 @@ internal sealed class AgentAlerts : IDisposable
             return Done("Saved. Send a test alert, then type its code here: the target counts once that works.");
         }
 
-        Warn(warn, requested, new AgentAlert("alerts are being moved",
-            $"Someone asked Rigging to send this host's alerts to {target.Destination()} instead. That takes effect at {Clock(effective)} UTC, " +
-            "once the new target passed a test, unless it's cancelled on Rigging's Alerts page. If this wasn't you, cancel it and check who has admin access."));
+        Warn(warn, requested, ChangeWarning(target, effective));
         return Done($"Saved. Send a test alert to it and type its code here. It takes over from the current target at {Clock(effective)} UTC at the earliest, once the current target has been warned (the warning is going out now).");
     }
 
@@ -271,10 +269,60 @@ internal sealed class AgentAlerts : IDisposable
             (current, effective, requested) = (active.Target, now + CoolDown, now);
         }
 
-        Warn(current, requested, new AgentAlert("alerts are being turned off",
-            $"Someone asked Rigging to stop this host's alerts. That takes effect at {Clock(effective)} UTC unless it's cancelled on Rigging's Alerts page. " +
-            "Until a new target works, Rigging can't turn on container writes on this host. If this wasn't you, cancel it and check who has admin access."));
+        Warn(current, requested, ChangeWarning(null, effective));
         return Done($"The alert target goes at {Clock(effective)} UTC at the earliest, once it has been warned (the warning is going out now).");
+    }
+
+    // The warning the target in effect gets about a pending change: a move, or (no new target) turning alerts off.
+    private static AgentAlert ChangeWarning(AlertTarget? target, DateTimeOffset effective) => target is null
+        ? new AgentAlert("alerts are being turned off",
+            $"Someone asked Rigging to stop this host's alerts. That takes effect at {Clock(effective)} UTC unless it's cancelled on Rigging's Alerts page. " +
+            "Until a new target works, Rigging can't turn on container writes on this host. If this wasn't you, cancel it and check who has admin access.")
+        : new AgentAlert("alerts are being moved",
+            $"Someone asked Rigging to send this host's alerts to {target.Destination()} instead. That takes effect at {Clock(effective)} UTC, " +
+            "once the new target passed a test, unless it's cancelled on Rigging's Alerts page. If this wasn't you, cancel it and check who has admin access.");
+
+    /// <summary>
+    /// Run when the agent starts: a warning still marked as being sent was lost with the last process, so it's sent
+    /// again, and the 15 minutes start over, since the person may only hear of the change now.
+    /// </summary>
+    public void Resume()
+    {
+        AlertTarget current;
+        Pending pending;
+        lock (_gate)
+        {
+            if (Read<Active>(ActiveName) is not { } active || Read<Pending>(PendingName) is not { Warning: AgentAlertWarnings.Sending } waiting)
+            {
+                return;
+            }
+
+            (current, pending) = (active.Target, waiting with { RequestedAt = _time.GetUtcNow() });
+            if (!Write(new Dictionary<string, object?> { [PendingName] = pending }, out _))
+            {
+                return;
+            }
+        }
+
+        Warn(current, pending.RequestedAt, ChangeWarning(pending.Target, pending.RequestedAt + CoolDown));
+    }
+
+    /// <summary>
+    /// A warning about something that's about to change, to the target in effect, in the background;
+    /// <paramref name="done"/> hears whether it was delivered. With no working target it hears no, at once.
+    /// </summary>
+    public void SendWarning(AgentAlert alert, Action<bool> done)
+    {
+        Tick();
+        if (Read<Active>(ActiveName) is { } active)
+        {
+            Deliver(active.Target, alert, WarningTries, result => done(result.Delivered));
+        }
+        else
+        {
+            Log($"warning not sent (no alert target): {alert.Title}");
+            done(false);
+        }
     }
 
     /// <summary><c>alerts.cancel</c>: drops a pending change, at once.</summary>
@@ -378,6 +426,15 @@ internal sealed class AgentAlerts : IDisposable
     /// <summary>Calls <see cref="Tick"/> every 30 seconds until <paramref name="ct"/> ends, so a change takes effect on time.</summary>
     public async Task RunAsync(CancellationToken ct)
     {
+        try
+        {
+            Resume();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or AgentRefusal or JsonException)
+        {
+            Log("couldn't send the waiting alert warning again");
+        }
+
         while (!ct.IsCancellationRequested)
         {
             try
