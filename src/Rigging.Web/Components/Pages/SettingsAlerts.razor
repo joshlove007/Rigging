@@ -34,7 +34,7 @@
                 <MudText Typo="Typo.body2" Class="rg-muted mb-2">
                     These always go out, straight from Rigging, ahead of anything else: @string.Join(", ", Tier0.Select(e => Alert.Words(e)).Select(w => char.ToLowerInvariant(w[0]) + w[1..])).
                 </MudText>
-                <MudText Typo="Typo.body2" Class="rg-muted mb-2">A failed backup of Rigging's database always alerts too, at most once a day.</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">A failed backup of Rigging's database always alerts too, at most once a day, and so does an app behind a VPN going out from your home address.</MudText>
                 <MudSwitch @bind-Value="_expiry" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ExpiryWarning)" />
                 <MudSwitch @bind-Value="_containers" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ContainerProblem)" />
                 <MudSwitch @bind-Value="_drift" Color="Color.Primary" Label="@Alert.Words(AlertEvent.Drift)" />

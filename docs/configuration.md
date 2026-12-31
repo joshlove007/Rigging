@@ -874,6 +874,41 @@ out-of-memory flag need an agent from this release; an older one still gets the 
 clears the out-of-memory flag when a container starts again, so one that is restarted straight away shows as "keeps
 restarting" (if it happens often enough) rather than "ran out of memory".
 
+## VPN containers
+
+**VPN** lists the VPN containers on your hosts: every gluetun, and another VPN client (its image name says VPN or
+WireGuard, and it has the `NET_ADMIN` capability) that others use as their network (`network_mode: "container:..."`, or
+`service:` in Compose). For each it shows whether it
+is healthy, the apps that use it and, for gluetun, where it goes out from and the forwarded port it reports. Some
+providers' forwarded ports (AirVPN's among them) are set up outside gluetun, which then reports none.
+
+**How it's read.** The host's agent sends `GET` requests to gluetun's control server on port 8000
+(`/v1/publicip/ip`, `/v1/vpn/status`, `/v1/portforward`). It finds it where port 8000 of the container is published, or on
+the container's own address when the agent shares a Docker network with it. If it can do neither, or the control server
+asks for a key (gluetun 3.42 and newer do for every request), save its address and an API key under *VPN > Control
+servers*. Rigging never reads a VPN container's environment or logs, where its keys are.
+
+**The leak check.** The agent reads the public address its host goes out from (two of `api.ipify.org`,
+`checkip.amazonaws.com` and `ipv4.icanhazip.com` have to agree), and Rigging compares gluetun's address with that. Apps
+that use the VPN's network go out where it does. The address gluetun reports is the one it looked up when its tunnel last
+connected. It's checked about every 5 minutes.
+
+When it can't be sure, it says **Leak not checked**, never **Not leaking**: the agent couldn't read your address, the VPN
+is off, the exit is IPv6 (only your IPv4 address is read), the agent isn't connected, or the last reading is more than 15
+minutes old. The addresses under *Settings > Address and framing* count as yours too: an exit that matches one is a leak,
+but differing from them proves nothing.
+
+**Alerts and Attention.** A VPN that goes out from your own address, or an app that used a VPN and now has its own
+network, always alerts. An app left with no network (its VPN container restarted, stopped or was recreated) is said after
+two minutes and alerts with **Containers crashing, out of memory, unhealthy or stopped**. If an app no longer needs its
+VPN, say so on the VPN page and Rigging stops warning about it.
+
+**Restart VPN and its apps** restarts the VPN container, waits for it to start (up to 90 seconds for its health check),
+then restarts each app that uses its network and is running (or that Docker couldn't start); stopped ones stay stopped.
+It needs [Arcane](#arcane) on that
+host, with a key that may restart containers. If a step fails, the message names the apps that may have no network. An app
+that was left pointing at a recreated VPN container has to be redeployed: a restart can't fix it.
+
 ## Drift
 
 Every 15 minutes, and when you press **Check again** on the Overview page, Rigging reads back what it set up and lists

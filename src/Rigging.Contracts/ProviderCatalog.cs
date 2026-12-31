@@ -1,6 +1,6 @@
 namespace Rigging.Contracts;
 
-public enum ConnectionKind { Dns, Containers, Portal, ReverseProxy, Router, Registry }
+public enum ConnectionKind { Dns, Containers, Portal, ReverseProxy, Router, Registry, Vpn }
 
 /// <summary>One setting of a connection. Secrets are write-only.</summary>
 public sealed record ProviderField(
@@ -30,6 +30,7 @@ public static class ProviderCatalog
     public const string CaddyEdge = "caddy-edge";
     public const string Unifi = "unifi";
     public const string Registry = "registry";
+    public const string Gluetun = "gluetun";
 
     public static readonly IReadOnlyList<ProviderType> All =
     [
@@ -89,6 +90,20 @@ public static class ProviderCatalog
             new("username", "User name"),
             new("password", "Password or access token", Secret: true) { Password = true },
         ]),
+        new(Gluetun, ConnectionKind.Vpn, "Gluetun control server", true,
+        [
+            new("url", "Control server address", Help: "Such as http://192.168.1.10:8000"),
+            new("container", "VPN container", Help: "The gluetun container's name, such as gluetun"),
+            new("apiKey", "API key", Secret: true, Required: false, Help: "Only if its control server asks for one"),
+        ])
+        {
+            Steps =
+            [
+                "Rigging finds the control server by itself when the VPN container publishes port 8000 and asks for no key.",
+                "Otherwise enter its address here. It answers on port 8000 of the VPN container.",
+                "If it asks for a key: make one with docker run --rm qmcgaw/gluetun genkey, give gluetun an apikey role for GET /v1/publicip/ip, GET /v1/vpn/status and GET /v1/portforward, and enter the same key here.",
+            ],
+        },
     ];
 
     public static ProviderType? Find(string? id) => All.FirstOrDefault(p => p.Id == id);

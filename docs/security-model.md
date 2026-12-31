@@ -23,8 +23,8 @@ wiring plans (design §5) come in v1.
    [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
-   `compose.deploy`, `tunnel.deploy`, `arcane.action`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
+   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`, `vpn.status`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
+   `compose.deploy`, `tunnel.deploy`, `arcane.action`, `vpn.restart`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `edge.deploy`, `edge.remove`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`
    and `stack.settings` (below); it reads reverse proxy rules
@@ -266,6 +266,13 @@ names an app, and the agent finds that app's containers itself. It refuses to st
 an app whose containers keep data in their writable layers (which a recreate loses) unless the admin chose "Redeploy
 anyway" ([design.md §4.3](design.md#43-operations)). Arcane, and any
 key that can deploy through it, are as powerful as root on that host.
+
+**VPN containers** ([configuration.md](configuration.md#vpn-containers)) keep private keys in their environment, which
+the agent never reads. `vpn.status` sends only `GET` requests to gluetun's control server (at the address saved for that
+container, or port 8000 where the inventory says it can be reached, without a key) and to the address services; a saved
+key only goes to the address it was saved for, with no redirects followed. It needs nothing new from Docker or the socket
+proxy. `vpn.restart` names a VPN container only: the agent checks it is one, finds its apps itself and restarts them
+through Arcane, never Rigging or Arcane itself.
 
 ### Your own compose file
 

@@ -397,6 +397,7 @@ else
     {
         ConnectionKind.Containers => "Pick the Docker host this Arcane manages",
         ConnectionKind.Registry => "Pick the host that runs these images: its agent only uses the sign-in for its own",
+        ConnectionKind.Vpn => "Pick the host that runs the VPN container",
         _ => "Any host that's usually on",
     };
 
@@ -447,6 +448,7 @@ else
                 "url" when edit.Type.Id == ProviderCatalog.Unifi => "https://192.168.1.1",
                 "url" when edit.Type.Id == ProviderCatalog.SynologyProxy => "https://192.168.1.10:5001",
                 "url" when edit.Type.Id == ProviderCatalog.Registry => "ghcr.io",
+                "url" when edit.Type.Id == ProviderCatalog.Gluetun => "http://192.168.1.10:8000",
                 "webUrl" => "https://containers.example.com",
                 "zones" => "subscription-id/resource-group/example.com",
                 "names" => "myhome",

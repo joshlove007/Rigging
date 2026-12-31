@@ -276,6 +276,8 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         ["SettingsAlerts.razor"] = ["on => Choose(admin.Id, on)", "TestAsync"],
         ["SettingsBackups.razor"] = ["BackUpNowAsync"],
         ["SettingsDns.razor"] = ["ReloadAsync"],
+        // Reads the host's containers and VPN status again.
+        ["VpnPage.razor"] = ["() => CheckNowAsync(host.HostId)"],
         // Dates a person types in for things Rigging can't read.
         ["SettingsExpiring.razor"] = ["() => ClearAsync(item)", "() => Edit(item)", "() => SaveAsync(item)", "() => _editing = null", "CheckAsync"],
         ["TestButton.razor"] = ["() => OnTest.InvokeAsync(Channel)"],

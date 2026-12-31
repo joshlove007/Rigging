@@ -40,6 +40,9 @@ internal enum AlertEvent
 
     /// <summary>Rigging's addresses, the sites that may frame it or the proxies it believes changed (tier 0).</summary>
     AccessChange,
+
+    /// <summary>An app behind a VPN goes out from this network instead. Always sent.</summary>
+    VpnLeak,
 }
 
 /// <summary>
@@ -81,6 +84,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.PublicAddressChanged => "public-address-changed",
         AlertEvent.Drift => "drift",
         AlertEvent.AccessChange => "access-change",
+        AlertEvent.VpnLeak => "vpn-leak",
         _ => "test",
     };
 
@@ -98,6 +102,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.PublicAddressChanged => "Public IP changed",
         AlertEvent.Drift => "Something Rigging set up was changed or removed",
         AlertEvent.AccessChange => "Address and framing changes",
+        AlertEvent.VpnLeak => "An app behind a VPN going out from your home address",
         _ => "Test",
     };
 }
