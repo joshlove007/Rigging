@@ -57,17 +57,15 @@
                     <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="() => SaveAsync(removeBackground: true)">Remove</MudButton>
                 }
             </div>
-            <MudNumericField T="int" @bind-Value="_dim" Label="Darken the photo (%)" Min="@SignInPageSettings.MinDim" Max="@SignInPageSettings.MaxDim" Variant="Variant.Outlined" Class="mt-4" />
+            <MudNumericField T="int" @bind-Value="_dim" Label="Darken the photo (%)" Min="@SignInPageSettings.MinDim" Max="@SignInPageSettings.MaxDim" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
 
             @if (_error is { } error)
             {
                 <MudAlert Severity="Severity.Error" Class="mt-4">@error</MudAlert>
             }
-            <div class="rg-field-row mt-4">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="() => SaveAsync(removeBackground: false)" Disabled="_busy">Save</MudButton>
-                <a href="/signin?preview=1" target="_blank" rel="noopener">Preview the sign-in page</a>
-            </div>
+            <p class="mt-4"><a href="/signin?preview=1" target="_blank" rel="noopener">Preview the sign-in page</a> (saved settings only)</p>
         </MudPaper>
+        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="() => SaveAsync(removeBackground: false)" OnDiscard="Discard" />
     </ChildContent>
     <Otherwise>
         <a class="rg-button rg-button-link" href="/settings/sign-in/page" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
@@ -92,13 +90,31 @@
     private byte[]? _upload;
     private string? _error;
     private bool _busy;
+    private readonly FormSnapshot _saved = new();
 
-    protected override void OnInitialized()
+    // The fields the bar saves; a chosen photo counts as a change (its bytes don't need comparing).
+    private object Snapshot => new
     {
+        _layout, _title, _text, _resetUrl, _resetText, _usernameUrl, _usernameText, _registerUrl, _registerText, _newTab, _dim,
+        Photo = _upload is not null,
+    };
+
+    protected override void OnInitialized() => Load();
+
+    private void Discard()
+    {
+        _error = null;
+        Load();
+    }
+
+    private void Load()
+    {
+        _upload = null;
         var page = Store.Current;
         (_layout, _title, _text, _newTab, _dim) = (page.Layout, page.Title, page.Text, page.NewTab, page.Dim);
         (_resetUrl, _resetText, _usernameUrl, _usernameText, _registerUrl, _registerText) =
             (page.ResetUrl, page.ResetText, page.ForgotUsernameUrl, page.ForgotUsernameText, page.RegisterUrl, page.RegisterText);
+        _saved.Take(Snapshot);
     }
 
     private async Task ReadAsync(IBrowserFile file)
@@ -137,7 +153,9 @@
             }
 
             static string? Value(string? text) => text?.Trim() is { Length: > 0 } value ? value : null;
-            var draft = new SignInPageSettings
+            // Remove applies at once and isn't part of the form: it removes the photo from what's stored and leaves any
+            // unsaved edits for the bar.
+            var draft = removeBackground ? Store.Current : new SignInPageSettings
             {
                 Layout = _layout,
                 Title = Value(_title),
@@ -152,11 +170,15 @@
                 Dim = _dim,
             };
             _error = await Store.SaveAsync(draft, removeBackground ? null : _upload, removeBackground, actor, Client.Address);
-            if (_error is null)
+            if (_error is null && removeBackground)
             {
-                _upload = null;
-                _dim = Store.Current.Dim;
-                Snackbar.Add("Saved.", Severity.Success);
+                Snackbar.Add("Background photo removed", Severity.Normal);
+            }
+            else if (_error is null)
+            {
+                // What was stored (trimmed, the photo applied), so the bar goes away.
+                Load();
+                Snackbar.Add("Sign-in page saved", Severity.Normal);
             }
         }
         finally

@@ -1,0 +1,68 @@
+@* The settings form save model: a sticky bar at the bottom of the page, shown only while the form has unsaved
+   changes, with Discard and Save. Leaving the page with changes asks first. Ported from HomePort
+   (src/HomePort.Web/Components/Admin/UnsavedChangesBar.razor at ae4644a4, rules in its docs/development.md, "Settings
+   forms"); only the class names changed. *@
+@inject IDialogService Dialogs
+
+@if (Dirty)
+{
+    <div class="rg-unsaved" role="region" aria-label="Unsaved changes">
+        <span class="rg-unsaved-text" role="status">
+            <MudIcon Icon="@Icons.Material.Outlined.Edit" Size="Size.Small" aria-hidden="true" />
+            Unsaved changes
+        </span>
+        <span class="rg-unsaved-actions">
+            <MudButton Variant="Variant.Text" OnClick="OnDiscard" Disabled="Busy" Class="rg-unsaved-discard">Discard</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="OnSave" Disabled="@(Busy || !CanSave)" Class="rg-unsaved-save">
+                @(Busy ? "Saving…" : "Save")
+            </MudButton>
+        </span>
+    </div>
+}
+<NavigationLock ConfirmExternalNavigation="Guarded" OnBeforeInternalNavigation="ConfirmLeaveAsync" />
+
+@code {
+    /// <summary>Whether the form differs from what was saved (<see cref="FormSnapshot.IsDirty"/>).</summary>
+    [Parameter]
+    public bool Dirty { get; set; }
+
+    /// <summary>
+    /// Other unsaved edits on the page that this bar doesn't save (an open editor panel with its own Save): leaving still
+    /// asks first, but the bar stays hidden for them.
+    /// </summary>
+    [Parameter]
+    public bool OtherUnsaved { get; set; }
+
+    /// <summary>Whether leaving the page (a link, Back, reload, closing the tab) asks first.</summary>
+    internal bool Guarded => Dirty || OtherUnsaved;
+
+    /// <summary>A save is running: both buttons wait.</summary>
+    [Parameter]
+    public bool Busy { get; set; }
+
+    /// <summary>Whether Save may be used: false while the page waits for something first, such as a confirmation.</summary>
+    [Parameter]
+    public bool CanSave { get; set; } = true;
+
+    [Parameter]
+    public EventCallback OnSave { get; set; }
+
+    /// <summary>Puts the saved values back (<see cref="FormSnapshot.Restore{T}"/>).</summary>
+    [Parameter]
+    public EventCallback OnDiscard { get; set; }
+
+    private async Task ConfirmLeaveAsync(LocationChangingContext context)
+    {
+        if (!Guarded)
+        {
+            return;
+        }
+
+        var leave = await Dialogs.ShowMessageBoxAsync("Discard unsaved changes?", "You changed this page without saving.",
+            yesText: "Discard", cancelText: "Keep editing");
+        if (leave != true)
+        {
+            context.PreventNavigation();
+        }
+    }
+}

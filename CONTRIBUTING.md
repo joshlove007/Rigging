@@ -26,6 +26,20 @@ Rigging borrows **ideas** from other self-hosting tools, never their code, recip
 - Comments only where something isn't obvious.
 - Tests use xunit. Add tests for behavior you introduce or fix.
 
+## Settings forms
+
+Rigging uses HomePort's save model, so the suite saves one way:
+
+- A settings form has no Save button of its own. `UnsavedChangesBar` sticks to the bottom of the page while the form
+  differs from what was loaded ("Unsaved changes · Discard · Save"), and leaving the page with changes asks first.
+  `FormSnapshot` tells the bar whether the form changed: `Take` it after loading and after every save. Snapshot a
+  typed password as "something was typed", never the password itself.
+- Every `MudTextField` and `MudNumericField` on such a page says `Immediate="true"`, so the bar sees an edit before
+  the field is left. `SaveBarTests` checks this.
+- Things that apply at once (an upload, a test button, removing a photo) stay where they are and aren't part of the
+  form.
+- Success toasts are short, name the thing and have no trailing period: "Sign-in page saved".
+
 ## Security rules for code
 
 - The agent offers narrow, named operations. Never add a raw Docker API pass-through.

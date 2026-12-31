@@ -1475,3 +1475,60 @@ a.rg-list-row:hover {
   border: 1px solid var(--mud-palette-lines-inputs);
   border-radius: var(--rg-radius-md);
 }
+
+/* The unsaved-changes bar (Components/Parts/UnsavedChangesBar.razor): sticks to the bottom of the window while the form
+   has changes. Ported from HomePort's wwwroot/css/admin-pages.css at ae4644a4. */
+.rg-unsaved {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 24px;
+  padding: 10px 12px 10px 20px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 12px;
+  background: var(--mud-palette-surface);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .18);
+  animation: rg-unsaved-in 160ms cubic-bezier(.2, 0, 0, 1);
+}
+
+.rg-unsaved-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.rg-unsaved-text .mud-icon-root {
+  color: var(--mud-palette-primary);
+}
+
+.rg-unsaved-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@keyframes rg-unsaved-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (max-width: 599.98px) {
+  .rg-unsaved {
+    bottom: 8px;
+    padding: 8px 8px 8px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rg-unsaved {
+    animation: none;
+  }
+}
