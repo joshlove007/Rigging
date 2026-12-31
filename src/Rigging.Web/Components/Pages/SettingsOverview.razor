@@ -89,6 +89,8 @@ else
     </text>;
 
     private readonly CancellationTokenSource _cts = new();
+    // Connections being tried now, by key: only these are "checking".
+    private readonly HashSet<string> _checking = new(StringComparer.Ordinal);
     private ConnectionsList? _overview;
     private StatusReport? _report;
     private bool _publicAddress;
@@ -141,6 +143,8 @@ else
             return;
         }
 
+        _checking.UnionWith(untried.Select(c => c.Key));
+        StateHasChanged();
         var checks = await Task.WhenAll(untried.Select(async c =>
         {
             try
@@ -153,9 +157,17 @@ else
                 return (c.Key, Check: (ConnectionCheck?)null);
             }
         }));
+        _checking.Clear();
         var byKey = checks.Where(c => c.Check is not null).ToDictionary(c => c.Key, c => c.Check, StringComparer.Ordinal);
-        if (_cts.IsCancellationRequested || byKey.Count == 0)
+        if (_cts.IsCancellationRequested)
         {
+            return;
+        }
+
+        if (byKey.Count == 0)
+        {
+            // Nothing could be tried: the tiles and steps stop saying "checking".
+            await InvokeAsync(StateHasChanged);
             return;
         }
 
@@ -187,7 +199,7 @@ else
     // A connection counts as done once it was tried and worked: saved isn't working.
     private Step Checked(ConnectionKind kind, string title, string hint, string href)
     {
-        var (done, why) = ConnectionState.Step(Of(kind));
+        var (done, why) = ConnectionState.Step(Of(kind), _checking);
         return new(done, title, why ?? hint, href);
     }
 
@@ -212,7 +224,7 @@ else
 
     // What a tile says for a kind of connection the hosts keep: whether they work, not only that they're saved.
     private (string State, Tone Tone, string Detail) HostTile(ConnectionKind kind, string connected, string none) =>
-        ConnectionState.Tile(Of(kind), connected) is { } known ? known
+        ConnectionState.Tile(Of(kind), connected, _checking) is { } known ? known
         : Unread ? ("Can't check", Tone.Warn, "A host is offline or didn't answer, so its settings can't be read.")
         : ("Not set up", Tone.Warn, none);
 

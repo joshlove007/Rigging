@@ -50,6 +50,38 @@ public sealed class HonestStatusTests
         Assert.True(Tried(true).Stale(Now.AddMinutes(31)));
     }
 
+    // A list read while a try was running hasn't got its result: the page's own try is put back.
+    [Fact]
+    public void A_reload_during_a_try_keeps_the_try()
+    {
+        var mine = new ConnectionCheck(true, "Connected", Now);
+        var tried = new Dictionary<string, ConnectionCheck> { ["h1/arcane-1"] = mine, ["cp/1"] = mine };
+        var portal = new ConnectionInfo("cp/1", ConnectionKind.Portal, ProviderCatalog.HomePort, "HomePort", null, null, true, null,
+            new Dictionary<string, SettingValue>());
+        var gate = portal with { Key = "cp/1/gate", Kind = ConnectionKind.ReverseProxy, Provider = ProviderCatalog.HomePortGate };
+
+        var kept = ConnectionState.KeepNewer([Arcane(), portal, gate], tried);
+        Assert.All(kept, c => Assert.Same(mine, c.Check));
+
+        // A newer try in the list (another page's) wins.
+        var newer = new ConnectionCheck(false, "refused", Now.AddMinutes(1));
+        Assert.Same(newer, ConnectionState.KeepNewer([Arcane(check: newer)], tried).Single().Check);
+        Assert.Equal("cp/1", ConnectionState.CheckKey("cp/1/gate"));
+        Assert.Equal("h1/gate", ConnectionState.CheckKey("h1/gate"));
+    }
+
+    // UX-039: a plain 404 gets a sentence too, with or without HomePort's code.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("not-found")]
+    public void A_homeport_404_is_said_in_words(string? code)
+    {
+        var text = WiringService.Refusal(new WiringService.Answer(Status: System.Net.HttpStatusCode.NotFound, Code: code));
+
+        Assert.StartsWith("HomePort couldn't find what Rigging asked for", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("HTTP", text, StringComparison.Ordinal);
+    }
+
     // UX-020: a locked store isn't a missing key.
     [Fact]
     public void A_locked_or_damaged_store_comes_before_needs_setup()
@@ -77,9 +109,12 @@ public sealed class HonestStatusTests
         Assert.False(failing.Done);
         Assert.Equal("Saved, but it doesn't work. Arcane on josh-pc: The agent couldn't reach Arcane at that address.", failing.Hint);
 
+        // "Checking" only while a try is running: none may run (nobody signed in, or the try threw).
         var unchecked_ = ConnectionState.Step([Arcane()]);
         Assert.False(unchecked_.Done);
-        Assert.StartsWith("Saved.", unchecked_.Hint, StringComparison.Ordinal);
+        Assert.Equal("Saved, not checked yet. Open it and press Test.", unchecked_.Hint);
+        Assert.Equal("Saved. Rigging is checking that it works.",
+            ConnectionState.Step([Arcane()], new HashSet<string> { "h1/arcane-1" }).Hint);
 
         var locked = ConnectionState.Step([Arcane(configured: false, store: SecretStoreStates.Locked)]);
         Assert.False(locked.Done);
@@ -93,6 +128,7 @@ public sealed class HonestStatusTests
         Assert.Equal(("Working", Tone.Good, "Arcane on josh-pc"),
             ConnectionState.Tile([Arcane(check: Tried(true))], "Arcane on josh-pc"));
         Assert.Equal("Saved, not checked", ConnectionState.Tile([Arcane(check: Tried(true)), Arcane(key: "h1/b")], "x")!.Value.State);
+        Assert.Equal("Checking…", ConnectionState.Tile([Arcane(key: "h1/b")], "x", new HashSet<string> { "h1/b" })!.Value.State);
         Assert.Equal(("Not working", Tone.Bad, "Arcane on josh-pc: refused"),
             ConnectionState.Tile([Arcane(check: Tried(true)), Arcane(check: Tried(false, "refused"), key: "h1/b")], "x"));
         Assert.Equal("Store locked",
@@ -216,16 +252,73 @@ public sealed class HonestStatusTests
         Assert.Equal((1, 2), (tls.Reads, tokens.Reads));
     }
 
+    [Fact]
+    public async Task Quick_refreshes_at_the_same_time_share_one_read()
+    {
+        await using var factory = new RiggingFactory();
+        var gate = new TaskCompletionSource();
+        var tokens = new CountingSource(RiggingExpirySource.SourceId) { Before = () => gate.Task };
+        var service = new ExpiryService([tokens], factory.Services.GetRequiredService<IServiceScopeFactory>(), new ManualTime(),
+            NullLogger<ExpiryService>.Instance);
+
+        var first = service.RefreshCheapAsync(TestContext.Current.CancellationToken);
+        var second = service.RefreshCheapAsync(TestContext.Current.CancellationToken);
+        gate.SetResult();
+        await Task.WhenAll(first, second);
+
+        Assert.Equal(1, tokens.Reads);
+    }
+
+    [Fact]
+    public async Task A_slow_quick_refresh_never_puts_older_results_over_a_newer_check()
+    {
+        await using var factory = new RiggingFactory();
+        var slow = new TaskCompletionSource();
+        var tokens = new CountingSource(RiggingExpirySource.SourceId);
+        // Worked out before the read is counted: the first read is the slow, older one.
+        tokens.Before = () => tokens.Reads == 0 ? slow.Task : Task.CompletedTask;
+        tokens.Name = () => tokens.Reads == 0 ? "older" : "newer";
+        var service = new ExpiryService([tokens], factory.Services.GetRequiredService<IServiceScopeFactory>(), new ManualTime(),
+            NullLogger<ExpiryService>.Instance);
+
+        var cheap = service.RefreshCheapAsync(TestContext.Current.CancellationToken);
+        while (tokens.Reads == 0)
+        {
+            await Task.Yield();
+        }
+
+        await service.RefreshAsync(TestContext.Current.CancellationToken);
+        slow.SetResult();
+        await cheap;
+
+        Assert.Equal("newer", Assert.Single(service.Latest!.Items).Name);
+    }
+
     private sealed class CountingSource(string id) : IExpirySource
     {
+        private int _reads;
+
         public string Id => id;
 
-        public int Reads { get; private set; }
+        public int Reads => Volatile.Read(ref _reads);
 
-        public Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
+        public Func<Task>? Before { get; set; }
+
+        /// <summary>The name of the one item it lists, worked out when a read starts; none when null.</summary>
+        public Func<string>? Name { get; set; }
+
+        public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
         {
-            Reads++;
-            return Task.FromResult(ExpirySourceResult.Empty);
+            var before = Before?.Invoke();
+            var name = Name?.Invoke();
+            Interlocked.Increment(ref _reads);
+            if (before is not null)
+            {
+                await before;
+            }
+
+            return name is null ? ExpirySourceResult.Empty
+                : new ExpirySourceResult([new ExpiryItem($"rigging:{name}", name, "API token", [], DateTimeOffset.UnixEpoch.AddYears(80))], []);
         }
     }
 }

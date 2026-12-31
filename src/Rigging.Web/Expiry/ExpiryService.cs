@@ -30,6 +30,11 @@ public sealed partial class ExpiryService(
     // that have changed since. It's quick; reading the sources happens before, outside it.
     private readonly SemaphoreSlim _assemble = new(1, 1);
     private Task<ExpiryReport>? _running;
+    private Task<ExpiryReport>? _cheap;
+    // Each read of a source is numbered when it starts; a result is kept only if no later read's already is, so a slow
+    // read can't put older results over a newer check's.
+    private readonly ConcurrentDictionary<string, long> _readNumber = new(StringComparer.Ordinal);
+    private long _reads;
     private ExpiryReport? _latest;
 
     internal TimeSpan FirstDelay { get; init; } = TimeSpan.FromMinutes(1);
@@ -46,19 +51,39 @@ public sealed partial class ExpiryService(
     /// <summary>
     /// A new list with every source read again except the certificates, which probe each address over the network and
     /// keep what they found last. Quick enough for a page load, so a token or connection made a minute ago is listed
-    /// without waiting for the hourly check. A full check that's already running is shared instead.
+    /// without waiting for the hourly check. A full check, or another quick one, that's already running is shared
+    /// instead, so many open pages don't each ask every agent.
     /// </summary>
     public Task<ExpiryReport> RefreshCheapAsync(CancellationToken ct)
     {
         lock (_lock)
         {
-            if (_running is { } running)
+            if ((_running ?? _cheap) is { } shared)
             {
-                return running.WaitAsync(ct);
+                return shared.WaitAsync(ct);
             }
-        }
 
-        return ComputeAsync(read: true, ct, only: source => source.Id != TlsExpirySource.SourceId);
+            Task<ExpiryReport>? task = null;
+            task = Task.Run(async () =>
+            {
+                try
+                {
+                    return await ComputeAsync(read: true, _stop.Token, only: source => source.Id != TlsExpirySource.SourceId);
+                }
+                finally
+                {
+                    lock (_lock)
+                    {
+                        if (ReferenceEquals(_cheap, task))
+                        {
+                            _cheap = null;
+                        }
+                    }
+                }
+            }, CancellationToken.None);
+            _cheap = task;
+            return task.WaitAsync(ct);
+        }
     }
 
     /// <summary>Sets an "expires on" or "rotate by" date on an item that takes one.</summary>
@@ -202,10 +227,19 @@ public sealed partial class ExpiryService(
         {
             var sourcesNow = time.GetUtcNow();
             var reading = _sources.Where(source => only?.Invoke(source) ?? true).ToList();
+            var number = Interlocked.Increment(ref _reads);
             var results = await Task.WhenAll(reading.Select(source => ReadAsync(source, sourcesNow, ct)));
-            for (var i = 0; i < reading.Count; i++)
+            lock (_lock)
             {
-                _current[reading[i].Id] = results[i];
+                for (var i = 0; i < reading.Count; i++)
+                {
+                    var id = reading[i].Id;
+                    if (_readNumber.GetValueOrDefault(id) < number)
+                    {
+                        _readNumber[id] = number;
+                        _current[id] = results[i];
+                    }
+                }
             }
         }
 

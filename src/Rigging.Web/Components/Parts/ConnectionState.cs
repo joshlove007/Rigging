@@ -1,3 +1,4 @@
+using ConnectionCheck = Rigging.Web.Connections.ConnectionCheck;
 using ConnectionInfo = Rigging.Web.Connections.ConnectionInfo;
 
 namespace Rigging.Web.Components.Parts;
@@ -35,7 +36,9 @@ public static class ConnectionState
     /// one was tried and worked. Null when none is saved.
     /// </summary>
     /// <param name="working">The detail when all of them work, such as "Arcane on josh-pc".</param>
-    public static (string State, Tone Tone, string Detail)? Tile(IReadOnlyList<ConnectionInfo> saved, string working)
+    /// <param name="checking">Keys of the connections being tried right now; "Checking" is said only for those.</param>
+    public static (string State, Tone Tone, string Detail)? Tile(
+        IReadOnlyList<ConnectionInfo> saved, string working, IReadOnlySet<string>? checking = null)
     {
         ArgumentNullException.ThrowIfNull(saved);
         if (saved.Count == 0)
@@ -53,16 +56,18 @@ public static class ConnectionState
             return ("Not working", Tone.Bad, $"{Where(failing)}: {failing.Check!.Message}");
         }
 
-        return saved.Any(c => c.Check is null)
-            ? ("Saved, not checked", Tone.Neutral, working)
-            : ("Working", Tone.Good, working);
+        var untried = saved.Where(c => c.Check is null).ToList();
+        return untried.Count == 0 ? ("Working", Tone.Good, working)
+            : untried.All(c => checking?.Contains(c.Key) == true) ? ("Checking…", Tone.Neutral, working)
+            : ("Saved, not checked", Tone.Neutral, working);
     }
 
     /// <summary>
     /// A setup step for a kind of connection: done only once one of them was tried and worked, with a hint that says
     /// why not otherwise. Null hint: the step's usual one.
     /// </summary>
-    public static (bool Done, string? Hint) Step(IReadOnlyList<ConnectionInfo> saved)
+    /// <param name="checking">Keys of the connections being tried right now; "checking" is said only for those.</param>
+    public static (bool Done, string? Hint) Step(IReadOnlyList<ConnectionInfo> saved, IReadOnlySet<string>? checking = null)
     {
         ArgumentNullException.ThrowIfNull(saved);
         if (saved.Any(c => c is { Locked: false, Check.Ok: true }))
@@ -76,8 +81,35 @@ public static class ConnectionState
             _ when saved.FirstOrDefault(c => c.Locked) is { } locked => (false, locked.StoreProblem),
             _ when saved.FirstOrDefault(c => c.Check is { Ok: false }) is { } failing =>
                 (false, $"Saved, but it doesn't work. {Where(failing)}: {failing.Check!.Message}"),
-            _ => (false, "Saved. Rigging is checking that it works."),
+            _ when saved.Any(c => c.Check is null && checking?.Contains(c.Key) == true) => (false, "Saved. Rigging is checking that it works."),
+            _ => (false, "Saved, not checked yet. Open it and press Test."),
         };
+    }
+
+    /// <summary>
+    /// The key a try is kept under: a portal's gate (<c>cp/1/gate</c>) shares its portal's (<c>cp/1</c>) try.
+    /// </summary>
+    public static string CheckKey(string key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        return key.StartsWith("cp/", StringComparison.Ordinal) && key.EndsWith("/gate", StringComparison.Ordinal) ? key[..^"/gate".Length] : key;
+    }
+
+    /// <summary>
+    /// A list read again, with the tries this page made itself put back where the list has an older one or none. A
+    /// list read while a try was still running doesn't have its result yet, and would otherwise undo it.
+    /// </summary>
+    /// <param name="tried">This page's tries, by <see cref="CheckKey"/>.</param>
+    public static IReadOnlyList<ConnectionInfo> KeepNewer(IReadOnlyList<ConnectionInfo> fresh, IReadOnlyDictionary<string, ConnectionCheck> tried)
+    {
+        ArgumentNullException.ThrowIfNull(fresh);
+        ArgumentNullException.ThrowIfNull(tried);
+        return
+        [
+            .. fresh.Select(c => tried.TryGetValue(CheckKey(c.Key), out var mine) && (c.Check is null || c.Check.At < mine.At)
+                ? c with { Check = mine }
+                : c),
+        ];
     }
 
     private static string Where(ConnectionInfo connection) =>

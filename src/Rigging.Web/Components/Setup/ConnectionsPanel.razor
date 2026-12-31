@@ -41,7 +41,11 @@ else
             <section class="rg-panel" @key="connection.Key" aria-label="@connection.Name">
                 <header class="rg-card-head">
                     <h2 class="rg-panel-title">@connection.Name</h2>
-                    <Pill Text="@stateText" Tone="@stateTone" Title="@connection.Check?.Message" />
+                    @* A live region: the state changes while the page sits there (Checking, then Working or Not working). *@
+                    <span role="status" aria-atomic="true">
+                        <span aria-hidden="true"><Pill Text="@stateText" Tone="@stateTone" Title="@connection.Check?.Message" /></span>
+                        <span class="rg-visually-hidden">@connection.Name: @stateText@(connection.Check is { } said && !_checking.Contains(connection.Key) ? $". {said.Message}" : "")</span>
+                    </span>
                 </header>
                 <p class="rg-muted rg-small">@(type.Name == connection.Name ? "" : $"{type.Name} · ")@(connection.HostName is null ? "Kept by Rigging" : $"Kept by the agent on {connection.HostName}")</p>
                 @if (connection.StoreProblem is { } locked)
@@ -252,6 +256,10 @@ else
     private readonly Dictionary<string, ConnectionReply> _results = new(StringComparer.Ordinal);
     // Connections being tried now, by key.
     private readonly HashSet<string> _checking = new(StringComparer.Ordinal);
+    // This page's own tries, by ConnectionState.CheckKey, so a list read while one ran doesn't undo it.
+    private readonly Dictionary<string, ConnectionCheck> _tried = new(StringComparer.Ordinal);
+    // Bumped when a connection is saved or removed: a try that was running then was of what was there before.
+    private readonly Dictionary<string, int> _generation = new(StringComparer.Ordinal);
     private ConnectionsList? _list;
     private Editing? _edit;
     private ConnectionReply? _editResult;
@@ -294,7 +302,8 @@ else
     {
         try
         {
-            _list = await Connections.ListConnectionsAsync(_cts.Token);
+            var fresh = await Connections.ListConnectionsAsync(_cts.Token);
+            _list = fresh with { Connections = ConnectionState.KeepNewer(fresh.Connections, _tried) };
             StateHasChanged();
         }
         catch (OperationCanceledException)
@@ -324,19 +333,24 @@ else
     // Tries a saved connection and shows the result on its card.
     private async Task CheckOneAsync(ConnectionInfo connection)
     {
+        var key = ConnectionState.CheckKey(connection.Key);
+        var generation = _generation.GetValueOrDefault(key);
+        var outdated = false;
         _checking.Add(connection.Key);
         StateHasChanged();
         try
         {
             var check = await Connections.CheckAsync(connection, _cts.Token);
-            _results.Remove(connection.Key);
-            if (_list is { } list)
+            outdated = _generation.GetValueOrDefault(key) != generation;
+            if (!outdated)
             {
-                // The gate's card shows its portal's try, and the portal's the gate's.
-                _list = list with
+                _results.Remove(connection.Key);
+                _tried[key] = check;
+                if (_list is { } list)
                 {
-                    Connections = [.. list.Connections.Select(c => c.Key == connection.Key || SameCheck(c.Key, connection.Key) ? c with { Check = check } : c)],
-                };
+                    // The gate's card shows its portal's try, and the portal's the gate's.
+                    _list = list with { Connections = ConnectionState.KeepNewer(list.Connections, _tried) };
+                }
             }
         }
         catch (Exception)
@@ -348,11 +362,21 @@ else
             _checking.Remove(connection.Key);
             StateHasChanged();
         }
+
+        if (outdated && !_cts.IsCancellationRequested)
+        {
+            // Saved meanwhile: that try was of the old settings, so the new ones are tried now.
+            await CheckUntriedAsync();
+        }
     }
 
-    private static bool SameCheck(string a, string b) =>
-        a.StartsWith("cp/", StringComparison.Ordinal) && b.StartsWith("cp/", StringComparison.Ordinal)
-        && a.Replace("/gate", "", StringComparison.Ordinal) == b.Replace("/gate", "", StringComparison.Ordinal);
+    // After a save or a removal, this page's earlier try says nothing about the connection now.
+    private void Forget(string key)
+    {
+        var checkKey = ConnectionState.CheckKey(key);
+        _tried.Remove(checkKey);
+        _generation[checkKey] = _generation.GetValueOrDefault(checkKey) + 1;
+    }
 
     private static string Label(ProviderType type, ProviderField field) =>
         type.Id == ProviderCatalog.HomePort && field.Key == "token" ? "HomePort service token" : field.Label;
@@ -597,6 +621,7 @@ else
                 if (saved.Id is { } key)
                 {
                     _results[key] = saved;
+                    Forget(key);
                 }
 
                 // Saved isn't working: the reload tries it at once, and the card says what happened.
@@ -633,6 +658,7 @@ else
             var removed = await Connections.DeleteConnectionAsync(connection.Key, actor, CancellationToken.None);
             if (removed.Ok)
             {
+                Forget(connection.Key);
                 if (_edit?.Key == connection.Key)
                 {
                     Cancel();
