@@ -149,8 +149,10 @@ public sealed class StepUpTests
     public async Task The_frame_guards_confirm_counts_once_for_its_own_click()
     {
         await using var factory = new RiggingFactory();
-        var (session, _) = await SignedInAsync(factory, "fern");
+        var (session, secret) = await SignedInAsync(factory, "fern");
         using var stepUp = New(factory, new ManualTime());
+        // The account's own code answers the guard's ask.
+        Assert.True(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmScope.ForSubmit("apps.delete"), null, Ct));
         Assert.Equal(ConfirmSaved.Saved,
             await stepUp.SetPolicyAsync(On8.With(ConfirmGroup.Recovery, ConfirmChoice.EveryTime), new Actor("admin fern", null), session, Ct));
         var page = new FramedSubmits(null!, TimeProvider.System) { Sees = true };
@@ -335,11 +337,14 @@ public sealed class StepUpTests
         var stepUp = factory.Services.GetRequiredService<StepUp>();
         var generation = await WebAuthSupport.WithDbAsync(factory, async db => (await SsoSwitch.ReadAsync(db, Ct)).Generation);
 
-        var confirmed = await WebAuthSupport.WithDbAsync(factory, db => stepUp.ConfirmProviderAsync(
-            db, session, provider, "person-1", new GroupList([], false), true, signedInAgain: false, DateTimeOffset.UtcNow, generation,
-            ConfirmGroup.Recovery, null, Ct));
+        Task<bool> Confirm(ConfirmScope scope, bool again) => WebAuthSupport.WithDbAsync(factory, db => stepUp.ConfirmProviderAsync(
+            db, session, provider, "person-1", new GroupList([], false), true, again, DateTimeOffset.UtcNow, generation, scope, null, Ct));
 
-        Assert.Equal(expected, confirmed);
+        Assert.Equal(expected, await Confirm(ConfirmGroup.Recovery, again: false));
+        // The frame guard's ask is never answered by a provider, however recent the sign-in.
+        Assert.False(await Confirm(ConfirmScope.ForSubmit("apps.delete"), again: false));
+        Assert.False(await Confirm(ConfirmScope.ForSubmit("apps.delete"), again: true));
+        Assert.False(await stepUp.AllowsNewAsync(session, ConfirmScope.ForSubmit("apps.delete"), Ct));
     }
 
     [Fact]

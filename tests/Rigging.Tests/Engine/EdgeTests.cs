@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Agent.Edge;
@@ -41,12 +42,203 @@ public sealed class EdgeTests
         var others = h.Docker.Containers;
         h.Docker.Containers = () =>
         {
-            var last = h.Arcane.Requests.LastOrDefault(r => r.Line.StartsWith("DELETE ", StringComparison.Ordinal)
-                || r.Line.Contains("/deploy?", StringComparison.Ordinal)).Line;
+            // The project an update's image is downloaded through has no containers.
+            var last = h.Arcane.Requests.LastOrDefault(r => (r.Line.StartsWith("DELETE ", StringComparison.Ordinal)
+                && !r.Line.EndsWith("/pull1", StringComparison.Ordinal))
+                || r.Line.EndsWith("/deploy?action=up", StringComparison.Ordinal)).Line;
             return last?.Contains("/deploy?", StringComparison.Ordinal) == true
                 ? [.. others(), FakeDocker.Container("rigging-edge-caddy-1", "caddy:2.11.9-alpine", EdgeNames.Project)]
                 : others();
         };
+    }
+
+    private const string OldImage = "docker.io/library/caddy:2.11.0-alpine@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+
+    // An Arcane that keeps the projects it's told to make, so an update can be followed through.
+    private sealed class Projects
+    {
+        private int _made = 1;
+        private bool _pull;
+
+        public string? Edge { get; private set; } = "p1";
+
+        public bool PullFails { get; set; }
+
+        public int FailedStarts { get; set; }
+
+        /// <summary>Refuses to delete Caddy's project, as a key without projects:delete on it would.</summary>
+        public bool KeepsCaddy { get; set; }
+
+        public (HttpStatusCode, string)? Answer(string method, string path, string body)
+        {
+            static (HttpStatusCode, string) Ok(string text) => (HttpStatusCode.OK, text);
+            if (method == "GET" && path.Contains("/projects?", StringComparison.Ordinal))
+            {
+                var all = new List<string>();
+                if (Edge is not null)
+                {
+                    all.Add($$"""{"id":"{{Edge}}","name":"rigging-edge","status":"running"}""");
+                }
+
+                if (_pull)
+                {
+                    all.Add("""{"id":"pull1","name":"rigging-edge-pull","status":"stopped"}""");
+                }
+
+                return Ok($$"""{"success":true,"data":[{{string.Join(',', all)}}]}""");
+            }
+
+            if (method == "POST" && path.EndsWith("/projects", StringComparison.Ordinal))
+            {
+                _pull |= body.Contains("\"rigging-edge-pull\"", StringComparison.Ordinal);
+                var id = body.Contains("\"rigging-edge-pull\"", StringComparison.Ordinal) ? "pull1" : Edge = $"p{++_made}";
+                return Ok($$$"""{"success":true,"data":{"id":"{{{id}}}"}}""");
+            }
+
+            if (method == "DELETE")
+            {
+                if (path.EndsWith("/pull1", StringComparison.Ordinal))
+                {
+                    _pull = false;
+                }
+                else if (KeepsCaddy)
+                {
+                    return (HttpStatusCode.Forbidden, "{}");
+                }
+                else
+                {
+                    Edge = null;
+                }
+
+                return Ok("{}");
+            }
+
+            if ((PullFails && path.EndsWith("action=pull", StringComparison.Ordinal))
+                || (path.EndsWith("action=up", StringComparison.Ordinal) && FailedStarts-- > 0))
+            {
+                return Ok("{\"error\":\"no such host\"}\n");
+            }
+
+            return null;
+        }
+    }
+
+    // Set up, then left as an agent with a newer pin finds it: running an older image.
+    private static async Task<Projects> SetUpOldAsync(EngineHarness h)
+    {
+        await SetUpAsync(h);
+        var record = Path.Combine(h.StateDirectory, "edge", "edge.json");
+        var text = await File.ReadAllTextAsync(record, h.Ct);
+        Assert.Contains(EdgeConfig.Image, text, StringComparison.Ordinal);
+        await File.WriteAllTextAsync(record, text.Replace(EdgeConfig.Image, OldImage, StringComparison.Ordinal), h.Ct);
+        var projects = new Projects();
+        h.Arcane.Backups = projects.Answer;
+        Assert.True((await CallAsync<EdgeStatus>(h, AgentOps.EdgeStatus)).UpdateAvailable);
+        return projects;
+    }
+
+    private static List<string> Changes(EngineHarness h, int after) =>
+    [
+        .. h.Arcane.Requests.Skip(after).Where(r => !r.Line.StartsWith("GET ", StringComparison.Ordinal))
+            .Select(r => r.Line.Replace("/api/agents/0/", "", StringComparison.Ordinal)),
+    ];
+
+    [Fact]
+    public async Task An_update_downloads_the_new_image_before_it_takes_the_old_Caddy_down()
+    {
+        await using var h = await StartAsync();
+        await SetUpOldAsync(h);
+        var before = h.Arcane.Requests.Count;
+
+        await CallAsync<EdgeStatus>(h, AgentOps.EdgeDeploy);
+        var status = await SettledAsync(h);
+
+        Assert.Equal((EdgeStates.Running, false), (status.State, status.UpdateAvailable));
+        Assert.Equal(
+            ["POST projects", "POST projects/pull1/deploy?action=pull", "DELETE projects/pull1", "DELETE projects/p1",
+                "POST projects", "POST projects/p2/deploy?action=up"],
+            Changes(h, before));
+        // What the image is downloaded through names it and nothing else, so it could do nothing if it were started.
+        var pull = h.Arcane.Requests.Skip(before).First(r => r.Line.EndsWith("/projects", StringComparison.Ordinal)
+            && r.Line.StartsWith("POST ", StringComparison.Ordinal)).Body;
+        Assert.Contains(EdgeConfig.Image, pull, StringComparison.Ordinal);
+        Assert.DoesNotContain("ports", pull, StringComparison.Ordinal);
+        Assert.DoesNotContain("volumes", pull, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_update_whose_image_does_not_come_leaves_the_running_Caddy_alone()
+    {
+        await using var h = await StartAsync();
+        (await SetUpOldAsync(h)).PullFails = true;
+        var before = h.Arcane.Requests.Count;
+
+        await CallAsync<EdgeStatus>(h, AgentOps.EdgeDeploy);
+        var status = await SettledAsync(h);
+
+        Assert.Equal((EdgeStates.Running, true), (status.State, status.UpdateAvailable));
+        Assert.Contains("nothing was changed", status.Problem, StringComparison.Ordinal);
+        Assert.Contains("couldn't download", status.Problem, StringComparison.Ordinal);
+        Assert.Equal(["POST projects", "POST projects/pull1/deploy?action=pull", "DELETE projects/pull1"], Changes(h, before));
+    }
+
+    [Fact]
+    public async Task An_update_that_does_not_start_puts_the_version_from_before_back()
+    {
+        await using var h = await StartAsync();
+        var projects = await SetUpOldAsync(h);
+        projects.FailedStarts = 1;
+
+        await CallAsync<EdgeStatus>(h, AgentOps.EdgeDeploy);
+        var status = await SettledAsync(h);
+
+        Assert.Equal((EdgeStates.Running, true), (status.State, status.UpdateAvailable));
+        Assert.Contains("version from before is running again", status.Problem, StringComparison.Ordinal);
+        Assert.Contains(OldImage, Compose(h), StringComparison.Ordinal);
+        Assert.Equal("p3", projects.Edge);
+    }
+
+    [Fact]
+    public async Task An_update_that_cannot_take_the_old_Caddy_down_leaves_it_running()
+    {
+        await using var h = await StartAsync();
+        (await SetUpOldAsync(h)).KeepsCaddy = true;
+        // It was never deleted, so it's still there for Docker too.
+        var others = h.Docker.Containers;
+        h.Docker.Containers = () => [.. others().Where(c => c.Name != "rigging-edge-caddy-1"),
+            FakeDocker.Container("rigging-edge-caddy-1", "caddy:2.11.0-alpine", EdgeNames.Project)];
+        var before = h.Arcane.Requests.Count;
+
+        await CallAsync<EdgeStatus>(h, AgentOps.EdgeDeploy);
+        var status = await SettledAsync(h);
+
+        Assert.Equal((EdgeStates.Running, true), (status.State, status.UpdateAvailable));
+        Assert.Contains("from before is still running", status.Problem, StringComparison.Ordinal);
+        Assert.Contains("projects:", status.Problem, StringComparison.Ordinal);
+        Assert.Equal("DELETE projects/p1", Changes(h, before)[^1]);
+    }
+
+    [Fact]
+    public async Task A_request_that_ends_while_DSM_is_asked_leaves_the_name_marked_as_sent()
+    {
+        await using var h = await StartAsync(synology: true);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        await SetUpAsync(h);
+        await SaveAsync(h, "photos.example.com", "192.168.1.10", 2283, front: true);
+        using var dropped = new CancellationTokenSource();
+        h.Synology.OnRequest = dropped.Cancel;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Proxy.SaveAsync(
+            new ProxySaveArgs(EdgeNames.ConnectionId, "photos.example.com", "http", "192.168.1.10", 2283, "App", Front: false),
+            dropped.Token));
+
+        h.Synology.OnRequest = null;
+        Assert.True(Assert.Single((await CallAsync<EdgeStatus>(h, AgentOps.EdgeStatus)).Routes).Front);
+        Assert.Single(h.Synology.Rules);
+        var off = await SaveAsync(h, "photos.example.com", "192.168.1.10", 2283, front: false);
+        Assert.True(off.Ok, off.Message);
+        Assert.Empty(h.Synology.Rules);
+        Assert.False(Assert.Single((await CallAsync<EdgeStatus>(h, AgentOps.EdgeStatus)).Routes).Front);
     }
 
     private static async Task<string> AddDsmAsync(EngineHarness h)

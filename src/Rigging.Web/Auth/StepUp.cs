@@ -86,7 +86,10 @@ public readonly record struct ConfirmScope(ConfirmGroup? Group, string? Change =
     public static readonly ConfirmScope HostSearch = new(null, "letting a home portal's search find apps, containers and hosts");
 
     /// <summary>The frame guard's own ask, for one click on <paramref name="action"/>.</summary>
-    public static ConfirmScope ForSubmit(string action) => new(null, $"a change in a frame ({action})");
+    public static ConfirmScope ForSubmit(string action) => new(null, $"a change in a frame ({action})") { InFrame = true };
+
+    /// <summary>The frame guard's ask. Only the account's own code answers it, never a sign-in at a provider.</summary>
+    public bool InFrame { get; init; }
 
     public static ConfirmScope ForFraming(string origin)
     {
@@ -332,7 +335,8 @@ internal sealed class StepUp(
     /// since, still granted by the group mapping, access not taken away), is for the session admin's own link at that
     /// provider, meets the provider's second-factor rule, and is a sign-in made since it was asked for
     /// (<paramref name="signedInAgain"/>). A provider that didn't ask again is let through only for an account with no
-    /// password or authenticator here, signed in to Rigging in the last ten minutes. The caller has checked the ID token.
+    /// password or authenticator here, signed in to Rigging in the last ten minutes. A provider never answers the frame
+    /// guard's ask (<see cref="ConfirmScope.InFrame"/>). The caller has checked the ID token.
     /// </summary>
     internal async Task<bool> ConfirmProviderAsync(
         RiggingDb db, string sessionId, SignInProvider provider, string subject, GroupList groups, bool mfaProven, bool signedInAgain,
@@ -351,7 +355,8 @@ internal sealed class StepUp(
         var granted = provider.GroupMappings.Count > 0 ? GroupMapping.Role(provider.GroupMappings, groups) is not null : link?.Grant == LinkGrants.Cli;
         var recent = admin.TotpSecretProtected is null && admin.PasswordHash is null
             && Within(valid.Session.CreatedAt, RecentSignIn);
-        var problem = link is null ? "another person signed in"
+        var problem = scope.InFrame ? "not from inside another site"
+            : link is null ? "another person signed in"
             : await ExternalSignIn.RefusalAsync(db, provider.Id, provider.Issuer!, subject, startedAt, generation, ct) is { } refusal ? refusal
             : admin.DeauthorizedAt > startedAt ? "access taken away"
             : !granted ? "no mapped role"

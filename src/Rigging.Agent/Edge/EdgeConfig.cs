@@ -88,6 +88,10 @@ internal static class EdgeConfig
         return ComposeWriter.Write(new JsonObject { ["services"] = new JsonObject { ["caddy"] = caddy } });
     }
 
+    /// <summary>Names the image and nothing else: it's only downloaded from this, never started.</summary>
+    public static string PullCompose() => ComposeWriter.Write(
+        new JsonObject { ["services"] = new JsonObject { ["caddy"] = new JsonObject { ["image"] = Image } } });
+
     /// <summary>
     /// Caddy's whole configuration. Its automatic HTTPS stays off: the only certificates are the ones the agent put in
     /// place. The admin API listens on a Unix socket, never a port. There's no sign-in here; who gets in is each app's
