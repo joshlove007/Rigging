@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Contracts;
@@ -55,14 +56,21 @@ internal sealed partial record RegistryImage(string Host, string Repository, str
     private static partial Regex Tags();
 }
 
+/// <summary>A sign-in saved for one registry. Its password is only sent to that registry and its token service.</summary>
+internal sealed record RegistryLogin(string User, string Password)
+{
+    public override string ToString() => nameof(RegistryLogin);
+}
+
 /// <summary>
 /// Asks registries which digest an image's tag points at now (FEAT-003), to compare with the digest the host has.
-/// Read only and anonymous: a manifest <c>HEAD</c> over HTTPS, after an anonymous pull token where the registry wants
-/// one. Docker Hub doesn't count either against its pull limit. Each image is asked at most every six hours (ten
-/// minutes when someone asks to check now), one at a time, and a registry that answers 429 isn't asked again until it
-/// says (an hour if it doesn't, a day at most). No credentials are ever sent.
+/// Read only: a manifest <c>HEAD</c> over HTTPS, after a pull token where the registry wants one. Docker Hub doesn't
+/// count either against its pull limit. Each image is asked at most every six hours (ten minutes when someone asks to
+/// check now), one at a time, and a registry that answers 429 isn't asked again until it says (an hour if it doesn't,
+/// a day at most). It asks anonymously, except where <paramref name="logins"/> has a sign-in for the registry the image
+/// names: that's sent only after the registry asks, only over HTTPS, and only to that registry or its token service.
 /// </summary>
-internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimeProvider time) : IDisposable
+internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimeProvider time, Func<string, RegistryLogin?>? logins = null) : IDisposable
 {
     public static readonly TimeSpan Fresh = TimeSpan.FromHours(6);
     public static readonly TimeSpan ForcedFresh = TimeSpan.FromMinutes(10);
@@ -78,6 +86,21 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
     ];
 
     private const int MaxTokenBytes = 64 * 1024;
+
+    /// <summary>Docker Hub's name in <see cref="RegistryImage.Host"/>.</summary>
+    internal const string DockerHub = "registry-1.docker.io";
+
+    // Registries whose token service is on another host. Everywhere else a password goes to the registry's own host only.
+    private static readonly Dictionary<string, string> TokenHosts = new(StringComparer.Ordinal)
+    {
+        [DockerHub] = "auth.docker.io",
+        ["registry.gitlab.com"] = "gitlab.com",
+    };
+
+    /// <summary>What happened to the saved sign-in while asking for one image.</summary>
+    private enum LoginUse { None, Sent, Refused, Elsewhere }
+
+    private sealed record Manifest(HttpResponseMessage Response, LoginUse Login, string? TokenHost = null);
 
     /// <summary>One run stops asking after this long; what's left says it wasn't checked this time.</summary>
     public static readonly TimeSpan RunLimit = TimeSpan.FromMinutes(2);
@@ -106,6 +129,8 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
             var now = time.GetUtcNow();
             // Registries that couldn't be reached this run aren't asked again until the next one.
             var unreachable = new HashSet<string>(StringComparer.Ordinal);
+            // A sign-in a registry refused isn't tried again this run, so a wrong password doesn't lock an account.
+            var refused = new HashSet<string>(StringComparer.Ordinal);
             var results = new List<ImageUpdate>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var image in images.DistinctBy(i => (i.Reference, i.Digest)).Take(MaxImages))
@@ -127,10 +152,11 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
                 }
                 else
                 {
-                    result = await CheckOneAsync(image, unreachable, run.Token, ct);
+                    result = await CheckOneAsync(image, unreachable, refused, run.Token, ct);
                 }
 
-                if (result.State is not (ImageUpdateStates.Limited or ImageUpdateStates.Unreachable))
+                // Nor is "wants a sign-in": one saved in Settings then counts on the very next check.
+                if (result.State is not (ImageUpdateStates.Limited or ImageUpdateStates.Unreachable or ImageUpdateStates.SignIn))
                 {
                     _cache[key] = result;
                 }
@@ -151,7 +177,8 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
         }
     }
 
-    private async Task<ImageUpdate> CheckOneAsync(ImageInfo image, HashSet<string> unreachable, CancellationToken ct, CancellationToken caller)
+    private async Task<ImageUpdate> CheckOneAsync(
+        ImageInfo image, HashSet<string> unreachable, HashSet<string> refused, CancellationToken ct, CancellationToken caller)
     {
         var now = time.GetUtcNow();
         ImageUpdate Result(string state, string message, string? remote = null) =>
@@ -190,7 +217,8 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
 
         try
         {
-            using var answer = await ManifestAsync(target, ct);
+            var manifest = await ManifestAsync(target, refused, ct);
+            using var answer = manifest.Response;
             switch (answer.StatusCode)
             {
                 case HttpStatusCode.TooManyRequests:
@@ -200,7 +228,14 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
                     _waitUntil[target.Host] = now + Clamp(wait ?? TimeSpan.FromHours(1));
                     return Result(ImageUpdateStates.Limited, $"{target.Host} asked Rigging to slow down; it'll check again later.");
                 case HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden:
-                    return Result(ImageUpdateStates.SignIn, "The registry wants a sign-in to read this image, and Rigging checks without one.");
+                    var name = target.Host == DockerHub ? "Docker Hub" : target.Host;
+                    return Result(ImageUpdateStates.SignIn, manifest.Login switch
+                    {
+                        LoginUse.Refused => $"{name} didn't accept the saved sign-in. Check it under Settings > Image registries.",
+                        LoginUse.Sent => $"The saved sign-in for {name} can't read this image. Check it under Settings > Image registries.",
+                        LoginUse.Elsewhere => $"{name} wants its sign-in sent to {manifest.TokenHost}, so Rigging didn't send the password.",
+                        _ => "The registry wants a sign-in to read this image. Add it under Settings > Image registries.",
+                    });
                 case HttpStatusCode.NotFound:
                     return Result(ImageUpdateStates.Unknown, "The registry doesn't have this tag any more.");
                 case HttpStatusCode.OK:
@@ -233,40 +268,145 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
     private static TimeSpan Clamp(TimeSpan wait) =>
         wait < TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : wait > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : wait;
 
-    // HEAD the manifest; on a Bearer challenge, fetch an anonymous pull token for this one repository and try again.
-    private async Task<HttpResponseMessage> ManifestAsync(RegistryImage target, CancellationToken ct)
+    // HEAD the manifest; on a Bearer challenge, fetch a pull token for this one repository and try again. The saved
+    // sign-in is only used once the registry has asked.
+    private async Task<Manifest> ManifestAsync(RegistryImage target, HashSet<string> refused, CancellationToken ct)
     {
         var url = new Uri($"https://{target.Host}/v2/{target.Repository}/manifests/{target.Tag}");
         var first = await HeadAsync(url, null, ct);
-        if (first.StatusCode != HttpStatusCode.Unauthorized || Challenge(first) is not { } challenge)
+        if (first.StatusCode != HttpStatusCode.Unauthorized)
         {
-            return first;
+            return new(first, LoginUse.None);
         }
 
-        var token = await TokenAsync(challenge, target, ct);
+        var saved = logins?.Invoke(target.Host);
+        var login = refused.Contains(target.Host) ? null : saved;
+        var use = saved is not null && login is null ? LoginUse.Refused : LoginUse.None;
+        if (Challenge(first) is not { } challenge)
+        {
+            // A registry behind plain Basic sign-in (registry:2 with htpasswd) takes it on the request itself.
+            if (login is null || !first.Headers.WwwAuthenticate.Any(h => string.Equals(h.Scheme, "Basic", StringComparison.OrdinalIgnoreCase)))
+            {
+                return new(first, use);
+            }
+
+            first.Dispose();
+            var signedIn = await HeadAsync(url, Basic(login), ct);
+            if (signedIn.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                refused.Add(target.Host);
+                return new(signedIn, LoginUse.Refused);
+            }
+
+            return new(signedIn, LoginUse.Sent);
+        }
+
+        var scope = $"repository:{target.Repository}:pull";
+        if (login is not null && !MaySignInAt(target.Host, challenge.Realm))
+        {
+            (login, use) = (null, LoginUse.Elsewhere);
+        }
+
+        string? token = null;
+        if (login is not null)
+        {
+            var (status, signed) = await TokenAsync(challenge, target.Host, scope, login, ct);
+            token = signed;
+            // 401 is the password; 403 may only be this one repository, so other images still get it.
+            if (status == HttpStatusCode.Unauthorized)
+            {
+                refused.Add(target.Host);
+                use = LoginUse.Refused;
+            }
+            else
+            {
+                use = token is not null || status == HttpStatusCode.Forbidden ? LoginUse.Sent : use;
+            }
+        }
+
+        // Without a sign-in, or when it didn't get a token: a public image can still be read anonymously.
+        token ??= (await TokenAsync(challenge, target.Host, scope, null, ct)).Token;
         if (token is null)
         {
-            return first;
+            return new(first, use, challenge.Realm.IdnHost);
         }
 
         first.Dispose();
-        return await HeadAsync(url, token, ct);
+        return new(await HeadAsync(url, new AuthenticationHeaderValue("Bearer", token), ct), use, challenge.Realm.IdnHost);
     }
 
-    private async Task<HttpResponseMessage> HeadAsync(Uri url, string? token, CancellationToken ct)
+    /// <summary>Whether a saved password for <paramref name="registry"/> may go to the token address <paramref name="realm"/>.</summary>
+    internal static bool MaySignInAt(string registry, Uri realm) =>
+        realm.Scheme == Uri.UriSchemeHttps
+        && (string.Equals(realm.IdnHost, new Uri("https://" + registry).IdnHost, StringComparison.OrdinalIgnoreCase)
+            || (TokenHosts.TryGetValue(registry, out var other) && realm.IsDefaultPort
+                && string.Equals(realm.IdnHost, other, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>
+    /// Tries a sign-in against <paramref name="registry"/> (as <see cref="RegistryImage.Host"/> names it) without reading
+    /// any image, for the connection's Test button.
+    /// </summary>
+    public async Task<(bool Ok, string Message)> SignInAsync(string registry, RegistryLogin login, CancellationToken ct)
+    {
+        var name = registry == DockerHub ? "Docker Hub" : registry;
+        var url = new Uri($"https://{registry}/v2/");
+        var refusedSignIn = (false, $"{name} didn't accept that user name and password.");
+        try
+        {
+            using var first = await HeadAsync(url, null, ct, HttpMethod.Get);
+            if (first.StatusCode == HttpStatusCode.OK)
+            {
+                return (true, $"{name} answered without asking for a sign-in, so the password wasn't sent.");
+            }
+
+            if (first.StatusCode == HttpStatusCode.Unauthorized && Challenge(first) is { } challenge)
+            {
+                if (!MaySignInAt(registry, challenge.Realm))
+                {
+                    return (false, $"{name} wants its sign-in sent to {challenge.Realm.IdnHost}, so Rigging didn't send the password.");
+                }
+
+                var (status, token) = await TokenAsync(challenge, registry, null, login, ct);
+                return token is not null ? (true, $"Signed in to {name}.")
+                    : status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? refusedSignIn
+                    : (false, $"{name}'s sign-in answered {(int)status}.");
+            }
+
+            if (first.StatusCode == HttpStatusCode.Unauthorized
+                && first.Headers.WwwAuthenticate.Any(h => string.Equals(h.Scheme, "Basic", StringComparison.OrdinalIgnoreCase)))
+            {
+                using var signedIn = await HeadAsync(url, Basic(login), ct, HttpMethod.Get);
+                return signedIn.StatusCode == HttpStatusCode.OK ? (true, $"Signed in to {name}.")
+                    : signedIn.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? refusedSignIn
+                    : (false, $"{name} answered {(int)signedIn.StatusCode}.");
+            }
+
+            return (false, $"{name} answered {(int)first.StatusCode}, so it doesn't look like an image registry.");
+        }
+        catch (Exception exception) when (RegistryHttp.IsRefused(exception))
+        {
+            return (false, $"{name} sent Rigging to a local or private address for its token, so Rigging didn't go there.");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException
+            || (exception is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return (false, $"The agent couldn't reach {name} over HTTPS.");
+        }
+    }
+
+    private static AuthenticationHeaderValue Basic(RegistryLogin login) =>
+        new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{login.User}:{login.Password}")));
+
+    private async Task<HttpResponseMessage> HeadAsync(Uri url, AuthenticationHeaderValue? authorization, CancellationToken ct, HttpMethod? method = null)
     {
         // To the registry the image names: the user's own choice, so it may be on the LAN.
-        using var request = new HttpRequestMessage(HttpMethod.Head, url).AllowLocal(true);
+        using var request = new HttpRequestMessage(method ?? HttpMethod.Head, url).AllowLocal(true);
         foreach (var type in Accepts)
         {
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(type));
         }
 
-        if (token is not null)
-        {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        }
-
+        request.Headers.Authorization = authorization;
         return await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
     }
 
@@ -286,18 +426,34 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
             : null;
     }
 
-    private async Task<string?> TokenAsync((Uri Realm, string? Service) challenge, RegistryImage target, CancellationToken ct)
+    private async Task<(HttpStatusCode Status, string? Token)> TokenAsync(
+        (Uri Realm, string? Service) challenge, string registry, string? scope, RegistryLogin? login, CancellationToken ct)
     {
-        var query = $"scope={Uri.EscapeDataString($"repository:{target.Repository}:pull")}"
-            + (challenge.Service is { Length: > 0 } service ? $"&service={Uri.EscapeDataString(service)}" : "");
-        var url = new UriBuilder(challenge.Realm) { Query = string.IsNullOrEmpty(challenge.Realm.Query) ? query : challenge.Realm.Query.TrimStart('?') + "&" + query }.Uri;
+        List<string> parts = [];
+        if (scope is not null)
+        {
+            parts.Add($"scope={Uri.EscapeDataString(scope)}");
+        }
+
+        if (challenge.Service is { Length: > 0 } service)
+        {
+            parts.Add($"service={Uri.EscapeDataString(service)}");
+        }
+
+        if (challenge.Realm.Query.TrimStart('?') is { Length: > 0 } own)
+        {
+            parts.Insert(0, own);
+        }
+
+        var url = new UriBuilder(challenge.Realm) { Query = string.Join('&', parts) }.Uri;
         // A realm on another host must not be local or private (RegistryHttp): the registry chose it, not the user.
-        var sameHost = string.Equals(url.IdnHost, new Uri("https://" + target.Host).IdnHost, StringComparison.OrdinalIgnoreCase);
+        var sameHost = string.Equals(url.IdnHost, new Uri("https://" + registry).IdnHost, StringComparison.OrdinalIgnoreCase);
         using var request = new HttpRequestMessage(HttpMethod.Get, url).AllowLocal(sameHost);
+        request.Headers.Authorization = login is null ? null : Basic(login);
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxTokenBytes)
         {
-            return null;
+            return (response.StatusCode, null);
         }
 
         await using var body = await response.Content.ReadAsStreamAsync(ct);
@@ -310,14 +466,14 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
 
         if (read > MaxTokenBytes)
         {
-            return null;
+            return (response.StatusCode, null);
         }
 
         using var json = JsonDocument.Parse(buffer.AsMemory(0, read));
         var token = json.RootElement.ValueKind == JsonValueKind.Object
             && (json.RootElement.TryGetProperty("token", out var t) || json.RootElement.TryGetProperty("access_token", out t))
             && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-        return token is { Length: > 0 and <= 16 * 1024 } && !token.Any(char.IsControl) ? token : null;
+        return (response.StatusCode, token is { Length: > 0 and <= 16 * 1024 } && !token.Any(char.IsControl) ? token : null);
     }
 
     public void Dispose()
