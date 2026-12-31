@@ -7,6 +7,7 @@ using Rigging.Contracts;
 using Rigging.Tests.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Alerts;
+using Rigging.Web.Components.Parts;
 using Rigging.Web.Data;
 using Rigging.Web.Health;
 using Rigging.Web.Status;
@@ -208,6 +209,19 @@ public sealed class HealthWatchTests
         Assert.Contains(watch.Issues("h1", "nas", apps: rows), i => i.Href == "/apps/h1/container%3Aweb" && i.Action == "Open app");
         var elsewhere = rows.Select(r => r with { Status = r.Status with { HostId = "h2" } }).ToList();
         Assert.Contains(watch.Issues("h1", "nas", apps: elsewhere), i => i.Href == "/hosts/h1");
+        // Listed once: the app's own item takes what's known about its container, and keeps its Quiet and its link.
+        var (hostId, appId) = (rows[0].Status.HostId, rows[0].Status.AppId);
+        var down = new Issue(Tone.Bad, "web is only partly running", "web: Restarting; gate: the app answers HTTP 502", "/apps/h1/web",
+            "See containers")
+        {
+            App = (hostId, appId),
+        };
+        var one = Assert.Single(Attention.Fold([down], watch.Issues("h1", "nas", apps: rows)));
+        Assert.Equal((down.Title, down.App, down.Href), (one.Title, one.App, one.Href));
+        // What the item said, the gate's finding included, stays in front.
+        Assert.StartsWith("web: Restarting; gate: the app answers HTTP 502. web keeps restarting. ", one.Detail, StringComparison.Ordinal);
+        // An app without such an item keeps both.
+        Assert.Equal(2, Attention.Fold([down with { App = (hostId, "other") }], watch.Issues("h1", "nas", apps: rows)).Count);
         var audit = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().OrderBy(a => a.Id).ToListAsync(Ct));
         var entry = Assert.Single(audit, a => a.Action == HealthWatch.ProblemAction);
         var alert = AlertWatcher.Classify(entry)!;

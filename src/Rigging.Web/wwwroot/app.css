@@ -42,10 +42,6 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 
 .rg-signin h1 {
   margin: 0 0 16px;
-  font-size: 1.5rem;
-  font-weight: 650;
-  letter-spacing: -.01em;
-  line-height: 1.25;
 }
 
 .rg-signin-intro {
