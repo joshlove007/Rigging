@@ -43,10 +43,19 @@ internal sealed partial class BackupService(IServiceScopeFactory scopes, TimePro
     public const string LastRunKey = "backups.last-run";
     public const string LastFailureKey = "backups.last-failure";
 
+    /// <summary>When a failure last raised an alert (<see cref="FailedAction"/>), kept so a restart doesn't send another.</summary>
+    public const string LastAlertKey = "backups.last-alert";
+
+    /// <summary>A failure alerts at most once in this long; the rest are audited as <see cref="FailedAgainAction"/>.</summary>
+    public static readonly TimeSpan AlertEvery = TimeSpan.FromDays(1);
+
     /// <summary>After a failed scheduled backup, the next try waits this long, so a failing disk isn't hit every tick.</summary>
     public static readonly TimeSpan FailureBackoff = TimeSpan.FromHours(1);
     public const string BackupAction = "database.backup";
     public const string FailedAction = "database.backup.failed";
+
+    /// <summary>A failure within <see cref="AlertEvery"/> of the one that alerted: audited, but no alert.</summary>
+    public const string FailedAgainAction = "database.backup.failed.again";
     public const string SettingsAction = "settings.backups";
     public static readonly TimeSpan Tick = TimeSpan.FromMinutes(15);
 
@@ -172,7 +181,14 @@ internal sealed partial class BackupService(IServiceScopeFactory scopes, TimePro
                 var days = lastRun is { } last ? (int)(time.GetUtcNow() - last).TotalDays : 0;
                 var since = lastRun is null ? "; no successful backup yet"
                     : days > 0 ? $"; no successful backup in {days} day{(days == 1 ? "" : "s")}" : "";
-                AuditLog.Add(db, actor, FailedAction, $"{why}: {reason}{since}", address);
+                var alerted = Parse<DateTimeOffset?>(await ValueAsync(db, LastAlertKey, CancellationToken.None));
+                var alert = alerted is not { } at || time.GetUtcNow() - at >= AlertEvery || at > time.GetUtcNow();
+                AuditLog.Add(db, actor, alert ? FailedAction : FailedAgainAction, $"{why}: {reason}{since}", address);
+                if (alert)
+                {
+                    await WriteTimeAsync(db, LastAlertKey, CancellationToken.None);
+                }
+
                 await WriteTimeAsync(db, LastFailureKey, CancellationToken.None);
                 return (null, $"The backup failed: {reason}.");
             }

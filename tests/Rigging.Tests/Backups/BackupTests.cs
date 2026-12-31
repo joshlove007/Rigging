@@ -233,9 +233,23 @@ public sealed class BackupTests
         Assert.Single(await AuditAsync(app), a => a.Action == BackupService.FailedAction);
         clock.Advance(TimeSpan.FromMinutes(31));
         await backups.RunDueAsync(Ct);
+
+        // Tried again and audited, but only the first failure of the day alerts, even after a restart (it's stored).
+        Assert.Single(await AuditAsync(app), a => a.Action == BackupService.FailedAction);
+        Assert.Single(await AuditAsync(app), a => a.Action == BackupService.FailedAgainAction);
+        Assert.Null(Rigging.Web.Alerts.AlertWatcher.Classify((await AuditAsync(app)).Single(a => a.Action == BackupService.FailedAgainAction)));
+        for (var i = 0; i < 22; i++)
+        {
+            clock.Advance(TimeSpan.FromMinutes(61));
+            await backups.RunDueAsync(Ct);
+        }
+
+        Assert.Single(await AuditAsync(app), a => a.Action == BackupService.FailedAction);
+        clock.Advance(TimeSpan.FromHours(2));
+        await backups.RunDueAsync(Ct);
         Assert.Equal(2, (await AuditAsync(app)).Count(a => a.Action == BackupService.FailedAction));
 
-        // Each failure alerts, at most once a day (one throttle key per day), quoting Rigging's own words.
+        // The failure that alerts quotes Rigging's own words.
         var alert = Rigging.Web.Alerts.AlertWatcher.Classify(failed)!;
         Assert.False(alert.Tier0);
         Assert.Contains("no successful backup in 3 days", alert.Text, StringComparison.Ordinal);

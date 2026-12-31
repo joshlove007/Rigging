@@ -82,8 +82,8 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
             ? details[6..].Split([' ', ','], 2)[0] : null;
         if (known.Event == AlertEvent.BackupFailed)
         {
-            // The detail is Rigging's own wording (BackupService). One a day, whatever the key's other failures: a
-            // schedule that keeps failing is never throttled away entirely.
+            // The detail is Rigging's own wording. BackupService only writes this action once a day (stored, so a restart
+            // doesn't reset it); the daily key keeps a race between two failures to one alert too.
             var text = AlertPayload.Short(entry.Details ?? "A backup failed.", 300);
             return new Alert(known.Event, known.Title, $"The backup failed ({text}). See Settings > Backups.", entry.At,
                 "backup-failed:" + entry.At.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
