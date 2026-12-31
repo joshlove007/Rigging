@@ -211,16 +211,16 @@ public sealed class HealthWatchTests
         Assert.Contains(watch.Issues("h1", "nas", apps: elsewhere), i => i.Href == "/hosts/h1");
         // Listed once: the app's own item takes what's known about its container, and keeps its Quiet and its link.
         var (hostId, appId) = (rows[0].Status.HostId, rows[0].Status.AppId);
-        var down = new Issue(Tone.Bad, "web is only partly running", "web: Restarting", "/apps/h1/web", "See containers")
+        var down = new Issue(Tone.Bad, "web is only partly running", "web: Restarting; gate: the app answers HTTP 502", "/apps/h1/web",
+            "See containers")
         {
-            App = (hostId, appId), Down = ["web"],
+            App = (hostId, appId),
         };
         var one = Assert.Single(Attention.Fold([down], watch.Issues("h1", "nas", apps: rows)));
         Assert.Equal((down.Title, down.App, down.Href), (one.Title, one.App, one.Href));
-        Assert.StartsWith("web keeps restarting. ", one.Detail, StringComparison.Ordinal);
-        // With another container down too, what the item said stays, and an app without such an item keeps both.
-        var two = Assert.Single(Attention.Fold([down with { Down = ["web", "db"], Detail = "web, db: Restarting" }], watch.Issues("h1", "nas", apps: rows)));
-        Assert.StartsWith("web, db: Restarting. web keeps restarting. ", two.Detail, StringComparison.Ordinal);
+        // What the item said, the gate's finding included, stays in front.
+        Assert.StartsWith("web: Restarting; gate: the app answers HTTP 502. web keeps restarting. ", one.Detail, StringComparison.Ordinal);
+        // An app without such an item keeps both.
         Assert.Equal(2, Attention.Fold([down with { App = (hostId, "other") }], watch.Issues("h1", "nas", apps: rows)).Count);
         var audit = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().OrderBy(a => a.Id).ToListAsync(Ct));
         var entry = Assert.Single(audit, a => a.Action == HealthWatch.ProblemAction);
