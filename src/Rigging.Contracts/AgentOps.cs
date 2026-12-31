@@ -25,6 +25,9 @@ public static class AgentOps
 
     /// <summary>Moves one A record (any owner, the apex and wildcards included) from one address to another, only while it is exactly the first (dynamic DNS).</summary>
     public const string DnsFollow = "dns.follow";
+
+    /// <summary>Adds a record Rigging didn't make to, or takes it off, the agent's own dynamic DNS list.</summary>
+    public const string DnsKeep = "dns.keep";
     public const string SettingsGet = "settings.get";
     public const string SettingsSet = "settings.set";
     public const string SettingsTest = "settings.test";
@@ -88,7 +91,7 @@ public static class AgentOps
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
     };
 

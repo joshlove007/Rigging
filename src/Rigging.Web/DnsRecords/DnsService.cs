@@ -101,6 +101,11 @@ public sealed class DnsService(
     public Task<DnsChange> FollowAsync(string hostId, string zone, string name, string from, string to, Actor actor, CancellationToken ct) =>
         ChangeAsync(hostId, AgentOps.DnsFollow, new DnsFollowArgs(zone, name, from, to), name, $"{from} -> {to}", "dns.record.followed", actor, ct);
 
+    /// <summary>Dynamic DNS: puts a record Rigging didn't make on the host agent's follow list, or takes it off.</summary>
+    public Task<DnsChange> KeepAsync(string hostId, string zone, string name, bool keep, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsKeep, new DnsKeepArgs(zone, name, keep), name, keep ? "follow the public IP" : "stop following",
+            "dns.record.keep", actor, ct);
+
     /// <summary>Sets, or with null clears, the TXT record of a DuckDNS name such as <c>myhome.duckdns.org</c>.</summary>
     public async Task<DnsChange> SetTxtAsync(string zone, string? value, Actor actor, CancellationToken ct) =>
         await FindZoneAsync(zone, ct) is var (host, _)

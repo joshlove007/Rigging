@@ -14,7 +14,7 @@ namespace Rigging.Agent.Dns;
 /// A record set as Azure has it. <see cref="Target"/> is null unless it holds exactly one A or CNAME value;
 /// <see cref="Tag"/> is Rigging's metadata mark.
 /// </summary>
-internal sealed record RecordSet(string ETag, string? Target, long Ttl, string? Tag);
+internal sealed record RecordSet(string ETag, string? Target, long Ttl, string? Tag, JsonObject? Metadata = null);
 
 /// <summary>A record set in a zone listing, with its values as text.</summary>
 internal sealed record ListedRecord(string Name, string Type, IReadOnlyList<string> Values, long Ttl, string? Tag);
@@ -98,20 +98,27 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         return new RecordSet(
             (string?)body["etag"] ?? throw new AgentRefusal("Azure's answer had no ETag."),
             target?.TrimEnd('.').ToLowerInvariant(), (long?)properties["TTL"] ?? 0,
-            (string?)properties["metadata"]?[Metadata]);
+            (string?)properties["metadata"]?[Metadata], properties["metadata"]?.DeepClone() as JsonObject);
     }
 
     /// <summary>
     /// Writes the record set. With no <paramref name="etag"/> it must not exist yet; with one it must be unchanged.
     /// </summary>
     public async Task PutAsync(
-        string type, string name, string target, long ttl, string? tag, string? etag, CancellationToken ct)
+        string type, string name, string target, long ttl, string? tag, string? etag, CancellationToken ct, JsonObject? keepMetadata = null)
     {
-        // No tag: a record that isn't Rigging's stays without Rigging's mark.
+        // No tag: a record that isn't Rigging's stays without Rigging's mark. Other metadata already on it is kept.
         var properties = new JsonObject { ["TTL"] = ttl };
+        var metadata = keepMetadata?.DeepClone() as JsonObject ?? [];
+        metadata.Remove(Metadata);
         if (tag is not null)
         {
-            properties["metadata"] = new JsonObject { [Metadata] = tag };
+            metadata[Metadata] = tag;
+        }
+
+        if (metadata.Count > 0)
+        {
+            properties["metadata"] = metadata;
         }
 
         if (type == "CNAME")

@@ -92,7 +92,7 @@ public sealed record DynamicDnsSettings
 public sealed record DynamicDnsCheck(DateTimeOffset At, bool Ok, string Message, string? Address = null);
 
 /// <summary>An A record that isn't Rigging's, offered on the card to keep on the public IP; <see cref="Problem"/> when a kept one moved elsewhere.</summary>
-public sealed record KeepCandidate(string Zone, string FullName, string? Value, bool Kept, string? Problem);
+public sealed record KeepCandidate(string Zone, string FullName, string? Value, bool Kept, string? Problem, string HostId = "");
 
 /// <summary>
 /// Watches this network's public IPv4 address. When a new one is read twice in a row, at least
@@ -422,7 +422,7 @@ internal sealed partial class DynamicDnsWatcher(
                     var problem = kept && (value is null || !addresses.Contains(value)) || state.Problems.Contains(record.FullName)
                         ? "Changed outside Rigging: it points elsewhere now, so it's left alone."
                         : null;
-                    list.Add(new(zone.Zone, record.FullName, value, kept, problem));
+                    list.Add(new(zone.Zone, record.FullName, value, kept, problem, zone.Host.Id));
                 }
             }
         }
@@ -444,9 +444,20 @@ internal sealed partial class DynamicDnsWatcher(
             return (true, null);
         }
 
-        if (keep && !(await CandidatesAsync(ct)).Any(c => c.FullName == name))
+        var candidate = (await CandidatesAsync(ct)).FirstOrDefault(c => c.FullName == name);
+        if (keep && candidate is null)
         {
             return (false, $"{name} isn't an A record on your public IP in one of Rigging's zones.");
+        }
+
+        // The agent keeps its own list, and dns.follow refuses any record that isn't Rigging's and isn't on it.
+        if (candidate is not null)
+        {
+            var told = await dns.KeepAsync(candidate.HostId, candidate.Zone, name, keep, actor, ct);
+            if (told.State is not (DnsStates.Applied or DnsStates.Unchanged))
+            {
+                return (false, told.Message ?? $"The host's agent didn't take {name}.");
+            }
         }
 
         await using var scope = scopes.CreateAsyncScope();

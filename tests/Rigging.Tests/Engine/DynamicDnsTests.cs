@@ -29,7 +29,7 @@ public sealed class DynamicDnsTests
         var dns = h.Get<DnsService>();
         Assert.Equal(DnsStates.Applied, (await dns.SaveAsync(null, "photos.one.example.com", "203.0.113.7", EngineHarness.Admin, h.Ct)).State);
         Assert.Equal(DnsStates.Applied, (await dns.SaveAsync(null, "elsewhere.one.example.com", "198.51.100.50", EngineHarness.Admin, h.Ct)).State);
-        h.Azure.AddA("*", "203.0.113.7");
+        h.Azure.AddA("*", "203.0.113.7", ttl: 300, metadata: new System.Text.Json.Nodes.JsonObject { ["owner"] = "someone" });
         h.Azure.AddA("@", "203.0.113.7");
         h.Azure.AddA("theirs", "203.0.113.7");
         await AgentTestHost.WithDbAsync(h.App, async db =>
@@ -58,8 +58,11 @@ public sealed class DynamicDnsTests
         Assert.True(check!.Ok, check.Message);
         Assert.Equal(("203.0.113.8", "203.0.113.8", "203.0.113.8"), (h.Azure.A("photos"), h.Azure.A("*"), h.Azure.A("@")));
         Assert.Equal(("198.51.100.50", "203.0.113.7"), (h.Azure.A("elsewhere"), h.Azure.A("theirs")));
-        // Kept records stay unmarked; Rigging's own stays Rigging's.
-        Assert.False(h.Azure.Marked("*"));
+        // Kept records keep their own metadata and TTL and get no Rigging mark; Rigging's own stays Rigging's.
+        var wildcard = h.Azure.Properties("*")!;
+        Assert.Equal(300, (long)wildcard["TTL"]!);
+        Assert.Equal("someone", (string?)wildcard["metadata"]!["owner"]);
+        Assert.Null(wildcard["metadata"]!["rigging"]);
         Assert.True(h.Azure.Marked("photos"));
         var audit = await AgentTestHost.WithDbAsync(h.App, async db =>
         {
@@ -76,6 +79,34 @@ public sealed class DynamicDnsTests
         var again = await watcher.CheckAsync(h.Ct);
         Assert.Equal("Your public IP is still 203.0.113.8.", again!.Message);
         Assert.Single(await AgentTestHost.WithDbAsync(h.App, db => db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.ChangedAction).ToListAsync(h.Ct)));
+    }
+
+    [Fact]
+    public async Task The_agent_moves_only_Riggings_records_and_ones_on_its_own_list_between_public_addresses()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        await AddAzureAsync(h);
+        Ready(h.Get<DynamicDnsWatcher>());
+        h.Azure.AddA("*", "203.0.113.7");
+        var dns = h.Get<DnsService>();
+
+        // The control plane asking isn't enough: the record isn't Rigging's and the agent wasn't told to keep it.
+        var refused = await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "203.0.113.8", EngineHarness.Admin, h.Ct);
+        Assert.Equal(DnsStates.Refused, refused.State);
+        Assert.Contains("dynamic DNS list", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("203.0.113.7", h.Azure.A("*"));
+
+        Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct)).State);
+        Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "192.168.1.10", EngineHarness.Admin, h.Ct)).State);
+        Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "100.64.0.1", EngineHarness.Admin, h.Ct)).State);
+        Assert.Equal("203.0.113.7", h.Azure.A("*"));
+        Assert.Equal(DnsStates.Applied, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "203.0.113.8", EngineHarness.Admin, h.Ct)).State);
+        Assert.Equal("203.0.113.8", h.Azure.A("*"));
+
+        // Taken off the list, it's refused again.
+        Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", false, EngineHarness.Admin, h.Ct)).State);
+        Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.8", "203.0.113.9", EngineHarness.Admin, h.Ct)).State);
     }
 
     [Fact]
@@ -273,6 +304,7 @@ public sealed class DynamicDnsTests
     private static DynamicDnsWatcher Ready(DynamicDnsWatcher watcher)
     {
         watcher.AllowDocumentationAddresses = true;
+        Rigging.Agent.Dns.DnsRecords.AllowDocumentationAddresses = true;
         watcher.ConfirmAfter = TimeSpan.Zero;
         watcher.MoveEvery = TimeSpan.Zero;
         return watcher;

@@ -47,6 +47,9 @@ public sealed record DnsTxtArgs(string Zone, string? Value = null);
 /// </summary>
 public sealed record DnsFollowArgs(string Zone, string Name, string From, string To);
 
+/// <summary>Puts a record Rigging didn't make on the agent's dynamic DNS list (<paramref name="Keep"/>), or takes it off.</summary>
+public sealed record DnsKeepArgs(string Zone, string Name, bool Keep);
+
 public static class DnsStates
 {
     public const string Applied = "applied";
