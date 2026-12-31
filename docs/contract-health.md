@@ -1,27 +1,29 @@
 # Contract C25: app health split between HomePort and Rigging
 
-Status: agreed by HomePort and Rigging, registered as C25 in OwnWaters `docs/contracts.md`. Version 1.
+Status: agreed by HomePort and Rigging, registered as C25 in OwnWaters `docs/contracts.md`. Version 1. HomePort's side and Rigging's reading of it are live. Rigging's own fallback check (`probe.http`) is Plan: not built yet.
 
 HomePort owns per-route HTTP health when it is installed (OwnWaters `docs/ownership.md`, "Per-route HTTP health").
 Rigging shows that health and checks apps itself only where HomePort can't.
 
 ## Where Rigging reads health
 
-`GET /api/admin/v1/gate/health` on HomePort, with scope `gate:read` (already on Rigging's wiring token).
+Rigging reads each app's `health` from `GET /api/admin/v1/gate/apps` on HomePort, with scope `gate:read` (already on Rigging's wiring token; see `src/Rigging.Web/HomePort/HomePortJson.cs`). `GET /api/admin/v1/gate/health` returns the same per-app health and may be used instead.
 
-The answer has `gateOn` and a list of apps called `items`. Each item has `id`, `host`, `pathPrefix`, `enabled`,
+Each answer has a list of apps called `items`. Each item has `id`, `host`, `pathPrefix`, `enabled`,
 `maintenance` and `health`, which holds `status` (`up`, `down` or `unknown`), `statusCode`, `problem`, `checked` and
 `served`. HomePort `docs/gate.md` ("Automating the gate") is the source of truth for the shape.
 
 ### What `unknown` means
 
-HomePort lists every gate app, including disabled ones and ones it isn't serving. Those stay `unknown` for good, and
-every app is `unknown` for a moment after HomePort restarts. Rigging doesn't probe a listed app itself. When `enabled`
-or `served` is false, Rigging shows "not checked by HomePort", not a fault. Otherwise, `unknown` shows as "waiting for
-HomePort's first check".
+HomePort lists every gate app, including disabled ones and ones it isn't serving. Those can stay `unknown` for good, and
+every app is `unknown` for a moment after HomePort restarts. Rigging doesn't probe a listed app itself. When `status`
+is `unknown` and `enabled` or `served` is false, Rigging shows "not checked by HomePort", not a fault. Otherwise,
+`unknown` shows as "waiting for HomePort's first check". An app with `served: false` can still have a real `up` or`
+`down`: with the gate off, forward-auth apps are still checked, and Rigging shows that status.
 
 HomePort sends a GET to each app's backend URL once a minute with a 5 second limit. Any HTTP answer counts as `up`,
-even a 500. Rigging may show a 5xx `statusCode` as a warning, but it doesn't change HomePort's status.
+even a 500. Rigging is stricter: it shows `up` with a 5xx `statusCode` as unhealthy (`HomePortJson.cs`), and says the
+app answered with that code.
 
 ## When Rigging checks by itself
 
