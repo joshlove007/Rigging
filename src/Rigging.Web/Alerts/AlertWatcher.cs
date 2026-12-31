@@ -54,6 +54,7 @@ internal sealed partial class AlertWatcher(
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
         [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
+        [Health.HealthWatch.ProblemAction] = (AlertEvent.ContainerProblem, "A container needs attention"),
 
         // Its detail is Rigging's own sentence too, and it goes with the same switch as expiry warnings.
         [Certificates.HomePortCertificates.FailedAction] = (AlertEvent.ExpiryWarning, "A certificate couldn't be renewed"),
@@ -84,6 +85,13 @@ internal sealed partial class AlertWatcher(
         // used to find their address, never put in the alert.
         var subject = known.Event == AlertEvent.AdminChange && entry.Details is { } details && details.StartsWith("admin ", StringComparison.Ordinal)
             ? details[6..].Split([' ', ','], 2)[0] : null;
+        if (known.Event == AlertEvent.ContainerProblem)
+        {
+            // Rigging's own sentence: host and container names, and what it saw.
+            var text = AlertPayload.Short(entry.Details ?? "A container needs attention.", 300);
+            return new Alert(known.Event, known.Title, text + " See Home > Attention.", entry.At, $"audit:{id}");
+        }
+
         if (known.Event == AlertEvent.BackupFailed)
         {
             // The detail is Rigging's own wording. BackupService only writes this action once a day (stored, so a restart

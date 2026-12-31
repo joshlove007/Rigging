@@ -18,6 +18,7 @@ public sealed partial class InventoryRefresh(
     HostLocks locks,
     HostChanges changes,
     IServiceScopeFactory scopes,
+    Health.HealthWatch health,
     IOptions<AgentOptions> options,
     TimeProvider time,
     ILogger<InventoryRefresh> log) : BackgroundService
@@ -122,9 +123,22 @@ public sealed partial class InventoryRefresh(
                 throw new AgentCallException(Contracts.Channel.ChannelErrors.BadResult);
             }
 
-            if (await SaveAsync(hostId, facts, snapshot, ct) && _firstSinceConnect.TryRemove(hostId, out _))
+            if (await SaveAsync(hostId, facts, snapshot, ct))
             {
-                changes.Notify();
+                try
+                {
+                    await health.ObserveAsync(hostId, facts, snapshot, ct);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // Health over time is extra: the stored inventory stands, and the next refresh tries again.
+                    LogFailed(hostId, "health-" + e.GetType().Name);
+                }
+
+                if (_firstSinceConnect.TryRemove(hostId, out _))
+                {
+                    changes.Notify();
+                }
             }
         }
         catch (AgentCallException ex)
