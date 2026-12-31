@@ -1,0 +1,151 @@
+@using Rigging.Contracts
+@using Rigging.Web.Apps
+@using Rigging.Web.Auth
+@implements IDisposable
+@inject StacksService Stacks
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject CircuitClient Client
+@* Adopt and Un-adopt for one compose project (docs/design-host-control.md A.5): the agent's plan in plain words
+   first, then one click does it. Nothing in Docker changes either way. *@
+
+<section class="rg-panel" aria-labelledby="adopt">
+    <h2 id="adopt" class="rg-panel-title">Rigging's own changes</h2>
+    @if (_problem is { } problem)
+    {
+        <p class="rg-muted rg-small">@problem</p>
+    }
+    else if (_project is null)
+    {
+        <MudProgressLinear Indeterminate="true" />
+    }
+    else
+    {
+        @if (_project.Adopted)
+        {
+            <p>Adopted@(_project.AdoptedAt is { } at ? $" {at.ToLocalTime():g}" : ""). This host's agent runs its changes (@(_project.Executor == StackExecutors.Arcane ? "Arcane" : "Rigging")).</p>
+        }
+        else if (_project.Problems.Count > 0)
+        {
+            <p>Rigging can't adopt this app:</p>
+            <ul>
+                @foreach (var reason in _project.Problems)
+                {
+                    <li>@reason</li>
+                }
+            </ul>
+        }
+        else
+        {
+            <p>Not adopted. Adopting lets this host's agent change it later; it changes nothing now.</p>
+        }
+
+        @if (_plan is { } plan)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-2">
+                <ul>
+                    @foreach (var step in plan.Steps)
+                    {
+                        <li>@step</li>
+                    }
+                </ul>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="RunAsync">@(_project.Adopted ? "Un-adopt now" : "Adopt now")</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null">Cancel</MudButton>
+            </MudAlert>
+        }
+        else if (_project.Adopted || _project.Problems.Count == 0)
+        {
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="PlanAsync">@(_project.Adopted ? "Un-adopt" : "Adopt")</MudButton>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string HostId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Project { get; set; } = "";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private StackProject? _project;
+    private StackPlan? _plan;
+    private string? _problem;
+    private bool _busy;
+
+    protected override async Task OnParametersSetAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var (status, problem) = await Stacks.StatusAsync(HostId, _cts.Token);
+            _problem = problem;
+            _project = status?.Projects.FirstOrDefault(p => p.Project == Project);
+            if (status is not null && _project is null)
+            {
+                _problem = "The agent doesn't see this compose project.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task PlanAsync()
+    {
+        _busy = true;
+        try
+        {
+            var reply = await Stacks.PlanAsync(HostId, Project, adopt: !_project!.Adopted, _cts.Token);
+            if (reply.Plan is { } plan && reply.Ok)
+            {
+                _plan = plan;
+            }
+            else
+            {
+                Snackbar.Add(reply.Message, Severity.Error);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Navigation.Uri), forceLoad: true);
+                return;
+            }
+
+            var reply = await Stacks.RunAsync(HostId, Project, adopt: !_project!.Adopted, _plan!.Hash, actor, _cts.Token);
+            Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
+            // A moved basis comes back with the new plan, to look at again.
+            _plan = reply is { Ok: false, Code: StackCodes.BasisMoved } ? reply.Plan : null;
+            await LoadAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose() => _cts.Cancel();
+}

@@ -98,6 +98,18 @@ public static class AgentOps
     /// <summary>Drops a pending change to the alert target, at once.</summary>
     public const string AlertsCancel = "alerts.cancel";
 
+    /// <summary>The compose projects, what's adopted, which write calls the Docker path allows, and the container settings.</summary>
+    public const string StackStatus = "stack.status";
+
+    /// <summary>Records an existing compose project in the agent's registry. No Docker writes.</summary>
+    public const string StackAdopt = "stack.adopt";
+
+    /// <summary>Forgets an adopted project. No Docker writes.</summary>
+    public const string StackRelease = "stack.release";
+
+    /// <summary>Changes the agent's container settings: allowed folders and protected images.</summary>
+    public const string StackSettings = "stack.settings";
+
     /// <summary>
     /// Asks each of the host's images' registries, read only and without signing in, which digest its tag points at now.
     /// </summary>
@@ -107,7 +119,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList,
+        AlertsGet, DnsFollowList, StackStatus,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -115,7 +127,7 @@ public static class AgentOps
     {
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
-        AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel,
+        AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

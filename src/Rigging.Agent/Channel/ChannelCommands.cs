@@ -3,12 +3,14 @@ using System.Runtime.InteropServices;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Docker;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
 using Rigging.Agent.Secrets;
 using Rigging.Agent.Settings;
+using Rigging.Agent.Stacks;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -119,6 +121,9 @@ internal static class ChannelCommands
             var alertLoop = alerts.RunAsync(stop.Token);
             dns.AlertsWorking = () => alerts.IsWorking;
             dns.Alert = alerts.Send;
+            using var dockerWrites = DockerWriteClient.FromEnvironment();
+            var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
+                new HostControlSettings(secrets, alerts, TimeProvider.System), secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();
@@ -137,6 +142,7 @@ internal static class ChannelCommands
                 Router = router,
                 Store = new StoreOperations(secrets, pairing.HostId, state.SealingKeyPath),
                 Alerts = alerts,
+                Stacks = stacks,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;

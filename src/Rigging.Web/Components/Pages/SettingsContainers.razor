@@ -13,6 +13,8 @@
 <ConnectionsPanel Kind="ConnectionKind.Containers" Icon="@Icons.Material.Outlined.ViewInAr" Suggest="Suggest"
                   Empty="No container manager yet. Add Arcane to install apps and start, stop and redeploy them." />
 
+<HostControlPanel />
+
 @code {
     private readonly CancellationTokenSource _cts = new();
     private IReadOnlyDictionary<string, string> _arcane = new Dictionary<string, string>();

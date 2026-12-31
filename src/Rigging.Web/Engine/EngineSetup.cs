@@ -23,6 +23,7 @@ public static class EngineSetup
         services.AddHostedService(sp => sp.GetRequiredService<DnsRecords.DynamicDnsWatcher>());
         services.AddSingleton<LibraryService>();
         services.AddSingleton<AppsService>();
+        services.AddSingleton<StacksService>();
         services.AddSingleton<WirePipeline>();
         services.AddHttpClient(WirePipeline.VerifyClient, client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });

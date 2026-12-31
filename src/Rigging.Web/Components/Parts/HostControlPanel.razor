@@ -1,0 +1,236 @@
+@using System.Globalization
+@using Rigging.Contracts
+@using Rigging.Web.Alerts
+@using Rigging.Web.Apps
+@using Rigging.Web.Auth
+@implements IDisposable
+@inject StacksService Stacks
+@inject AgentAlertsAdmin AgentAlerts
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject CircuitClient Client
+@* Settings > Containers > Rigging changes containers on this host (docs/design-host-control.md A.8): which write
+   calls the socket proxy lets through, the lines to paste when they're missing, the folders compose projects may
+   live in, and the protected images. Adding a folder or removing a protected image waits 15 minutes on the agent. *@
+
+<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="host-control">
+    <header class="rg-card-head">
+        <MudText Typo="Typo.h6" HtmlTag="h2" id="host-control">Rigging changes containers on this host</MudText>
+        @if (_status is { } badge)
+        {
+            <StatusBadge Status="@(badge.WritesAvailable ? Tone.Good : Tone.Warn)" Label="@(badge.WritesAvailable ? "Writes possible" : "Writes not available")" />
+        }
+    </header>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+        Without Arcane, a host's own agent can start, stop and restart the apps you adopt. It only touches projects in
+        its registry, never protected images, and it reads Docker through a socket proxy whose rules you set on the host.
+    </MudText>
+
+    @if (_hosts.Count == 0)
+    {
+        <p class="rg-muted rg-small">No hosts yet.</p>
+    }
+    else
+    {
+        <MudSelect T="string" Value="_hostId" ValueChanged="PickAsync" Label="Host" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-4">
+            @foreach (var host in _hosts)
+            {
+                <MudSelectItem Value="@host.Id">@host.Name</MudSelectItem>
+            }
+        </MudSelect>
+
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => (_stepUp, _afterStepUp) = (null, null)" />
+        }
+
+        @if (_problem is { } problem)
+        {
+            <MudAlert Severity="Severity.Warning">@problem</MudAlert>
+        }
+        else if (_status is { } status)
+        {
+            @if (status.RegistryProblem is { } registry)
+            {
+                <MudAlert Severity="Severity.Error" Class="mb-2">@registry</MudAlert>
+            }
+
+            @if (!status.AlertsWorking)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">This host's agent has no working alert target yet. Set it up under Alerts from each host's agent on the <a href="/settings/alerts">Alerts</a> page: writes need it.</MudAlert>
+            }
+
+            <MudText Typo="Typo.subtitle1" HtmlTag="h3">What the socket proxy lets through</MudText>
+            <MudSimpleTable Dense="true" Class="mb-2">
+                <tbody>
+                    @foreach (var call in status.WriteCalls)
+                    {
+                        <tr>
+                            <td><code>@call.Call</code></td>
+                            <td><StatusBadge Status="@(call.State == ProbeStates.Allowed ? Tone.Good : call.State == ProbeStates.Blocked ? Tone.Warn : Tone.Bad)"
+                                             Label="@(call.State == ProbeStates.Allowed ? "Allowed" : call.State == ProbeStates.Blocked ? "Blocked" : "Couldn't tell")" /></td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+            @if (!status.WritesAvailable)
+            {
+                <p>Writes not available on this host. To allow them, add these lines to the socket proxy's <code>command:</code> in its compose file on the host, then restart it:</p>
+                <CopyBox Label="Socket proxy lines" Value="@string.Join("\n", status.ProxyLines)" />
+                <p class="rg-muted rg-small">They're the one Rigging setting that lives in a compose file, on purpose: the outer fence has to sit where Rigging can't change it.</p>
+            }
+
+            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Folders compose projects may live in</MudText>
+            <p class="rg-muted rg-small">Mount each into the agent read-only at the same path. Adding one takes 15 minutes, and the alert target is told.</p>
+            @foreach (var folder in status.AllowedFolders)
+            {
+                <div class="d-flex align-center gap-2"><code>@folder</code>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveFolder, folder)">Remove</MudButton></div>
+            }
+            <div class="d-flex align-center gap-2 mt-2">
+                <MudTextField @bind-Value="_folder" Label="Folder" Placeholder="/path/to/docker" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_folder))" OnClick="() => ChangeAsync(StackSettingKinds.AddFolder, _folder!)">Add</MudButton>
+            </div>
+
+            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Protected images</MudText>
+            <p class="rg-muted rg-small">Never changed by Rigging: @string.Join(", ", status.DefaultProtected). Removing one you added takes 15 minutes.</p>
+            @foreach (var image in status.Protected)
+            {
+                <div class="d-flex align-center gap-2"><code>@image</code>
+                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveProtected, image)">Remove</MudButton></div>
+            }
+            <div class="d-flex align-center gap-2 mt-2">
+                <MudTextField @bind-Value="_image" Label="Image" Placeholder="ghcr.io/example/app" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_image))" OnClick="() => ChangeAsync(StackSettingKinds.AddProtected, _image!)">Protect</MudButton>
+            </div>
+
+            @if (status.Pending.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Waiting</MudText>
+                @foreach (var change in status.Pending)
+                {
+                    <div class="d-flex align-center gap-2">
+                        <span>@Words(change) at @change.EffectiveAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)</span>
+                        <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(change.Kind, change.Value, cancel: true)">Cancel</MudButton>
+                    </div>
+                }
+            }
+        }
+    }
+</MudPaper>
+
+@code {
+    private const string Path = "/settings/containers";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<AgentAlertHost> _hosts = [];
+    private string? _hostId, _problem, _folder, _image;
+    private StackStatus? _status;
+    private bool _busy;
+    private StepUpNeed? _stepUp;
+    private Func<Task>? _afterStepUp;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _hosts = await AgentAlerts.HostsAsync(_cts.Token);
+        if (_hosts.Count > 0)
+        {
+            await PickAsync(_hosts[0].Id);
+        }
+    }
+
+    private async Task PickAsync(string hostId)
+    {
+        _hostId = hostId;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            (_status, _problem) = await Stacks.StatusAsync(_hostId!, _cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static string Words(StackPendingChange change) => change.Kind switch
+    {
+        StackSettingKinds.AddFolder => $"Allow {change.Value}",
+        StackSettingKinds.RemoveProtected => $"Stop protecting {change.Value}",
+        _ => $"{change.Kind} {change.Value}",
+    };
+
+    private async Task ChangeAsync(string kind, string value, bool cancel = false)
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Path), forceLoad: true);
+                return;
+            }
+
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+            var reply = await Stacks.SettingsAsync(_hostId!, new StackSettingsArgs(kind, value.Trim(), cancel), actor, session, _cts.Token);
+            if (!reply.Ok && reply.Message == StacksService.ConfirmFirst)
+            {
+                _stepUp = await StepUp.HowAsync(session, Path, _cts.Token);
+                _afterStepUp = () => ChangeAsync(kind, value, cancel);
+                return;
+            }
+
+            Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
+            if (reply.Ok)
+            {
+                (_folder, _image) = (kind == StackSettingKinds.AddFolder ? null : _folder, kind == StackSettingKinds.AddProtected ? null : _image);
+            }
+
+            await LoadAsync();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ConfirmStepUpAsync(string? code)
+    {
+        _busy = true;
+        bool confirmed;
+        try
+        {
+            confirmed = await StepUp.ConfirmCodeAsync((await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value, code, Client.Address, _cts.Token);
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        if (!confirmed)
+        {
+            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+            return;
+        }
+
+        var again = _afterStepUp;
+        (_stepUp, _afterStepUp) = (null, null);
+        if (again is not null)
+        {
+            await again();
+        }
+    }
+
+    public void Dispose() => _cts.Cancel();
+}

@@ -584,6 +584,11 @@ else
             </dl>
         </section>
 
+        @if (Compose is { } adoptable)
+        {
+            <StackAdoptPanel HostId="@app.HostId" Project="@adoptable.Project" />
+        }
+
         <section class="rg-panel" aria-labelledby="setup">
             <h2 id="setup" class="rg-panel-title">How it's set up</h2>
             <dl class="rg-facts">
