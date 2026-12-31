@@ -19,6 +19,7 @@ public static class AgentsSetup
         // No default from Rigging:PublicUrl here: PairingCodes falls back to the public address in effect, which may be
         // the one saved on Settings › Address and framing.
         builder.Services.AddOptions<AgentOptions>().Bind(builder.Configuration.GetSection("Rigging:Agents"));
+        builder.Services.AddSingleton<OfflineAfter>();
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ControlPlaneKey>();
         builder.Services.AddSingleton<HostChanges>();

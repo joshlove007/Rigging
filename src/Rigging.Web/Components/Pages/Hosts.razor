@@ -16,6 +16,7 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject TimeProvider Time
+@inject OfflineAfter Offline
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
@@ -180,6 +181,36 @@ else
     </div>
 }
 
+@if (_hosts is { Count: > 0 })
+{
+    <section class="rg-panel mt-4" aria-labelledby="offline-after">
+        <h2 id="offline-after" class="rg-panel-title">When a host counts as offline</h2>
+        <p class="rg-uses">
+            A host whose agent isn't connected shows as <strong>Reconnecting</strong> while its agent keeps trying by itself,
+            then as <strong>Offline</strong>, which needs someone to look. Now: offline after
+            @OfflineAfter.Describe(_reconnectingFor)@(_offlineSaved ? "" : $" (the server's setting{(AgentSettings.Value.ReconnectingFor is null ? ", by default" : "")})").
+        </p>
+        <div class="d-flex gap-2 align-center flex-wrap">
+            <MudNumericField T="int" @bind-Value="_offlineAmount" Label="Offline after" Min="1" Max="10080" Variant="Variant.Outlined"
+                             Margin="Margin.Dense" Style="max-width: 10rem" Error="@(_offlineError is not null)" ErrorText="@_offlineError" />
+            <MudSelect T="string" @bind-Value="_offlineUnit" Variant="Variant.Outlined" Margin="Margin.Dense" Style="max-width: 10rem" Label="Unit">
+                <MudSelectItem T="string" Value="@("minutes")">minutes</MudSelectItem>
+                <MudSelectItem T="string" Value="@("hours")">hours</MudSelectItem>
+                <MudSelectItem T="string" Value="@("days")">days</MudSelectItem>
+            </MudSelect>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_offlineBusy || OfflineChoice == _reconnectingFor)"
+                       OnClick="@(() => SaveOfflineAsync(reset: false))">Save</MudButton>
+            @if (_offlineSaved)
+            {
+                <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="_offlineBusy" OnClick="@(() => SaveOfflineAsync(reset: true))">
+                    Use the server's setting
+                </MudButton>
+            }
+        </div>
+        <p class="rg-muted rg-small">Between 5 minutes and 7 days. The server's setting is <code>Rigging__Agents__ReconnectingFor</code> (for example <code>01:00:00</code>).</p>
+    </section>
+}
+
 @code {
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
@@ -187,8 +218,13 @@ else
     private readonly CancellationTokenSource _cts = new();
     private IReadOnlyList<HostSummary>? _hosts;
 
-    /// <summary>How long an agent's own retries count as reconnecting; after that someone has to look at the host.</summary>
-    internal static readonly TimeSpan ReconnectingFor = TimeSpan.FromHours(1);
+    // How long an agent's own retries count as reconnecting; after that someone has to look at the host (OfflineAfter).
+    private TimeSpan _reconnectingFor = OfflineAfter.Default;
+    private bool _offlineSaved;
+    private int _offlineAmount = 1;
+    private string _offlineUnit = "hours";
+    private string? _offlineError;
+    private bool _offlineBusy;
 
     // "Reconnecting" is the glossary's word for a state that fixes itself, so only while the agent's retries can still
     // bring it back; a host gone longer is offline and needs someone to look.
@@ -200,7 +236,7 @@ else
         }
 
         var since = host.LastSeenAt ?? host.PairedAt;
-        return Time.GetUtcNow() - since < ReconnectingFor
+        return Time.GetUtcNow() - since < _reconnectingFor
             ? ("Reconnecting", Tone.Warn, "The agent isn't connected. It keeps trying by itself.")
             : ("Offline", Tone.Bad, $"The agent was last connected {Format.Ago(since, Time.GetUtcNow())}. Check the host is on and its agent is running.");
     }
@@ -291,6 +327,47 @@ else
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _hosts = await HostList.ListAsync(db, _cts.Token);
         _wirings = await HostWirings.GetAllAsync(db, _cts.Token);
+        (_reconnectingFor, _offlineSaved) = await Offline.GetAsync(_cts.Token);
+        (_offlineAmount, _offlineUnit) = _reconnectingFor.TotalDays >= 1 && _reconnectingFor.TotalDays % 1 == 0 ? ((int)_reconnectingFor.TotalDays, "days")
+            : _reconnectingFor.TotalHours >= 1 && _reconnectingFor.TotalHours % 1 == 0 ? ((int)_reconnectingFor.TotalHours, "hours")
+            : ((int)_reconnectingFor.TotalMinutes, "minutes");
+    }
+
+    private TimeSpan OfflineChoice => _offlineUnit switch
+    {
+        "days" => TimeSpan.FromDays(_offlineAmount),
+        "hours" => TimeSpan.FromHours(_offlineAmount),
+        _ => TimeSpan.FromMinutes(_offlineAmount),
+    };
+
+    private async Task SaveOfflineAsync(bool reset)
+    {
+        _offlineError = reset ? null : OfflineAfter.Check(OfflineChoice);
+        if (_offlineError is not null)
+        {
+            return;
+        }
+
+        _offlineBusy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
+                return;
+            }
+
+            _offlineError = await Offline.SetAsync(reset ? null : OfflineChoice, actor.Name, actor.Address, CancellationToken.None);
+            if (_offlineError is null)
+            {
+                await LoadAsync();
+                Snackbar.Add($"Hosts are offline after {OfflineAfter.Describe(_reconnectingFor)} without a connection", Severity.Normal);
+            }
+        }
+        finally
+        {
+            _offlineBusy = false;
+        }
     }
 
     private void StartAdding()

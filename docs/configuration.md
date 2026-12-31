@@ -78,6 +78,7 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:ReconnectingFor` | `01:00:00` | How long a disconnected host shows as Reconnecting before it's Offline (5 minutes to 7 days). The floor: a value saved on **Hosts** (*When a host counts as offline*) wins |
 | `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
 | `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
 | `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
