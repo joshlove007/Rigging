@@ -21,6 +21,9 @@ internal enum AlertEvent
     /// <summary>Alerts Rigging couldn't send one by one after a stop (tier 0).</summary>
     Missed,
 
+    /// <summary>A backup of Rigging's database failed. Not tier 0, but always on, and at most one a day.</summary>
+    BackupFailed,
+
     /// <summary>A certificate or secret is close to expiring.</summary>
     ExpiryWarning,
 
@@ -59,6 +62,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.Credential => "credential",
         AlertEvent.AlertsChanged => "alerts-changed",
         AlertEvent.Missed => "missed",
+        AlertEvent.BackupFailed => "backup-failed",
         AlertEvent.ExpiryWarning => "expiry-warning",
         _ => "test",
     };
@@ -71,6 +75,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.Credential => "Credentials changed",
         AlertEvent.AlertsChanged => "Alert settings changed",
         AlertEvent.Missed => "Alerts missed while Rigging was stopped",
+        AlertEvent.BackupFailed => "Backups failing",
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
         _ => "Test",
     };

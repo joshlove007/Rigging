@@ -120,6 +120,9 @@
 
     private async Task SaveAsync()
     {
+        // Copy the form before the first await: what's typed during the save stays unsaved, and isn't reloaded over.
+        var draft = new BackupSettings { Schedule = _schedule ?? BackupSettings.Daily, Keep = _keep };
+        var submitted = Snapshot;
         _busy = true;
         try
         {
@@ -128,14 +131,15 @@
                 return;
             }
 
-            var draft = new BackupSettings { Schedule = _schedule ?? BackupSettings.Daily, Keep = _keep };
             if (await Backups.SaveSettingsAsync(draft, actor, Client.Address, CancellationToken.None) is { } refused)
             {
                 _message = (false, refused);
                 return;
             }
 
-            await LoadAsync();
+            _settings = draft;
+            _saved.Take(submitted);
+            _message = null;
             Snackbar.Add("Saved.", Severity.Success);
         }
         finally

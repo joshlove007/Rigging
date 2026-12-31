@@ -264,6 +264,9 @@ Generated_Code/
 # because we have git ;-)
 _UpgradeReport_Files/
 Backup*/
+# Rigging's own code for backing its database up, not a Visual Studio backup.
+!src/Rigging.Web/Backups/
+!tests/Rigging.Tests/Backups/
 UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/
