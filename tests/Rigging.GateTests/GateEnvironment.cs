@@ -141,7 +141,9 @@ public sealed partial class GateEnvironment : IAsyncDisposable
             var app = await HomePortApiAsync(page, "GET", $"/api/admin/v1/gate/apps/{_appId}");
             var paths = publicSignInPath ? """[{ "prefix": "/signin/oidc", "access": "public" }]""" : "[]";
             await HomePortApiAsync(page, "PATCH", $"/api/admin/v1/gate/apps/{_appId}",
-                $$"""{ "hostOnlyCookie": {{(hostOnlyCookie ? "true" : "false")}}, "paths": {{paths}} }""", ifMatch: app.ETag);
+                // currentPassword: HomePort asks its Admin to confirm it's them before a change that lets more in.
+                $$"""{ "hostOnlyCookie": {{(hostOnlyCookie ? "true" : "false")}}, "paths": {{paths}}, "currentPassword": "{{HomePortPassword}}" }""",
+                ifMatch: app.ETag);
         }
         finally
         {
@@ -366,6 +368,8 @@ public sealed partial class GateEnvironment : IAsyncDisposable
             await HomePortApiAsync(page, "PUT", "/api/admin/v1/gate/settings", """{ "proxyEnabled": true }""", ifMatch: settings.ETag);
             var file = JsonSerializer.Serialize(new
             {
+                // HomePort takes it out of the file: its Admin confirming it's them before an import that opens a way in.
+                currentPassword = HomePortPassword,
                 format = "homeport-gate/1.1",
                 apps = new[]
                 {
