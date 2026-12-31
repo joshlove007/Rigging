@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using Rigging.Agent.Acme;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Jobs;
@@ -16,6 +17,9 @@ namespace Rigging.Agent.Channel;
 /// <summary>The <c>pair</c> and <c>run</c> commands.</summary>
 internal static class ChannelCommands
 {
+    /// <summary>Set to <c>staging</c> for Let's Encrypt's staging directory, to try certificates out; production otherwise.</summary>
+    internal const string AcmeDirectorySetting = "RIGGING_ACME_DIRECTORY";
+
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
     public static async Task<int> PairAsync(string[] args, CancellationToken ct)
     {
@@ -99,7 +103,11 @@ internal static class ChannelCommands
             {
                 Connections = connections,
                 Duck = duck,
+                // The challenge records it sets and removes for an ACME order go to the agent's log.
+                Log = Console.Out,
             };
+            var (acme, acmeHandler) = AcmeClient.Live(secrets, Console.Out);
+            using var acmeHttp = acmeHandler;
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();

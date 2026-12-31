@@ -44,7 +44,7 @@ public static class SigningRequests
 
     /// <summary>
     /// Why Let's Encrypt wouldn't take the request, checked before an order is counted: a signature that doesn't fit, a
-    /// key other than RSA of 2048 bits or more or EC P-256 or P-384, a subject alternative name that isn't a DNS name,
+    /// key other than RSA of 2048 to 4096 bits or EC P-256 or P-384, a subject alternative name that isn't a DNS name,
     /// more than one such extension, or none. Null when it's fine.
     /// </summary>
     public static string? Problem(byte[] der) => Read(der).Problem;
@@ -103,7 +103,12 @@ public static class SigningRequests
             case "1.2.840.113549.1.1.1":
                 using (var rsa = key.GetRSAPublicKey())
                 {
-                    return rsa is { KeySize: >= 2048 } ? null : "The signing request's RSA key is shorter than 2048 bits.";
+                    return rsa switch
+                    {
+                        { KeySize: < 2048 } or null => "The signing request's RSA key is shorter than 2048 bits.",
+                        { KeySize: > 4096 } => "The signing request's RSA key is longer than 4096 bits, which Let's Encrypt refuses.",
+                        _ => null,
+                    };
                 }
 
             case "1.2.840.10045.2.1":

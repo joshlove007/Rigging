@@ -30,6 +30,9 @@ internal sealed class FakeAcmeServer : HttpMessageHandler
 
     public string ChainPem { get; set; } = "";
 
+    /// <summary>Signs the finalized CSR instead of answering <see cref="ChainPem"/>, when set.</summary>
+    public Func<byte[], string>? Sign { get; set; }
+
     /// <summary>Answers this many signed requests with badNonce first.</summary>
     public int BadNonces { get; set; }
 
@@ -140,7 +143,7 @@ internal sealed class FakeAcmeServer : HttpMessageHandler
                 Assert.Contains("application/pem-certificate-chain", request.Headers.Accept.ToString(), StringComparison.Ordinal);
                 return WithNonce(new HttpResponseMessage(HttpStatusCode.OK)
                 {
-                    Content = new StringContent(ChainPem, Encoding.ASCII, "application/pem-certificate-chain"),
+                    Content = new StringContent(Sign is { } sign && _csr is not null ? sign(_csr) : ChainPem, Encoding.ASCII, "application/pem-certificate-chain"),
                 });
         }
 
