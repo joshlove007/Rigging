@@ -15,8 +15,8 @@
         else if (_need.Way == StepUpWay.Code)
         {
             <p>Enter the code from your authenticator app, or a recovery code.</p>
-            <MudTextField T="string" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined" Class="mt-3"
-                          autocomplete="one-time-code" MaxLength="16" Immediate="true" AutoFocus="true" OnKeyDown="KeyAsync" />
+            <MudTextField T="string" @ref="_field" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined" Class="mt-3"
+                          autocomplete="one-time-code" MaxLength="16" Immediate="true" OnKeyDown="KeyAsync" />
         }
         else if (_need.Way == StepUpWay.Provider)
         {
@@ -63,6 +63,8 @@
     private readonly CancellationTokenSource _cts = new();
     private StepUpNeed? _need;
     private ConfirmWindow? _window;
+    private MudTextField<string>? _field;
+    private bool _focused;
     private string? _url, _code, _problem;
     private bool _busy, _opened, _disposed;
 
@@ -82,6 +84,13 @@
     // Opened straight away where the browser lets a page do that; the button is there when it doesn't.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // The box appears after the dialog does, so focus it then: typing works at once.
+        if (!_focused && _field is not null)
+        {
+            _focused = true;
+            await _field.FocusAsync();
+        }
+
         if (_opened || _url is null)
         {
             return;
