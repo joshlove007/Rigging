@@ -400,7 +400,7 @@ may be imported with notices; GPL, AGPL and unlicensed ones are only read at run
 
 ## 10. UI, API and MCP
 
-- **UI:** Blazor with MudBlazor and the shared design tokens (HomePort `docs/branding/tokens.md`), like HomePort and
+- **UI:** Blazor with MudBlazor and the shared design tokens ([OwnWaters `docs/branding/tokens.md`](https://github.com/joshlove007/OwnWaters/blob/main/docs/branding/tokens.md)), like HomePort and
   SHIP. Pages: **Apps** (the wired-status table), **Hosts**, **Plans**, later **Recipes**. Works standalone at its own
   address.
 - **Dock app** inside HomePort: `/.well-known/dock-app.json` with sections Apps, Hosts, Plans and Settings
