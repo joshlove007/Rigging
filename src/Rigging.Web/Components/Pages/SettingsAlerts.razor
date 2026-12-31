@@ -29,6 +29,7 @@
                 <MudText Typo="Typo.body2" Class="rg-muted mb-2">
                     These always go out, straight from Rigging, ahead of anything else: @string.Join(", ", Tier0.Select(e => Alert.Words(e).ToLowerInvariant())).
                 </MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">A failed backup of Rigging's database (at most once a day) and a change of your public IP (Dynamic DNS) always alert too.</MudText>
                 <MudSwitch @bind-Value="_expiry" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ExpiryWarning)" />
             </MudPaper>
 

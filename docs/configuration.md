@@ -576,6 +576,40 @@ value saved in the UI wins over the matching environment variable; clear the fie
 connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
 too. There's no approval step on the host.
 
+## Backups of Rigging's database
+
+**Settings > Backups** backs Rigging's database up every day by default (or every week, or only on request), keeps
+the newest 14 (1 to 365), and has **Back up now**. Each backup is a consistent copy made with SQLite's online backup
+while Rigging runs, checked with SQLite's integrity check, and saved as one self-contained file (no `-wal` or `-shm`
+beside it) in `backups` beside the database (`<Rigging:DataPath>/backups/rigging-<UTC time>.db`), readable only by
+the user Rigging runs as. Every backup, failure and settings change is in the audit log, and a failed backup sends
+an alert (see [Alerts](#alerts)), at most one a day, saying how long it's been since the last good one.
+
+Rigging refuses a backup when the disk is nearly full (it needs room for the copy plus 64 MB), and when `backups` is
+a link to somewhere else rather than a plain folder. After a failed scheduled backup it waits an hour before the
+next try. Retention never deletes the backup it just made.
+
+A backup holds exactly what the database holds: hosts, apps, settings, admin accounts with their password hashes,
+the audit log, and the secrets Rigging keeps itself, still encrypted. It doesn't hold the Data Protection keys in
+`<Rigging:DataPath>/keys`, which those secrets need, so keep a copy of that folder somewhere safe too. Nor does it
+hold anything an agent keeps on its host (its secret store and state): back those up with the host.
+
+These backups sit on the same volume as the database and the keys, so they protect against a bad change or a
+damaged database, not against losing the volume or the machine. Copy `backups` and `keys` off the volume too (with
+your NAS's own backup task, for example), and keep those copies private: they hold password hashes and the keys
+that decrypt Rigging's secrets.
+
+Restoring from the page and exports come later (see [plan.md](plan.md)). To restore by hand:
+
+1. Stop Rigging.
+2. Copy the backup over `rigging.db`, and delete any `rigging.db-wal` and `rigging.db-shm` beside it.
+3. Make sure `rigging.db` is owned by the user Rigging runs as, with mode `0600` (for example
+   `chown <rigging user> rigging.db && chmod 600 rigging.db`).
+4. Start Rigging.
+
+Use a backup from the same version of Rigging or an older one. A backup made by a newer version can't be restored
+onto an older one, because its database may already have been upgraded past what the older version knows.
+
 ## Certificates and secrets that expire
 
 **Settings > Expiring** lists every certificate and secret Rigging knows about: its name, kind, where it's used, the

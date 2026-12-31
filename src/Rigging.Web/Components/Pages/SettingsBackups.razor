@@ -1,0 +1,170 @@
+@page "/settings/backups"
+@attribute [SettingsNav("Backups", Group = SettingsGroups.System, Order = 20, Icon = Icons.Material.Outlined.Backup)]
+@using System.Globalization
+@using Rigging.Web.Backups
+@inject BackupService Backups
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Backups · Rigging</PageTitle>
+
+<PageHeader Title="Backups" Subtitle="Copies of Rigging's own database, made while it runs.">
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Backup"
+               Disabled="_busy" OnClick="BackUpNowAsync">@(_busy ? "Backing up…" : "Back up now")</MudButton>
+</PageHeader>
+
+<section class="rg-panel mb-4" aria-labelledby="whats-in">
+    <h2 id="whats-in" class="rg-panel-title">What a backup holds</h2>
+    <ul class="rg-plain-list">
+        <li><strong>Everything in Rigging's database</strong>: hosts, apps, settings, admin accounts with their password hashes, the audit log, and the secrets Rigging keeps itself, still encrypted.</li>
+        <li><strong>Not the encryption keys</strong> in <code>keys</code> beside the database. Without them the secrets in a backup can't be read, so keep a copy of that folder somewhere safe too.</li>
+        <li><strong>Not what the agents keep on their hosts</strong>: each agent's secret store and state stay on its host. Back those up with the host.</li>
+    </ul>
+    @if (_folder is not null)
+    {
+        <p class="rg-muted rg-small mt-2">Backups are kept in <code>@_folder</code>, readable only by the user Rigging runs as.</p>
+    }
+</section>
+
+@if (_settings is not null)
+{
+    <MudPaper Outlined="true" Class="pa-6 rg-settings mb-4">
+        <MudText Typo="Typo.h6" HtmlTag="h2">Schedule</MudText>
+        <MudSelect T="string" @bind-Value="_schedule" Label="Back up" Variant="Variant.Outlined" Class="mt-4">
+            <MudSelectItem Value="@BackupSettings.Daily">Every day</MudSelectItem>
+            <MudSelectItem Value="@BackupSettings.Weekly">Every week</MudSelectItem>
+            <MudSelectItem Value="@BackupSettings.Off">Only when I click "Back up now"</MudSelectItem>
+        </MudSelect>
+        <MudNumericField T="int" @bind-Value="_keep" Min="1" Max="BackupSettings.MaxKeep" Label="Backups to keep" HelperText="The newest ones. Older ones are removed after each new backup." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+        @if (_lastRun is { } last)
+        {
+            <p class="rg-muted rg-small mt-2">Last backup @last.ToLocalTime().ToString("g", CultureInfo.CurrentCulture).</p>
+        }
+    </MudPaper>
+    @if (_message is { } message)
+    {
+        <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mb-4 rg-settings">@message.Text</MudAlert>
+    }
+    <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="LoadAsync" />
+}
+
+<section class="rg-panel" aria-labelledby="list">
+    <h2 id="list" class="rg-panel-title">Backups</h2>
+    @if (_files is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (_files.Count == 0)
+    {
+        <p class="rg-muted">No backups yet.</p>
+    }
+    else
+    {
+        <table class="rg-table">
+            <thead><tr><th>Made</th><th>File</th><th>Size</th></tr></thead>
+            <tbody>
+                @foreach (var file in _files)
+                {
+                    <tr>
+                        <td>@file.Created.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</td>
+                        <td><code>@file.Name</code></td>
+                        <td>@Format.Bytes(file.Size)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private BackupSettings? _settings;
+    private List<BackupFile>? _files;
+    private string? _folder, _schedule;
+    private DateTimeOffset? _lastRun;
+    private int _keep;
+    private bool _busy;
+    private (bool Ok, string Text)? _message;
+    private readonly FormSnapshot _saved = new();
+
+    private object Snapshot => new { _schedule, _keep };
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _message = null;
+        _settings = await Backups.ReadSettingsAsync(CancellationToken.None);
+        (_schedule, _keep) = (_settings.Schedule, _settings.Keep);
+        _saved.Take(Snapshot);
+        await ListAsync();
+    }
+
+    private async Task ListAsync() => (_folder, _files, _lastRun) = await Backups.ListAsync(CancellationToken.None);
+
+    private async Task<string?> ActorAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        if (await Rigging.Web.Auth.LiveSession.ActorAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(Rigging.Web.Auth.SignInPaths.SignInFor("/settings/backups"), forceLoad: true);
+        return null;
+    }
+
+    private async Task SaveAsync()
+    {
+        // Copy the form before the first await: what's typed during the save stays unsaved, and isn't reloaded over.
+        var draft = new BackupSettings { Schedule = _schedule ?? BackupSettings.Daily, Keep = _keep };
+        var submitted = Snapshot;
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not { } actor)
+            {
+                return;
+            }
+
+            if (await Backups.SaveSettingsAsync(draft, actor, Client.Address, CancellationToken.None) is { } refused)
+            {
+                _message = (false, refused);
+                return;
+            }
+
+            _settings = draft;
+            _saved.Take(submitted);
+            _message = null;
+            Snackbar.Add("Saved.", Severity.Success);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task BackUpNowAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not { } actor)
+            {
+                return;
+            }
+
+            var (file, error) = await Backups.BackUpNowAsync(actor, Client.Address, CancellationToken.None);
+            _message = file is null ? (false, error!) : (true, $"Backed up to {file.Name}.");
+            await ListAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

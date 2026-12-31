@@ -54,6 +54,7 @@ internal sealed partial class AlertWatcher(
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
         [DnsRecords.DynamicDnsWatcher.ChangedAction] = (AlertEvent.PublicAddressChanged, "Your public IP changed"),
+        [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
     };
 
     /// <summary>The alert for <paramref name="entry"/>, or null when it isn't one that alerts.</summary>
@@ -88,6 +89,15 @@ internal sealed partial class AlertWatcher(
         // used to find their address, never put in the alert.
         var subject = known.Event == AlertEvent.AdminChange && entry.Details is { } details && details.StartsWith("admin ", StringComparison.Ordinal)
             ? details[6..].Split([' ', ','], 2)[0] : null;
+        if (known.Event == AlertEvent.BackupFailed)
+        {
+            // The detail is Rigging's own wording. BackupService only writes this action once a day (stored, so a restart
+            // doesn't reset it); the daily key keeps a race between two failures to one alert too.
+            var text = AlertPayload.Short(entry.Details ?? "A backup failed.", 300);
+            return new Alert(known.Event, known.Title, $"The backup failed ({text}). See Settings > Backups.", entry.At,
+                "backup-failed:" + entry.At.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        }
+
         var by = AlertPayload.Short(entry.Actor);
         var where = string.IsNullOrEmpty(entry.Address) ? "" : $" from {AlertPayload.Short(entry.Address, 45)}";
         return new Alert(known.Event, known.Title,
