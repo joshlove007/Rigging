@@ -17,8 +17,9 @@ COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 COPY src/Rigging.Contracts/Rigging.Contracts.csproj src/Rigging.Contracts/
 COPY src/Rigging.Web/Rigging.Web.csproj src/Rigging.Web/
 # The library builds by its own rules and package versions (the nearest Directory files).
-COPY external/OwnWaters/Directory.Build.props external/OwnWaters/Directory.Packages.props external/OwnWaters/global.json \
-     external/OwnWaters/.editorconfig external/OwnWaters/
+COPY external/OwnWaters/Directory.Build.props external/OwnWaters/Directory.Build.targets \
+     external/OwnWaters/Directory.Packages.props external/OwnWaters/global.json external/OwnWaters/.editorconfig \
+     external/OwnWaters/
 COPY external/OwnWaters/src/OwnWaters.UI/OwnWaters.UI.csproj external/OwnWaters/src/OwnWaters.UI/packages.lock.json \
      external/OwnWaters/src/OwnWaters.UI/
 RUN dotnet restore src/Rigging.Web/Rigging.Web.csproj -a "$TARGETARCH"

@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
+using OwnWaters.UI.Theme;
 using Rigging.Web.Auth;
+using Rigging.Web.Components.Layout;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
 namespace Rigging.Tests.WebAuth;
@@ -40,6 +42,11 @@ public sealed partial class SharedSignInFrameTests(RiggingFactory factory) : ICl
         Assert.Contains("name=\"theme-color\"", page, StringComparison.Ordinal);
         await AssertLinkedFilesAreServedAsync(client, page, "ownwaters.css", "ownwaters-signin.css", "ownwaters-signin.js", "app.css");
     }
+
+    // RiggingTheme builds its own MudTheme from the library's parts, so a part added there has to be taken here.
+    [Fact]
+    public void Riggings_theme_keeps_the_librarys_popovers_over_the_header() =>
+        Assert.Equal(OwnWatersTheme.Theme.ZIndex.Popover, RiggingTheme.Theme.ZIndex.Popover);
 
     [Fact]
     public async Task The_framed_notice_links_the_library_styles()
