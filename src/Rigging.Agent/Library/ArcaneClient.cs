@@ -18,6 +18,17 @@ internal sealed class ArcaneException(string message, string? detail = null, boo
 }
 
 /// <summary>
+/// No connection to Arcane at all. Still an <see cref="HttpRequestException"/>, for the callers that word it themselves;
+/// a job says this message, so it isn't taken for Docker's failure.
+/// </summary>
+internal sealed class ArcaneUnreachableException(Uri url, HttpRequestException inner) : HttpRequestException(
+    inner.HttpRequestError,
+    // Authority leaves out any user name and password in the address.
+    $"The agent couldn't reach Arcane at {url.Scheme}://{url.Authority}. Check that it's running and that this host can reach "
+    + "that address; the address is in Settings under Container managers.",
+    inner);
+
+/// <summary>
 /// The calls of Arcane's API (v3) Rigging makes, under <c>/api/agents/{environment}</c>.
 /// </summary>
 internal sealed class ArcaneClient(HttpClient http, Uri url, string environment, string apiKey)
@@ -253,10 +264,11 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
     {
         using var options = new StringContent(body, Encoding.UTF8, "application/json");
         using var response = await SendAsync(HttpMethod.Post,
-            $"{_projects}/{Uri.EscapeDataString(projectId)}/deploy?action={action}", options, "projects:deploy", ct);
+            $"{_projects}/{Uri.EscapeDataString(projectId)}/deploy?action={action}", options, "projects:deploy", ct,
+            completion: HttpCompletionOption.ResponseHeadersRead);
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
         var done = false;
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (await NextLineAsync(reader, ct) is { } line)
         {
             try
             {
@@ -286,13 +298,35 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
         }
     }
 
+    private static async Task<string?> NextLineAsync(StreamReader reader, CancellationToken ct)
+    {
+        try
+        {
+            return await reader.ReadLineAsync(ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException)
+        {
+            throw new ArcaneException("The connection to Arcane dropped before it finished. Check the project in Arcane.", e.Message);
+        }
+    }
+
     private async Task<HttpResponseMessage> SendAsync(
         HttpMethod method, string address, HttpContent? content, string permission, CancellationToken ct,
-        string? notFound = null, string? conflict = null)
+        string? notFound = null, string? conflict = null, HttpCompletionOption completion = HttpCompletionOption.ResponseContentRead)
     {
         using var request = new HttpRequestMessage(method, address) { Content = content };
         request.Headers.Add("X-API-Key", apiKey);
-        var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        HttpResponseMessage response;
+        try
+        {
+            // The whole answer by default, so one that's cut off is caught here too. A deploy's is a progress stream.
+            response = await http.SendAsync(request, completion, ct);
+        }
+        catch (HttpRequestException e)
+        {
+            throw new ArcaneUnreachableException(url, e);
+        }
+
         if (response.IsSuccessStatusCode)
         {
             return response;
@@ -300,7 +334,17 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
 
         using (response)
         {
-            var detail = await response.Content.ReadAsStringAsync(ct);
+            string detail;
+            try
+            {
+                detail = await response.Content.ReadAsStringAsync(ct);
+            }
+            catch (Exception e) when (e is HttpRequestException or IOException)
+            {
+                // The status says what went wrong; a body that's cut off only adds to the log.
+                detail = e.Message;
+            }
+
             throw new ArcaneException(response.StatusCode switch
             {
                 HttpStatusCode.Unauthorized => "Arcane didn't accept the API key.",

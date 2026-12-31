@@ -43,6 +43,17 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
     }
 
     [Fact]
+    public async Task A_fresh_install_says_how_to_make_the_first_admin_until_there_is_one()
+    {
+        await using var fresh = new RiggingFactory();
+        using var client = Client(fresh);
+        Assert.Contains("No admin yet.", await client.GetStringAsync(new Uri(SignInPaths.SignIn, UriKind.Relative), Ct), StringComparison.Ordinal);
+
+        await CreateAdminAsync(fresh, "alex");
+        Assert.DoesNotContain("No admin yet.", await client.GetStringAsync(new Uri(SignInPaths.SignIn, UriKind.Relative), Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Wrong_password_and_unknown_user_get_the_same_answer_and_are_audited()
     {
         await CreateAdminAsync(factory, "careful");
