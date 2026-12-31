@@ -54,8 +54,6 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
 
     public string Id => SourceId;
 
-    public bool Probes => true;
-
     internal TimeSpan ProbeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
@@ -165,18 +163,24 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
                         ? [$"Couldn't check {string.Join(", ", stale.Select(s => Display(s.Target)))} just now; showing what it served {Format(now - stale.Min(s => s.Reading.At))} ago."]
                         : Array.Empty<string>(),
                 ]);
+                // From the certificate itself, so a short-lived one isn't "soon" for most of its life.
+                // (A reading from an older agent has no start: the first one in the group that does is used.)
+                TimeSpan? lifetime = g.Select(r => r.Reading.Status)
+                    .Where(s => s is { NotBefore: { } from, NotAfter: { } to } && to > from)
+                    .Select(s => (TimeSpan?)(s.NotAfter!.Value - s.NotBefore!.Value)).FirstOrDefault();
                 return new ExpiryItem(
                     $"{SourceId}:{Identity(status)}",
                     status.Names.Count > 0 ? status.Names[0] : Display(g.First().Target),
                     "TLS certificate",
                     [.. g.SelectMany(r => r.Target.UsedBy.Select(u => u with { Text = $"{Display(r.Target)} ({u.Text})" }))],
                     status.NotAfter,
+                    Lifetime: lifetime,
                     Issuer: ShortIssuer(status.Issuer),
                     Note: note.Length > 0 ? note : null,
                     Steps: Steps(status.Issuer),
                     Address: [.. g.Select(r => Display(r.Target)).Distinct(StringComparer.OrdinalIgnoreCase)],
                     CheckedAt: g.Min(r => r.Reading.At),
-                    SoonDays: ExpiryRules.CertificateSoonDays);
+                    SoonDays: ExpiryRules.CertificateSoonDaysFor(lifetime));
             });
         return new ExpirySourceResult([.. items, .. unknown], notes);
     }
