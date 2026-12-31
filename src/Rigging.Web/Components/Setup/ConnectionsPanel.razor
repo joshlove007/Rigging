@@ -179,7 +179,7 @@ else
                 <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
                 if (!result.Ok && edit.Type.Fields.Any(f => f.Key == "fingerprint") && Fingerprint().Match(result.Message) is { Success: true } seen)
                 {
-                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" OnClick="() => Pin(seen.Value)">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" Disabled="_busy" OnClick="() => PinAsync(seen.Value)">
                         It matches: pin this certificate
                     </MudButton>
                 }
@@ -532,10 +532,12 @@ else
 
     private void Cancel() => (_edit, _editResult) = (null, null);
 
-    private void Pin(string fingerprint)
+    // Tried again at once, so the pin is seen to work or not.
+    private Task PinAsync(string fingerprint)
     {
         _edit!.Values["fingerprint"] = fingerprint;
         _editResult = null;
+        return TestEditAsync();
     }
 
     private ConnectionDraft Draft(Editing edit)
