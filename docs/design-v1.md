@@ -5,6 +5,9 @@ agreed v0 design ([design.md](design.md)) and changes none of its rules. Section
 design.md; "v1 §3" points here. Each open question in v1 §10 has a recommended default, so work can start before
 every answer is in.
 
+**Isolation:** a replacement for this design's isolation parts is proposed in
+[design-isolation.md](design-isolation.md) (2026-12-30). Until Josh approves it, both stand as proposals.
+
 **Sequencing:** Josh has made **sign-in** the priority before v1: LDAP, plus SSO with Entra ID now and with SHIP once
 its OIDC provider ships (after SHIP 1.2, which is framed account pages). It gets its own design,
 `docs/design-signin.md`, written separately, and v1's work packages (v1 §11) start after it.
