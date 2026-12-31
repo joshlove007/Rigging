@@ -7,7 +7,7 @@ using Rigging.Web.Status;
 
 namespace Rigging.Web.Search;
 
-/// <summary>One thing search found: a page to open. <see cref="Kind"/> groups results ("Rigging · Apps" in HomePort).</summary>
+/// <summary>One thing search found: a page to open. <see cref="Kind"/> groups results ("Rigging · App" in HomePort): <c>page</c> is the protocol's registered kind, the rest are Rigging's own tokens in the same singular form.</summary>
 public sealed record SearchResult(string Kind, string Label, string? Detail, string Path);
 
 /// <summary>How much search covers: Rigging's pages only, or its apps, containers and hosts too.</summary>
@@ -28,10 +28,10 @@ public static class RiggingSearch
 
     public static class Kinds
     {
-        public const string Pages = "pages";
-        public const string Apps = "apps";
-        public const string Containers = "containers";
-        public const string Hosts = "hosts";
+        public const string Pages = "page";
+        public const string Apps = "app";
+        public const string Containers = "container";
+        public const string Hosts = "host";
 
         public static readonly string[] Ordered = [Pages, Apps, Containers, Hosts];
     }

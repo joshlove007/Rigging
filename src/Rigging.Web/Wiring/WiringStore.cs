@@ -55,7 +55,7 @@ public static class WiringStore
         {
             if (isNew && setting.Value is not null)
             {
-                throw new InvalidOperationException("This app already has a wiring.");
+                throw new InvalidOperationException("This app is already rigged.");
             }
 
             setting.Value = JsonSerializer.Serialize(record);

@@ -47,7 +47,7 @@ public sealed class DockSearchTests(ApiFixture fixture) : IClassFixture<ApiFixtu
     [Fact]
     public async Task An_admin_finds_pages_apps_containers_and_hosts_and_the_query_is_never_logged()
     {
-        await AddHostAsync(fixture.App, "search-host", "nas-search", Inv.Snapshot(
+        await AddHostAsync(fixture.App, "search-host", "search.example.com", Inv.Snapshot(
             Inv.Container("zebrafin-server", project: "zebrafin", service: "server"),
             Inv.Container("zebrafin-db", project: "zebrafin", service: "db"),
             Inv.Container("zebrawho")));
@@ -56,24 +56,24 @@ public sealed class DockSearchTests(ApiFixture fixture) : IClassFixture<ApiFixtu
 
         var items = await ItemsAsync(await PostAsync(client, session, new { query = "zebra" }));
 
-        Assert.Contains(("apps", "zebrafin", "App on nas-search", "/apps/search-host/compose%3Azebrafin"), items);
-        Assert.Contains(("apps", "zebrawho", "Container on nas-search", "/apps/search-host/container%3Azebrawho"), items);
-        Assert.Contains(("containers", "zebrafin-db", "In zebrafin on nas-search", "/apps/search-host/compose%3Azebrafin?tab=containers"), items);
+        Assert.Contains(("app", "zebrafin", "App on search.example.com", "/apps/search-host/compose%3Azebrafin"), items);
+        Assert.Contains(("app", "zebrawho", "Container on search.example.com", "/apps/search-host/container%3Azebrawho"), items);
+        Assert.Contains(("container", "zebrafin-db", "In zebrafin on search.example.com", "/apps/search-host/compose%3Azebrafin?tab=containers"), items);
         // Names first: apps before the containers inside them when both start with the query.
-        Assert.True(items.FindIndex(i => i.Kind == "apps") < items.FindIndex(i => i.Kind == "containers"));
+        Assert.True(items.FindIndex(i => i.Kind == "app") < items.FindIndex(i => i.Kind == "container"));
         Assert.DoesNotContain("zebra", fixture.Logs.All, StringComparison.OrdinalIgnoreCase);
 
-        var hosts = await ItemsAsync(await PostAsync(client, session, new { query = "nas-sea" }));
-        Assert.Equal(("hosts", "nas-search", "Host", "/hosts/search-host"), hosts[0]);
+        var hosts = await ItemsAsync(await PostAsync(client, session, new { query = "search.exa" }));
+        Assert.Equal(("host", "search.example.com", "Host", "/hosts/search-host"), hosts[0]);
 
         var pages = await ItemsAsync(await PostAsync(client, session, new { query = "audit" }));
-        Assert.Contains(pages, p => p is { Kind: "pages", Label: "Audit log", Path: "/settings/audit" });
+        Assert.Contains(pages, p => p is { Kind: "page", Label: "Audit log", Path: "/settings/audit" });
     }
 
     [Fact]
     public async Task Pages_only_leaves_out_what_the_hosts_reported()
     {
-        await AddHostAsync(fixture.App, "search-pages", "quokka-host", Inv.Snapshot(Inv.Container("quokka", project: "quokka")));
+        await AddHostAsync(fixture.App, "search-pages", "quokka.example.com", Inv.Snapshot(Inv.Container("quokka", project: "quokka")));
         var admin = await AddAdminAsync(fixture.App, "dock-search-pages");
         var session = await SessionAsync(fixture.App, admin);
         using var client = Client(fixture.App);
@@ -142,11 +142,11 @@ public sealed class DockSearchTests(ApiFixture fixture) : IClassFixture<ApiFixtu
     [InlineData("Jellyfin", "xyz", -1)]
     [InlineData("Café", "cafe", 1)]
     public void Ranks_as_homeports_palette(string label, string query, int rank) =>
-        Assert.Equal(rank, RiggingSearch.Score(new SearchResult("apps", label, null, "/"), RiggingSearch.Fold(query)));
+        Assert.Equal(rank, RiggingSearch.Score(new SearchResult("app", label, null, "/"), RiggingSearch.Fold(query)));
 
     [Fact]
     public void The_detail_counts_after_the_name() =>
-        Assert.Equal(4, RiggingSearch.Score(new SearchResult("pages", "Portals", "Settings › Connections", "/settings/portals"), "connect"));
+        Assert.Equal(4, RiggingSearch.Score(new SearchResult("page", "Portals", "Settings › Connections", "/settings/portals"), "connect"));
 
     [Fact]
     public void Every_page_is_a_local_path() =>

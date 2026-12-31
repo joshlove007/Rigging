@@ -17,6 +17,7 @@ public static class EngineSetup
         services.AddSingleton<RecoveryKeys>();
         services.AddSingleton<ReverseProxies.RoutesService>();
         services.AddSingleton<DnsService>();
+        services.AddSingleton<DuckDnsSetup>();
         services.AddSingleton<NetworkService>();
         services.AddSingleton<LibraryService>();
         services.AddSingleton<AppsService>();

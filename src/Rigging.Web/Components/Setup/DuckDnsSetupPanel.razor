@@ -1,0 +1,150 @@
+@using Rigging.Web.DnsRecords
+@implements IDisposable
+@inject ConnectionsService Connections
+@inject DuckDnsSetup Setup
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
+
+@* "I don't have a domain": a free DuckDNS name, connected and pointed at the host in one step. The token goes
+   straight to the chosen host's agent. *@
+<section class="rg-panel mb-4" aria-labelledby="duckdns-setup">
+    <header class="rg-card-head">
+        <h2 id="duckdns-setup" class="rg-panel-title">No domain? Get a free web address</h2>
+    </header>
+    <p class="rg-uses">DuckDNS gives you a free name such as <code>myhome.duckdns.org</code>, and every app gets its own address under it, like <code>photos.myhome.duckdns.org</code>.</p>
+
+    @if (_hosts is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else if (_hosts.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">A host's agent keeps the DuckDNS token. <a href="/hosts">Add a host</a> first.</MudAlert>
+    }
+    else if (_receivers.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">Update this host's agent to keep secrets, then come back to add DuckDNS.</MudAlert>
+    }
+    else if (_result is { Ok: true } done)
+    {
+        <MudAlert Severity="@(done.AddressSet && !done.Warning ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-2">@done.Message</MudAlert>
+        <p class="rg-strong">What's next</p>
+        <ol class="rg-steps">
+            <li>On your router, forward port 443 to this host. With UniFi connected, the <a href="/network">Network page</a> can add the forward for you.</li>
+            <li>Rig an app from its page, and it gets an address such as <code>app.@done.Zone</code>.</li>
+        </ol>
+        <MudButton Variant="Variant.Text" OnClick="StartOver">Add another name</MudButton>
+    }
+    else
+    {
+        <ol class="rg-steps">
+            <li>Open <a href="https://www.duckdns.org" target="_blank" rel="noopener noreferrer">duckdns.org</a> and sign in. It's free and needs no domain.</li>
+            <li>Type a name, such as <code>myhome</code>, and press <em>add domain</em>.</li>
+            <li>Copy the <em>token</em> at the top of that page and paste it here with your name.</li>
+        </ol>
+        <div class="rg-field-row">
+            @if (_receivers.Count > 1)
+            {
+                <MudSelect T="string" @bind-Value="_hostId" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
+                    @foreach (var host in _receivers)
+                    {
+                        <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            <MudTextField T="string" @bind-Value="_name" Label="Your DuckDNS name" Placeholder="myhome" Adornment="Adornment.End" AdornmentText=".duckdns.org"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" Disabled="_busy" />
+            <MudTextField T="string" @bind-Value="_token" Label="Token" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Immediate="true" autocomplete="off" Disabled="_busy" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_token))" OnClick="ConnectAsync">
+                @(_busy ? "Connecting…" : "Connect and point it here")
+            </MudButton>
+        </div>
+        @if (_result is { Ok: false } failed)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@failed.Message</MudAlert>
+        }
+        <details class="rg-notes mt-2">
+            <summary>Good to know before you start</summary>
+            <ul class="rg-small">
+                <li>The name is borrowed, not owned: DuckDNS can take it back. It's a good free start, and you can move to your own domain later.</li>
+                <li>It isn't for email. DuckDNS can't hold the records mail needs.</li>
+                <li>Visitors reach you through port 443 on your router. If your internet provider shares one address among customers (carrier-grade NAT), port forwards can't work.</li>
+                <li>Certificates for DuckDNS names are coming. Until then, the proxy in front of your apps needs its own.</li>
+            </ul>
+        </details>
+    }
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    [Parameter]
+    public EventCallback OnCreated { get; set; }
+
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<ConnectionHost>? _hosts;
+    private IReadOnlyList<ConnectionHost> _receivers = [];
+    private string? _hostId, _name, _token;
+    private DuckDnsSetupResult? _result;
+    private bool _busy;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _hosts = [.. (await Connections.ListConnectionsAsync(_cts.Token)).Hosts.Where(h => h.Connected)];
+            // Only agents that can keep a secret, so nobody types a token for a host that can't take it.
+            _receivers = [.. _hosts.Where(h => h.CanReceiveSecrets)];
+            _hostId = _receivers.FirstOrDefault()?.HostId;
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        // Set before the first await, so a second click while this one runs does nothing.
+        if (_busy)
+        {
+            return;
+        }
+
+        (_busy, _result) = (true, null);
+        try
+        {
+            var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
+            if (actor is null)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
+                return;
+            }
+
+            _result = await Setup.ConnectAsync(_hostId, _name, _token, actor, CancellationToken.None);
+            if (_result.Ok)
+            {
+                (_name, _token) = (null, null);
+                await OnCreated.InvokeAsync();
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void StartOver() => _result = null;
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

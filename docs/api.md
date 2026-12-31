@@ -116,9 +116,9 @@ The docked tab loads `/dock/start` (`embed.url`). A signed-in admin is sent on t
 "You're signed out" page with a link that opens sign-in in a new tab. Both are framable by the paired hosts, so a
 host's framing check (one GET with no credentials, following redirects on Rigging's origin, with or without
 `Sec-Fetch-Dest: iframe`, judged on the final answer) passes either way. The sections are Overview, Apps, Containers,
-Hosts, DNS, Reverse proxy, Network and Settings (which holds the audit log). Docked, Rigging hides its header and keeps its side menu;
-with **Settings > Portals > Show navigation in HomePort's top bar when docked** on, it sends these sections and hides
-the menu, and otherwise it sends an empty list. Every section `requires` `admin`, so a host shows none before the live
+Hosts, DNS, Reverse proxy, Network and Settings (which holds the audit log). Docked, Rigging hides its header, sends these sections and
+hides its side menu; with **Settings > Portals > Keep Rigging's own side menu when docked** on, it keeps the side menu
+and sends an empty list. Every section `requires` `admin`, so a host shows none before the live
 list arrives. Each section declares an icon (the side menu's, at `/dock/sections/<id>.svg`, public like the manifest,
 revision 1.3), and the live list repeats the same path. Sign-out is on the Settings page.
 
@@ -126,8 +126,8 @@ Rigging implements the capabilities `theme`, `navigate`, `sections`, `search` an
 written for Rigging and served from its own origin. Text it sends (the page title, search results) has tab, LF and CR
 turned into spaces and other control, bidi and zero-width characters removed.
 
-- **Search.** HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, grouped as "Rigging · Pages",
-  "Rigging · Apps", "Rigging · Containers" and "Rigging · Hosts". dock.js asks `POST /dock/search` with the query in a
+- **Search.** HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, under the kinds `page` (the protocol's
+  registered kind), `app`, `container` and `host`, which HomePort shows as "Rigging · Page", "Rigging · App" and so on. dock.js asks `POST /dock/search` with the query in a
   JSON body, as the admin signed in to that browser, same-origin only (`Sec-Fetch-Site` other than `same-origin` is
   refused). It reads only what Rigging stored (the menus, paired hosts and the containers they reported last), so it
   never waits on a host. The manifest's `search` is `{ maxResults: 15, timeoutMs: 800, minQueryLength: 2 }`; dock.js

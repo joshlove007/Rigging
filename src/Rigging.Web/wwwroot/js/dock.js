@@ -32,7 +32,8 @@ const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
-// Off by default: Rigging keeps its side menu and the host's bar gets no sections (Settings > Portals).
+// On by default: the menu moves into the host's bar. The page leaves the tag out when an admin keeps Rigging's side
+// menu (Settings > Portals).
 const navInHost = document.querySelector('meta[name="rigging-dock-nav"]')?.content === 'host';
 
 let host = null;     // the host origin that welcomed us

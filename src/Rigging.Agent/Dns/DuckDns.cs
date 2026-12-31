@@ -100,7 +100,7 @@ internal sealed partial class DuckDns(
             var answer = response.IsSuccessStatusCode ? (await response.Content.ReadAsStringAsync(ct)).Trim() : "";
             return answer.StartsWith("OK", StringComparison.Ordinal) ? new(DnsStates.Applied, "Done.")
                 : answer.StartsWith("KO", StringComparison.Ordinal)
-                    ? new(DnsStates.Refused, "DuckDNS refused. Check the token, and that the name is one of yours.")
+                    ? new(DnsStates.Refused, DuckDnsAnswers.Refused)
                     : new(DnsStates.Unknown, $"DuckDNS answered {(int)response.StatusCode}, so it may or may not have changed.");
         }
         catch (Exception e) when (e is HttpRequestException or IOException

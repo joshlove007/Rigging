@@ -57,7 +57,7 @@ internal static class DockEndpoints
         Id: "app.rigging",
         Name: "Rigging",
         Version: RiggingVersion.Current,
-        Description: "Wires your self-hosted apps into DNS, certificates, HomePort routes and tabs, and shows what each one is wired to.",
+        Description: "Connects your self-hosted apps to DNS, certificates, HomePort routes and tabs, and shows what each one is rigged to.",
         Icons: [new DockIcon(IconPath, "any", "image/svg+xml")],
         // Rigging's session cookie is SameSite=Strict, so a host on another site would frame a signed-out page.
         // HostGate: HomePort's own gate serves Rigging, so it may dock it that way too (protocol §13.7).

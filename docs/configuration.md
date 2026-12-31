@@ -401,9 +401,9 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 - In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
   HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
   and asks you to acknowledge that.
-- Docked, HomePort's top bar is the only one: Rigging hides its own and keeps its side menu. **Settings > Portals >
-  Show navigation in HomePort's top bar when docked** moves the menu (Overview, Apps, Containers, Hosts, DNS, Reverse
-  proxy, Network, Settings) into HomePort's bar instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Docked, HomePort's top bar is the only one: Rigging hides its own and its menu (Overview, Apps, Containers, Hosts,
+  DNS, Reverse proxy, Network, Settings) moves into HomePort's bar, so the frame shows one menu. **Settings > Portals >
+  Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
 - HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, and Ctrl+K inside Rigging opens it. **Settings >
   Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages.
 - Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
@@ -454,8 +454,8 @@ older agent image can't read them: rolled back, it runs without its Azure DNS, A
 lost, as the store stays in the state folder, so update the agent again instead of entering the secrets into the old one.
 
 The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
-you to show it: write it down or put it in your password manager, then click **I've saved it**, and the agent forgets
-it. Lost it, or think someone else has it? **Replace recovery key** on the same page makes a new one and shows it once;
+you to show it: copy it into your password manager or write it down, then click **I've saved it**, and the agent forgets
+it. Lost it, or think someone else has it? **Replace recovery key** on the same page makes a new one and shows it the same way;
 the old one stops working straight away. A backup made before the replace still opens with the old key, and replacing
 the key doesn't change the secrets inside. If the old key may have leaked along with a backup, replace the secrets
 themselves (new API keys, tokens and passwords), and delete or replace those backups.

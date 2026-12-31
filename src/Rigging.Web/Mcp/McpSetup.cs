@@ -15,7 +15,7 @@ internal static class McpSetup
             {
                 options.ServerInfo = new Implementation { Name = "rigging", Title = "Rigging", Version = RiggingVersion.Current };
                 options.ServerInstructions =
-                    "Rigging wires self-hosted apps into DNS, certificates, HomePort routes and tabs. In this version every tool is read-only. " +
+                    "Rigging connects self-hosted apps to DNS, certificates, HomePort routes and tabs. In this version every tool is read-only. " +
                     "Call rigging_overview first. " + ToolResults.Fence;
             })
             .WithHttpTransport(options => options.Stateless = true)

@@ -7,10 +7,10 @@
 
 <section class="rg-panel" aria-labelledby="docked">
     <h2 id="docked" class="rg-panel-title">When docked in HomePort</h2>
-    <p class="rg-uses">Docked, HomePort's top bar is the only one, and Rigging keeps its side menu.</p>
-    <MudSwitch T="bool" Value="_inHost" ValueChanged="SaveAsync" Color="Color.Primary" Disabled="_busy"
-               Label="Show navigation in HomePort's top bar when docked" />
-    <p class="rg-small rg-muted">The menu moves into HomePort's bar, next to the Rigging tab, and the side menu is hidden.</p>
+    <p class="rg-uses">Docked, HomePort's top bar is the only one, and Rigging's menu sits in it, next to the Rigging tab.</p>
+    <MudSwitch T="bool" Value="!_inHost" ValueChanged="KeepSideMenuAsync" Color="Color.Primary" Disabled="_busy"
+               Label="Keep Rigging's own side menu when docked" />
+    <p class="rg-small rg-muted">For the older look: the menu stays at the side of the frame and HomePort's bar shows no Rigging sections.</p>
 
     <MudSwitch T="bool" Value="@(_search == SearchCoverage.Everything)" ValueChanged="SaveSearchAsync" Color="Color.Primary"
                Disabled="_busy" Class="mt-3" Label="Let HomePort's search (Ctrl+K) find apps, containers and hosts" />
@@ -34,8 +34,9 @@
         _busy = false;
     }
 
-    private async Task SaveAsync(bool inHost)
+    private async Task KeepSideMenuAsync(bool keep)
     {
+        var inHost = !keep;
         _busy = true;
         if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
         {
