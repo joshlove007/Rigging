@@ -20,41 +20,76 @@ it and switches to it without a restart.
 
 ## Scope and token
 
-- A new, narrow scope `certificates:write`, plus `certificates:read` for status. Rigging's wiring token doesn't get them
+- New, narrow scopes: `certificates:write` and `certificates:read` (status). Rigging's wiring token doesn't get them
   unless an admin adds them in HomePort.
 - Rigging keeps the token the same way it keeps its other HomePort token today. No private key passes through Rigging,
   its plans, its audit log or its logs.
+- **What `certificates:write` can't do:** turn HTTPS on or off, change the default certificate or TLS settings, upload
+  a private key, or read one. Those stay with an admin in HomePort's UI.
+- **Ownership:** like tabs and gate apps, every certificate has an `owner`. A Rigging token may change or delete only
+  certificates Rigging owns, never one an admin loaded by hand. Someone else's `id` answers `403 owner.not-yours`.
 
 ## API (HomePort)
 
-All under `/api/admin/v1/certificates`. HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed
-outline.
+HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outline. Paths are written in full.
 
-1. `POST /certificates/requests` with `{ id, names[] }` returns `{ requestId, csr }`.
+1. `POST /api/admin/v1/certificates/requests` with `{ id, names[], newKey? }` returns `{ requestId, csr }`.
    - `id` is a plain lowercase name, `[a-z0-9][a-z0-9-]{0,62}`.
+   - `names`: DNS names only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
+     first label, and IP addresses are refused.
    - HomePort creates a new key (ECDSA P-256 by default) for this request and keeps it pending. The key is stored
-     encrypted, outside HomePort's normal backups and exports, and never in a log.
-   - The CSR lists exactly `names`. A repeat call for the same `id` and the same `names` while a request is pending
-     returns that same request, so retries don't pile up keys.
-   - Pending requests expire after 7 days, and their keys are deleted.
-2. `PUT /certificates/requests/{requestId}/chain` with the full chain as PEM (leaf first) returns the result of the
-   checks.
-   - HomePort checks that the leaf matches the pending key, the names match `names` as a set (ignoring order and case),
-     the certificate is valid now, and the chain is well formed. It also enforces a 64 KiB limit.
+     encrypted, outside HomePort's normal backups and exports, and never in a log. The CSR lists exactly `names`.
+   - **Retries:** a repeat call for the same `id` and the same `names` while a request is pending returns that same
+     request. A call with different `names` while one is pending answers `409`, unless `newKey` is set. `newKey: true`
+     always creates a fresh key and deletes the old pending one. HomePort's `Idempotency-Key` header works too.
+   - At most 10 pending requests per token. Pending requests expire after 7 days, and their keys are deleted.
+2. `PUT /api/admin/v1/certificates/requests/{requestId}/chain` with the full chain as PEM (leaf first, 64 KiB at most)
+   returns the result of the checks.
+   - HomePort checks that:
+     - the leaf matches the pending key;
+     - the names match `names` as a set (ignoring order and case);
+     - the certificate is valid now;
+     - the chain leads to a publicly trusted root, or to a CA an admin added in HomePort. Self-signed and Let's Encrypt
+       staging chains are refused.
    - If all checks pass, HomePort switches to it without a restart and keeps the previous certificate as the fallback.
-   - If any check fails, nothing changes, and the answer says which check failed.
-3. `GET /certificates` returns the status per `id`: `names`, `notAfter`, `fingerprint` (SHA-256 of the leaf's DER, 64
-   lowercase hex digits), `inUse`, `previous` (the same fields), any pending request, and the last refusal with its
-   reason.
-4. `DELETE /certificates/{id}` stops using a certificate, and refuses for the last one while HTTPS is on.
+   - If any check fails, nothing changes, and the answer gives a code and a plain sentence.
+   - Repeating a `PUT` that already succeeded, with the same chain, returns the same success.
+3. `GET /api/admin/v1/certificates` returns per `id`:
+   - `owner`, `names`, `issuer`, `notBefore`, `notAfter`, `fingerprint` (SHA-256 of the leaf's DER, 64 lowercase hex
+     digits) and `inUse`;
+   - `state`: `ok`, `pending`, `needs-certificate`, `refused` or `expired`;
+   - `previous`, with the same certificate fields, and any pending request;
+   - the last refusal, as a code and a plain sentence, never what was sent.
+4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key.
+5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. It refuses for the last one
+   while HTTPS is on.
+
+HomePort audits every change. It sends admins a security alert for a new `id` or new names, but not for a normal
+renewal.
+
+## Which certificate wins
+
+When two certificates cover the same name, HomePort uses, in order:
+
+1. the certificate an admin chose for that name;
+2. an exact name over a wildcard;
+3. the one that expires last.
+
+A new certificate from Rigging never silently takes a name away from one an admin loaded by hand.
+
+## After a restore or a move to a new host
+
+Keys aren't in backups, so HomePort comes back without the key. `GET` reports `needs-certificate` for that `id`, and
+Rigging starts a new request by itself, within its Let's Encrypt count. Until then HomePort serves a self-signed
+certificate, so an admin can still get in.
 
 ## Rules carried over from the folder draft
 
 - **Check before publishing:** Rigging runs the same checks on the chain before it sends it.
 - **Last good:** HomePort keeps serving the certificate it has whenever a new one fails. After a restart, a certificate
   whose only problem is that it has expired is served with a warning when nothing better exists.
-- **Compromised key:** Rigging starts a new request (so a new key), installs the result, then asks HomePort to drop the
-  old certificate as a fallback, so nothing falls back to the compromised key.
+- **Compromised key:** Rigging posts a request with `newKey: true` and installs the result, then calls
+  `DELETE /api/admin/v1/certificates/{id}/previous`, so nothing can fall back to the compromised key.
 - **Alerts:** Rigging sends expiry alerts, in Settings > Expiring and in the Logbook once C6 events exist. HomePort
   warns only when it can't use a certificate, and keeps its own expiry warning for certificates Rigging doesn't
   supply.
@@ -76,7 +111,8 @@ Both report the same status fields, so Settings > Expiring shows them alike.
 Each holder gets its own certificate, because each has its own key. Let's Encrypt limits new certificates for the exact
 same set of names, to 5 per 7 days at the time of writing (check before building). Rigging therefore:
 
-- counts its own issues per exact name set and refuses before the limit, with a clear message;
+- counts its own issues per exact name set, including reissues after a restore, and refuses before the limit, with a
+  clear message;
 - renews at about two thirds of the lifetime, or as ACME Renewal Info suggests, not on every retry;
 - lets an admin point a second key-upload target at an existing certificate instead of issuing a new one.
 
