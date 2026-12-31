@@ -18,7 +18,7 @@ Each answer has a list of apps called `items`. Each item has `id`, `host`, `path
 HomePort lists every gate app, including disabled ones and ones it isn't serving. Those can stay `unknown` for good, and
 every app is `unknown` for a moment after HomePort restarts. Rigging doesn't probe a listed app itself. When `status`
 is `unknown` and `enabled` or `served` is false, Rigging shows "not checked by HomePort", not a fault. Otherwise,
-`unknown` shows as "waiting for HomePort's first check". An app with `served: false` can still have a real `up` or`
+`unknown` shows as "waiting for HomePort's first check". An app with `served: false` can still have a real `up` or
 `down`: with the gate off, forward-auth apps are still checked, and Rigging shows that status.
 
 HomePort sends a GET to each app's backend URL once a minute with a 5 second limit. Any HTTP answer counts as `up`,
