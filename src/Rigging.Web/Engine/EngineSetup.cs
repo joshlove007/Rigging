@@ -19,6 +19,8 @@ public static class EngineSetup
         services.AddSingleton<DnsService>();
         services.AddSingleton<DuckDnsSetup>();
         services.AddSingleton<NetworkService>();
+        services.AddSingleton<DnsRecords.DynamicDnsWatcher>();
+        services.AddHostedService(sp => sp.GetRequiredService<DnsRecords.DynamicDnsWatcher>());
         services.AddSingleton<LibraryService>();
         services.AddSingleton<AppsService>();
         services.AddSingleton<WirePipeline>();

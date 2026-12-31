@@ -404,6 +404,31 @@ Also on *Connections*, under **Your public IP**, list the public IP addresses yo
 an address that isn't listed. Each address family is compared on its own: with only an IPv4 address listed, a
 name's AAAA records are never "wrong". Leave it empty and DNS is only checked for resolving. Changes are audited
 (`settings.dns.expected`).
+
+### Dynamic DNS
+
+Also on *Settings > DNS providers*, **Dynamic DNS** keeps Rigging's records on your public IP when your internet
+provider changes it. Switch it on, and pick where Rigging reads the address:
+
+- **Ask my router**: the connected UniFi console's WAN address.
+- **Ask an address service**: an `https` address you choose that answers with your IP as plain text, such as
+  `https://api.ipify.org`. Rigging calls it from the control plane, without cookies, not following redirects and never
+  to a local or private address.
+
+Rigging checks every 5 minutes, and at once when you save or press **Check now**. The first check only fills in **Your
+public IP** if it was empty. When the IPv4 address changes, Rigging:
+
+1. replaces the IPv4 address in **Your public IP** with the new one (IPv6 addresses stay as they are);
+2. points every A record Rigging made (marked as Rigging's) that pointed at the old address at the new one, and does the
+   same for each DuckDNS name that pointed at it. Records Rigging didn't make, CNAMEs, and records pointing anywhere
+   else are never touched;
+3. audits it (`dns.public-address.changed`, as "system (dynamic DNS)") and sends an alert, which can't be switched off,
+   naming what moved and what didn't.
+
+A record that couldn't be updated (the agent was offline, say) is tried again on every check until it is
+(`dns.public-address.retried`). An address that the internet can't reach (a private or carrier-grade NAT one, like
+`100.64.0.1`) or that can't be read leaves everything alone; that's audited once (`dns.public-address.unreadable`) and
+shown on the card. Only IPv4 is followed for now. Changes to the setting are audited (`settings.dns.dynamic`).
 ## Hosts: HomePort's edge and each host's addresses
 
 Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
@@ -589,7 +614,8 @@ HomePort. Changes to Rigging's own trust always go out, ahead of anything else, 
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
 tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
-warnings (see above) can be switched off. Anything else alerts at most once per thing every 10 minutes.
+warnings (see above) can be switched off. A public IP change (see Dynamic DNS) always alerts. Anything else alerts
+at most once per thing every 10 minutes.
 
 | Channel | What it needs |
 | --- | --- |

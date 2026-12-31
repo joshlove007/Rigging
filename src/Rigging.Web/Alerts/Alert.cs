@@ -24,6 +24,9 @@ internal enum AlertEvent
     /// <summary>A certificate or secret is close to expiring.</summary>
     ExpiryWarning,
 
+    /// <summary>The public IP changed and dynamic DNS moved Rigging's records (not tier 0, always on).</summary>
+    PublicAddressChanged,
+
     Test,
 }
 
@@ -60,6 +63,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.AlertsChanged => "alerts-changed",
         AlertEvent.Missed => "missed",
         AlertEvent.ExpiryWarning => "expiry-warning",
+        AlertEvent.PublicAddressChanged => "public-address-changed",
         _ => "test",
     };
 
@@ -72,6 +76,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.AlertsChanged => "Alert settings changed",
         AlertEvent.Missed => "Alerts missed while Rigging was stopped",
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
+        AlertEvent.PublicAddressChanged => "Public IP changed",
         _ => "Test",
     };
 }
