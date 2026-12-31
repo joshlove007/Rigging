@@ -20,6 +20,11 @@ internal sealed class DockerWriteClient : IDisposable
     public const string RemoveContainerPath = "/containers/{0}?v=false";
     public const string RemoveNetworkPath = "/networks/{0}";
 
+    // What the reads and writes below are asked at, as DockerClient asks its own.
+    private const string PingPath = "/_ping";
+
+    private string? _apiPrefix;
+
     // The two reads the probe checks its made-up name with.
     private const string InspectPath = "/containers/{0}/json";
     private const string NetworksPath = "/networks";
@@ -68,8 +73,9 @@ internal sealed class DockerWriteClient : IDisposable
     public async Task<IReadOnlyList<WriteCall>> ProbeAsync(CancellationToken ct)
     {
         var name = "rigging-probe-" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        var noContainer = await NoContainerAsync(name, ct);
-        var noNetwork = await NoNetworkAsync(name, ct);
+        var reachable = await NegotiateAsync(ct);
+        var noContainer = reachable && await NoContainerAsync(name, ct);
+        var noNetwork = reachable && await NoNetworkAsync(name, ct);
         var results = new List<WriteCall>();
         foreach (var (call, method, path) in Calls)
         {
@@ -102,6 +108,30 @@ internal sealed class DockerWriteClient : IDisposable
         return results;
     }
 
+    private async Task<bool> NegotiateAsync(CancellationToken ct)
+    {
+        if (_apiPrefix is not null)
+        {
+            return true;
+        }
+
+        try
+        {
+            using var response = await _http.GetAsync(new Uri(PingPath.TrimStart('/'), UriKind.Relative), HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            _apiPrefix = DockerClient.ApiPrefix(response.Headers.TryGetValues("Api-Version", out var values) ? values.FirstOrDefault() : null);
+            return true;
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return false;
+        }
+    }
+
     private async Task<bool> NoContainerAsync(string name, CancellationToken ct)
     {
         try
@@ -130,8 +160,8 @@ internal sealed class DockerWriteClient : IDisposable
         }
     }
 
-    private static Uri Relative(string path, string name) =>
-        new(string.Format(CultureInfo.InvariantCulture, path, name).TrimStart('/'), UriKind.Relative);
+    private Uri Relative(string path, string name) =>
+        new($"{_apiPrefix}/{string.Format(CultureInfo.InvariantCulture, path, name).TrimStart('/')}", UriKind.Relative);
 
     /// <summary>The lines to add to the socket proxy's <c>command:</c> so the calls stage 2 needs get through.</summary>
     public static IReadOnlyList<string> ProxyLines { get; } =

@@ -187,11 +187,14 @@ public sealed record RiskFlags(
     bool HostUserns = false,
     bool HostCgroup = false,
     bool ContainerPid = false,
-    IReadOnlyList<string>? Unconfined = null)
+    IReadOnlyList<string>? Unconfined = null,
+    string? NetworkContainer = null,
+    string? IpcContainer = null)
 {
     /// <summary>
     /// The other ways a container steps out of Docker's isolation, in words: the host's IPC, user or cgroup namespace,
-    /// another container's processes, or a security profile turned off. Empty from an agent that didn't report them.
+    /// another container's processes, network or IPC, or a security profile turned off. Empty from an agent that didn't
+    /// report them. <see cref="NetworkContainer"/> and <see cref="IpcContainer"/> name the container joined.
     /// </summary>
     public IReadOnlyList<string> Loosened() =>
     [
@@ -201,6 +204,8 @@ public sealed record RiskFlags(
             HostUserns ? "host user namespace" : null,
             HostCgroup ? "host cgroups" : null,
             ContainerPid ? "another container's processes" : null,
+            NetworkContainer is null ? null : "another container's network",
+            IpcContainer is null ? null : "another container's IPC",
         }.OfType<string>(),
         .. Unconfined ?? [],
     ];

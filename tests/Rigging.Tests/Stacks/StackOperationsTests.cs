@@ -340,11 +340,74 @@ public sealed class StackOperationsTests : IDisposable
         Assert.True(adopted.Ok, adopted.Message);
         var entry = new ProjectRegistry(_state, _store).Find("immich")!;
         Assert.Equal(
-            [app + ".env", ComposePath, app + "extra.env", app + "server.env"],
-            entry.Files.Select(f => f.Path).Order(StringComparer.Ordinal));
+            [app + ".env", ComposePath, app + "server.env"],
+            entry.Files.Where(f => f.Hash.Length > 0).Select(f => f.Path).Order(StringComparer.Ordinal));
+        // Absent ones are recorded as absent: the optional env file, and what Compose would pick up by itself.
         Assert.Empty(entry.Files.Single(f => f.Path == app + "extra.env").Hash);
+        Assert.Empty(entry.Files.Single(f => f.Path == app + "compose.override.yaml").Hash);
         Assert.Contains("PASSWORD=two", _store.Get(StackOperations.SnapshotPrefix + "immich")!.Value, StringComparison.Ordinal);
         Assert.DoesNotContain("PASSWORD", File.ReadAllText(Path.Combine(_state, ProjectRegistry.FileName)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_override_file_is_part_of_the_plan_and_is_checked_like_a_compose_file()
+    {
+        await AllowFolder();
+        var ops = Ops();
+        var before = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!.Hash;
+        var over = Folder + "/immich/compose.override.yaml";
+        _files[over] = "services:\n  server:\n    restart: always\n";
+        var after = await ops.AdoptAsync(new("immich", before), TestContext.Current.CancellationToken);
+        Assert.Equal(StackCodes.BasisMoved, after.Code);
+        _files[over] = "include: [more.yaml]\n";
+        Assert.Contains("include", (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Another_containers_network_or_ipc_is_allowed_only_inside_the_project()
+    {
+        await AllowFolder();
+        var outside = new RiskFlags(false, false, false, false, false, [], NetworkContainer: "vaultwarden");
+        _containers[0] = Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server", outside);
+        var reply = await Ops().AdoptAsync(new("immich"), TestContext.Current.CancellationToken);
+        Assert.Contains("another container's network", reply.Message, StringComparison.Ordinal);
+
+        var inside = new RiskFlags(false, false, false, false, false, [], NetworkContainer: DbId, IpcContainer: "immich-db");
+        _containers[0] = Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server", inside);
+        Assert.True((await Ops().AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Ok);
+    }
+
+    [Fact]
+    public void Only_a_missing_file_counts_as_absent()
+    {
+        var there = Path.Combine(_state, "there.env");
+        File.WriteAllText(there, "A=1");
+        Assert.True(StackOperations.Exists(there));
+        Assert.False(StackOperations.Exists(Path.Combine(_state, "not-there.env")));
+        Assert.False(StackOperations.Exists(Path.Combine(_state, "no-folder", "x.env")));
+        if (!OperatingSystem.IsWindows())
+        {
+            // A link to nothing is something there too.
+            var dangling = Path.Combine(_state, "dangling.env");
+            File.CreateSymbolicLink(dangling, Path.Combine(_state, "gone"));
+            Assert.True(StackOperations.Exists(dangling));
+        }
+
+        if (!OperatingSystem.IsWindows() && Environment.UserName != "root")
+        {
+            var closed = Directory.CreateDirectory(Path.Combine(_state, "closed")).FullName;
+            File.WriteAllText(Path.Combine(closed, "x.env"), "A=1");
+            File.SetUnixFileMode(closed, UnixFileMode.None);
+            try
+            {
+                Assert.True(StackOperations.Exists(Path.Combine(closed, "x.env")));
+                Assert.True(StackOperations.Exists(Path.Combine(closed, "none.env")));
+            }
+            finally
+            {
+                File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
     }
 
     [Theory]

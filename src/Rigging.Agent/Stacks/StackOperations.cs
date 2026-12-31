@@ -30,13 +30,15 @@ internal sealed class StackOperations(
     internal const string ProbeName = SecretStore.ReservedPrefix + "write-probe";
     private static readonly SecretUse Use = new("agent", "registry", "Project registry");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly string[] ComposeNames = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
+    private static readonly string[] OverrideNames =
+        ["compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml"];
 
     /// <summary>Reads a compose file at its host path; null when it can't be read. Tests swap in their own.</summary>
     internal Func<string, byte[]?> ReadFile { get; init; } = ReadRegularFile;
 
     /// <summary>Whether anything is at a host path, readable or not (a link counts). Tests swap in their own.</summary>
-    internal Func<string, bool> FileExists { get; init; } =
-        path => File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null;
+    internal Func<string, bool> FileExists { get; init; } = Exists;
 
     /// <summary>Whether the agent sees a folder at a host path. Tests swap in their own.</summary>
     internal Func<string, bool> FolderExists { get; init; } = Directory.Exists;
@@ -215,7 +217,14 @@ internal sealed class StackOperations(
                 problems.Add($"Protected: {name} runs {ProtectedImages.Repository(c.Image.Reference)}.");
             }
 
-            var risk = c.Risk;
+            // A service may use another of the same project's network or IPC (a VPN container, say), not one outside it.
+            bool Own(string? target) => target is not null && containers.Any(o =>
+                o.Id == target || o.Name.TrimStart('/') == target || (target.Length >= 12 && o.Id.StartsWith(target, StringComparison.Ordinal)));
+            var risk = c.Risk with
+            {
+                NetworkContainer = Own(c.Risk.NetworkContainer) ? null : c.Risk.NetworkContainer,
+                IpcContainer = Own(c.Risk.IpcContainer) ? null : c.Risk.IpcContainer,
+            };
             var risky = new[]
             {
                 risk.Privileged ? "privileged" : null, risk.HostNetwork ? "host network" : null, risk.HostPid ? "host PID" : null,
@@ -330,28 +339,54 @@ internal sealed class StackOperations(
             return bytes;
         }
 
+        void Read(string file, byte[]? bytes)
+        {
+            if (bytes is null)
+            {
+                return;
+            }
+
+            var (reads, problem) = ComposeFiles.Inspect(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
+            if (problem is not null)
+            {
+                problems.Add($"{file} {problem}.");
+            }
+
+            envFiles.AddRange(reads);
+        }
+
         foreach (var file in composeFiles)
         {
-            if (Track(file, required: true) is { } bytes)
-            {
-                var (reads, problem) = ComposeFiles.Inspect(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
-                if (problem is not null)
-                {
-                    problems.Add($"{file} {problem}.");
-                }
+            Read(file, Track(file, required: true));
+        }
 
-                envFiles.AddRange(reads);
+        // Files Compose would pick up by itself next time: an override file changes what runs, and a compose file of a
+        // higher rank takes over. Watched in the project folder and beside the compose files, "none" included.
+        // A folder outside the allowed ones is reported once, by its compose file or .env.
+        var dirs = projectDirs.Concat(composeFiles.Select(f => f[..Math.Max(0, f.LastIndexOf('/'))])).Distinct(StringComparer.Ordinal)
+            .Where(d => Inside(d + "/x", state.Folders)).ToList();
+        foreach (var dir in dirs)
+        {
+            // "No such file" is only worth recording when the agent can see the folder it would be in.
+            if (!FolderExists(dir))
+            {
+                problems.Add($"The agent can't see {dir}: mount it into the agent at the same path, read-only.");
+                continue;
+            }
+
+            foreach (var name in OverrideNames)
+            {
+                Read(dir + "/" + name, Track(dir + "/" + name, required: false));
+            }
+
+            foreach (var name in ComposeNames)
+            {
+                Track(dir + "/" + name, required: false);
             }
         }
 
         foreach (var dir in projectDirs)
         {
-            // "No .env" is only worth recording when the agent can see the folder it would be in.
-            if (Inside(dir + "/.env", state.Folders) && !FolderExists(dir))
-            {
-                problems.Add($"The agent can't see {dir}: mount it into the agent at the same path, read-only.");
-            }
-
             Track(dir + "/.env", required: false);
         }
 
@@ -434,6 +469,24 @@ internal sealed class StackOperations(
     internal static bool Inside(string path, IEnumerable<string> folders) =>
         path.StartsWith('/') && !path.Split('/').Any(s => s is "." or "..")
         && folders.Any(f => path.StartsWith(f.TrimEnd('/') + "/", StringComparison.Ordinal));
+
+    // Only "there's no such file or folder" counts as nothing there: a file the agent may not look at is there.
+    internal static bool Exists(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return true;
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
 
     // A regular file, not a link (so a link inside an allowed folder can't point outside it), at most the snapshot size.
     private static byte[]? ReadRegularFile(string path)

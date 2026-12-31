@@ -301,14 +301,25 @@ internal static class ContainerMapper
         HostUserns: host?.UsernsMode == "host",
         HostCgroup: host?.CgroupnsMode == "host" && !cgroupHostIsDefault,
         ContainerPid: host?.PidMode?.StartsWith("container:", StringComparison.Ordinal) == true,
-        Unconfined: Unconfined(host?.SecurityOpt));
+        Unconfined: Unconfined(host),
+        NetworkContainer: Joined(host?.NetworkMode),
+        IpcContainer: Joined(host?.IpcMode));
+
+    private static string? Joined(string? mode) =>
+        mode?.StartsWith("container:", StringComparison.Ordinal) == true ? mode["container:".Length..] : null;
 
     // The security profiles --security-opt turns off or swaps: "seccomp=unconfined" (or the old "seccomp:unconfined").
     // A seccomp profile of the container's own counts too, since it can allow anything. Null when nothing is loosened.
-    private static IReadOnlyList<string>? Unconfined(IReadOnlyList<string>? options)
+    private static IReadOnlyList<string>? Unconfined(DockerHostConfig? host)
     {
         var found = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var option in options ?? [])
+        // "systempaths=unconfined" never reaches SecurityOpt: Docker gets empty path lists instead.
+        if (host is { Privileged: false } && (host.MaskedPaths is { Count: 0 } || host.ReadonlyPaths is { Count: 0 }))
+        {
+            found.Add("unmasked system paths");
+        }
+
+        foreach (var option in host?.SecurityOpt ?? [])
         {
             var at = option.IndexOfAny(['=', ':']);
             if (at < 0)
@@ -323,8 +334,8 @@ internal static class ContainerMapper
                 "seccomp" when off => "seccomp unconfined",
                 "seccomp" when value != "builtin" => "its own seccomp profile",
                 "apparmor" when off => "AppArmor unconfined",
-                "systempaths" when off => "unmasked system paths",
                 "label" when value == "disable" => "SELinux labels off",
+                "label" when value is "type:spc_t" => "SELinux confinement off",
                 _ => null,
             };
             if (words is not null)

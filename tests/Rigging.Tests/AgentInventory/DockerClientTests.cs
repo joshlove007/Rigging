@@ -38,7 +38,7 @@ public sealed class DockerClientTests
 
         Assert.DoesNotContain(methods.SelectMany(m => m.GetParameters()), p => forbidden.Contains(p.ParameterType));
         Assert.Equal(
-            ["Dispose", "FromEnvironment", "GetJsonAsync", "get_Endpoint"],
+            ["ApiPrefix", "Dispose", "FromEnvironment", "GetJsonAsync", "get_Endpoint"],
             methods.Where(m => m.IsPublic || m.IsAssembly).Select(m => m.Name).Order(StringComparer.Ordinal));
         Assert.DoesNotContain(typeof(DockerClient).GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance),
             f => f.IsPublic || f.IsAssembly);

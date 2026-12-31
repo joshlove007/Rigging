@@ -99,6 +99,15 @@ internal sealed class DockerHostConfig
     /// <summary><c>--security-opt</c> values; only whether they loosen a profile is kept (a seccomp one is whole JSON).</summary>
     public IReadOnlyList<string>? SecurityOpt { get; init; }
 
+    /// <summary>
+    /// What Docker hides or makes read-only inside the container. Empty (not missing) on a container that isn't
+    /// privileged means <c>--security-opt systempaths=unconfined</c>, which Docker and Compose don't keep in
+    /// <see cref="SecurityOpt"/>.
+    /// </summary>
+    public IReadOnlyList<string>? MaskedPaths { get; init; }
+
+    public IReadOnlyList<string>? ReadonlyPaths { get; init; }
+
     public IReadOnlyList<string>? DeviceCgroupRules { get; init; }
     public IReadOnlyList<string>? CapAdd { get; init; }
     public IReadOnlyList<DockerDevice>? Devices { get; init; }

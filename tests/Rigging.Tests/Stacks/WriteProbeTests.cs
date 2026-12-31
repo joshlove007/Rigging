@@ -20,8 +20,15 @@ public sealed class WriteProbeTests
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
 
-            var name = path.Split('/') is [_, "containers", var n, "json"] ? n : "";
-            return Task.FromResult(path == "/networks"
+            if (path == "/_ping")
+            {
+                var pong = new HttpResponseMessage(HttpStatusCode.OK);
+                pong.Headers.Add("Api-Version", "1.45");
+                return Task.FromResult(pong);
+            }
+
+            var name = path.Split('/') is [_, _, "containers", var n, "json"] ? n : "";
+            return Task.FromResult(path == "/v1.45/networks"
                 ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(networks.Replace("NAME", Last, StringComparison.Ordinal)) }
                 : new HttpResponseMessage(Remember(name, inspect)));
         }
@@ -43,6 +50,8 @@ public sealed class WriteProbeTests
         var calls = await client.ProbeAsync(TestContext.Current.CancellationToken);
         Assert.All(calls, c => Assert.Equal(ProbeStates.Allowed, c.State));
         Assert.Equal(DockerWriteClient.Calls.Count, proxy.Writes.Count);
+        // At the daemon's API version, as every other call: an allow-list may only take versioned paths.
+        Assert.All(proxy.Writes, w => Assert.Contains(" /v1.45/", w, StringComparison.Ordinal));
     }
 
     [Fact]

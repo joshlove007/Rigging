@@ -12,12 +12,20 @@ namespace Rigging.Agent.Alerts;
 /// The agent's own alerts (FEAT-008, docs/design-host-control.md A.4). One alert target, kept with its secrets in
 /// reserved secret-store entries the control plane can't name. A new target is a pending change until a test alert's
 /// code is typed back; with a working target already there, moving or removing it also waits 15 minutes on the
-/// agent's own clock, the old target is warned at once and told again when it takes effect, and cancelling works at
-/// once. Alerts go out in the background with retries; the latest deliveries are kept in memory.
+/// agent's own clock from when the old target was warned, it's told again when it takes effect, and cancelling works
+/// at once. A warning that can't be delivered is sent again every half hour, and only after 24 hours does the change
+/// happen without it, so a dead target can still be replaced. Alerts go out in the background with retries; the latest
+/// deliveries are kept in memory.
 /// </summary>
 internal sealed class AgentAlerts : IDisposable
 {
     public static readonly TimeSpan CoolDown = TimeSpan.FromMinutes(15);
+
+    /// <summary>How long a move or removal waits when the warning to the target in effect never gets through.</summary>
+    public static readonly TimeSpan UnwarnedWait = TimeSpan.FromHours(24);
+
+    /// <summary>How often a warning that failed is sent again.</summary>
+    public static readonly TimeSpan WarnAgainAfter = TimeSpan.FromMinutes(30);
 
     /// <summary>How long a test alert's code works.</summary>
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(30);
@@ -42,6 +50,7 @@ internal sealed class AgentAlerts : IDisposable
     private readonly Lock _gate = new();
     private readonly LinkedList<AgentAlertDelivery> _recent = new();
     private readonly CancellationTokenSource _stopping = new();
+    private DateTimeOffset _warnedAt;
 
     public AgentAlerts(SecretStore store, IAlertTransport transport, string hostId, string sealingKeyPath, TimeProvider time, TextWriter log)
     {
@@ -58,9 +67,10 @@ internal sealed class AgentAlerts : IDisposable
 
     /// <param name="Warning">
     /// How the warning to the target in effect went (<see cref="AgentAlertWarnings"/>); null when there was none to warn.
-    /// A change doesn't take effect while its warning is still being sent.
     /// </param>
-    private sealed record Pending(AlertTarget? Target, DateTimeOffset RequestedAt, DateTimeOffset? TestedAt, string? Warning = null);
+    /// <param name="DeliveredAt">When that warning got through: the 15 minutes count from then.</param>
+    private sealed record Pending(
+        AlertTarget? Target, DateTimeOffset RequestedAt, DateTimeOffset? TestedAt, string? Warning = null, DateTimeOffset? DeliveredAt = null);
 
     /// <param name="Fingerprint">Which target the code went to, so a code sent to one target can't confirm another.</param>
     private sealed record TestCode(string For, string Hash, DateTimeOffset SentAt, int Wrong, string Fingerprint);
@@ -95,7 +105,7 @@ internal sealed class AgentAlerts : IDisposable
         return new(
             active?.Target.View(active.ConfirmedAt),
             pending is null ? null : new AgentAlertPendingView(pending.Target?.View(null), pending.RequestedAt,
-                EffectiveAt(pending, active), pending.TestedAt is not null, test?.For == PendingName ? test.SentAt : null, pending.Warning),
+                Earliest(pending, active), pending.TestedAt is not null, test?.For == PendingName ? test.SentAt : null, pending.Warning),
             active is not null,
             _time.GetUtcNow(),
             recent,
@@ -227,7 +237,7 @@ internal sealed class AgentAlerts : IDisposable
                 changes[PendingName] = pending with { TestedAt = now };
                 message = Read<Active>(ActiveName) is null
                     ? "Confirmed: this host's alerts now go there."
-                    : $"Confirmed. It takes over from the current target at {Clock(pending.RequestedAt + CoolDown)} UTC.";
+                    : $"Confirmed. It takes over from the current target at {Clock(Earliest(pending, Read<Active>(ActiveName)))} UTC at the earliest, after that target was warned.";
             }
             else
             {
@@ -283,8 +293,9 @@ internal sealed class AgentAlerts : IDisposable
             "once the new target passed a test, unless it's cancelled on Rigging's Alerts page. If this wasn't you, cancel it and check who has admin access.");
 
     /// <summary>
-    /// Run when the agent starts: a warning still marked as being sent was lost with the last process, so it's sent
-    /// again, and the 15 minutes start over, since the person may only hear of the change now.
+    /// Run when the agent starts: a warning not yet delivered is sent again. One that was lost with the last process
+    /// starts the waits over, since the person may only hear of the change now; one that had failed keeps counting its
+    /// day, or an agent restarted nightly could never drop a dead target.
     /// </summary>
     public void Resume()
     {
@@ -292,12 +303,18 @@ internal sealed class AgentAlerts : IDisposable
         Pending pending;
         lock (_gate)
         {
-            if (Read<Active>(ActiveName) is not { } active || Read<Pending>(PendingName) is not { Warning: AgentAlertWarnings.Sending } waiting)
+            if (Read<Active>(ActiveName) is not { } active
+                || Read<Pending>(PendingName) is not { Warning: AgentAlertWarnings.Sending or AgentAlertWarnings.Failed } waiting)
             {
                 return;
             }
 
-            (current, pending) = (active.Target, waiting with { RequestedAt = _time.GetUtcNow() });
+            (current, pending) = (active.Target, waiting with
+            {
+                RequestedAt = waiting.Warning == AgentAlertWarnings.Sending ? _time.GetUtcNow() : waiting.RequestedAt,
+                Warning = AgentAlertWarnings.Sending,
+                DeliveredAt = null,
+            });
             if (!Write(new Dictionary<string, object?> { [PendingName] = pending }, out _))
             {
                 return;
@@ -383,10 +400,8 @@ internal sealed class AgentAlerts : IDisposable
             }
 
             var active = Read<Active>(ActiveName);
-            // A move waits for its cool-down, its test, and for the warning to the old target to be delivered or to
-            // have failed WarningTries times.
-            if (_time.GetUtcNow() < EffectiveAt(pending, active) || (pending.Target is not null && pending.TestedAt is null)
-                || (active is not null && pending.Warning == AgentAlertWarnings.Sending))
+            // A move waits for its test, and 15 minutes from when the old target was warned, or a day without that.
+            if (_time.GetUtcNow() < EffectiveAt(pending, active) || (pending.Target is not null && pending.TestedAt is null))
             {
                 return;
             }
@@ -440,6 +455,7 @@ internal sealed class AgentAlerts : IDisposable
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(30), _time, ct);
+                WarnAgain();
                 Tick();
             }
             catch (OperationCanceledException)
@@ -460,7 +476,9 @@ internal sealed class AgentAlerts : IDisposable
     }
 
     // The warning about a pending change; its result is written to that change (if it's still the one waiting).
-    private void Warn(AlertTarget target, DateTimeOffset requestedAt, AgentAlert alert) =>
+    private void Warn(AlertTarget target, DateTimeOffset requestedAt, AgentAlert alert)
+    {
+        _warnedAt = _time.GetUtcNow();
         Deliver(target, alert, WarningTries, result =>
         {
             lock (_gate)
@@ -469,11 +487,37 @@ internal sealed class AgentAlerts : IDisposable
                 {
                     Write(new Dictionary<string, object?>
                     {
-                        [PendingName] = pending with { Warning = result.Delivered ? AgentAlertWarnings.Delivered : AgentAlertWarnings.Failed },
+                        [PendingName] = result.Delivered
+                            ? pending with { Warning = AgentAlertWarnings.Delivered, DeliveredAt = _time.GetUtcNow() }
+                            : pending with { Warning = AgentAlertWarnings.Failed },
                     }, out _);
                 }
             }
         });
+    }
+
+    /// <summary>Sends a failed warning again, once <see cref="WarnAgainAfter"/> has passed since the last try.</summary>
+    public void WarnAgain()
+    {
+        AlertTarget current;
+        Pending pending;
+        lock (_gate)
+        {
+            if (Read<Active>(ActiveName) is not { } active || Read<Pending>(PendingName) is not { Warning: AgentAlertWarnings.Failed } failed
+                || _time.GetUtcNow() - _warnedAt < WarnAgainAfter)
+            {
+                return;
+            }
+
+            (current, pending) = (active.Target, failed with { Warning = AgentAlertWarnings.Sending });
+            if (!Write(new Dictionary<string, object?> { [PendingName] = pending }, out _))
+            {
+                return;
+            }
+        }
+
+        Warn(current, pending.RequestedAt, ChangeWarning(pending.Target, _time.GetUtcNow() + CoolDown));
+    }
 
     private void Deliver(AlertTarget target, AgentAlert alert, int? tries = null, Action<AlertResult>? done = null)
     {
@@ -533,8 +577,13 @@ internal sealed class AgentAlerts : IDisposable
         Log($"alert \"{alert.Title}\": {(result.Delivered ? "delivered" : "not delivered")} ({result.Detail})");
     }
 
-    private static DateTimeOffset EffectiveAt(Pending pending, Active? active) =>
-        active is null ? pending.RequestedAt : pending.RequestedAt + CoolDown;
+    private static DateTimeOffset EffectiveAt(Pending pending, Active? active) => active is null ? pending.RequestedAt
+        : pending.Warning == AgentAlertWarnings.Delivered ? (pending.DeliveredAt ?? pending.RequestedAt) + CoolDown
+        : pending.RequestedAt + UnwarnedWait;
+
+    // The earliest it could be, to show: a warning still going out may yet arrive at once.
+    private static DateTimeOffset Earliest(Pending pending, Active? active) =>
+        active is not null && pending.Warning == AgentAlertWarnings.Sending ? pending.RequestedAt + CoolDown : EffectiveAt(pending, active);
 
     private T? Read<T>(string name) where T : class
     {
