@@ -53,7 +53,7 @@ else
     var health = Channel.IsConnected(app.HostId)
         ? HealthWatch.Issues(app.HostId, row.HostName, apps: [row]).Where(i => i.Action == "Open app").Select(i => i with { Href = null })
         : [];
-    var problems = health.Concat(issues.Where(i => i.Tone != Tone.Neutral)).ToList();
+    var problems = Attention.Fold(issues.Where(i => i.Tone != Tone.Neutral), health).OrderByDescending(i => i.Tone).ToList();
     var notes = issues.Where(i => i.Tone == Tone.Neutral).ToList();
     var arcaneUrl = _extras?.ProjectUrl ?? (_extras is { ContainerUrls: [var onlyLink] } ? onlyLink.Url : null);
 

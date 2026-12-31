@@ -13,7 +13,16 @@ public sealed record Issue(Tone Tone, string Title, string Detail, string? Href 
 {
     /// <summary>For an app that's down: the app, so it can be quieted from the list.</summary>
     public (string HostId, string AppId)? App { get; init; }
+
+    /// <summary>For an app that's down: the containers that are.</summary>
+    public IReadOnlyList<string>? Down { get; init; }
+
+    /// <summary>For a container's problem over time: whose it is, so it can go into its app's item.</summary>
+    public ContainerTrouble? Trouble { get; init; }
 }
+
+/// <summary>What one container of an app has been doing, as a sentence that names it.</summary>
+public sealed record ContainerTrouble(string HostId, string AppId, string Container, string Sentence);
 
 /// <summary>How an app is reached, for one line of a list: a short label and a sentence.</summary>
 public sealed record Access(string Label, Tone Tone, string Detail);
@@ -234,6 +243,7 @@ public static class AppFacts
             issues.Add(new Issue(Tone.Bad, $"{app.Name} is {Trouble(app.Health.Overall, state)}", detail, containers, "See containers")
             {
                 App = (app.HostId, app.AppId),
+                Down = broken,
             });
         }
 
@@ -311,6 +321,34 @@ public static class AppFacts
 /// <summary>What the overview lists under "Needs attention", worst first.</summary>
 public static class Attention
 {
+    /// <summary>
+    /// One item for an app that's down: what's known about its containers over time (since when, what stopped them)
+    /// goes into it, not beside it. Problems of apps without such an item stay as they are.
+    /// </summary>
+    public static IReadOnlyList<Issue> Fold(IEnumerable<Issue> issues, IEnumerable<Issue> containerProblems)
+    {
+        var left = containerProblems.ToList();
+        var folded = issues.Select(issue =>
+        {
+            if (issue.App is not { } app)
+            {
+                return issue;
+            }
+
+            var its = left.Where(p => p.Trouble is { } t && (t.HostId, t.AppId) == app).ToList();
+            if (its.Count == 0)
+            {
+                return issue;
+            }
+
+            left.RemoveAll(its.Contains);
+            var sentences = string.Join(" ", its.Select(p => p.Trouble!.Sentence));
+            var all = issue.Down is { Count: > 0 } down && down.All(name => its.Any(p => p.Trouble!.Container == name));
+            return issue with { Detail = all ? sentences : $"{issue.Detail.TrimEnd('.')}. {sentences}" };
+        }).ToList();
+        return [.. folded, .. left];
+    }
+
     /// <param name="offline">Paired hosts whose agent isn't connected, as (id, name).</param>
     public static IReadOnlyList<Issue> Find(StatusReport report, IReadOnlyList<(string Id, string Name)> offline)
     {

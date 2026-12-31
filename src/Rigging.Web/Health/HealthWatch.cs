@@ -91,7 +91,11 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
                 p.Kind is HealthProblemKind.CrashLoop or HealthProblemKind.OutOfMemory ? Tone.Bad : Tone.Warn,
                 $"{hostName}: {p.Container} {Words(p.Kind)}", p.Detail,
                 app is null ? Links.Host(hostId) : Links.App(hostId, app.Status.AppId),
-                app is null ? "Open host" : "Open app");
+                app is null ? "Open host" : "Open app")
+            {
+                Trouble = app is null ? null : new(hostId, app.Status.AppId,
+                    app.Containers.First(c => Clean(c.Name) == p.Container).Name.TrimStart('/'), $"{p.Container} {Words(p.Kind)}. {p.Detail}"),
+            };
         });
 
     public static string Words(HealthProblemKind kind) => kind switch
