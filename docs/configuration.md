@@ -1078,9 +1078,9 @@ Rigging deploys one complete file of ready-made images. It refuses anything that
 - A **named volume** needs nothing. It's always new: its real name gets a random ending, so it never picks up what
   another app left behind.
 - A **folder** must be the app's own, `<allowed folder>/<project name>/...`, with no files in it yet and no other
-  container using it. The allowed folder is added under **Settings > Container managers** (it takes 15 minutes), and the agent
-  must be able to see it: mount it read-only into the agent at the same path. Folders must sit side by side, not one
-  inside another that the app can write.
+  container using it. The allowed folder is added under **Settings > Container managers** (it takes 15 minutes), and
+  the agent must be able to see it: mount it read-only into the agent at the same path. Folders must sit side by side,
+  not one inside another that the app can write.
 - `./data` is kept in Arcane's own folder for the project.
 
 The `.env` is sent encrypted to the host. Every variable in the file must be in it or have a default. Values used in
