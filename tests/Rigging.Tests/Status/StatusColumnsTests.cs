@@ -67,6 +67,32 @@ public sealed class StatusColumnsTests
     }
 
     [Theory]
+    // A 6-day certificate (160 hours) is expiring from 40 hours left, a quarter of its life.
+    [InlineData(160.0, 72.0, CertificateState.Valid)]
+    [InlineData(160.0, 41.0, CertificateState.Valid)]
+    [InlineData(160.0, 40.0, CertificateState.Expiring)]
+    // A 90-day one from 14 days, as before.
+    [InlineData(2160.0, 337.0, CertificateState.Valid)]
+    [InlineData(2160.0, 335.0, CertificateState.Expiring)]
+    public void A_certificate_s_life_sets_when_it_s_expiring(double lifeHours, double hoursLeft, CertificateState state)
+    {
+        var notAfter = Now.AddHours(hoursLeft);
+        var cert = new CertificateStatus("photos.example.com", 443, true, "R11", ["photos.example.com"], notAfter, true, null,
+            notAfter.AddHours(-lifeHours));
+
+        Assert.Equal(state, StatusColumns.Certificate("photos.example.com", cert, Now).State);
+    }
+
+    [Fact]
+    public void Without_a_start_date_a_certificate_is_expiring_under_14_days()
+    {
+        // An older agent doesn't send NotBefore: the 6-day certificate with 72 hours left is "expiring", as before.
+        var cert = new CertificateStatus("photos.example.com", 443, true, "R11", ["photos.example.com"], Now.AddHours(72), true, null);
+
+        Assert.Equal(CertificateState.Expiring, StatusColumns.Certificate("photos.example.com", cert, Now).State);
+    }
+
+    [Theory]
     [InlineData("*.example.com", "photos.example.com", true)]
     [InlineData("*.example.com", "a.b.example.com", false)]
     [InlineData("*.example.com", "example.com", false)]

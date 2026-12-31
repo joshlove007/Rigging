@@ -180,7 +180,8 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
                     Steps: Steps(status.Issuer),
                     Address: [.. g.Select(r => Display(r.Target)).Distinct(StringComparer.OrdinalIgnoreCase)],
                     CheckedAt: g.Min(r => r.Reading.At),
-                    SoonDays: ExpiryRules.CertificateSoonDaysFor(lifetime));
+                    SoonDays: ExpiryRules.CertificateSoonDaysFor(lifetime),
+                    SoonWithin: ExpiryRules.CertificateSoonWithin(lifetime));
             });
         return new ExpirySourceResult([.. items, .. unknown], notes);
     }

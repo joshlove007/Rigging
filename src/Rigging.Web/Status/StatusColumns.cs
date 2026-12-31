@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using Rigging.Contracts;
+using Rigging.Web.Expiry;
 using Rigging.Web.HomePort;
 using Rigging.Web.Status.Catalog;
 
@@ -67,7 +68,13 @@ internal static class StatusColumns
         }
 
         var inDays = days == 1 ? "1 day" : $"{days} days";
-        return days < ExpiringWithinDays
+        // A short-lived certificate (NotBefore known) is "expiring" from a quarter of its life left, as the expiry list
+        // warns; otherwise under 14 days.
+        var lifetime = cert.NotBefore is { } from && notAfter > from ? notAfter - from : (TimeSpan?)null;
+        var expiring = ExpiryRules.CertificateExpiringWithin(lifetime) is { } within
+            ? notAfter - now <= within
+            : days < ExpiringWithinDays;
+        return expiring
             ? new CertificateCheck(host, CertificateState.Expiring, days, cert.Issuer, $"The certificate for {host} expires in {inDays}")
             : new CertificateCheck(host, CertificateState.Valid, days, cert.Issuer, $"Valid, expires in {inDays}");
     }
