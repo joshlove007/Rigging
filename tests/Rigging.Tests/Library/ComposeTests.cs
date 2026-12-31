@@ -182,6 +182,25 @@ public sealed class ComposeTests
         }
     }
 
+    [Theory]
+    [InlineData("cloudflare/cloudflared:2026.1.0", true)]
+    [InlineData("docker.io/tailscale/tailscale", true)]
+    [InlineData("ngrok/ngrok:3", true)]
+    [InlineData("ghcr.io/fatedier/frpc:v0.61.0", true)]
+    [InlineData("jpillora/chisel@sha256:0000000000000000000000000000000000000000000000000000000000000000", true)]
+    [InlineData("fosrl/newt", true)]
+    [InlineData("netbirdio/netbird:latest", true)]
+    [InlineData("${IMAGE:-erisamoe/cloudflared}", true)]
+    [InlineData("nginx:1.27", false)]
+    [InlineData("example/newton:1", false)]
+    public void Tunnel_and_remote_access_clients_are_known_by_their_image(string image, bool opensWayIn)
+    {
+        var verdict = Check($"services:\n  web:\n    image: \"{image}\"\n");
+
+        Assert.Equal(opensWayIn, verdict.OpensWayIn);
+        Assert.Equal(opensWayIn, verdict.Findings.Any(f => f.Text.Contains("from the internet", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public void A_taken_port_is_refused_and_messages_never_quote_the_env()
     {

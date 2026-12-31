@@ -838,7 +838,8 @@ pointing at your reverse proxy, not at the app, so the proxy's sign-in still app
 
 The token is sent encrypted to the host, kept in the agent's secret store and in that project's `.env` in Arcane, and
 hidden on the app's page. Cloudflare handles https for these names, so it can see the traffic. Rigging doesn't write the
-hostnames, and its router checks don't see them.
+hostnames, and its router checks don't see them. A pasted compose file that runs a tunnel or remote-access client asks
+for the second factor too.
 
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or

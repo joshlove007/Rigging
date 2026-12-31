@@ -233,8 +233,12 @@ A tunnel is a way in that the router never sees, so installing one needs a fresh
 tier-0 credential change, and sends the agent's own alert. The agent writes the compose file itself (Cloudflare's image,
 pinned by digest, no ports); the control plane sends only the name and the token, sealed to the agent's key. The token
 is never logged, audited or shown back. Whoever controls the tunnel's Cloudflare account can publish anything this host
-can reach, on its network too. The step-up is the control plane's check: a compromised control plane could skip it (and
-could run a tunnel from a compose file, as above), and the agent's alert is what says so.
+can reach, on its network too.
+
+A pasted compose file that runs a tunnel or remote-access client (cloudflared, Tailscale, ngrok, frp and the like) gets
+the same step-up, audit entry and alerts. **These are recognised by the image's name only**: a renamed or copied image,
+or a general image told to run a tunnel, isn't caught. The step-up is the control plane's check: a compromised control
+plane could skip it, and the agent's alert is what says so.
 
 ## Router (optional)
 

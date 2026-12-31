@@ -93,7 +93,7 @@ public sealed class RecoveryKeyFlowTests
     }
 
     // An admin with Rigging's authenticator and a live session, and a code that confirms it now.
-    private static async Task<(string Session, string Code)> SessionAsync(EngineHarness h)
+    internal static async Task<(string Session, string Code)> SessionAsync(EngineHarness h)
     {
         var secret = Rigging.Web.Auth.Totp.NewSecret();
         var session = AdminSessions.HashToken(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)));

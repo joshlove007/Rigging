@@ -44,7 +44,7 @@ internal sealed partial class LibraryInstaller
 
         var verdict = await VerdictAsync(args.Project, source, ct);
         return new(problem is null, verdict.Findings, verdict.Services,
-            verdict.Rendered is { } rendered ? PlanOf(args.Project, rendered) : null, problem);
+            verdict.Rendered is { } rendered ? PlanOf(args.Project, rendered) : null, problem, verdict.OpensWayIn);
     }
 
     /// <summary>Checks again, and only if it's still what was looked at, starts the deploy. Null for unusable arguments.</summary>
@@ -85,9 +85,11 @@ internal sealed partial class LibraryInstaller
         var job = jobs.Start(what, $"library:{args.Project}", DeployLimit, ct => DeployOwnAsync(settings, args.Project, compose, env, ct));
         if (job.State == JobStates.Running)
         {
-            Alert?.Invoke(new AgentAlert("app deployed from a compose file",
-                $"Rigging is deploying {args.Project} on this host from a compose file someone pasted in Rigging (images: {images}). If that wasn't you, check who has admin access.",
-                Urgent: false));
+            Alert?.Invoke(verdict.OpensWayIn
+                ? WayIn($"Rigging is deploying {args.Project} on this host from a pasted compose file that runs a tunnel or remote-access client (images: {images}). It can let people in from outside without your router. If that wasn't you, stop it in Arcane.")
+                : new AgentAlert("app deployed from a compose file",
+                    $"Rigging is deploying {args.Project} on this host from a compose file someone pasted in Rigging (images: {images}). If that wasn't you, check who has admin access.",
+                    Urgent: false));
         }
 
         return Status(job, true);

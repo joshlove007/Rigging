@@ -16,6 +16,8 @@ internal sealed partial class LibraryInstaller
     /// <summary>Keeps a project's tunnel token in the agent's secret store.</summary>
     public Action<string, string>? KeepToken { get; init; }
 
+    private static AgentAlert WayIn(string text) => new("a way in from the internet is being added", text);
+
     public async Task<LibraryDeployResult?> TunnelAsync(TunnelArgs args, CancellationToken ct)
     {
         if (!LibraryRules.IsProjectName(args.Project) || args.Sealed is not { Length: > 0 and <= 2 * TunnelRules.MaxPasted })
@@ -66,7 +68,7 @@ internal sealed partial class LibraryInstaller
             ct => DeployOwnAsync(settings, args.Project, compose, env, ct));
         if (job.State == JobStates.Running)
         {
-            Alert?.Invoke(new AgentAlert("a way in from the internet is being added",
+            Alert?.Invoke(WayIn(
                 $"Rigging is installing a Cloudflare Tunnel ({args.Project}) on this host. Whoever controls that tunnel's Cloudflare account can publish what this host can reach. If that wasn't you, stop it in Arcane."));
         }
 

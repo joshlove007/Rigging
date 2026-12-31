@@ -108,6 +108,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
+            Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, Rigging.Contracts.ComposeArgs.Context(pairing.HostId)),
         };
         var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
         var azureSetup = new AzureSetup(h.Azure, store, settings, new AzureDnsTest(dns),
