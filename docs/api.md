@@ -108,7 +108,7 @@ reads this from Rigging, never from the container manager.
 
 | Field | Meaning |
 | --- | --- |
-| `generatedAt` | **How old the data is**, not the answer: the oldest inventory refresh among the hosts in the list. If the cache stops updating, this stops moving |
+| `generatedAt` | **How old the data is**, not the answer: the oldest inventory refresh among the hosts in the list whose data **isn't stale** (under 3 minutes old). A stale host's items already say `unknown`, so it's left out and one offline host doesn't age the whole answer. If every host is stale, it's the oldest refresh of all, and every item is `unknown`. If the cache stops updating, this stops moving |
 | `appId` | The app's id, as in `GET /api/v1/apps` (`<hostId>/<appId>`) |
 | `name`, `host` | The app's and its host's names. Untrusted text, as everywhere |
 | `state` | `running`, `stopped`, `exited` or `unknown` (below) |
@@ -129,14 +129,17 @@ reads this from Rigging, never from the container manager.
   daemon restart (the daemon's own stops at shutdown are never "on purpose"). It counts as crashed if its exit code
   isn't 0 or it's looping, and as unknown otherwise.
 
-**How an app's state is worked out from its containers.** One-off containers, those that exited with code 0 and have
-restart policy `no` (jobs, migrations, init containers), are left out. Then, over the long-running ones:
+**How an app's state is worked out from its containers.** One-off containers are left out: those that exited with
+code 0, have restart policy `no` (jobs, migrations, init containers), **and** weren't seen being stopped on purpose.
+Compose's default restart policy is `no` and many apps exit with 0 when stopped cleanly, so a container Rigging saw
+being stopped on purpose is never a one-off: it counts as stopped. Then, over the long-running ones:
 
 1. Its host's agent is offline or its data is older than 3 minutes: `unknown`.
 2. Any one crashed or is restart-looping: `exited`. A crash always wins over a stop, so it never hides behind **Off**.
 3. Any one not seen, with no crash: `unknown`.
 4. At least one running, and every other one stopped on purpose: `running`.
 5. Every one stopped on purpose: `stopped`.
+6. Only one-offs are left (nothing long-running to judge): `unknown`.
 
 **Not in the list.** An app that isn't in the list (Rigging doesn't know it, or its containers were removed) means
 the same as `unknown`: HomePort uses its own result.
@@ -147,9 +150,10 @@ minute. The list isn't paged: it's the whole snapshot.
 - Every answer, `200` and `304`, has a `Rigging-Generated-At` header with the same value as `generatedAt`.
 - The `ETag` covers the items but **not** `generatedAt` or `observedAt`, so it changes only when something HomePort
   shows changes.
-- Rigging answers `304 Not Modified` to a matching `If-None-Match` only while **every** host in the list has data
-  under 3 minutes old. A `304` means the list is still true as of `Rigging-Generated-At`. Once a host goes stale, its
-  items turn `unknown`, which changes the `ETag`, so HomePort gets a `200` and never a stale `304`.
+- Rigging answers `304 Not Modified` to a matching `If-None-Match`. A `304` means the list is still true as of
+  `Rigging-Generated-At`, which counts only hosts that aren't stale. Staleness is in the items themselves: when a host
+  goes stale its items turn `unknown`, and when it's fresh again they change back, and either way the `ETag` changes
+  and HomePort gets a `200`. So one offline host never stops the `304`s for the others, and a `304` is never stale.
 
 **Limits.** 12 calls a minute per token. Over that is `429` with code `status.throttled` and a `Retry-After` header
 in seconds; wait that long before calling again.
