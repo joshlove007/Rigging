@@ -258,7 +258,7 @@ else
     {
         var query = _filter?.Trim() ?? "";
         return _list!.Apps.Where(a =>
-            (!_stoppedOnly || AppFacts.State(a.Status).Tone == Tone.Bad)
+            (!_stoppedOnly || AppFacts.State(a.Status) is ("Stopped", _) or (_, Tone.Bad))
             && (query.Length == 0 || a.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || a.Containers.Any(c => c.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || c.Image.Contains(query, StringComparison.OrdinalIgnoreCase))));
     }

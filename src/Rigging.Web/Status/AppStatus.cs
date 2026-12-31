@@ -58,6 +58,16 @@ public sealed record AppStatus(
     [JsonPropertyOrder(-1)]
     public string? HostName { get; init; }
 
+    /// <summary>
+    /// Every container stopped the way a stop leaves it, and nothing on the web leads here: it isn't listed as a problem.
+    /// </summary>
+    [JsonIgnore]
+    public bool StoppedOnPurpose { get; init; }
+
+    /// <summary>An admin said not to list it while it's down (<see cref="QuietApps"/>).</summary>
+    [JsonIgnore]
+    public bool Quiet { get; init; }
+
     /// <summary>The index entry when exactly one was recognised; it only ever suggests a name, icon and address.</summary>
     [JsonIgnore]
     public KnownApp? Known => Recognized.Count == 1 ? Recognized[0] : null;

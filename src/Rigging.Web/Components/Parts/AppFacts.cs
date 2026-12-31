@@ -9,7 +9,11 @@ public enum Tone { Neutral, Good, Warn, Bad }
 
 /// <summary>Something worth a look, in plain words, with where to deal with it. Neutral ones are notes, not problems.</summary>
 /// <param name="CertificateHost">For "certificate expires soon": the name, so the expiry list can stand in for it.</param>
-public sealed record Issue(Tone Tone, string Title, string Detail, string? Href = null, string Action = "Open", string? CertificateHost = null);
+public sealed record Issue(Tone Tone, string Title, string Detail, string? Href = null, string Action = "Open", string? CertificateHost = null)
+{
+    /// <summary>For an app that's down: the app, so it can be quieted from the list.</summary>
+    public (string HostId, string AppId)? App { get; init; }
+}
 
 /// <summary>How an app is reached, for one line of a list: a short label and a sentence.</summary>
 public sealed record Access(string Label, Tone Tone, string Detail);
@@ -39,7 +43,12 @@ public static class AppFacts
     public static (string Label, Tone Tone) State(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return app.Health.Overall switch
+        var (label, tone) = StateNow(app);
+        return (label, tone == Tone.Bad && (app.StoppedOnPurpose || app.Quiet) ? Tone.Neutral : tone);
+    }
+
+    private static (string Label, Tone Tone) StateNow(AppStatus app) =>
+        app.Health.Overall switch
         {
             HealthVerdict.NotRunning => ("Stopped", Tone.Bad),
             HealthVerdict.PartlyRunning or HealthVerdict.Unhealthy => ("Running", Tone.Bad),
@@ -47,13 +56,12 @@ public static class AppFacts
             HealthVerdict.Unknown when app.Health.Containers == ContainerHealth.Unknown => (Unknown, Tone.Neutral),
             _ => ("Running", Tone.Good),
         };
-    }
 
     /// <summary>What follows the run state after a dot ("Running · unhealthy"); null when the word says it all.</summary>
     public static string? StateDetail(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return app.Health.Overall switch
+        var detail = app.Health.Overall switch
         {
             HealthVerdict.PartlyRunning => "some stopped",
             HealthVerdict.Unhealthy => "unhealthy",
@@ -61,6 +69,7 @@ public static class AppFacts
             HealthVerdict.Healthy => "healthy",
             _ => null,
         };
+        return app.Quiet && StateNow(app).Tone == Tone.Bad ? (detail is null ? "quieted" : $"{detail}, quieted") : detail;
     }
 
     /// <summary>What a status shows while nobody knows it yet: a dash, never a fifth word (glossary, D4).</summary>
@@ -214,7 +223,10 @@ public static class AppFacts
                 .Select(c => c.Name.TrimStart('/'))
                 .ToList();
             var detail = broken.Count == 0 ? app.Health.Text : $"{string.Join(", ", broken)}: {app.Health.Text}";
-            issues.Add(new Issue(Tone.Bad, $"{app.Name} is {state.ToLowerInvariant()}", detail, containers, "See containers"));
+            issues.Add(new Issue(Tone.Bad, $"{app.Name} is {state.ToLowerInvariant()}", detail, containers, "See containers")
+            {
+                App = (app.HostId, app.AppId),
+            });
         }
 
         foreach (var dns in app.Dns)
