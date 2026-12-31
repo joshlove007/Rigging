@@ -52,6 +52,9 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     internal EdgeOperations Edge { get; private set; } = null!;
 
+    /// <summary>The agent's reverse proxy ops, for a test that ends a request part way.</summary>
+    internal ProxyOperations Proxy { get; private set; } = null!;
+
     /// <summary>The agent's project registry, when started with stacks.</summary>
     internal Rigging.Agent.Stacks.ProjectRegistry? Projects { get; private set; }
 
@@ -147,6 +150,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             CanFront = () => store.List(Rigging.Contracts.ConnectionKind.ReverseProxy).Count > 0,
         };
         var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology) { Edge = h.Edge };
+        h.Proxy = proxy;
         var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System, store.RegistryLogin);
         var connectionOps = new ConnectionOperations(store, settings,
             [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest(), new RegistryTest(images), h.Edge],

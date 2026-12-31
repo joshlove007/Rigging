@@ -193,6 +193,9 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
     public Task RedeployAsync(string projectId, TextWriter progress, CancellationToken ct) =>
         DeployAsync(projectId, "redeploy", "{}", progress, ct);
 
+    /// <summary>Downloads the project's images and changes nothing else.</summary>
+    public Task PullAsync(string projectId, CancellationToken ct) => DeployAsync(projectId, "pull", "{}", TextWriter.Null, ct);
+
     /// <summary>The project's backups, newest first. Arcane has these from 3.2.</summary>
     public async Task<IReadOnlyList<ArcaneRun>> ProjectBackupsAsync(string projectId, CancellationToken ct)
     {
@@ -284,7 +287,9 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
                 var root = document.RootElement;
                 if (root.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null)
                 {
-                    throw new ArcaneException("Arcane couldn't deploy the project. Its log there says why.", error.ToString());
+                    throw new ArcaneException(action == "pull"
+                        ? "Arcane couldn't download the image. Its log there says why."
+                        : "Arcane couldn't deploy the project. Its log there says why.", error.ToString());
                 }
 
                 done |= root.TryGetProperty("done", out var flag) && flag.ValueKind == JsonValueKind.True;
