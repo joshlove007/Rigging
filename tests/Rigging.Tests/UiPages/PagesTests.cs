@@ -188,5 +188,8 @@ public sealed class PagesTests
         Assert.Contains("<h2 id=\"who\" class=\"rg-panel-title\">Access</h2>", wireBody, StringComparison.Ordinal);
         Assert.Contains("Rig Sonarr", wireBody, StringComparison.Ordinal);
         Assert.Contains("Connect HomePort", wireBody, StringComparison.Ordinal);
+        // Nothing is connected, so the page says so up front and Rig can't be pressed (UX-006).
+        Assert.Contains("nothing for Rig to make yet", wireBody, StringComparison.Ordinal);
+        Assert.Matches("<button[^>]*\\sdisabled[^>]*>(?:(?!</button>).)*Rig Sonarr", wireBody.ReplaceLineEndings(" "));
     }
 }
