@@ -27,7 +27,8 @@ public sealed class AgentCallException : Exception
 /// named operations (<see cref="AgentOps.IsCallable"/>) can be called.
 /// </summary>
 public sealed partial class AgentConnections(
-    ControlPlaneKey key, HostChanges changes, TimeProvider time, IOptions<AgentOptions> options, ILogger<AgentConnections> log)
+    ControlPlaneKey key, HostChanges changes, TimeProvider time, IOptions<AgentOptions> options, AgentTiming timing,
+    ILogger<AgentConnections> log)
 {
     /// <summary>The largest message accepted from an agent; a big inventory is a few hundred KB.</summary>
     internal const int MaxMessageBytes = 16 * 1024 * 1024;
@@ -114,7 +115,7 @@ public sealed partial class AgentConnections(
     /// The op isn't allowed, the host isn't connected, the call timed out, or the agent answered with an error.
     /// </exception>
     public Task<T> CallAsync<T>(string hostId, string op, object? args, CancellationToken ct) =>
-        CallAsync<T>(hostId, op, args, options.Value.CallTimeout, ct);
+        CallAsync<T>(hostId, op, args, timing.Wait, ct);
 
     /// <summary>The same, waiting up to <paramref name="timeout"/> for ops that take longer.</summary>
     public async Task<T> CallAsync<T>(string hostId, string op, object? args, TimeSpan timeout, CancellationToken ct)

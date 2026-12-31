@@ -15,8 +15,9 @@
 
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-2">Address and framing</MudText>
 <MudText Typo="Typo.body1" Class="rg-muted mb-6">
-    Where people and agents reach Rigging, which sites may show it inside them, and which proxies it believes. What the
-    server's settings (Compose) say always applies too. Adding something here asks you to confirm it's you.
+    Where people and agents reach Rigging, which sites may show it inside them, and which proxies it believes. An address
+    saved here counts over the server's settings (Compose); its sites and proxies always apply too. Adding or changing
+    something here asks you to confirm it's you.
 </MudText>
 
 <Rigging.Web.Components.Tokens.TopLevelOnly>
@@ -64,6 +65,32 @@
                     <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="UndoAddressAsync">Undo: go back to @previous.AbsoluteUri</MudButton>
                 }
             </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="address-agents">
+            <header class="rg-card-head">
+                <MudText Typo="Typo.h6" HtmlTag="h2" id="address-agents">Address for agents</MudText>
+                <StatusBadge Status="Tone.Neutral"
+                             Label="@(Hosting.SavedAgentAddress is not null ? "Set here" : Hosting.ComposeAgentAddress is not null ? "From Compose" : "The public address")" />
+            </header>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Only needed when hosts reach Rigging another way than people do, for example by a LAN address or
+                <code>http://host.docker.internal:8080</code>. The pairing command for new hosts uses it; hosts already paired
+                keep the address they were paired with.
+                @if (Hosting.ComposeAgentAddress is { } composeAgents)
+                {
+                    <text> The server's settings say @composeAgents; leave this empty to use that.</text>
+                }
+                else
+                {
+                    <text> Leave it empty to use the public address.</text>
+                }
+            </MudText>
+            <MudTextField T="string" @bind-Value="_agents" Label="Address for agents" Placeholder="http://192.168.1.10:8080"
+                          Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off"
+                          Error="@(_agentsError is not null)" ErrorText="@_agentsError" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3"
+                       Disabled="@(_busy || (_agents ?? "").Trim() == SavedAgentsText)" OnClick="SaveAgentsAsync">Save</MudButton>
         </MudPaper>
 
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="address-framers">
@@ -119,6 +146,8 @@
     private string _address = "";
     private string? _addressError;
     private IReadOnlyList<string>? _effects;
+    private string? _agents;
+    private string? _agentsError;
     private string? _ancestor;
     private string? _ancestorError;
     private string? _proxy;
@@ -132,9 +161,12 @@
 
     private string SavedAddressText => Hosting.PublicAddressSaved ? Hosting.PublicAddress!.AbsoluteUri : "";
 
+    private string SavedAgentsText => Hosting.SavedAgentAddress?.AbsoluteUri ?? "";
+
     protected override async Task OnInitializedAsync()
     {
         _address = SavedAddressText;
+        _agents = SavedAgentsText;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
         if (await Rigging.Web.Settings.HomePortSettings.GetUrlTextAsync(db, _cts.Token) is { } homePort &&
@@ -208,6 +240,22 @@
             }
 
             return (result, "Public address changed", SaveAddressAsync);
+        });
+    }
+
+    private Task SaveAgentsAsync()
+    {
+        var typed = (_agents ?? "").Trim();
+        return RunAsync(async (actor, session) =>
+        {
+            var result = await Hosting.SetAgentAddressAsync(typed, actor, session, _cts.Token);
+            _agentsError = result.Outcome == HostingOutcome.Refused ? result.Message : null;
+            if (result.Ok && (_agents ?? "").Trim() == typed)
+            {
+                _agents = SavedAgentsText;
+            }
+
+            return (result, "Address for agents saved", SaveAgentsAsync);
         });
     }
 

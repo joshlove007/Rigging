@@ -83,6 +83,12 @@ public sealed class AlertsTests
     [InlineData("connections.save", "credential")]
     [InlineData("store.recovery.show", "credential")]
     [InlineData("alerts.settings", "alerts-changed")]
+    [InlineData("settings.hosting.public-url", "access-change")]
+    [InlineData("settings.hosting.agent-url", "access-change")]
+    [InlineData("settings.hosting.frame-ancestor.added", "access-change")]
+    [InlineData("settings.hosting.trusted-proxy.added", "access-change")]
+    [InlineData("settings.hosting.full-app.on", "access-change")]
+    [InlineData("dock.paired", "access-change")]
     [InlineData("expiry.warning", "expiry-warning")]
     public void Audit_entries_that_change_trust_alert(string action, string kind)
     {
