@@ -17,8 +17,10 @@ namespace Rigging.Agent.Channel;
 /// </summary>
 internal static partial class AgentPairing
 {
+    /// <param name="onRefused">Called when Rigging itself turned the code down, so sending it again can't help.</param>
     public static async Task<int> PairAsync(
-        HttpClient http, Uri controlPlane, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct)
+        HttpClient http, Uri controlPlane, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct,
+        Action? onRefused = null)
     {
         if (!controlPlane.IsAbsoluteUri || controlPlane.Scheme is not ("http" or "https"))
         {
@@ -93,7 +95,7 @@ internal static partial class AgentPairing
 
             if (!response.IsSuccessStatusCode)
             {
-                output.WriteLine(await RefusalAsync(response, ct));
+                output.WriteLine(await RefusalAsync(response, onRefused, ct));
                 return 1;
             }
 
@@ -198,7 +200,7 @@ internal static partial class AgentPairing
     internal static Uri Endpoint(Uri controlPlane, string path) =>
         new(controlPlane.GetLeftPart(UriPartial.Path).TrimEnd('/') + path, UriKind.Absolute);
 
-    private static async Task<string> RefusalAsync(HttpResponseMessage response, CancellationToken ct)
+    private static async Task<string> RefusalAsync(HttpResponseMessage response, Action? onRefused, CancellationToken ct)
     {
         if (response.StatusCode == HttpStatusCode.TooManyRequests)
         {
@@ -212,6 +214,11 @@ internal static partial class AgentPairing
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
         {
+        }
+
+        if (error is "invalid-code" or "code-not-usable")
+        {
+            onRefused?.Invoke();
         }
 
         return error switch

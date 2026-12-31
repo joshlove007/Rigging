@@ -87,7 +87,7 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 | `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
 | `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
 | `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
-| `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command and the agent compose snippet on *Hosts* |
+| `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command on *Hosts*. The command pulls it first, so it must be in a registry |
 
 A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
 
@@ -535,14 +535,14 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `pair-code` (the hash of the last one-command code), `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
 | `RIGGING_ACME_DIRECTORY` | production | Which Let's Encrypt the agent's `cert.issue` orders from. `staging` uses Let's Encrypt's staging directory, to try certificates out without using up the real limits (HomePort refuses staging certificates, so nothing gets installed). Anything else, or unset, is production |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
 | --- | --- |
 | `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
-| `run [--state <folder>]` | Connects to the paired control plane and answers its requests |
+| `run [--url <url> --code <code>] [--state <folder>]` | Connects to the paired control plane and answers its requests; with a code it hasn't used, pairs first |
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
