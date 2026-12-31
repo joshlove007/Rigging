@@ -4,13 +4,14 @@ using System.Text.Json;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Docker;
 using Rigging.Agent.Jobs;
+using Rigging.Agent.Secrets;
 using Rigging.Contracts;
 
 namespace Rigging.Agent.Stacks;
 
 /// <summary>
-/// <c>stack.start</c>, <c>stack.stop</c> and <c>stack.restart</c> (docs/design-host-control.md A.2 to A.4): the only
-/// things the agent changes in Docker. The control plane isn't trusted, so each is decided from the agent's own state:
+/// <c>stack.start</c>, <c>stack.stop</c>, <c>stack.restart</c> and <c>stack.remove</c> (docs/design-host-control.md A.2
+/// to A.4): the only things the agent changes in Docker. The control plane isn't trusted, so each is decided from the agent's own state:
 /// writes turned on for this host, the project in the registry and still as adopted (containers and files), not
 /// protected, not Arcane's, within the rate limit. Asked without a hash the agent answers with a plan in plain words;
 /// asked with that hash within 30 minutes it does it once, as a job, if nothing it was made from moved. Every write is
@@ -71,7 +72,8 @@ internal sealed partial class StackOperations
     /// <summary>A service this one needs healthy or finished first, by the containers it has now.</summary>
     private sealed record Wait(string Service, string Condition, IReadOnlyList<string> Ids);
 
-    private sealed record Target(string Id, string Name, string Service, IReadOnlyList<Wait> Waits);
+    /// <summary>One Docker write of a plan, on a container or a network.</summary>
+    private sealed record Target(ContainerWrite Write, string Id, string Name, IReadOnlyList<Wait> Waits);
 
     public async Task<StackReply> LifecycleAsync(string op, StackArgs args, CancellationToken ct)
     {
@@ -80,6 +82,7 @@ internal sealed partial class StackOperations
             AgentOps.StackStart => (ContainerWrite.Start, "start", "Starting", "started"),
             AgentOps.StackStop => (ContainerWrite.Stop, "stop", "Stopping", "stopped"),
             AgentOps.StackRestart => (ContainerWrite.Restart, "restart", "Restarting", "restarted"),
+            AgentOps.StackRemove => (ContainerWrite.Remove, "remove", "Removing", "removed"),
             _ => throw new ArgumentOutOfRangeException(nameof(op)),
         };
         var project = args.Project;
@@ -165,12 +168,23 @@ internal sealed partial class StackOperations
                 $"{project} changed since it was adopted ({string.Join("; ", changes)}). Accept the changes on its app page, or leave it.");
         }
 
+        if (write == ContainerWrite.Remove && args.Service is not null)
+        {
+            return Refuse(StackCodes.NotAllowed, "Remove takes the whole project.");
+        }
+
         if (args.Service is { } wanted && entry.Services.All(s => s.Name != wanted))
         {
             return Refuse(StackCodes.NotAllowed, $"{project} has no service {wanted}.");
         }
 
         var targets = Targets(write, containers, args.Service);
+        var notes = new List<string>();
+        if (write == ContainerWrite.Remove)
+        {
+            targets = await RemovalAsync(project, inventory, containers, notes, ct);
+        }
+
         if (targets.Count == 0)
         {
             return new(true, $"There's nothing to {verb}: {args.Service ?? project} is already {(write == ContainerWrite.Stop ? "stopped" : "running")}.");
@@ -178,9 +192,15 @@ internal sealed partial class StackOperations
 
         var now = time.GetUtcNow();
         var canonical = JsonSerializer.Serialize(
-            new { op, service = args.Service, entry = entry with { AdoptedAt = DateTimeOffset.MinValue }, targets = targets.Select(t => t.Id) }, Json);
+            new
+            {
+                op,
+                service = args.Service,
+                entry = entry with { AdoptedAt = DateTimeOffset.MinValue },
+                targets = targets.Select(t => $"{t.Write} {t.Id}"),
+            }, Json);
         var plan = new StackPlan(op, project, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))),
-            Steps(write, targets), now, now + PlanLifetime);
+            write == ContainerWrite.Remove ? [.. RemovalSteps(targets), .. notes] : Steps(write, targets), now, now + PlanLifetime);
         if (args.Plan is null)
         {
             Issue(plan.Hash, new(op, project, args.Service, now + PlanLifetime));
@@ -222,13 +242,19 @@ internal sealed partial class StackOperations
             if (!Budget.TryTake(targets.Count))
             {
                 return Refuse(StackCodes.RateLimited,
-                    $"Too many changes: this host allows {WriteBudget.Limit} in {WriteBudget.Window.TotalMinutes:0} minutes. Try again later.");
+                    $"Too many changes: this host allows {WriteBudget.Limit} in {WriteBudget.Window.TotalMinutes:0} minutes, and this takes {targets.Count}. Try again later{(write == ContainerWrite.Remove ? ", or stop it first" : "")}.");
+            }
+
+            if (write == ContainerWrite.Remove && !Budget.TryTakeRemove())
+            {
+                Budget.Return(targets.Count);
+                return Refuse(StackCodes.RateLimited, $"This host allows one remove in {WriteBudget.Window.TotalMinutes:0} minutes. Try again later.");
             }
 
             var by = string.IsNullOrWhiteSpace(args.By) ? "" : $", asked by {ReadCommands.TerminalSafe(args.By)}";
             // No job key: _busy already allows one change to a project at a time.
             var job = Jobs!.Start($"{op} {project} {plan.Hash[..8]}", null, JobLimit,
-                stop => RunAsync(write, plan, targets, verb, past, by, stop));
+                stop => RunAsync(plan, targets, verb, past, by, stop));
             started = true;
             var result = await Jobs.WaitAsync(job.Id!, TimeSpan.FromSeconds(5), ct);
             return new(result.State != JobStates.Failed,
@@ -247,9 +273,11 @@ internal sealed partial class StackOperations
     }
 
     private async Task<string> RunAsync(
-        ContainerWrite write, StackPlan plan, IReadOnlyList<Target> targets, string verb, string past, string by, CancellationToken ct)
+        StackPlan plan, IReadOnlyList<Target> targets, string verb, string past, string by, CancellationToken ct)
     {
         var (op, project) = (plan.Op, plan.Project);
+        var removing = op == AgentOps.StackRemove;
+        var unit = removing ? "steps" : "containers";
         var sent = 0;
         var done = 0;
         var result = "failed";
@@ -266,18 +294,19 @@ internal sealed partial class StackOperations
                     throw new AgentRefusal($"Stopped before {target.Name}: Rigging may no longer change {project}.");
                 }
 
-                if (write != ContainerWrite.Stop)
+                if (target.Write is ContainerWrite.Start or ContainerWrite.Restart)
                 {
                     await WaitForAsync(target, ct);
                 }
 
                 Record("step-start", [target.Name]);
                 sent++;
-                var answer = await Writes!.WriteAsync(write, target.Id, ct);
+                var answer = await Writes!.WriteAsync(target.Write, target.Id, ct);
                 // Docker's own words, cut short, when it wouldn't.
                 var detail = answer.Detail is { } said ? " " + ReadCommands.TerminalSafe(said[..Math.Min(said.Length, 200)]) : "";
                 Record("step-end", [target.Name], answer.Outcome + detail);
-                if (answer.Outcome is not (WriteOutcome.Done or WriteOutcome.Already))
+                // What a remove wanted gone and is gone already counts as done.
+                if (answer.Outcome is not (WriteOutcome.Done or WriteOutcome.Already) && !(removing && answer.Outcome == WriteOutcome.Gone))
                 {
                     var why = answer.Outcome switch
                     {
@@ -285,13 +314,26 @@ internal sealed partial class StackOperations
                         WriteOutcome.Gone => "it isn't there any more",
                         _ => "Docker didn't do it; the agent's journal has what it said",
                     };
-                    throw new AgentRefusal($"Couldn't {verb} {target.Name}: {why}.");
+                    var did = target.Write switch
+                    {
+                        ContainerWrite.Stop => "stop",
+                        ContainerWrite.Remove => "delete",
+                        ContainerWrite.RemoveNetwork => "delete the network",
+                        _ => verb,
+                    };
+                    throw new AgentRefusal($"Couldn't {did} {target.Name}: {why}.");
                 }
 
                 done++;
             }
 
             result = "done";
+            if (removing)
+            {
+                Forget(project);
+                return $"Removed {project}. Its volumes and folders are still there, and Rigging has forgotten it.";
+            }
+
             return $"{char.ToUpperInvariant(past[0])}{past[1..]} {string.Join(", ", targets.Select(t => t.Name))}.";
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -306,9 +348,9 @@ internal sealed partial class StackOperations
                 TryJournal(new(time.GetUtcNow(), "end", plan.Hash, op, project, Result: $"{result}, {done} of {targets.Count}"));
                 alerts.Send(new AgentAlert(result == "done" ? $"project {past}" : $"{verb} failed",
                     result == "done"
-                        ? $"Rigging {past} {project} on this host ({done} of {targets.Count} containers), plan {plan.Hash[..8]}{by}."
-                        : $"Rigging tried to {verb} {project} on this host and stopped after {done} of {targets.Count} containers, plan {plan.Hash[..8]}{by}.",
-                    Urgent: false));
+                        ? $"Rigging {past} {project} on this host ({done} of {targets.Count} {unit}), plan {plan.Hash[..8]}{by}."
+                        : $"Rigging tried to {verb} {project} on this host and stopped after {done} of {targets.Count} {unit}, plan {plan.Hash[..8]}{by}.",
+                    Urgent: removing));
             }
 
             lock (_planGate)
@@ -396,11 +438,95 @@ internal sealed partial class StackOperations
         };
         return [.. order.Where(s => service is null || s == service).SelectMany(s => containers
             .Where(c => c.Compose!.Service == s && Applies(c.State))
-            .Select(c => new Target(c.Id, c.Name.TrimStart('/'), s, service is null ? Waits(s) : [])))];
+            .Select(c => new Target(write, c.Id, c.Name.TrimStart('/'), service is null ? Waits(s) : [])))];
 
         // A dependency with no container (a profile that's off) is nothing to wait for.
         IReadOnlyList<Wait> Waits(string of) => [.. dependsOn[of].Select(d =>
             new Wait(d.Service, d.Condition, [.. containers.Where(c => c.Compose!.Service == d.Service).Select(c => c.Id)]))];
+    }
+
+    // Stop what runs, delete every container (dependents first), then the networks Compose made for the project that
+    // nothing else is on. Never a volume, never a file.
+    private async Task<List<Target>> RemovalAsync(
+        string project, InventorySnapshot inventory, IReadOnlyList<ContainerInfo> containers, List<string> notes, CancellationToken ct)
+    {
+        var all = Targets(ContainerWrite.Restart, containers, null);
+        all.Reverse();
+        var targets = Targets(ContainerWrite.Stop, containers, null);
+        targets.AddRange(all.Select(t => t with { Write = ContainerWrite.Remove, Waits = [] }));
+        var mine = containers.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        var others = inventory.Containers.Where(c => !mine.Contains(c.Id)).ToList();
+        foreach (var network in await operations.ProjectNetworksAsync(project, ct))
+        {
+            // A container that couldn't be inspected might be on it.
+            if (others.Any(c => !c.Inspected || c.Networks.Any(n => n.Name == network.Name)))
+            {
+                notes.Add($"Keeps the network {network.Name}: something else may be on it.");
+            }
+            else
+            {
+                targets.Add(new Target(ContainerWrite.RemoveNetwork, network.Id, network.Name, []));
+            }
+        }
+
+        notes.Add("Keeps every volume (unnamed ones too) and every file in its folders. Rigging forgets the project afterwards.");
+        foreach (var target in all)
+        {
+            WritableLayer? layer;
+            try
+            {
+                layer = await operations.WritableLayerAsync(target.Id, ct);
+            }
+            catch (Exception e) when (e is HttpRequestException or TimeoutException or InvalidDataException or JsonException)
+            {
+                layer = null;
+            }
+
+            if (layer is null)
+            {
+                notes.Add($"Couldn't check what {target.Name} keeps outside its volumes. Anything there is deleted with it.");
+            }
+            else if (layer.Changed > 0)
+            {
+                notes.Add($"{target.Name} keeps files outside its volumes, which are deleted with it, such as {string.Join(", ", layer.Sample)}.");
+            }
+        }
+
+        return targets;
+    }
+
+    private static List<string> RemovalSteps(IReadOnlyList<Target> targets)
+    {
+        var steps = new List<string>();
+        foreach (var (write, words) in new[]
+        {
+            (ContainerWrite.Stop, "Stops "),
+            (ContainerWrite.Remove, "Deletes the containers "),
+            (ContainerWrite.RemoveNetwork, "Deletes the networks "),
+        })
+        {
+            var names = targets.Where(t => t.Write == write).Select(t => t.Name).ToList();
+            if (names.Count > 0)
+            {
+                steps.Add($"{words}{string.Join(", ", names)}.");
+            }
+        }
+
+        return steps;
+    }
+
+    // Its containers are gone, so there's nothing left to manage; the compose files stay where the user keeps them.
+    private void Forget(string project)
+    {
+        try
+        {
+            registry.Change(entries => [.. entries.Where(e => e.Project != project)]);
+            store.ChangeReserved(new Dictionary<string, SecretPut?> { [SnapshotPrefix + project] = null });
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        {
+            // It stays listed as adopted with its containers gone, which is refused until it's released.
+        }
     }
 
     // "db:service_healthy:false,init:service_completed_successfully": what's waited on, the started-only ones without.

@@ -1,8 +1,10 @@
+using Rigging.Contracts;
+
 namespace Rigging.Agent.Stacks;
 
 /// <summary>
-/// At most 30 container writes in any 10 minutes on this host (docs/design-host-control.md A.3), counted on the agent's
-/// clock. It starts from the journal, so restarting the agent doesn't hand out a fresh allowance.
+/// At most 30 container writes, and one remove, in any 10 minutes on this host (docs/design-host-control.md A.3),
+/// counted on the agent's clock. It starts from the journal, so restarting the agent doesn't hand out a fresh allowance.
 /// </summary>
 internal sealed class WriteBudget
 {
@@ -12,11 +14,32 @@ internal sealed class WriteBudget
     private readonly TimeProvider _time;
     private readonly Lock _gate = new();
     private readonly List<DateTimeOffset> _used;
+    private DateTimeOffset? _removed;
 
     public WriteBudget(StackJournal journal, TimeProvider time)
     {
         _time = time;
-        _used = [.. journal.Recent().Where(l => l.Kind == "step-start").Select(l => l.At)];
+        var lines = journal.Recent();
+        _used = [.. lines.Where(l => l.Kind == "step-start").Select(l => l.At)];
+        _removed = lines.LastOrDefault(l => l.Kind == "start" && l.Op == AgentOps.StackRemove)?.At;
+    }
+
+    /// <summary>Takes this window's one remove, or nothing when there's been one.</summary>
+    public bool TryTakeRemove()
+    {
+        lock (_gate)
+        {
+            var now = _time.GetUtcNow();
+            if (_removed is { } at && now - (at > now ? now : at) < Window)
+            {
+                // A time ahead of the clock (it was set back) counts from now, once.
+                _removed = at > now ? now : at;
+                return false;
+            }
+
+            _removed = now;
+            return true;
+        }
     }
 
     /// <summary>Takes <paramref name="writes"/> from the allowance, or nothing when they don't all fit.</summary>

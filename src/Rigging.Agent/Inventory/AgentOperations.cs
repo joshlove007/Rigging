@@ -121,6 +121,16 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         }
     }
 
+    public async Task<IReadOnlyList<ProjectNetwork>> ProjectNetworksAsync(string project, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        var networks = await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct) ?? [];
+        return [.. networks
+            .Where(n => n is { Id.Length: > 0, Name.Length: > 0 } && n.Labels?.GetValueOrDefault("com.docker.compose.project") == project)
+            .Select(n => new ProjectNetwork(n.Id!, n.Name!))
+            .OrderBy(n => n.Name, StringComparer.Ordinal)];
+    }
+
     public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(idOrName);

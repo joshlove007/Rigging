@@ -4,7 +4,7 @@ namespace Rigging.Contracts;
 /// The agent's named operations (docs/design.md §4.3). There's nothing else: no shell, no Docker passthrough, and the
 /// agent's inventory client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
 /// and only Rigging's own records), Arcane (bundled recipes and lifecycle actions) and, where an admin turned it on,
-/// the agent's own start, stop and restart of adopted projects (docs/design-host-control.md).
+/// the agent's own start, stop, restart and remove of adopted projects (docs/design-host-control.md).
 /// </summary>
 public static class AgentOps
 {
@@ -117,6 +117,9 @@ public static class AgentOps
     /// <summary>Restarts an adopted project's containers, by a plan.</summary>
     public const string StackRestart = "stack.restart";
 
+    /// <summary>Stops and deletes an adopted project's containers and networks, by a plan. Volumes stay.</summary>
+    public const string StackRemove = "stack.remove";
+
     /// <summary>Changes the agent's container settings: allowed folders and protected images.</summary>
     public const string StackSettings = "stack.settings";
 
@@ -138,7 +141,7 @@ public static class AgentOps
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
-        StackStart, StackStop, StackRestart,
+        StackStart, StackStop, StackRestart, StackRemove,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
@@ -161,4 +164,11 @@ public interface IAgentOperations
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
+
+    /// <summary>The networks Compose made for a project (they carry its label), so removing it can delete them.</summary>
+    Task<IReadOnlyList<ProjectNetwork>> ProjectNetworksAsync(string project, CancellationToken ct) =>
+        throw new NotSupportedException();
 }
+
+/// <summary>A network a compose project made: its full id and name.</summary>
+public sealed record ProjectNetwork(string Id, string Name);

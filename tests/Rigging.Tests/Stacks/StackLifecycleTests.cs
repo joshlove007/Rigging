@@ -11,7 +11,13 @@ public sealed partial class StackOperationsTests
     private readonly FakeWrites _writes = new();
     private AgentJobs? _jobs;
 
-    private StackOperations Writer() => new(new FakeOperations(() => _containers), _ => Task.FromResult(_arcane),
+    private static readonly string DefaultNetwork = new('e', 64);
+    private static readonly string SharedNetwork = new('f', 64);
+
+    private StackOperations Writer() => new(new FakeOperations(() => _containers)
+        {
+            Networks = [new(DefaultNetwork, "immich_default"), new(SharedNetwork, "immich_shared")],
+        }, _ => Task.FromResult(_arcane),
         new ProjectRegistry(_state, _store), _settings, _store, _alerts, _ => Task.FromResult(_probe), _time)
     {
         ReadFile = path => _files.TryGetValue(path, out var text) ? System.Text.Encoding.UTF8.GetBytes(text) : null,
@@ -279,6 +285,56 @@ public sealed partial class StackOperationsTests
         Assert.Equal([(ContainerWrite.Stop, ServerId)], _writes.Made);
         Assert.Equal(StackCodes.NotAllowed, (await DoAsync(ops, AgentOps.StackStop, service: "nope")).Code);
     }
+
+    [Fact]
+    public async Task Removing_stops_and_deletes_but_keeps_volumes_and_networks_others_are_on_then_forgets_the_project()
+    {
+        var ops = await ReadyAsync();
+        _containers.Add(With(Container(new string('9', 64), "proxy", "proxy", "example/proxy", project: "edge")));
+        _containers[^1] = OnNetwork(_containers[^1], "immich_shared");
+        var plan = (await DoAsync(ops, AgentOps.StackRemove)).Plan!;
+        Assert.Equal(
+        [
+            "Stops immich-server, immich-db.",
+            "Deletes the containers immich-server, immich-db.",
+            "Deletes the networks immich_default.",
+            "Keeps the network immich_shared: something else may be on it.",
+            "Keeps every volume (unnamed ones too) and every file in its folders. Rigging forgets the project afterwards.",
+            "immich-db keeps files outside its volumes, which are deleted with it, such as /var/lib/extra.db.",
+        ], plan.Steps);
+
+        var done = await DoAsync(ops, AgentOps.StackRemove, plan.Hash);
+        Assert.True(done.Ok, done.Message);
+        Assert.Equal(
+        [
+            (ContainerWrite.Stop, ServerId), (ContainerWrite.Stop, DbId), (ContainerWrite.Remove, ServerId),
+            (ContainerWrite.Remove, DbId), (ContainerWrite.RemoveNetwork, DefaultNetwork),
+        ], _writes.Made);
+        Assert.Null(new ProjectRegistry(_state, _store).Find("immich"));
+        Assert.Null(_store.Get(StackOperations.SnapshotPrefix + "immich"));
+        await _alerts.Sending;
+        Assert.Contains("removed immich on this host (5 of 5 steps)", Assert.Single(_mail.Sent).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task One_remove_in_ten_minutes_even_after_a_restart_and_only_a_whole_project()
+    {
+        var ops = await ReadyAsync();
+        Assert.Equal(StackCodes.NotAllowed, (await DoAsync(ops, AgentOps.StackRemove, service: "db")).Code);
+        _writes.Answer = new(WriteOutcome.Gone);
+        Assert.True((await ApproveAsync(ops, AgentOps.StackRemove)).Ok);
+
+        var again = Writer();
+        Assert.True((await AdoptAsync(again)).Ok);
+        Assert.Equal(StackCodes.RateLimited, (await ApproveAsync(again, AgentOps.StackRemove)).Code);
+        Assert.NotNull(new ProjectRegistry(_state, _store).Find("immich"));
+        _time.Advance(WriteBudget.Window);
+        Assert.True((await ApproveAsync(again, AgentOps.StackRemove)).Ok);
+    }
+
+    private static ContainerInfo OnNetwork(ContainerInfo c, string network) =>
+        new(c.Id, c.Name, c.State, c.Health, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports,
+            [new NetworkAttachment(network, null, [])], c.Mounts, c.LabelKeys, c.AllowedLabels, c.Risk, c.ExitCode);
 
     private sealed class FakeWrites : IContainerWrites
     {

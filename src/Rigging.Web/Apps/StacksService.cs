@@ -14,8 +14,8 @@ public sealed record AdoptAllResult(string Project, bool Ok, string Message);
 
 /// <summary>
 /// The agent's own project registry (docs/design-host-control.md, stage 1): what each host's agent would adopt, adopt
-/// and un-adopt one project, start, stop and restart an adopted one (each a plan the agent made, approved by the
-/// admin's click), Adopt all (step-up), and the agent's container settings (the writes switch, allowed folders and
+/// and un-adopt one project, start, stop, restart and remove an adopted one (each a plan the agent made, approved by
+/// the admin's click; remove needs step-up), Adopt all (step-up), and the agent's container settings (the writes switch, allowed folders and
 /// protected images; a widening change needs step-up and the agent waits 15 minutes). The agent decides everything from
 /// its own state; this only asks and audits.
 /// </summary>
@@ -53,15 +53,21 @@ internal sealed class StacksService(
         return reply;
     }
 
-    /// <summary>The agent's plan to start, stop or restart an adopted project; nothing changes.</summary>
-    /// <param name="op"><see cref="AgentOps.StackStart"/>, <see cref="AgentOps.StackStop"/> or <see cref="AgentOps.StackRestart"/>.</param>
+    /// <summary>The agent's plan to start, stop, restart or remove an adopted project; nothing changes.</summary>
+    /// <param name="op"><see cref="AgentOps.StackStart"/>, <see cref="AgentOps.StackStop"/>, <see cref="AgentOps.StackRestart"/> or <see cref="AgentOps.StackRemove"/>.</param>
     public Task<StackReply> PlanActionAsync(string hostId, string op, string project, CancellationToken ct) =>
         AskAsync(hostId, Lifecycle(op), new StackArgs(project), ct);
 
-    /// <summary>Does the plan the admin was shown and follows it until it ends.</summary>
-    public async Task<StackReply> RunActionAsync(string hostId, string op, string project, string plan, Actor actor, CancellationToken ct)
+    /// <summary>Does the plan the admin was shown and follows it until it ends. Remove needs a fresh step-up.</summary>
+    public async Task<StackReply> RunActionAsync(
+        string hostId, string op, string project, string plan, Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
+        if (op == AgentOps.StackRemove && !stepUp.IsFresh(sessionId))
+        {
+            return new(false, ConfirmFirst);
+        }
+
         var by = actor.Name.Length > 100 ? actor.Name[..100] : actor.Name;
         var reply = await AskAsync(hostId, Lifecycle(op), new StackArgs(project, plan, By: by), ct);
         await AuditAsync(hostId, actor, op, $"{project}, plan {Short(plan)}: {(reply.Job is not null ? "started" : reply.Ok ? "nothing to do" : reply.Code ?? "refused")}");
@@ -156,7 +162,7 @@ internal sealed class StacksService(
         await db.SaveChangesAsync(CancellationToken.None);
     }
 
-    private static string Lifecycle(string op) => op is AgentOps.StackStart or AgentOps.StackStop or AgentOps.StackRestart
+    private static string Lifecycle(string op) => op is AgentOps.StackStart or AgentOps.StackStop or AgentOps.StackRestart or AgentOps.StackRemove
         ? op
         : throw new ArgumentOutOfRangeException(nameof(op));
 
