@@ -26,6 +26,11 @@
     else if (_refusal is not null)
     {
         <p class="rg-signin-error" role="alert">@_refusal</p>
+        @if (_back is not null)
+        {
+            @* Only when clicked: the return address comes from the link, so Rigging never sends the browser there by itself. *@
+            <a class="rg-button rg-button-secondary rg-button-link" href="@_back" rel="noreferrer">Back to @request.Origin</a>
+        }
     }
     else if (_stepUp is { } need)
     {
@@ -194,6 +199,7 @@
     private DockPairingRequest? _request;
     private string? _problem;
     private string? _refusal;
+    private string? _back;
     private StepUpNeed? _stepUp;
     private DockApproval? _current;
     private bool _sameSite = true;
@@ -226,7 +232,9 @@
         // A gated request Rigging can't accept is answered at once: nothing is shown or saved.
         if (request.Gated && !DockPairingEndpoints.GatedAllowed(request.Origin, _rigging))
         {
-            Navigation.NavigateTo(request.ReturnWith(DockPairingNames.Denied));
+            _refusal = $"{request.Origin} asks to serve Rigging through its own gate, and Rigging only allows that for a portal "
+                + $"on https on the same site as Rigging ({_rigging.Host}). Nothing was saved.";
+            _back = request.ReturnWith(DockPairingNames.Denied);
             return;
         }
 

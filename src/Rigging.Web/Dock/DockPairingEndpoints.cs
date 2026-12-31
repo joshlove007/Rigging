@@ -29,9 +29,33 @@ internal static partial class DockPairingEndpoints
     public static bool GatedAllowed(string hostOrigin, Uri rigging) =>
         Uri.TryCreate(hostOrigin, UriKind.Absolute, out var host) && host.Scheme == Uri.UriSchemeHttps && LooksSameSite(host, rigging);
 
+    // Second-level labels under which many country codes sell names (example.co.uk), from HomePort's GateRules, and
+    // shared suffixes where every customer's name is its own site (myhome.duckdns.org). A best effort without the
+    // Public Suffix List: anything else under them is never taken for the same site.
+    private static readonly HashSet<string> CommonSecondLevels = new(StringComparer.Ordinal) { "co", "com", "net", "org", "gov", "edu", "ac", "or", "ne", "go" };
+    private static readonly HashSet<string> SharedSuffixes = new(StringComparer.Ordinal)
+    {
+        "duckdns.org", "ddns.net", "dynu.net", "no-ip.org", "github.io", "netlify.app", "pages.dev", "azurewebsites.net",
+        "cloudapp.net", "herokuapp.com", "ts.net", "synology.me", "myds.me", "dyndns.org",
+    };
+
     /// <summary>
-    /// Whether a host and Rigging look like the same site: the same host name, or two DNS names sharing a parent domain of
-    /// at least two labels (home.example.com and rigging.example.com). Without the Public Suffix List this is a guess,
+    /// The registrable domain ("site") of a DNS name, best effort (adapted from HomePort's <c>GateRules.RegistrableDomain</c>):
+    /// the last two labels; three under a two-letter country code with a common second level (<c>example.co.uk</c>) or
+    /// under a known shared suffix (<c>myhome.duckdns.org</c>). Null when the name is itself only a suffix.
+    /// </summary>
+    internal static string? RegistrableDomain(string name)
+    {
+        var labels = name.Split('.');
+        var take = labels.Length >= 2 && SharedSuffixes.Contains(string.Join('.', labels[^2..])) ? 3
+            : labels.Length >= 2 && labels[^1].Length == 2 && CommonSecondLevels.Contains(labels[^2]) ? 3
+            : 2;
+        return labels.Length < take ? null : string.Join('.', labels[^take..]);
+    }
+
+    /// <summary>
+    /// Whether a host and Rigging look like the same site: the same scheme and either the same host name or the same
+    /// registrable domain (home.example.com and rigging.example.com, but not a.co.uk and b.co.uk). This is a guess,
     /// used to warn and to refuse gated pairing, never to allow framing.
     /// </summary>
     public static bool LooksSameSite(Uri host, Uri rigging)
@@ -55,8 +79,7 @@ internal static partial class DockPairingEndpoints
             return false;
         }
 
-        static string? Parent(string name) => name.Split('.') is { Length: >= 2 } labels ? string.Join('.', labels[^2..]) : null;
-        return Parent(left) is { } parent && parent == Parent(right) && left.Split('.').Length >= 3 | right.Split('.').Length >= 3;
+        return RegistrableDomain(left) is { } site && site == RegistrableDomain(right);
     }
 
     /// <summary>Rigging's own address, for the same-site checks: the public one, else the one this request came to.</summary>

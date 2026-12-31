@@ -64,6 +64,11 @@ public sealed partial class DockPairingTests
     [InlineData("https://home.example.net", "https://rigging.example.com/", false)]
     [InlineData("http://home.example.com", "https://rigging.example.com/", false)]
     [InlineData("https://192.0.2.1", "https://192.0.2.2/", false)]
+    [InlineData("https://a.co.uk", "https://b.co.uk/", false)]
+    [InlineData("https://home.example.co.uk", "https://rigging.example.co.uk/", true)]
+    [InlineData("https://home.duckdns.org", "https://rigging.duckdns.org/", false)]
+    [InlineData("https://home.myhome.duckdns.org", "https://rigging.myhome.duckdns.org/", true)]
+    [InlineData("https://co.uk", "https://example.co.uk/", false)]
     public void Same_site_is_a_cautious_guess(string host, string rigging, bool same) =>
         Assert.Equal(same, DockPairingEndpoints.LooksSameSite(new Uri(host), new Uri(rigging)));
 
@@ -195,16 +200,33 @@ public sealed partial class DockPairingTests
     }
 
     [Fact]
-    public async Task A_gated_request_from_another_site_is_denied_at_once()
+    public async Task A_gated_request_from_another_site_is_refused_on_the_page_and_going_back_takes_a_click()
     {
         await using var factory = new RiggingFactory();
         await using var app = factory.WithWebHostBuilder(b => b.UseSetting(PublicUrl.Setting, "https://rigging.example.net"));
         var (token, _) = await FreshAdminAsync(app);
         using var client = Client(app);
 
+        // Never sent back by itself: the page says why, and going back takes a click.
         using var page = await GetAsync(client, PageUrl(extra: "&gated=1"), token);
-        Assert.Equal(HttpStatusCode.Redirect, page.StatusCode);
-        Assert.Equal($"{Return}?state=abc123&result=denied", page.Headers.Location?.OriginalString);
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Null(page.Headers.Location);
+        var html = await page.Content.ReadAsStringAsync(Ct);
+        Assert.Contains("only allows that for a portal", html, StringComparison.Ordinal);
+        Assert.Contains($"href=\"{Return}?state=abc123&amp;result=denied\"", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("<form", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_new_portal_starts_with_everything_working_inside_it_ticked()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b.UseSetting(PublicUrl.Setting, "https://rigging.example.com"));
+        var (token, _) = await FreshAdminAsync(app);
+        using var client = Client(app);
+
+        using var page = await GetAsync(client, PageUrl(), token);
+        Assert.Matches("id=\"rg-full-app\"[^>]*checked", await page.Content.ReadAsStringAsync(Ct));
     }
 
     [Fact]
