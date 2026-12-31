@@ -235,7 +235,7 @@ else
                             </dl>
                             @if (_extras?.ContainerUrls.FirstOrDefault(l => l.Name == container.Name.TrimStart('/')) is { } link)
                             {
-                                <a class="rg-small" href="@link.Url" target="_blank" rel="noopener noreferrer">Open in Arcane<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
+                                <ArcaneContainerLinks Url="@link.Url" Name="@link.Name" />
                             }
                         </article>
                     }
@@ -474,6 +474,17 @@ else
                 <section class="rg-panel mb-4" aria-labelledby="attention">
                     <h2 id="attention" class="rg-panel-title">Needs attention <span class="rg-count">@problems.Count</span></h2>
                     <IssueList Issues="problems" />
+                    @* The first thing wanted when something's broken: what it last said. *@
+                    @if (BrokenLogs(row) is { Count: > 0 } logs)
+                    {
+                        <p class="rg-small mt-3">
+                            Logs in Arcane:
+                            @foreach (var (name, address) in logs)
+                            {
+                                <a class="ml-2" href="@address" target="_blank" rel="noopener noreferrer" aria-label="@($"Logs of {name} in Arcane")">@name</a>
+                            }
+                        </p>
+                    }
                 </section>
             }
 
@@ -1012,6 +1023,18 @@ else
         var host = ip.Contains(':', StringComparison.Ordinal) ? $"[{ip}]:{port.HostPort}" : $"{ip}:{port.HostPort}";
         return $"{host} → {port.ContainerPort}/{port.Protocol}";
     }
+
+    // The logs, in Arcane, of the containers behind a problem: unhealthy, or not running and not a finished step.
+    private List<(string Name, string Url)> BrokenLogs(AppRow row) =>
+    [
+        .. row.Containers
+            .Where(c => c.State == ContainerState.Running
+                ? c.Health == HealthState.Unhealthy
+                : row.Status.Health.Finished?.Contains(c.Name.TrimStart('/')) != true)
+            .Select(c => _extras?.ContainerUrls.FirstOrDefault(l => l.Name == c.Name.TrimStart('/')))
+            .OfType<ContainerLink>()
+            .Select(l => (l.Name, Links.ArcaneTab(l.Url, "logs"))),
+    ];
 
     private static string RestartText(string policy) => policy switch
     {
