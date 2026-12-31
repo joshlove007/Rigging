@@ -237,6 +237,12 @@ combined with any other scope, and never with a write scope (a token asking for 
   both by HomePort's clock).
   - If the `GET` ever answers `"state": "none"` with `"removedByAdmin": true`, Rigging revokes its side and **keeps its
     own record** of the removal, holding HomePort's `removedAt`.
+  - Rigging also records a removal when a **credential call** (`GET`, `PUT` or
+    `DELETE /api/admin/v1/integrations/rigging/credential`) is refused with `401 auth.token-refused` or
+    `403 auth.scope`: HomePort no longer accepts Rigging's token for this. That record holds the last `connectedAt`
+    Rigging saw, and only a `connectedAt` newer than it (or the Admin's Reconnect in Rigging) clears it. Timeouts,
+    `5xx` errors, network errors, `429`s, and `401`s or `403`s on unrelated calls never count.
+  - So when Rigging's own HomePort token simply expires, the handover stops until an Admin reconnects the two.
   - While that record stands, Rigging doesn't hand over a token by itself, not even after a HomePort restore.
   - **Reconnecting in HomePort** clears it: a later `GET` whose `connectedAt` is newer than the recorded `removedAt`.
     A restore from a backup made before the Remove brings back an older `connectedAt`, so the record stands.
@@ -249,7 +255,8 @@ combined with any other scope, and never with a write scope (a token asking for 
     try doesn't re-record the old removal and stop. A newer `removedAt` means an Admin removed it again: Rigging stops
     and records the new removal.
   - **Nothing else clears it.** A `GET` showing `none` without `removedByAdmin` is never enough, since a restore looks
-    exactly like that. Only `connectedAt` later than the recorded `removedAt`, or the Admin's Reconnect in Rigging.
+    exactly like that. Only a `connectedAt` later than the recorded `removedAt` (or, for a refused credential call, the
+    recorded `connectedAt`), or the Admin's Reconnect in Rigging with step-up and audit.
   - Rigging compares only HomePort's two timestamps with each other, never with its own clock, so a clock difference
     between the two apps doesn't matter.
   - This replaces the earlier rule that Rigging may re-send by itself after a restore.
