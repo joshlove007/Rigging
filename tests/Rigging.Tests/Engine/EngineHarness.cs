@@ -46,6 +46,9 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public FakeDocker Docker { get; } = new();
 
+    /// <summary>The agent's project registry, when started with stacks.</summary>
+    internal Rigging.Agent.Stacks.ProjectRegistry? Projects { get; private set; }
+
     public FakeUniFi UniFi { get; } = new();
 
     /// <summary>Registries as the agent's update check sees them: every manifest HEAD answers with <see cref="FakeRegistry.Digest"/>.</summary>
@@ -154,7 +157,8 @@ internal sealed class EngineHarness : IAsyncDisposable
             var alerts = new Rigging.Agent.Alerts.AgentAlerts(settings.Secrets, new NoMail(), pairing.HostId,
                 Path.Combine(state.Directory, "none"), TimeProvider.System, log);
             h._owned.Add(alerts);
-            stackOps = new(h.Docker, ct => apps.ProjectsAsync(ct), new Rigging.Agent.Stacks.ProjectRegistry(state.Directory, settings.Secrets),
+            h.Projects = new(state.Directory, settings.Secrets);
+            stackOps = new(h.Docker, ct => apps.ProjectsAsync(ct), h.Projects,
                 new Rigging.Agent.Stacks.HostControlSettings(settings.Secrets, alerts, TimeProvider.System), settings.Secrets, alerts,
                 _ => Task.FromResult<IReadOnlyList<Rigging.Contracts.WriteCall>>([]), TimeProvider.System)
             {

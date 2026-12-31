@@ -696,14 +696,14 @@ separately.
 
 The agent blanks each compose file before it leaves the host: every literal environment value and build argument,
 inline configs, and whatever else looks like a password or key or is called one (in a command, health check, label,
-driver option or address), plus any copy of a secret from the `.env`. References such as `${DB_PASSWORD}` stay,
+driver option or address), plus copies of those passwords elsewhere in the file. References such as `${DB_PASSWORD}` stay,
 without their defaults. Comments and `x-` sections are dropped. **It can't recognise every secret**: one typed
 straight into a command or label with nothing to say it's secret stays, so treat the file as private. A file the
 agent can't read with certainty is left out, and the page says which. Each blanked value reads
 `${RIGGING_BLANKED:?...}`, so Compose won't start until you've filled it in.
 
 Each download needs a passphrase (at least 12 characters, typed twice), a fresh second factor, and is written to the
-audit log. Rigging doesn't keep the passphrase: **if you lose it, the file is useless.** There's no API for the
+audit log, which raises an [alert](#alerts) like a credential change does. Rigging doesn't keep the passphrase: **if you lose it, the file is useless.** There's no API for the
 export.
 
 The file is in the [age](https://age-encryption.org) format (a passphrase with scrypt, work factor 2^17), so it
@@ -716,7 +716,8 @@ unzip recovery.zip -d recovery
 
 An app that isn't adopted and isn't in Arcane is listed without its compose file, and so is every app on a host that
 isn't connected (the rest of what's listed for it is as of its last report) or whose agent is older than this
-feature.
+feature. Adopted and Arcane apps that are taken down are included. An app with no containers left that is neither
+isn't known to Rigging, so it can't be in the export, and neither can taken-down apps on a host that isn't connected.
 
 ## HomePort certificates
 
@@ -770,8 +771,8 @@ otherwise it gives the steps. Rigging doesn't renew certificates or rotate secre
 **Settings > Alerts** sends alerts by email, to a webhook or to ntfy, straight from Rigging, so they work without
 HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
-paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
-tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys, new API
+tokens and downloads of the disaster recovery export; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
 warnings (see above), container problems (see Health over time) and changes made outside Rigging (see Drift) can be
 switched off. A public IP change or a held
 one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.

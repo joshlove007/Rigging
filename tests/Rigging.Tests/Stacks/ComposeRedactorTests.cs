@@ -142,6 +142,109 @@ public sealed class ComposeRedactorTests
         Assert.Contains("authelia_net", made, StringComparison.Ordinal);
     }
 
+    // A password that is also the app's own word, and a setting that only sounds secret, mustn't gut the file.
+    [Fact]
+    public void A_password_that_is_an_ordinary_word_leaves_names_folders_and_dependencies_alone()
+    {
+        var made = ComposeRedactor.Redact("""
+            services:
+              server:
+                image: ghcr.io/goauthentik/server
+                container_name: authentik-postgresql-client
+                environment:
+                  AUTHENTIK_POSTGRESQL__PASSWORD: postgresql
+                  DATABASE_URL: postgres://app:postgres@postgresql/app
+                  AUTH_PROVIDER: authelia
+                  SESSION_HOST: authelia
+                depends_on:
+                  - postgresql
+                  - authelia
+                volumes:
+                  - /path/to/postgres/data:/var/lib/postgresql/data
+                  - /path/to/authelia:/config
+                labels:
+                  app.db: postgresql-main
+              postgresql:
+                image: postgres:16
+                volumes:
+                  - database:/var/lib/postgresql/data
+            volumes:
+              database:
+            """);
+        Assert.NotNull(made);
+        foreach (var kept in new[]
+        {
+            "container_name: authentik-postgresql-client", "- postgresql\n", "- authelia\n", "- /path/to/postgres/data:/var/lib/postgresql/data",
+            "- /path/to/authelia:/config", "- database:/var/lib/postgresql/data", "app.db: postgresql-main",
+        })
+        {
+            Assert.Contains(kept, made.Replace("\"", "", StringComparison.Ordinal), StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("app:postgres@", made, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("DB_PASSWORD=\"CanarySup3rValue\" # the \"main\" one")]
+    [InlineData("DB_PASSWORD='CanarySup3rValue' # it's this one")]
+    [InlineData("DB_PASSWORD: CanarySup3rValue")]
+    [InlineData("DB_PASSWORD: \"CanarySup3rValue\"")]
+    public void A_secret_in_the_env_file_is_found_however_its_written(string line)
+    {
+        var (names, secrets) = ComposeRedactor.Env(line);
+        Assert.Equal(["DB_PASSWORD"], names);
+        var made = ComposeRedactor.Redact("""
+            services:
+              a:
+                image: example/a
+                command: run --conn CanarySup3rValue
+            """, secrets);
+        Assert.DoesNotContain("Canary", made, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_number_under_a_passwords_name_goes_and_a_setting_stays()
+    {
+        var made = ComposeRedactor.Redact("""
+            services:
+              a:
+                image: example/a
+                labels:
+                  homepage.widget.password: 12345678
+                  x.apikey: 1234567890
+                  door.pin: 4821
+                  session.token.ttl: 3600
+                  password.min.length: 16
+                  app.replicas: 3
+                logging:
+                  options: { splunk-token: 99887766, max-size: 10 }
+            """);
+        Assert.NotNull(made);
+        foreach (var gone in new[] { "12345678", "1234567890", "4821", "99887766" })
+        {
+            Assert.DoesNotContain(gone, made, StringComparison.Ordinal);
+        }
+
+        foreach (var kept in new[] { "3600", "length: 16", "replicas: 3", "max-size: 10" })
+        {
+            Assert.Contains(kept, made, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void A_numeric_password_from_the_env_file_is_blanked_in_a_command()
+    {
+        var (_, secrets) = ComposeRedactor.Env("DB_PASSWORD=90817263\nTOKEN_EXPIRY=604800\n");
+        Assert.Equal(["90817263"], secrets);
+        var made = ComposeRedactor.Redact("""
+            services:
+              a:
+                image: example/a
+                command: run 90817263
+            """, secrets);
+        Assert.DoesNotContain("90817263", made, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("services: [unclosed")]
     [InlineData("a: 1\n---\nb: CanarySecondDocument")]

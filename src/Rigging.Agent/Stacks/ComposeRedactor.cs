@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Library;
 using Rigging.Contracts;
@@ -48,7 +49,8 @@ internal static partial class ComposeRedactor
             }
 
             var redacted = walk.Root(map);
-            var text = ComposeYaml.Write(walk.WithoutKnown(redacted, ""));
+            walk.ForgetNames(map);
+            var text = ComposeYaml.Write(walk.WithoutKnownAnywhere(redacted));
             // What's written has to read back.
             ComposeYaml.Parse(text);
             return text;
@@ -77,22 +79,36 @@ internal static partial class ComposeRedactor
 
             var name = line.Groups["name"].Value;
             var value = line.Groups["value"].Value.Trim();
+            var unescaped = value;
             if (value.Length > 0 && value[0] is '"' or '\'')
             {
-                // A quoted value may go over lines. None of them is a name, even one with an "=" in it.
+                // A quoted value ends at its first quote without a backslash, and may go over lines. None of those
+                // lines is a name, even one with an "=" in it.
                 var quote = value[0];
-                var whole = value[1..];
-                while (!Closes(whole, quote) && ++i < lines.Length)
+                var rest = value[1..];
+                var whole = new StringBuilder();
+                int end;
+                while ((end = ClosingQuote(rest, quote)) < 0 && i + 1 < lines.Length)
                 {
-                    whole += "\n" + lines[i];
+                    whole.Append(rest).Append('\n');
+                    rest = lines[++i];
                 }
 
-                var end = whole.LastIndexOf(quote);
-                value = end < 0 ? whole : whole[..end];
+                value = whole.Append(end < 0 ? rest : rest[..end]).ToString();
+                unescaped = value.Replace("\\" + quote, quote.ToString(), StringComparison.Ordinal);
+                if (quote == '"')
+                {
+                    unescaped = unescaped.Replace("\\$", "$", StringComparison.Ordinal).Replace("\\\\", "\\", StringComparison.Ordinal);
+                }
             }
-            else if (value.IndexOf(" #", StringComparison.Ordinal) is var comment and >= 0)
+            else
             {
-                value = value[..comment].TrimEnd();
+                if (value.IndexOf(" #", StringComparison.Ordinal) is var comment and >= 0)
+                {
+                    value = value[..comment].TrimEnd();
+                }
+
+                unescaped = value;
             }
 
             // A long mixed-case "name" is more likely a stray line of a key than a variable.
@@ -106,17 +122,66 @@ internal static partial class ComposeRedactor
                 names.Add(name);
             }
 
-            if (SecretMask.Mentions(name) || SecretMask.HasSecretShape(value))
+            if (HoldsSecret(name, value))
             {
                 secrets.Add(value);
+                if (unescaped != value)
+                {
+                    secrets.Add(unescaped);
+                }
             }
         }
 
         return (names, secrets);
 
-        static bool Closes(string value, char quote) =>
-            value.Replace("\\\\", "", StringComparison.Ordinal).Replace("\\" + quote, "", StringComparison.Ordinal)
-                .Contains(quote, StringComparison.Ordinal);
+        static int ClosingQuote(string text, char quote)
+        {
+            for (var at = 0; at < text.Length; at++)
+            {
+                if (text[at] == '\\')
+                {
+                    at++;
+                }
+                else if (text[at] == quote)
+                {
+                    return at;
+                }
+            }
+
+            return -1;
+        }
+    }
+
+    // Whether this variable's value is worth looking for elsewhere: it's called like a password, or it holds one. Not
+    // merely secret-sounding: AUTH_PROVIDER=authelia or KEYCLOAK_HOST would blank an app's own name everywhere.
+    private static bool HoldsSecret(string name, string value) =>
+        SecretMask.HasSecretShape(value)
+        || (PasswordName().IsMatch(name) && !NotASecretName().IsMatch(name) && !(Measure().IsMatch(name) && Number().IsMatch(value)));
+
+    // A word someone might also use for a folder or a service, against one that can only be that secret.
+    private static bool Distinctive(string value) =>
+        (value.Length >= 8 && value.Any(char.IsAsciiDigit) && value.Any(char.IsAsciiLetter))
+        || value.Any(c => !(char.IsLetterOrDigit(c) || c is '-' or '_' or '.' or '/'));
+
+    // A distinctive secret anywhere; a plain word or number only where it stands alone ("postgres", not "postgresql").
+    private static bool Holds(string text, string known)
+    {
+        if (Distinctive(known))
+        {
+            return text.Contains(known, StringComparison.Ordinal);
+        }
+
+        static bool Part(char c) => char.IsLetterOrDigit(c) || c is '-' or '_';
+        for (var at = text.IndexOf(known, StringComparison.Ordinal); at >= 0; at = text.IndexOf(known, at + 1, StringComparison.Ordinal))
+        {
+            var end = at + known.Length;
+            if ((at == 0 || !Part(text[at - 1])) && (end == text.Length || !Part(text[end])))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private sealed class Walk
@@ -126,7 +191,8 @@ internal static partial class ComposeRedactor
 
         public void Remember(string value)
         {
-            if (value.Length >= MinKnown && !References().IsMatch(value) && !IsHarmless("", value))
+            if (value.Length >= MinKnown && !References().IsMatch(value)
+                && value is not ("true" or "false") && !value.StartsWith("/run/secrets/", StringComparison.Ordinal))
             {
                 _known.Add(value);
             }
@@ -286,7 +352,7 @@ internal static partial class ComposeRedactor
                 return new(bare, false) { Tag = value.Tag };
             }
 
-            if (SecretMask.Mentions(name) || SecretMask.HasSecretShape(value.Value))
+            if (HoldsSecret(name, value.Value))
             {
                 Remember(value.Value);
             }
@@ -384,12 +450,66 @@ internal static partial class ComposeRedactor
             }
         }
 
-        // The last look: a secret seen anywhere is blanked everywhere but the image.
-        public ComposeYaml.Node WithoutKnown(ComposeYaml.Node node, string key) => node switch
+        // Services, volumes, networks and containers keep their names, even when one is also a password
+        // ("postgres"). A password under a password's name is still blanked where it was written.
+        public void ForgetNames(ComposeYaml.Map root)
         {
-            ComposeYaml.Map map => map with { Entries = [.. map.Entries.Select(e => (e.Key, WithoutKnown(e.Value, e.Key)))] },
-            ComposeYaml.Seq seq => seq with { Items = [.. seq.Items.Select(i => WithoutKnown(i, key))] },
-            ComposeYaml.Scalar scalar when key != "image" && _known.Any(k => scalar.Value.Contains(k, StringComparison.Ordinal)) => Blank,
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (section, value) in root.Entries)
+            {
+                if (value is not ComposeYaml.Map all || section is not ("services" or "volumes" or "networks" or "secrets" or "configs"))
+                {
+                    continue;
+                }
+
+                foreach (var (name, definition) in all.Entries)
+                {
+                    names.Add(name);
+                    if (definition is ComposeYaml.Map map)
+                    {
+                        names.UnionWith(map.Entries.Where(e => e.Key is "container_name" or "hostname" or "name")
+                            .Select(e => e.Value).OfType<ComposeYaml.Scalar>().Select(s => s.Value));
+                    }
+                }
+            }
+
+            _known.ExceptWith(_known.Where(names.Contains).ToList());
+        }
+
+        // The last look: a secret seen anywhere is blanked wherever else it turns up. Where a compose file names things
+        // (folders, services, networks), only a secret that can't be an ordinary word, and never in an image.
+        public ComposeYaml.Node WithoutKnownAnywhere(ComposeYaml.Map root)
+        {
+            var distinctive = _known.Where(Distinctive).ToList();
+            var all = _known.ToList();
+            return root with
+            {
+                Entries = [.. root.Entries.Select(e => (e.Key, e.Key switch
+                {
+                    "services" => Definition(e.Value, key => key == "image" ? [] : Structural.Contains(key) ? distinctive : all),
+                    "volumes" or "networks" or "secrets" or "configs" => Definition(e.Value,
+                        key => key is "file" or "external" or "name" or "environment" or "driver" or "template_driver" ? distinctive : all),
+                    "name" or "version" or "include" => Without(e.Value, distinctive),
+                    _ => Without(e.Value, all),
+                }))],
+            };
+
+            // Each named service, volume and so on, with what's looked for decided by the key inside it.
+            ComposeYaml.Node Definition(ComposeYaml.Node section, Func<string, List<string>> look) => section is not ComposeYaml.Map named
+                ? Without(section, all)
+                : named with
+                {
+                    Entries = [.. named.Entries.Select(d => (d.Key, d.Value is ComposeYaml.Map map
+                        ? map with { Entries = [.. map.Entries.Select(e => (e.Key, Without(e.Value, look(e.Key))))] }
+                        : Without(d.Value, all)))],
+                };
+        }
+
+        private static ComposeYaml.Node Without(ComposeYaml.Node node, List<string> known) => node switch
+        {
+            ComposeYaml.Map map => map with { Entries = [.. map.Entries.Select(e => (e.Key, Without(e.Value, known)))] },
+            ComposeYaml.Seq seq => seq with { Items = [.. seq.Items.Select(i => Without(i, known))] },
+            ComposeYaml.Scalar scalar when known.Exists(k => Holds(scalar.Value, k)) => Blank,
             _ => node,
         };
     }
@@ -401,7 +521,8 @@ internal static partial class ComposeRedactor
     // Switches, numbers, references to variables and paths to secret files.
     private static bool IsHarmless(string key, string value) =>
         value is "true" or "false" or "null" or "~"
-        || Number().IsMatch(value)
+        // A number is a setting, unless it's under a password's name that doesn't say it measures something.
+        || (Number().IsMatch(value) && (!PasswordName().IsMatch(key) || Measure().IsMatch(key)))
         // A reference with a default holds a literal value, with or without the colon.
         || (References().IsMatch(value) && !value.Contains(':', StringComparison.Ordinal) && !Default().IsMatch(value))
         || ((value.StartsWith("/run/secrets/", StringComparison.Ordinal)
@@ -424,10 +545,21 @@ internal static partial class ComposeRedactor
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.\-]{0,200}\z")]
     private static partial Regex VariableName();
 
-    [GeneratedRegex(@"^-?[0-9]{1,10}(\.[0-9]{1,10})?\z")]
+    [GeneratedRegex(@"^-?[0-9]{1,40}(\.[0-9]{1,10})?\z")]
     private static partial Regex Number();
 
-    [GeneratedRegex(@"^\s{0,200}(?:export\s{1,20})?(?<name>[A-Za-z_][A-Za-z0-9_]{0,99})\s{0,20}=(?<value>.*)$")]
+    [GeneratedRegex(@"(?i)pass|pwd|psw|secret|token|apikey|key|salt|cred|seed|mnemonic|dsn|(?<![a-z])(pw|pin)(?![a-z])|auth$")]
+    private static partial Regex PasswordName();
+
+    // Names about a secret rather than holding one.
+    [GeneratedRegex(@"(?i)[_.\-](host|hostname|user|username|name|url|uri|provider|type|mode|file|path|dir|folder|location|port|id|enabled|method|backend|issuer|endpoint|server|domain|email)$")]
+    private static partial Regex NotASecretName();
+
+    [GeneratedRegex(@"(?i)timeout|length|expir|lifetime|seconds|minutes|hours|days|size|count|rounds|iterations|limit|retries|interval|duration|(?<![a-z])(ttl|port|min|max|age|len|bits)(?![a-z])")]
+    private static partial Regex Measure();
+
+    // Compose also takes "NAME: value" in a .env.
+    [GeneratedRegex(@"^\s{0,200}(?:export\s{1,20})?(?<name>[A-Za-z_][A-Za-z0-9_]{0,99})\s{0,20}[=:](?<value>.*)$")]
     private static partial Regex EnvLine();
 
     [GeneratedRegex(@"://[^/\s]{0,2000}@")]

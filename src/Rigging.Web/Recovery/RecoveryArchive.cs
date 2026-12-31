@@ -76,6 +76,7 @@ internal static class RecoveryArchive
         - **HomePort's own settings** (people, groups, sign-in). Use HomePort's own backup.
         - **The router's own settings** (networks, Wi-Fi, firewall). Only port forwards are listed.
         - Rigging's own database, and the secrets each agent keeps on its host.
+        - **An app that was taken down** (no containers left) and is neither adopted nor in Arcane: Rigging doesn't know it exists.
 
         ## Keep it private anyway
 
@@ -92,7 +93,7 @@ internal static class RecoveryArchive
 
         ## What Rigging couldn't get
 
-        {{(records.Missing.Count == 0 ? "Nothing was left out." : string.Join('\n', records.Missing.Select(m => "- " + Line(m))))}}
+        {{(records.Missing.Count == 0 ? "Everything Rigging asked for could be read." : string.Join('\n', records.Missing.Select(m => "- " + Line(m))))}}
         """;
 
     // Names come from hosts, routers and HomePort: kept to one line, so none can pose as another part of the list.
@@ -119,6 +120,11 @@ internal static class RecoveryArchive
                 if (app.EnvNames.Count > 0)
                 {
                     Item(0, $".env names: {string.Join(", ", app.EnvNames)}");
+                }
+
+                if (app.Containers.Count == 0)
+                {
+                    Item(0, "It had no containers when this was made (taken down).");
                 }
 
                 foreach (var c in app.Containers)

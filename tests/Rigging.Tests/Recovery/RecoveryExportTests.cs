@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Rigging.Contracts;
 using Rigging.Tests.Engine;
 using Rigging.Web.Agents;
 using Rigging.Web.Data;
@@ -85,6 +86,9 @@ public sealed class RecoveryExportTests
             FakeDocker.Container("who", "traefik/whoami:v1.10", project: "who", ports: [new("0.0.0.0", 8080, 80, "tcp")]),
             FakeDocker.Container("lonely", "nginx:alpine"),
         ];
+        // Two projects with no containers: one Arcane has, one the agent adopted. A HomePort address with a key in it.
+        h.Arcane.Projects = """{"success":true,"data":[{"id":"p1","name":"who","status":"running","serviceCount":1,"runningCount":1},{"id":"p2","name":"sleeper","status":"stopped","serviceCount":1,"runningCount":0}],"pagination":{"totalItems":2}}""";
+        h.Projects!.Change(list => [.. list, new("gone", StackSources.Adopted, StackExecutors.Agent, DateTimeOffset.UnixEpoch, [new("/path/to/docker/gone/compose.yaml", "x")], [], [], [])]);
         await h.Get<InventoryRefresh>().RefreshNowAsync(h.HostId, h.Ct);
         var exports = h.Get<RecoveryExportService>();
         exports.WorkFactor = 10;
@@ -96,7 +100,7 @@ public sealed class RecoveryExportTests
         var (export, refused) = await exports.MakeAsync(session, Passphrase, EngineHarness.Admin, h.Ct);
         Assert.Null(refused);
         Assert.EndsWith(".zip.age", export!.FileName, StringComparison.Ordinal);
-        Assert.Equal((2, 1), (export.Apps, export.ComposeFiles));
+        Assert.Equal((4, 2), (export.Apps, export.ComposeFiles));
 
         var files = Unzip(Open(export.Bytes, Passphrase));
         var compose = Assert.Single(files, f => f.Key.EndsWith("/who/compose.yaml", StringComparison.Ordinal)).Value;
@@ -110,6 +114,10 @@ public sealed class RecoveryExportTests
             Assert.DoesNotContain(h.Arcane.ApiKey, text, StringComparison.Ordinal);
         }
 
+        Assert.Contains(files.Keys, k => k.EndsWith("/sleeper/compose.yaml", StringComparison.Ordinal));
+        Assert.Contains(export.Missing, m => m.StartsWith("gone on ", StringComparison.Ordinal) || m.StartsWith("gone ", StringComparison.Ordinal));
+        Assert.Contains("### gone", files["inventory.md"], StringComparison.Ordinal);
+        Assert.Contains("taken down", files["inventory.md"], StringComparison.Ordinal);
         Assert.Contains("What it can't rebuild", files["README.md"], StringComparison.Ordinal);
         Assert.Contains("traefik/whoami:v1.10", files["inventory.md"], StringComparison.Ordinal);
         Assert.Contains("port 0.0.0.0:8080 to 80/tcp", files["inventory.md"], StringComparison.Ordinal);

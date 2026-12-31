@@ -82,6 +82,7 @@ public sealed class AlertsTests
     [InlineData("host.paired", "host-pairing")]
     [InlineData("connections.save", "credential")]
     [InlineData("store.recovery.show", "credential")]
+    [InlineData("recovery.exported", "credential")]
     [InlineData("alerts.settings", "alerts-changed")]
     [InlineData("expiry.warning", "expiry-warning")]
     public void Audit_entries_that_change_trust_alert(string action, string kind)

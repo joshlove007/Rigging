@@ -106,7 +106,7 @@ internal sealed class RecoveryExportService(
             var facts = Read<HostFacts>(record?.HostFactsJson);
             if (!host.Connected)
             {
-                missing.Add($"{host.Name} isn't connected: no compose files from it, and none of the DNS records, proxy rules or port forwards only it can read.");
+                missing.Add($"{host.Name} isn't connected: no compose files from it, none of its apps that are taken down, and none of the DNS records, proxy rules or port forwards only it can read.");
             }
 
             if (snapshot is null)
@@ -121,7 +121,10 @@ internal sealed class RecoveryExportService(
             var folder = RecoveryArchive.Unique(folders, RecoveryArchive.Safe(host.Name));
             var apps = new List<RecoveryApp>();
             var outdated = false;
-            foreach (var app in snapshot is null ? [] : AppGrouping.Group(snapshot))
+            var found = snapshot is null ? [] : AppGrouping.Group(snapshot);
+            // A project that's been taken down has no containers, so it's asked for by name.
+            var down = host.Connected ? await DownAsync(host, found, missing, ct) : [];
+            foreach (var app in found.Concat(down.Select(n => new DiscoveredApp($"compose:{n}", n, AppKind.Compose, []))))
             {
                 var containers = app.Containers.Select(Container).ToList();
                 string? from = null;
@@ -197,6 +200,54 @@ internal sealed class RecoveryExportService(
             await RoutersAsync(list, missing, ct),
             await WiringsAsync(db, hostNames, ct),
             missing);
+    }
+
+    // The adopted and Arcane projects on a host that have no containers to show up in its inventory.
+    private async Task<IReadOnlyList<string>> DownAsync(
+        HostSummary host, IReadOnlyList<DiscoveredApp> found, List<string> missing, CancellationToken ct)
+    {
+        var there = found.Where(a => a.Kind == AppKind.Compose).Select(a => a.Name).ToList();
+        var down = new SortedSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var status = await agents.AskAsync<StackStatus>(host.Id, AgentOps.StackStatus, null, ct, AgentLimit);
+            down.UnionWith(status.Projects.Where(p => p.Adopted).Select(p => p.Project).Except(there, StringComparer.Ordinal));
+            if (status.RegistryProblem is { } damaged)
+            {
+                missing.Add($"Adopted apps on {host.Name} may be missing: {damaged}");
+            }
+        }
+        catch (AgentCallException e)
+        {
+            missing.Add($"Couldn't check {host.Name} for adopted apps that are taken down: {AgentMessages.Describe(e.Code)}");
+        }
+
+        try
+        {
+            var arcane = await agents.AskAsync<ArcaneProjects>(host.Id, AgentOps.ArcaneProjects, null, ct, AgentLimit);
+            if (arcane is { Configured: true, Problem: { } problem })
+            {
+                missing.Add($"Couldn't ask Arcane on {host.Name} for apps that are taken down: {problem}");
+            }
+
+            foreach (var project in arcane.Projects)
+            {
+                if (!there.Exists(project.Is) && !down.Any(project.Is))
+                {
+                    down.Add(project.ComposeName is { Length: > 0 } compose ? compose : (project.DirName ?? project.Name).ToLowerInvariant());
+                }
+            }
+        }
+        catch (AgentCallException e) when (e.Code is ChannelErrors.OpNotAllowed)
+        {
+            // An agent without Arcane has no Arcane apps.
+        }
+        catch (AgentCallException e)
+        {
+            missing.Add($"Couldn't ask Arcane on {host.Name} for apps that are taken down: {AgentMessages.Describe(e.Code)}");
+        }
+
+        return [.. down];
     }
 
     private static RecoveryContainer Container(ContainerInfo c) => new(
