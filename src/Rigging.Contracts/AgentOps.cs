@@ -71,10 +71,15 @@ public static class AgentOps
     /// </summary>
     public const string StoreRecovery = "store.recovery";
 
+    /// <summary>
+    /// Asks each of the host's images' registries, read only and without signing in, which digest its tag points at now.
+    /// </summary>
+    public const string ImageUpdates = "images.updates";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
-        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>

@@ -1,14 +1,12 @@
 using System.Text.Encodings.Web;
 using Rigging.Web.Auth;
-using Rigging.Web.Components.SignInAdmin;
-using Rigging.Web.Components.Tokens;
 using Rigging.Web.Hosting;
 
 namespace Rigging.Web.Api;
 
 /// <summary>
-/// Token management (<see cref="ApiTokensPage"/>) and sign-in settings (<see cref="SignInSettingsPage"/>) never show
-/// inside a frame: <see cref="SecurityHeaders"/> sends <c>frame-ancestors 'none'</c> for their paths. A framed request
+/// Address and framing (<see cref="Components.Pages.SettingsAddress"/>) never shows inside a frame, since it decides who
+/// may frame Rigging: <see cref="SecurityHeaders"/> sends <c>frame-ancestors 'none'</c> for its path. A framed request
 /// (<c>Sec-Fetch-Dest: iframe</c>) gets this short page instead, safe to frame and with no controls, whose link opens the
 /// page in a new tab. Like <see cref="FramedSignIn"/> for the sign-in pages.
 /// </summary>
@@ -17,10 +15,6 @@ internal static class FramedTokensNotice
     // Each page that never shows in a frame, with what its notice says.
     private static readonly (string Path, string Title, string What, string LinkText)[] Pages =
     [
-        (ApiTokensPage.Path, "API tokens", "API tokens are only made and revoked on their own page", ApiTokensPage.NewTabText),
-        (SignInSettingsPage.Path, "Sign-in", "sign-in settings are only changed on their own page", SignInSettingsPage.NewTabText),
-        (UsersPage.Path, "Users", "users are only managed on their own page", UsersPage.NewTabText),
-        ("/account", "Your account", "your account is only changed on its own page", "Open your account in a new tab"),
         ("/settings/address", "Address and framing", "Rigging's address, framing and proxies are only changed on their own page", "Open Address and framing in a new tab"),
     ];
 

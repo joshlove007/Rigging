@@ -49,6 +49,9 @@ internal sealed class AgentChannel(
     /// <summary>Gets certificates through ACME DNS-01 (<c>cert.issue</c>); null until the ACME client is set up.</summary>
     internal CertIssueOperation? Certs { get; init; }
 
+    /// <summary>Asks registries about the host's images (<c>images.updates</c>).</summary>
+    internal Inventory.RegistryChecker? Images { get; init; }
+
     /// <summary>The settings ops; without it they're refused like any unknown op.</summary>
     internal SettingsOperations? Settings { get; init; }
 
@@ -276,6 +279,11 @@ internal sealed class AgentChannel(
                     && (writable.Project ?? writable.Container)!.Length is > 0 and <= 256
                     ? Ok(await WritableLayers.ForAppAsync(operations, writable, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ImageUpdates when Images is not null:
+                // Only the images of this host's own containers: the control plane can't name a registry to call.
+                var force = ChannelMessages.ReadBody<ImageUpdatesArgs>(args)?.Force ?? false;
+                var own = (await operations.InventoryListAsync(ct)).Containers.Select(c => c.Image);
+                return Ok(await Images.CheckAsync(own, force, ct));
             case AgentOps.CertStatus:
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)

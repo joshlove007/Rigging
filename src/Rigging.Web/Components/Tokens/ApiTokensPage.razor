@@ -1,21 +1,20 @@
 @page "/settings/tokens"
 @attribute [Authorize]
-@attribute [SettingsNav("API tokens", Group = SettingsGroups.Access, Order = 30, Icon = Icons.Material.Outlined.Key, TopLevelOnly = true)]
+@attribute [SettingsNav("API tokens", Group = SettingsGroups.Access, Order = 30, Icon = Icons.Material.Outlined.Key)]
 
 <PageTitle>Rigging API tokens · Rigging</PageTitle>
 
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Rigging API tokens</MudText>
 
-@* Never inside a frame: SecurityHeaders sends frame-ancestors 'none' for this path, a framed request gets a notice
-   (FramedTokensNotice), and moving here inside a frame shows only the link (TopLevelOnly). *@
-<TopLevelOnly>
+@* Inside a frame only where everything works inside (Dock §12.2): SecurityHeaders.FullAppPaths and TopLevelOnly FullApp. *@
+<TopLevelOnly FullApp="true">
     <ChildContent>
         <ApiTokensSection />
     </ChildContent>
     <Otherwise>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                For your safety, API tokens are only made and revoked on this page on its own, never inside another site.
+                This page opens in its own tab here. To use it inside this site too, turn on Everything works inside for the site on Settings › Address and framing.
             </MudText>
             <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
         </MudPaper>

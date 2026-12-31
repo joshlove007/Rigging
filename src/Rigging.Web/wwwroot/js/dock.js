@@ -5,6 +5,8 @@
 // Trusted Types-safe. Search and the Ctrl+K shortcut follow SHIP's dock-ship.js (SHIP 5be74b15): one reply per search,
 // on time, navigation only.
 
+import { allowedPath as allowedFor } from './dock-paths.js';
+
 const WIRE_VERSION = 1;
 const CAPABILITIES = ['theme', 'navigate', 'sections', 'search', 'shortcuts'];
 const MAX_MESSAGE = 16 * 1024;
@@ -27,11 +29,12 @@ const SECTIONS = [
 ];
 // Other addresses that are part of a section.
 const ALIASES = { '/wire': 'apps', '/library': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
-// Pages the host may never send us to (protocol §8.1): passwords, sign-out, token management, and actions in a query.
-const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-in', '/settings/users', '/account'];
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
+// The hosts where everything works inside (full-app framing, §12.2): Rigging's admin's choice per host, on Settings >
+// Address and framing. Reported in dock:hello to that host only.
+const fullAppHosts = (document.querySelector('meta[name="rigging-dock-full-app"]')?.content ?? '').split(' ').filter(o => hosts.includes(o));
 // On by default: the menu moves into the host's bar. The page leaves the tag out when an admin keeps Rigging's side
 // menu (Settings > Portals).
 const navInHost = document.querySelector('meta[name="rigging-dock-nav"]')?.content === 'host';
@@ -58,7 +61,8 @@ function sayHello() {
   for (const delay of [0, 500, 1000]) {
     setTimeout(() => {
       if (host === null) {
-        for (const origin of hosts) window.parent.postMessage(hello, origin);
+        // Each host hears only its own fullApp: the browser delivers a message only if the parent has that origin.
+        for (const origin of hosts) window.parent.postMessage({ ...hello, fullApp: fullAppHosts.includes(origin) }, origin);
       }
     }, delay);
   }
@@ -114,6 +118,10 @@ function onWelcome(message, origin) {
   if (message.theme !== undefined && (message.theme === null || typeof message.theme !== 'object')) return;
   host = origin;
   granted = tokens;
+  // The host that framed us, checked by the handshake: TopLevelOnly asks for it (js/top-level.js) where the browser has
+  // no location.ancestorOrigins.
+  document.documentElement.dataset.dockHost = origin;
+  document.dispatchEvent(new CustomEvent('rigging:docked'));
   // Docked: the host's top bar is the only one.
   document.documentElement.dataset.docked = '';
   if (granted.includes('theme') && message.theme) applyTheme(message.theme.mode);
@@ -130,38 +138,10 @@ function applyTheme(mode) {
   if (mode === 'light' || mode === 'dark') document.documentElement.dataset.dockTheme = mode;
 }
 
-// §9: a path from the host must stay on this origin, with no control characters, backslashes or a second slash.
-function safePath(path) {
-  if (typeof path !== 'string' || path.length < 1 || path.length > 2048) return null;
-  if (path[0] !== '/' || path[1] === '/' || path[1] === '\\') return null;
-  for (let i = 0; i < path.length; i++) {
-    const c = path.charCodeAt(i);
-    if (c <= 0x20 || c === 0x7f || c === 0x5c) return null;
-  }
-  let url;
-  try {
-    url = new URL(path, location.origin);
-  } catch {
-    return null;
-  }
-  if (url.origin !== location.origin || url.pathname.startsWith('//')) return null;
-  return url;
-}
-
-// The URL for a path the host may send the frame to, or null: §9, then the pages the host may never open (§8.1).
+// The URL for a path the host may send the frame to, or null (js/dock-paths.js): the pages that take a password or make
+// credentials only for a host with full-app framing (§12.2), and never sign-in, sign-out, framing or pairing.
 function allowedPath(path) {
-  const url = safePath(path);
-  if (url === null) return null;
-  let lower;
-  try {
-    // Blazor routes the decoded path, so /settings/sign%2Din is /settings/sign-in.
-    lower = decodeURIComponent(url.pathname).toLowerCase();
-  } catch {
-    return null;
-  }
-  if (NO_NAVIGATE.some(p => lower === p || lower.startsWith(p + '/'))) return null;
-  if (url.searchParams.has('do')) return null;
-  return url;
+  return allowedFor(path, location.origin, host !== null && fullAppHosts.includes(host));
 }
 
 function navigate(path) {

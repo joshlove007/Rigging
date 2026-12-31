@@ -15,6 +15,7 @@
 @inject IDialogService Dialogs
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Images.ImageUpdates ImageChecks
 
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
@@ -177,6 +178,19 @@ else
         case "containers":
             <section class="rg-panel" aria-labelledby="containers">
                 <h2 id="containers" class="rg-panel-title">Containers <span class="rg-count">@row.Containers.Count</span></h2>
+                @{ var imageChecks = ImageChecks.For(app.HostId); }
+                <div class="rg-chips mb-3">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_checkingImages" OnClick="CheckImagesAsync">
+                        @(_checkingImages ? "Checking for updates…" : "Check for updates")
+                    </MudButton>
+                    <span class="rg-muted rg-small">
+                        @(imageChecks is null ? "Images haven't been checked for updates yet." : $"Images checked for updates {Format.Ago(imageChecks.CheckedAt, Time.GetUtcNow())}.")
+                    </span>
+                    @if (_imagesProblem is { } imagesProblem)
+                    {
+                        <span class="rg-small rg-text-warn" role="alert">@imagesProblem</span>
+                    }
+                </div>
                 <div class="rg-containers-grid">
                     @foreach (var container in row.Containers)
                     {
@@ -193,6 +207,20 @@ else
                                 {
                                     <dt>Service</dt>
                                     <dd>@c.Service</dd>
+                                }
+                                @if (UpdateLine(imageChecks?.For(container.Image)) is { } update)
+                                {
+                                    <dt>Updates</dt>
+                                    <dd>
+                                        @if (update.Tone == Tone.Neutral)
+                                        {
+                                            <span class="rg-small">@update.Text</span>
+                                        }
+                                        else
+                                        {
+                                            <StatusBadge Label="@update.Text" Status="update.Tone" />
+                                        }
+                                    </dd>
                                 }
                                 <dt>Restarts</dt>
                                 <dd>@RestartText(container.RestartPolicy)</dd>
@@ -767,6 +795,36 @@ else
             StateHasChanged();
         }
     }
+
+    private bool _checkingImages;
+    private string? _imagesProblem;
+
+    private async Task CheckImagesAsync()
+    {
+        if (_checkingImages)
+        {
+            return;
+        }
+
+        (_checkingImages, _imagesProblem) = (true, null);
+        try
+        {
+            _imagesProblem = await ImageChecks.CheckNowAsync(HostId, CancellationToken.None);
+        }
+        finally
+        {
+            _checkingImages = false;
+        }
+    }
+
+    /// <summary>What a container's image check says, in words: null before any check.</summary>
+    internal (string Text, Tone Tone)? UpdateLine(Rigging.Web.Images.ImageCheck? check) => check?.Update.State switch
+    {
+        null => null,
+        ImageUpdateStates.Available => ($"Update available{(check.Since is { } since ? $", found {Format.Ago(since, Time.GetUtcNow())}" : "")}", Tone.Warn),
+        ImageUpdateStates.Current => ("Up to date", Tone.Good),
+        _ => (check.Update.Message, Tone.Neutral),
+    };
 
     private async Task CheckAgainAsync()
     {

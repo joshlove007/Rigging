@@ -3,6 +3,7 @@ using Rigging.Web;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.HomePort;
+using Rigging.Web.Images;
 using Rigging.Web.Hosting;
 using Rigging.Web.Wiring;
 
@@ -22,7 +23,9 @@ builder.AddStatus();
 builder.Services.AddEngine();
 builder.AddExpiry();
 builder.AddCertificates();
+builder.AddBackups();
 builder.AddAlerts();
+builder.AddImageUpdates();
 builder.AddRiggingWeb();
 builder.AddRiggingApi();
 
