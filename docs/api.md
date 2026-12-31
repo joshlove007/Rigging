@@ -122,9 +122,19 @@ the menu, and otherwise it sends an empty list. Every section `requires` `admin`
 list arrives. Each section declares an icon (the side menu's, at `/dock/sections/<id>.svg`, public like the manifest,
 revision 1.3), and the live list repeats the same path. Sign-out is on the Settings page.
 
-Rigging implements the capabilities `theme`, `navigate` and `sections` in `wwwroot/js/dock.js`, written for Rigging and
-served from its own origin. Text it sends (the page title) has tab, LF and CR turned into spaces and other control,
-bidi and zero-width characters removed. There's no pairing page yet: pair by configuration (protocol §10.8) by
+Rigging implements the capabilities `theme`, `navigate`, `sections`, `search` and `shortcuts` in `wwwroot/js/dock.js`,
+written for Rigging and served from its own origin. Text it sends (the page title, search results) has tab, LF and CR
+turned into spaces and other control, bidi and zero-width characters removed.
+
+- **Search.** HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, grouped as "Rigging · Pages",
+  "Rigging · Apps", "Rigging · Containers" and "Rigging · Hosts". dock.js asks `POST /dock/search` with the query in a
+  JSON body, as the admin signed in to that browser, same-origin only (`Sec-Fetch-Site` other than `same-origin` is
+  refused). It reads only what Rigging stored (the menus, paired hosts and the containers they reported last), so it
+  never waits on a host. The manifest's `search` is `{ maxResults: 15, timeoutMs: 800, minQueryLength: 2 }`; dock.js
+  replies once per search within 700 ms, navigation only, and leaves out pages a host may never open. Neither side
+  logs or stores the query. **Settings > Portals > Let HomePort's search find apps, containers and hosts** (on by
+  default) narrows it to pages (protocol §12.2: the app's admin decides how much search covers).
+- **Shortcuts.** Ctrl+K (Cmd+K on Apple systems) inside docked Rigging opens HomePort's search. There's no pairing page yet: pair by configuration (protocol §10.8) by
 putting the host's origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then
 lets that host frame it and speaks Dock only to it. Sign-in pages, sign-in settings and token management are never
 framed.
