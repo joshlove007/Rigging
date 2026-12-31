@@ -67,10 +67,20 @@
             </MudText>
 
             <MudText Typo="Typo.subtitle2" HtmlTag="h3">1. On the host, run</MudText>
-            <MudRadioGroup T="bool" @bind-Value="_desktop" aria-label="What the host runs">
-                <MudRadio T="bool" Value="false" Color="Color.Primary">Linux or a NAS</MudRadio>
-                <MudRadio T="bool" Value="true" Color="Color.Primary">Docker Desktop (Windows or Mac)</MudRadio>
+            <MudRadioGroup T="HostKind" @bind-Value="_kind" aria-label="What the host runs">
+                <MudRadio T="HostKind" Value="HostKind.Linux" Color="Color.Primary">Linux or a NAS</MudRadio>
+                <MudRadio T="HostKind" Value="HostKind.Windows" Color="Color.Primary">Docker Desktop on Windows</MudRadio>
+                <MudRadio T="HostKind" Value="HostKind.Mac" Color="Color.Primary">Docker Desktop on a Mac</MudRadio>
             </MudRadioGroup>
+            @if (_kind != HostKind.Linux && _code.RePairsHostId is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                    If @_codeHostName was added before this one command existed, its saved connections and passwords are in
+                    <code>/var/lib/rigging-agent</code> inside Docker's virtual machine. This command starts with an empty
+                    <code>@PairingCommands.DesktopVolume</code> volume, so you'll have to enter them again. The old folder is
+                    left where it is.
+                </MudAlert>
+            }
             @if (NeedsAddress)
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">
@@ -90,14 +100,20 @@
                 </div>
                 <MudText Typo="Typo.body2" Class="rg-muted mt-2">
                     It starts the agent for good and shows its log (Ctrl+C leaves it running). A <code>rigging-agent</code>
-                    container already there is replaced; what it saved stays.
-                    @if (_desktop)
+                    container already there is replaced, unless Docker Compose runs it: then nothing is changed and the
+                    command says how to pair that one. What was saved in
+                    <code>@(_kind == HostKind.Linux ? PairingCodes.StateFolder : PairingCommands.DesktopVolume)</code> stays.
+                    @switch (_kind)
                     {
-                        <span>Run it in PowerShell or a terminal.</span>
-                    }
-                    else
-                    {
-                        <span>Signed in as root without <code>sudo</code>? Leave <code>sudo</code> out.</span>
+                        case HostKind.Windows:
+                            <span>Run it in PowerShell.</span>
+                            break;
+                        case HostKind.Mac:
+                            <span>Run it in Terminal.</span>
+                            break;
+                        default:
+                            <span>Signed in as root without <code>sudo</code>? Leave <code>sudo</code> out.</span>
+                            break;
                     }
                 </MudText>
             }
@@ -264,12 +280,14 @@ else
     private HostSummary? _paired;
     private CancellationTokenSource? _watch;
 
-    private bool _desktop;
+    private enum HostKind { Linux, Windows, Mac }
+
+    private HostKind _kind;
     private string? _agentAddress;
 
     // A loopback address only works from Docker Desktop on this computer, and there only over http.
     private bool NeedsAddress => _code is not null && PairingCommands.IsLoopback(new Uri(_code.Url))
-        && (!_desktop || PairingCommands.DockerDesktop("image", _code.Url, "code") is null);
+        && (_kind == HostKind.Linux || PairingCommands.DockerDesktop("image", _code.Url, "code", windows: true) is null);
 
     private string? AddressProblem => string.IsNullOrWhiteSpace(_agentAddress) || TypedAddress is not null ? null
         : "Enter an http or https address other computers can reach, not localhost or 127.0.0.1.";
@@ -287,7 +305,9 @@ else
             }
 
             var image = AgentSettings.Value.AgentImage;
-            return _desktop ? PairingCommands.DockerDesktop(image, url, _code.Code) : PairingCommands.Linux(image, url, _code.Code);
+            return _kind == HostKind.Linux
+                ? PairingCommands.Linux(image, url, _code.Code)
+                : PairingCommands.DockerDesktop(image, url, _code.Code, _kind == HostKind.Windows);
         }
     }
 

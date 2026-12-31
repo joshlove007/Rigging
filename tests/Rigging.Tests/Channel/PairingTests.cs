@@ -25,7 +25,7 @@ public sealed class PairingTests
         Assert.Contains(
             $"-v /var/lib/rigging-agent:/state -e RIGGING_HOST_ADDRESS=", code.Command, StringComparison.Ordinal);
         Assert.EndsWith(
-            $"joshlove007/rigging-agent run --url https://rigging.example.com --code {code.Code}; }} && sudo docker logs -f rigging-agent",
+            $"joshlove007/rigging-agent run --url 'https://rigging.example.com' --code {code.Code} && sudo docker logs -f rigging-agent; fi",
             code.Command, StringComparison.Ordinal);
         var stored = await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.SingleAsync());
         var bare = code.Code.Replace("-", "", StringComparison.Ordinal);

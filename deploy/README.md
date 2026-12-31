@@ -44,20 +44,21 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 3. **Sign in and set up two-factor sign-in.** Open the public URL and sign in. The first time, Rigging asks for the
    enrollment code from step 2, then shows a QR code: scan it with an authenticator app and enter the 6-digit code.
 
-4. **Add a host.** Go to **Hosts > Add host**, give the host a name, and pick **Linux or a NAS** or **Docker
-   Desktop**. Rigging shows one command with a one-time code like `7KQ2-K7QX-M2PD`: a public id, then the secret. The
+4. **Add a host.** Go to **Hosts > Add host**, give the host a name, and pick **Linux or a NAS**, or
+   **Docker Desktop** on Windows or a Mac. Rigging shows one command with a one-time code like `7KQ2-K7QX-M2PD`: a public id, then the secret. The
    code works once, for 10 minutes.
 
 5. **Run it on the host.** On Linux it looks like this:
 
    ```sh
-   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && sudo docker pull joshlove007/rigging-agent && { sudo docker rm -f rigging-agent >/dev/null 2>&1; sudo docker run -d --name rigging-agent --restart unless-stopped --group-add "$(stat -c %g /var/run/docker.sock)" -v /var/run/docker.sock:/var/run/docker.sock:ro -v /var/lib/rigging-agent:/state -e RIGGING_HOST_ADDRESS="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')" joshlove007/rigging-agent run --url https://rigging.example.com --code 7KQ2-K7QX-M2PD; } && sudo docker logs -f rigging-agent
+   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && sudo docker pull joshlove007/rigging-agent && composed=$(sudo docker ps -aq --filter 'name=^/rigging-agent$' --filter label=com.docker.compose.project) && if [ -n "$composed" ]; then echo 'Nothing was changed: Docker Compose runs the rigging-agent here. In its Compose folder run: docker compose run --rm rigging-agent pair --url https://rigging.example.com --code 7KQ2-K7QX-M2PD   and then: docker compose restart rigging-agent'; else sudo docker rm -f rigging-agent >/dev/null 2>&1; sudo docker run -d --name rigging-agent --restart unless-stopped --group-add "$(stat -c %g /var/run/docker.sock)" -v /var/run/docker.sock:/var/run/docker.sock:ro -v /var/lib/rigging-agent:/state -e RIGGING_HOST_ADDRESS="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')" joshlove007/rigging-agent run --url 'https://rigging.example.com' --code 7KQ2-K7QX-M2PD && sudo docker logs -f rigging-agent; fi
    ```
 
    It creates the agent's state folder, private to the agent's user (uid 1654), starts the agent for good with the
    Docker socket's group (so it reads the socket without being root) and the host's LAN address, and shows its log.
-   Running it again replaces the container and keeps the state folder. Signed in as root without `sudo`, leave `sudo`
-   out. If you built the image yourself, leave out the `docker pull`.
+   Running it again replaces the container and keeps the state folder, and nothing is removed if the download fails.
+   An agent run by Docker Compose is left alone: the command prints how to pair that one instead. Signed in as root
+   without `sudo`, leave `sudo` out. If you built the image yourself, leave out the `docker pull`.
 
 6. **Compare the words.** The log shows 6 words. **Check they're the same 6 words Rigging shows for the host.** They
    cover both sides' keys, so if they differ, something swapped a key: remove the host in Rigging and remove the
@@ -123,8 +124,8 @@ Docker Desktop runs Docker in a small Linux VM, which changes a few things:
   ```sh
   docker run --rm -v "$PWD/data:/data" alpine sh -c "chown -R 1654 /data && chmod 700 /data"
   ```
-- **Adding this PC as a host:** pick **Docker Desktop** on *Hosts > Add host* and paste the command into PowerShell
-  or a terminal. It needs no `sudo`, keeps the agent's state in the `rigging-agent-state` volume, gives the agent
+- **Adding this PC as a host:** pick **Docker Desktop on Windows** (paste into PowerShell) or **on a Mac** (paste
+  into Terminal) on *Hosts > Add host*. It needs no `sudo`, keeps the agent's state in the `rigging-agent-state` volume, gives the agent
   root's group (the socket belongs to it) and, when Rigging's address is `localhost`, points the agent at
   `host.docker.internal`.
 - **Socket path:** from PowerShell or Git Bash, write the socket as `//var/run/docker.sock`, for example

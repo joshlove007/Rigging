@@ -58,8 +58,10 @@ internal static class ChannelCommands
     /// accepted or refused is remembered (its hash), so a restart never sends it again; one that didn't get through is
     /// tried again when Docker restarts the agent. A refused code leaves an earlier pairing in use. 0 to go on.
     /// </summary>
+    /// <param name="onTurnedDown">Called when Rigging turned this code down, now or at an earlier start.</param>
     internal static async Task<int> PairOnStartAsync(
-        HttpClient http, string? url, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct)
+        HttpClient http, string? url, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct,
+        Action? onTurnedDown = null)
     {
         if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var controlPlane))
         {
@@ -68,9 +70,17 @@ internal static class ChannelCommands
         }
 
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code.Trim().ToUpperInvariant())));
+        var turnedDown = "refused " + hash;
         try
         {
-            if (File.Exists(state.CodePath) && (await File.ReadAllTextAsync(state.CodePath, ct)).Trim() == hash)
+            var seen = File.Exists(state.CodePath) ? (await File.ReadAllTextAsync(state.CodePath, ct)).Trim() : null;
+            if (seen == turnedDown)
+            {
+                onTurnedDown?.Invoke();
+                return 0;
+            }
+
+            if (seen == hash)
             {
                 return 0;
             }
@@ -89,7 +99,7 @@ internal static class ChannelCommands
 
         try
         {
-            AgentState.ReplaceAll([(state.CodePath, hash)], ct);
+            AgentState.ReplaceAll([(state.CodePath, refused ? turnedDown : hash)], ct);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -99,6 +109,7 @@ internal static class ChannelCommands
         if (refused)
         {
             output.WriteLine("Make a new command in Rigging (Hosts > Add host, with this host's name) and run it here.");
+            onTurnedDown?.Invoke();
         }
 
         return 0;
@@ -120,7 +131,10 @@ internal static class ChannelCommands
     }
 
     /// <summary><c>run [--url &lt;url&gt; --code &lt;code&gt;] [--state &lt;folder&gt;]</c></summary>
-    public static async Task<int> RunAsync(string[] args)
+    public static Task<int> RunAsync(string[] args) => RunAsync(args, null, UntilStoppedAsync);
+
+    /// <summary>For tests: <paramref name="pairingHttp"/> instead of the real client, and what waiting to be stopped does.</summary>
+    internal static async Task<int> RunAsync(string[] args, HttpClient? pairingHttp, Func<Task> untilStopped)
     {
         var state = AgentState.Resolve(Option(args, "--state"));
         if ((state.Tighten() ?? state.CheckEntries()) is { } problem)
@@ -129,11 +143,13 @@ internal static class ChannelCommands
             return 1;
         }
 
+        var turnedDown = false;
         if (Option(args, "--code") is { } code)
         {
-            using var http = AgentPairing.CreateHttpClient();
+            using var own = pairingHttp is null ? AgentPairing.CreateHttpClient() : null;
             var paired = await PairOnStartAsync(
-                http, Option(args, "--url"), code, state, TimeProvider.System, Console.Out, CancellationToken.None);
+                pairingHttp ?? own!, Option(args, "--url"), code, state, TimeProvider.System, Console.Out, CancellationToken.None,
+                () => turnedDown = true);
             if (paired != 0)
             {
                 return paired;
@@ -141,14 +157,22 @@ internal static class ChannelCommands
         }
 
         var pairing = state.ReadPairing();
-        if ((pairing is null || !File.Exists(state.SigningKeyPath)) && Option(args, "--code") is not null)
+        var unpaired = pairing is null || !File.Exists(state.SigningKeyPath);
+        if (unpaired && turnedDown)
         {
             // The one command's code was turned down and there's nothing older to run with. Stay up, so the log ends on
             // the reason; exiting would only have Docker restart it over and over.
             await Console.Out.WriteLineAsync(
                 "Not paired: Rigging turned the code down. Make a new command in Rigging (Hosts > Add host) and run it here.");
-            await UntilStoppedAsync();
+            await untilStopped();
             return 0;
+        }
+
+        if (unpaired && Option(args, "--code") is not null)
+        {
+            await Console.Error.WriteLineAsync($"The pairing in {state.Directory} is missing or damaged, and this command's code "
+                + "is used up. Make a new command in Rigging (Hosts > Add host) and run it here.");
+            return 2;
         }
 
         if (pairing is null || !File.Exists(state.SigningKeyPath))
