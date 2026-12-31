@@ -125,11 +125,16 @@ public sealed class VpnRestartTests
         Assert.Equal(["id-gluetun"], Restarted(h));
     }
 
-    [Fact]
-    public async Task A_docker_error_while_the_vpn_comes_back_is_waited_out()
+    // What the real Docker client throws: an error answer, a slow one, and one that's too large.
+    [Theory]
+    [InlineData(typeof(HttpRequestException))]
+    [InlineData(typeof(TimeoutException))]
+    [InlineData(typeof(InvalidDataException))]
+    public async Task A_docker_error_while_the_vpn_comes_back_is_waited_out(Type error)
     {
         await using var h = await StartAsync();
         h.Docker.Containers = () => [Vpn(), Rider("qbittorrent")];
+        h.Docker.InspectError = (Exception)Activator.CreateInstance(error)!;
         h.Docker.InspectFails = 3;
 
         var result = await RestartAsync(h);

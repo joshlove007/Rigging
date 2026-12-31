@@ -472,8 +472,11 @@ internal sealed class FakeDocker : IAgentOperations
     /// <summary>How many of the next inspects fail, as when Docker or its proxy is briefly away.</summary>
     public int InspectFails { get; set; }
 
+    /// <summary>What a failing inspect throws.</summary>
+    public Exception InspectError { get; set; } = new HttpRequestException("Docker answered 502.");
+
     public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
-        InspectFails-- > 0 ? Task.FromException<ContainerInfo?>(new HttpRequestException("Docker answered 502."))
+        InspectFails-- > 0 ? Task.FromException<ContainerInfo?>(InspectError)
             : Task.FromResult(Containers().FirstOrDefault(c => c.Name == idOrName || c.Id == idOrName));
 
     /// <summary>What a container keeps in its writable layer, by name; any other has nothing there.</summary>

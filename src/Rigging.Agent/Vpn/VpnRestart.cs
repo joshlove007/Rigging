@@ -118,9 +118,10 @@ internal sealed class VpnRestart(
                 + (done.Count == 0 ? "" : $" Restarted {string.Join(", ", done)}."));
     }
 
-    // A call that failed or timed out, as opposed to the job being stopped.
+    // A call that failed or timed out, as opposed to the job being stopped. The Docker client throws TimeoutException for
+    // a slow answer, and InvalidDataException for one that's too large.
     private static bool IsFailedCall(Exception e, CancellationToken ct) =>
-        e is ArcaneException or HttpRequestException or IOException or JsonException
+        e is ArcaneException or HttpRequestException or IOException or JsonException or TimeoutException or InvalidDataException
         || (e is OperationCanceledException && !ct.IsCancellationRequested);
 
     private static string Names(IEnumerable<ContainerInfo> containers) => string.Join(", ", containers.Select(c => c.Name));
