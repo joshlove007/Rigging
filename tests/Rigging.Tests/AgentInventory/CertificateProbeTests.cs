@@ -27,6 +27,7 @@ public sealed class CertificateProbeTests
         Assert.Equal("CN=rigging.test", status.Issuer);
         Assert.Equal(["rigging.test", "photos.rigging.test"], status.Names);
         Assert.Equal(certificate.NotAfter.ToUniversalTime(), status.NotAfter!.Value.UtcDateTime);
+        Assert.Equal(certificate.NotBefore.ToUniversalTime(), status.NotBefore!.Value.UtcDateTime);
         Assert.Contains("not valid for 127.0.0.1", status.Problem, StringComparison.Ordinal);
         Assert.Contains("untrusted chain", status.Problem, StringComparison.Ordinal);
     }

@@ -23,6 +23,14 @@ public static class ExpiryRules
     /// </summary>
     public const int CertificateSoonDays = 21;
 
+    /// <summary>
+    /// The first threshold for a certificate that lasts <paramref name="lifetime"/>. ACME clients renew at about a third
+    /// of the life left, so the first warning comes at a quarter (a renewal clearly late): 21 days for a 90-day
+    /// certificate, 11 for a 47-day one, 1 for a 6-day one. Unknown lifetime (an older agent): 21.
+    /// </summary>
+    public static int CertificateSoonDaysFor(TimeSpan? lifetime) =>
+        lifetime is { } life ? Math.Clamp((int)Math.Floor(life.TotalDays / 4), 1, CertificateSoonDays) : CertificateSoonDays;
+
     /// <summary>From this many days left (or fewer) the status is <see cref="ExpiryStatus.Urgent"/>.</summary>
     public const int UrgentDays = 14;
 

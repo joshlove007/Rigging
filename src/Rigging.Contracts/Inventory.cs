@@ -161,6 +161,7 @@ public sealed record RiskFlags(
     IReadOnlyList<string> CapAdd);
 
 /// <summary>What <c>cert.status</c> found when it opened a TLS connection to an address.</summary>
+/// <param name="NotBefore">When the certificate started to be valid; null from agents older than this field.</param>
 public sealed record CertificateStatus(
     string Host,
     int Port,
@@ -169,4 +170,5 @@ public sealed record CertificateStatus(
     IReadOnlyList<string> Names,
     DateTimeOffset? NotAfter,
     bool ChainValid,
-    string? Problem);
+    string? Problem,
+    DateTimeOffset? NotBefore = null);

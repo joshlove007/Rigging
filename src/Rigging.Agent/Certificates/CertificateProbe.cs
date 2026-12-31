@@ -83,7 +83,8 @@ internal static class CertificateProbe
 
     // What the server presented, copied inside the validation callback (the certificate and chain don't outlive it).
     private sealed record Presented(
-        string Issuer, IReadOnlyList<string>? Names, DateTimeOffset NotAfter, SslPolicyErrors Errors, IReadOnlyList<string> ChainProblems)
+        string Issuer, IReadOnlyList<string>? Names, DateTimeOffset NotBefore, DateTimeOffset NotAfter, SslPolicyErrors Errors,
+        IReadOnlyList<string> ChainProblems)
     {
         public static Presented? From(X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
         {
@@ -99,7 +100,8 @@ internal static class CertificateProbe
                 .Distinct()
                 .Select(s => s.ToString())
                 .ToList();
-            return new Presented(leaf.Issuer, names, new DateTimeOffset(leaf.NotAfter.ToUniversalTime(), TimeSpan.Zero), errors, chainProblems);
+            return new Presented(leaf.Issuer, names, new DateTimeOffset(leaf.NotBefore.ToUniversalTime(), TimeSpan.Zero),
+                new DateTimeOffset(leaf.NotAfter.ToUniversalTime(), TimeSpan.Zero), errors, chainProblems);
         }
 
         // The subjectAltName identities (DNS names, then IP addresses), or null when the extension can't be decoded
@@ -138,7 +140,7 @@ internal static class CertificateProbe
 
             var valid = Errors == SslPolicyErrors.None && failure is null;
             return new CertificateStatus(host, port, true, Issuer, Names ?? [], NotAfter, valid && Names is not null,
-                problems.Count > 0 ? string.Join("; ", problems) : null);
+                problems.Count > 0 ? string.Join("; ", problems) : null, NotBefore);
         }
     }
 }

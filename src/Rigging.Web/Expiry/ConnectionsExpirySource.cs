@@ -17,7 +17,6 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
 
     public string Id => SourceId;
 
-    public bool Probes => false;
 
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
     {

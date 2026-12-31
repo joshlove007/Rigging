@@ -47,8 +47,12 @@ public sealed class TlsExpirySourceTests
         var second = Assert.Single(result.Items, i => i.Name == "fallback.test");
         Assert.Equal(fallback.NotAfter.ToUniversalTime(), second.ExpiresAt!.Value.UtcDateTime);
         Assert.Equal(ExpiryStatus.Ok, ExpiryRules.Status(second, DateTimeOffset.UtcNow));
-        Assert.Equal(ExpiryStatus.Soon, ExpiryRules.Status(first, DateTimeOffset.UtcNow.AddDays(20)));
-        Assert.Equal(ExpiryRules.CertificateSoonDays, first.SoonDays);
+        // Its lifetime comes from the certificate (41 days), so its first warning is at a quarter of it.
+        Assert.Equal(named.NotAfter - named.NotBefore, first.Lifetime);
+        Assert.Equal(10, first.SoonDays);
+        Assert.Equal(ExpiryStatus.Ok, ExpiryRules.Status(first, DateTimeOffset.UtcNow.AddDays(20)));
+        Assert.Equal(ExpiryStatus.Urgent, ExpiryRules.Status(first, DateTimeOffset.UtcNow.AddDays(31)));
+        Assert.Equal(ExpiryRules.CertificateSoonDays, second.SoonDays);
     }
 
     [Fact]

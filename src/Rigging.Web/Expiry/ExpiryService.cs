@@ -8,7 +8,8 @@ namespace Rigging.Web.Expiry;
 /// The inventory of everything that expires: reads every <see cref="IExpirySource"/> on a schedule (a minute after
 /// start, then every <see cref="Interval"/>), applies the dates set by hand, and raises the warnings that are due
 /// (<see cref="ExpiryWarnings"/>). Unlike the app status, it also runs while nobody is looking: that's the point of a
-/// warning. One computation runs at a time; asking while one runs shares it.
+/// warning. One check runs at a time; asking while one runs shares it. Setting or clearing a date doesn't ask the
+/// sources again (some go to every agent): the list is rebuilt from what each found last, at once.
 /// </summary>
 public sealed partial class ExpiryService(
     IEnumerable<IExpirySource> sources,
@@ -23,8 +24,12 @@ public sealed partial class ExpiryService(
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _stop = new();
     private Task<ExpiryReport>? _running;
-    private bool _runningProbes;
     private ExpiryReport? _latest;
+
+    // Bumped by every date set or cleared. A list is only published when it read the dates at least as late as the one
+    // shown, so a check that read them before a change can't hide it.
+    private long _datesVersion;
+    private long _publishedVersion = -1;
 
     internal TimeSpan FirstDelay { get; init; } = TimeSpan.FromMinutes(1);
 
@@ -32,13 +37,10 @@ public sealed partial class ExpiryService(
     public ExpiryReport? Latest => Volatile.Read(ref _latest);
 
     /// <summary>The last list, or the first one when there's none yet.</summary>
-    public async Task<ExpiryReport> GetAsync(CancellationToken ct) => Latest ?? await RefreshAsync(probe: true, ct);
+    public async Task<ExpiryReport> GetAsync(CancellationToken ct) => Latest ?? await RefreshAsync(ct);
 
-    /// <summary>
-    /// A new list. With <paramref name="probe"/> every source is read again (TLS included); without, sources that probe
-    /// keep their last items, which is quick enough to do after a date is set.
-    /// </summary>
-    public Task<ExpiryReport> RefreshAsync(bool probe, CancellationToken ct) => Start(probe).WaitAsync(ct);
+    /// <summary>A new list, every source read again; shares a check that's already running.</summary>
+    public Task<ExpiryReport> RefreshAsync(CancellationToken ct) => Start().WaitAsync(ct);
 
     /// <summary>Sets an "expires on" or "rotate by" date on an item that takes one.</summary>
     public async Task<ServiceResult> SetDateAsync(string key, DateOnly date, ExpiryDateKind kind, Actor actor, CancellationToken ct)
@@ -84,8 +86,12 @@ public sealed partial class ExpiryService(
         return cleared ? new(true, "Cleared.") : new(false, "No date was set for it any more.");
     }
 
-    // A computation already running may have read the dates before this change, so a new one starts after it.
-    private Task<ExpiryReport> AfterDateChangeAsync(CancellationToken ct) => Start(probe: false, join: false).WaitAsync(ct);
+    // Rebuilt from the sources' last results with the dates as they are now, without waiting for a check that's running.
+    private Task<ExpiryReport> AfterDateChangeAsync(CancellationToken ct)
+    {
+        Interlocked.Increment(ref _datesVersion);
+        return ComputeAsync(read: false, ct);
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -111,7 +117,7 @@ public sealed partial class ExpiryService(
     {
         try
         {
-            await Start(probe: true).WaitAsync(stoppingToken);
+            await Start().WaitAsync(stoppingToken);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && stoppingToken.IsCancellationRequested))
         {
@@ -139,29 +145,22 @@ public sealed partial class ExpiryService(
         base.Dispose();
     }
 
-    // The running computation when it does at least what's asked and joining is allowed; otherwise one that starts after it.
-    private Task<ExpiryReport> Start(bool probe, bool join = true)
+    // The running check, or a new one.
+    private Task<ExpiryReport> Start()
     {
         lock (_lock)
         {
-            if (join && _running is { } running && (_runningProbes || !probe))
+            if (_running is { } running)
             {
                 return running;
             }
 
-            var previous = _running;
             Task<ExpiryReport>? task = null;
             task = Task.Run(async () =>
             {
                 try
                 {
-                    if (previous is not null)
-                    {
-                        // Its failure belongs to its own callers.
-                        await ((Task)previous).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-                    }
-
-                    return await ComputeAsync(probe, _stop.Token);
+                    return await ComputeAsync(read: true, _stop.Token);
                 }
                 finally
                 {
@@ -174,16 +173,19 @@ public sealed partial class ExpiryService(
                     }
                 }
             }, CancellationToken.None);
-            (_running, _runningProbes) = (task, probe);
+            _running = task;
             return task;
         }
     }
 
-    internal async Task<ExpiryReport> ComputeAsync(bool probe, CancellationToken ct)
+    /// <param name="read">Read every source; otherwise use what each found last.</param>
+    internal async Task<ExpiryReport> ComputeAsync(bool read, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         var notes = new List<string>();
-        var results = await Task.WhenAll(_sources.Select(source => ReadAsync(source, probe, now, ct)));
+        var results = read
+            ? await Task.WhenAll(_sources.Select(source => ReadAsync(source, now, ct)))
+            : [.. _sources.Select(source => _last.GetValueOrDefault(source.Id) ?? ExpirySourceResult.Empty)];
         foreach (var (_, sourceNotes) in results)
         {
             notes.AddRange(sourceNotes);
@@ -191,6 +193,7 @@ public sealed partial class ExpiryService(
 
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var version = Interlocked.Read(ref _datesVersion);
         var items = ApplyDates(results.SelectMany(r => r.Items), await ExpiryDates.GetAllAsync(db, ct));
         var report = new ExpiryReport(now, ExpiryRules.Order(items, now), notes);
         foreach (var warning in await ExpiryWarnings.RaiseAsync(db, report.Items, now, ct))
@@ -198,7 +201,18 @@ public sealed partial class ExpiryService(
             LogWarning(warning.Text);
         }
 
-        Volatile.Write(ref _latest, report);
+        lock (_lock)
+        {
+            if (version < _publishedVersion)
+            {
+                // A date changed after this read them; the list shown already has it.
+                return _latest!;
+            }
+
+            _publishedVersion = version;
+            Volatile.Write(ref _latest, report);
+        }
+
         return report;
     }
 
@@ -229,13 +243,8 @@ public sealed partial class ExpiryService(
         return items;
     }
 
-    private async Task<ExpirySourceResult> ReadAsync(IExpirySource source, bool probe, DateTimeOffset now, CancellationToken ct)
+    private async Task<ExpirySourceResult> ReadAsync(IExpirySource source, DateTimeOffset now, CancellationToken ct)
     {
-        if (!probe && source.Probes && _last.TryGetValue(source.Id, out var cached))
-        {
-            return cached;
-        }
-
         try
         {
             // A scope each, so the sources can read at the same time.

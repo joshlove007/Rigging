@@ -65,6 +65,48 @@ public sealed class ExpiryRulesTests
         Assert.Equal([30, 14, 3, 0], ExpiryRules.ThresholdsOf(Item(25)));
     }
 
+    [Theory]
+    [InlineData(90.0, 21)]
+    [InlineData(365.0, 21)]
+    [InlineData(47.0, 11)]
+    [InlineData(6.0, 1)]
+    [InlineData(2.0, 1)]
+    [InlineData(null, 21)]
+    public void A_certificate_s_first_warning_is_at_a_quarter_of_its_life(double? days, int soon) =>
+        Assert.Equal(soon, ExpiryRules.CertificateSoonDaysFor(days is { } d ? TimeSpan.FromDays(d) : null));
+
+    [Fact]
+    public void A_healthy_short_lived_certificate_never_warns()
+    {
+        // Let's Encrypt's 6-day certificates, renewed at a third of their life left (2 days), checked every hour for a month.
+        var life = TimeSpan.FromDays(6);
+        var soon = ExpiryRules.CertificateSoonDaysFor(life);
+        var issued = Now;
+        WarningState? state = null;
+        var raised = new List<int>();
+        for (var at = Now; at < Now.AddDays(30); at = at.AddHours(1))
+        {
+            if (issued + life - at <= TimeSpan.FromDays(2))
+            {
+                issued = at;
+            }
+
+            var certificate = new ExpiryItem($"tls:{issued.Ticks}", "*.example.com", "TLS certificate", [], issued + life, Lifetime: life, SoonDays: soon);
+            (state, var raise) = ExpiryWarnings.Decide(certificate, state, at);
+            if (raise is { } threshold)
+            {
+                raised.Add(threshold);
+            }
+
+            Assert.Equal(ExpiryStatus.Ok, ExpiryRules.Status(certificate, at));
+        }
+
+        Assert.Empty(raised);
+        // A stuck renewal still warns, a day before it runs out.
+        var stuck = new ExpiryItem("tls:stuck", "*.example.com", "TLS certificate", [], Now.AddDays(1), Lifetime: life, SoonDays: soon);
+        Assert.Equal(1, ExpiryWarnings.Decide(stuck, null, Now).Raise);
+    }
+
     [Fact]
     public void Worse_means_a_smaller_threshold()
     {
