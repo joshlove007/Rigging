@@ -111,7 +111,9 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63da
 4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key. When there's
    none left (an Admin deleted it first, say), it answers `404 certificates.no-previous`, which Rigging treats as done.
 5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. Once HomePort has HTTPS it
-   refuses for the last one while HTTPS is on (`certificates.last-one`, which HomePort doesn't answer yet).
+   refuses for the last one while HTTPS is on (`certificates.last-one`, which HomePort doesn't answer yet). HomePort says that rule gets stricter before its
+HTTPS turns on: the last valid certificate covering its own public name can't be removed. Rigging only removes
+`previous`, after the new certificate is in, and if HomePort refuses with `last-one` it keeps trying later and says so.
 
 Both `DELETE`s need `If-Match` with the certificate's `ETag`. Without it, or with `If-Match: *`, the answer is
 `428 precondition-required`. A stale one is `412 precondition-failed` with the current `ETag`. The `ETag` covers the
