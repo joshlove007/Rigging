@@ -15,8 +15,8 @@ Related: [Rigging #93](https://github.com/joshlove007/Rigging/issues/93) stage 2
 request (CSR). Rigging gets the certificate from Let's Encrypt and sends back the chain, which is public. HomePort checks
 it and switches to it without a restart.
 
-- **Issuer:** Rigging, using DNS-01. The first version is one wildcard set, for example `*.josh-nas.com` and
-  `josh-nas.com`. HTTP-01 through the gate needs its own design.
+- **Issuer:** Rigging, using DNS-01. The first version is one wildcard set, for example `*.example.com` and
+  `example.com`. HTTP-01 through the gate needs its own design.
 - **Holder:** HomePort.
 
 ## Scope and token
@@ -38,8 +38,9 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
 
 1. `POST /api/admin/v1/certificates/requests` with `{ id, names[], newKey? }` returns `{ requestId, csr }`.
    - `id` is a plain lowercase name, `[a-z0-9][a-z0-9-]{0,62}`.
-   - `names`: only names within HomePort's configured domains (the same rule C23 uses for hostnames), DNS names
-     only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
+   - `names`: a name is allowed if it equals, or is under, HomePort's app domain, its cookie domain or the host in its
+     public address. For a wildcard, the part after `*.` is tested. The public address's parent domain never counts.
+     DNS names only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
      first label, and IP addresses are refused.
    - HomePort creates a new key (ECDSA P-256 by default) for this request and keeps it pending. The key is stored
      encrypted, outside HomePort's normal backups and exports, and never in a log. The CSR lists exactly `names`.
