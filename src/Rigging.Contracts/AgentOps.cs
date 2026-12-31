@@ -165,11 +165,20 @@ public static class AgentOps
     /// </summary>
     public const string ImageUpdates = "images.updates";
 
+    /// <summary>
+    /// What each gluetun container's control server says about its tunnel, and the address this network goes out from.
+    /// Read only: it sends GET requests, and reads no container's environment or logs.
+    /// </summary>
+    public const string VpnStatus = "vpn.status";
+
+    /// <summary>Restarts a VPN container through Arcane, then the apps using its network.</summary>
+    public const string VpnRestart = "vpn.restart";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -178,7 +187,7 @@ public static class AgentOps
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
-        StackStart, StackStop, StackRestart, StackRemove, EdgeDeploy, EdgeRemove,
+        StackStart, StackStop, StackRestart, StackRemove, EdgeDeploy, EdgeRemove, VpnRestart,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

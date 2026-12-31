@@ -11,6 +11,7 @@ using Rigging.Agent.Library;
 using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
 using Rigging.Agent.Settings;
+using Rigging.Agent.Vpn;
 using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
 using Rigging.Tests.Network;
@@ -46,6 +47,9 @@ internal sealed class EngineHarness : IAsyncDisposable
     public FakeDuckDns DuckDns { get; } = new();
 
     public FakeDocker Docker { get; } = new();
+
+    /// <summary>Every gluetun control server the agent can reach.</summary>
+    public FakeGluetun Gluetun { get; } = new();
 
     /// <summary>The agent's Caddy: its admin socket, the ports taken on the host and the certificates it gets.</summary>
     public FakeCaddy Caddy { get; } = new();
@@ -148,8 +152,11 @@ internal sealed class EngineHarness : IAsyncDisposable
         };
         var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology) { Edge = h.Edge };
         var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System, store.RegistryLogin);
+        var vpn = new GluetunReader(() => h.Docker, () => store.List(Rigging.Contracts.ConnectionKind.Vpn),
+            new HomeAddress(new AddressServices(h), TimeProvider.System) { CacheFor = TimeSpan.Zero }, () => ["192.168.1.10"],
+            h.Gluetun, TimeProvider.System);
         var connectionOps = new ConnectionOperations(store, settings,
-            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest(), new RegistryTest(images), h.Edge],
+            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest(), new RegistryTest(images), h.Edge, vpn],
             pairing.HostId, state.SealingKeyPath)
         {
             Edge = h.Edge.Connection,
@@ -204,8 +211,14 @@ internal sealed class EngineHarness : IAsyncDisposable
             Images = images,
             Stacks = stackOps,
             Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId, state.SealingKeyPath),
+            Vpn = vpn,
+            VpnRestart = new VpnRestart(store.Arcane, () => h.Docker, h.Arcane, jobs, log, TimeProvider.System)
+            {
+                Poll = TimeSpan.FromMilliseconds(5),
+                WaitForVpn = TimeSpan.FromSeconds(1),
+            },
         };
-        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, h.Edge, router, images]);
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, h.Edge, router, images, vpn]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();

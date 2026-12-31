@@ -27,6 +27,8 @@ internal sealed partial class AlertWatcher(
     /// <summary>What each watched action means: its event and how it reads after "by someone".</summary>
     internal static readonly IReadOnlyDictionary<string, (AlertEvent Event, string Title)> Actions = new Dictionary<string, (AlertEvent, string)>(StringComparer.Ordinal)
     {
+        [Vpn.VpnWatch.LeakAction] = (AlertEvent.VpnLeak, "VPN leak"),
+        [Vpn.VpnWatch.ProblemAction] = (AlertEvent.ContainerProblem, "VPN problem"),
         ["admin.created"] = (AlertEvent.AdminChange, "Admin account created"),
         ["admin.jit-created"] = (AlertEvent.AdminChange, "Admin account created at first sign-in"),
         ["admin.approved"] = (AlertEvent.AdminChange, "Admin account approved"),
@@ -112,6 +114,13 @@ internal sealed partial class AlertWatcher(
             // Rigging's own sentence: host and container names, and what it saw.
             var text = AlertPayload.Short(entry.Details ?? "A container needs attention.", 300);
             return new Alert(known.Event, known.Title, text + " See Home > Attention.", entry.At, $"audit:{id}");
+        }
+
+        if (known.Event == AlertEvent.VpnLeak)
+        {
+            // Rigging's own sentence (VpnWatch): host and container names, and addresses.
+            var text = AlertPayload.Short(entry.Details ?? "An app may be going out from your home address.", 400);
+            return new Alert(known.Event, known.Title, text + " See VPN in Rigging.", entry.At, $"audit:{id}");
         }
 
         if (known.Event == AlertEvent.Drift)

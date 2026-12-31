@@ -53,6 +53,7 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
         ConnectionKind.Portal => ("/settings/portals", "Portals"),
         ConnectionKind.ReverseProxy => ("/settings/proxies", "Reverse proxies"),
         ConnectionKind.Registry => ("/settings/registries", "Image registries"),
+        ConnectionKind.Vpn => ("/vpn", "VPN"),
         _ => ("/settings/routers", "Routers"),
     };
 
@@ -61,6 +62,8 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
         ProviderCatalog.AzureDns =>
             ["In the Azure portal, add a new client secret to the app registration and note its end date.",
              $"Enter it in Settings, {page}, then set that date here. Delete the old secret in Azure."],
+        ProviderCatalog.Gluetun =>
+            ["Give gluetun's control server a new API key.", "Enter it on the VPN page, under Control servers, then set the next date here."],
         ProviderCatalog.DuckDns =>
             ["On duckdns.org, recreate the token.", $"Enter the new one in Settings, {page}, then set the next date here."],
         ProviderCatalog.Arcane =>

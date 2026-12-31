@@ -15,6 +15,7 @@ using Rigging.Agent.Proxy;
 using Rigging.Agent.Secrets;
 using Rigging.Agent.Settings;
 using Rigging.Agent.Stacks;
+using Rigging.Agent.Vpn;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -264,8 +265,12 @@ internal static class ChannelCommands
                 CanFront = () => connections.List(ConnectionKind.ReverseProxy).Any(c => c.Provider == ProviderCatalog.SynologyProxy),
             };
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler) { Edge = edge };
+            // Its own reading of the home address, cached longer: VPN status is asked for again and again.
+            using var vpnHome = new HomeAddress(HomeAddress.CreateHandler(), TimeProvider.System) { CacheFor = TimeSpan.FromMinutes(5) };
+            using var vpn = new GluetunReader(() => operations, () => connections.List(ConnectionKind.Vpn), vpnHome,
+                GluetunReader.HostAddresses, GluetunReader.CreateHandler(), TimeProvider.System);
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images), edge],
+                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images), edge, vpn],
                 pairing.HostId, state.SealingKeyPath)
             {
                 Edge = edge.Connection,
@@ -306,6 +311,8 @@ internal static class ChannelCommands
             };
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
+            using var vpnRestart = new VpnRestart(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out, TimeProvider.System);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
@@ -324,6 +331,8 @@ internal static class ChannelCommands
                 Store = new StoreOperations(secrets, pairing.HostId, state.SealingKeyPath),
                 Alerts = alerts,
                 Stacks = stacks,
+                Vpn = vpn,
+                VpnRestart = vpnRestart,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
