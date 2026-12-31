@@ -115,6 +115,43 @@ public sealed partial class StackOperationsTests
         Assert.Null(again.Plan);
     }
 
+    [Theory]
+    [InlineData("writes off")]
+    [InlineData("released")]
+    [InlineData("protected")]
+    public async Task Withdrawing_during_a_health_wait_stops_the_plan_before_the_next_start(string how)
+    {
+        var ops = await ReadyAsync();
+        SetState(ContainerState.Exited);
+        _writes.After = (_, _) =>
+        {
+            _containers[1] = With(_containers[1], ContainerState.Running, HealthState.Starting);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(100);
+                if (how == "writes off")
+                {
+                    Assert.True(_settings.Apply(new(StackSettingKinds.WritesOff, "")).Ok);
+                }
+                else if (how == "protected")
+                {
+                    Assert.True(_settings.Apply(new(StackSettingKinds.AddProtected, "postgres")).Ok);
+                }
+                else
+                {
+                    var release = await ops.ReleaseAsync(new("immich"));
+                    Assert.True((await ops.ReleaseAsync(new("immich", release.Plan!.Hash))).Ok);
+                }
+
+                _containers[1] = With(_containers[1], health: HealthState.Healthy);
+            });
+        };
+        var done = await ApproveAsync(ops, AgentOps.StackStart);
+        Assert.False(done.Ok);
+        Assert.Equal("Stopped before immich-server: Rigging may no longer change immich.", done.Message);
+        Assert.Equal([(ContainerWrite.Start, DbId)], _writes.Made);
+    }
+
     [Fact]
     public async Task A_failed_one_shot_step_stops_the_plan_before_what_needs_it()
     {

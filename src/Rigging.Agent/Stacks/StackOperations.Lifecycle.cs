@@ -260,17 +260,14 @@ internal sealed partial class StackOperations
             journalled = true;
             foreach (var target in targets)
             {
-                // Turning writes off, or releasing the project, stops a running plan before its next step.
-                if (!settings.Current().WritesOn || registry.Find(project) is not { Executor: StackExecutors.Agent })
-                {
-                    throw new AgentRefusal($"Stopped before {target.Name}: Rigging may no longer change {project}.");
-                }
-
+                StopIfWithdrawn(project, target);
                 if (write != ContainerWrite.Stop)
                 {
                     await WaitForAsync(target, ct);
                 }
 
+                // Again: a wait can take minutes, and nothing may come between this and the write.
+                StopIfWithdrawn(project, target);
                 Record("step-start", [target.Name]);
                 sent++;
                 var answer = await Writes!.WriteAsync(write, target.Id, ct);
@@ -319,6 +316,17 @@ internal sealed partial class StackOperations
 
         void Record(string kind, IReadOnlyList<string> names, string? outcome = null) =>
             Journal.Append(new(time.GetUtcNow(), kind, plan.Hash, op, project, names, outcome));
+    }
+
+    // Turning writes off, releasing the project or protecting one of its images stops a running plan before its next step.
+    private void StopIfWithdrawn(string project, Target target)
+    {
+        var state = settings.Current();
+        if (!state.WritesOn || registry.Find(project) is not { Executor: StackExecutors.Agent } entry
+            || entry.Services.Any(s => ProtectedImages.IsProtected(s.Repository, state.Protected)))
+        {
+            throw new AgentRefusal($"Stopped before {target.Name}: Rigging may no longer change {project}.");
+        }
     }
 
     // Compose's "service_healthy" and "service_completed_successfully": what a service needs before it starts.
