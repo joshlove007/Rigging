@@ -22,8 +22,6 @@ public sealed record Recipe(string Id, string Name, string Summary, int DefaultP
             + "only for you. Git over SSH isn't set up."),
         new("actual", "Actual Budget", "Budgeting for a home or a small office.", 5006,
             "It needs https, so rig it first, and open it right away: the first visitor sets the password."),
-        new("mealie", "Mealie", "Recipes and meal plans for the family.", 9925,
-            "Sign in with changeme@example.com and the password MyPassword, and change both before rigging it."),
         new("audiobookshelf", "Audiobookshelf", "Your audiobooks and podcasts.", 13378,
             "The first visitor makes the admin account, so do that before rigging it. Add books by uploading them in the app."),
         new("uptime-kuma", "Uptime Kuma", "Watches your sites and services and tells you when one goes down.", 3001,

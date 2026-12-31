@@ -6,10 +6,10 @@ services:
     ports:
       - "{{port}}:80"
     volumes:
-      - data:/data
+      - vaultwarden:/data
     security_opt:
       - no-new-privileges:true
     labels:
       com.getarcaneapp.arcane.updater: "false"
 volumes:
-  data:
+  vaultwarden:

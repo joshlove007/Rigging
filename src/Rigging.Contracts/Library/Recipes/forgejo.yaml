@@ -6,10 +6,10 @@ services:
     ports:
       - "{{port}}:3000"
     volumes:
-      - data:/data
+      - forgejo:/data
     security_opt:
       - no-new-privileges:true
     labels:
       com.getarcaneapp.arcane.updater: "false"
 volumes:
-  data:
+  forgejo:

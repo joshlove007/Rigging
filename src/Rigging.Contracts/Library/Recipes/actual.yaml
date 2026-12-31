@@ -6,10 +6,10 @@ services:
     ports:
       - "{{port}}:5006"
     volumes:
-      - data:/data
+      - actual:/data
     security_opt:
       - no-new-privileges:true
     labels:
       com.getarcaneapp.arcane.updater: "false"
 volumes:
-  data:
+  actual:

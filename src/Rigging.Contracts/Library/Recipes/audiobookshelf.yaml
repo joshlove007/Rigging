@@ -6,16 +6,16 @@ services:
     ports:
       - "{{port}}:80"
     volumes:
-      - config:/config
-      - metadata:/metadata
-      - audiobooks:/audiobooks
-      - podcasts:/podcasts
+      - audiobookshelf-config:/config
+      - audiobookshelf-metadata:/metadata
+      - audiobookshelf-audiobooks:/audiobooks
+      - audiobookshelf-podcasts:/podcasts
     security_opt:
       - no-new-privileges:true
     labels:
       com.getarcaneapp.arcane.updater: "false"
 volumes:
-  config:
-  metadata:
-  audiobooks:
-  podcasts:
+  audiobookshelf-config:
+  audiobookshelf-metadata:
+  audiobookshelf-audiobooks:
+  audiobookshelf-podcasts:
