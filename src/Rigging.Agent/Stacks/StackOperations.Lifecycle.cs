@@ -126,7 +126,7 @@ internal sealed partial class StackOperations
         var state = settings.Current();
         if (!state.WritesOn)
         {
-            return Refuse(StackCodes.WritesOff, "Rigging doesn't change containers on this host. Turn it on in Settings > Containers.");
+            return Refuse(StackCodes.WritesOff, "Rigging doesn't change containers on this host. Turn it on in Settings > Container managers.");
         }
 
         if (!alerts.IsWorking)
@@ -351,7 +351,7 @@ internal sealed partial class StackOperations
 
                     var why = answer.Outcome switch
                     {
-                        WriteOutcome.Blocked => "the Docker socket proxy on this host doesn't allow it (see Settings > Containers)",
+                        WriteOutcome.Blocked => "the Docker socket proxy on this host doesn't allow it (see Settings > Container managers)",
                         WriteOutcome.Gone => "it isn't there any more",
                         _ => "Docker didn't do it; the agent's journal has what it said",
                     };

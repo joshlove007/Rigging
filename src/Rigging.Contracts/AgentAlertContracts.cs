@@ -10,6 +10,9 @@ public static class AgentAlertWords
 {
     /// <summary>Where they're set, as every message that needs them says it. There's nothing to set on the host's page.</summary>
     public const string Where = "Settings > Alerts, under Alerts from each host's agent";
+
+    /// <summary>The agent's secret store entry that holds the alert target in use, its password or token included.</summary>
+    public const string TargetSecret = "rigging/alerts/target";
 }
 
 /// <summary>The channels an agent can send its alerts through.</summary>

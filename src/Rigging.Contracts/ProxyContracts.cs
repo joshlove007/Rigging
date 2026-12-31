@@ -2,10 +2,14 @@ namespace Rigging.Contracts;
 
 /// <summary>One reverse proxy rule.</summary>
 /// <param name="Owned">Rigging made it and it hasn't been changed since, so Rigging may change or remove it.</param>
+/// <param name="SentOn">
+/// For a route of Rigging's Caddy that the reverse proxy in front should send here: the port on this computer it sends it
+/// to. Older agents leave it out.
+/// </param>
 public sealed record ProxyRule(
     string ConnectionId, string ConnectionName, string Id, string Description,
     string SourceScheme, string SourceHost, int SourcePort,
-    string DestinationScheme, string DestinationHost, int DestinationPort, bool Owned);
+    string DestinationScheme, string DestinationHost, int DestinationPort, bool Owned, int? SentOn = null);
 
 /// <summary><c>proxy.rules</c>: every rule of every reverse proxy this agent holds.</summary>
 /// <param name="Addresses">Each connection's address, by id: what <c>localhost</c> means in its rules.</param>

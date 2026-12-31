@@ -350,6 +350,53 @@ public sealed class EdgeTests
     }
 
     [Fact]
+    public async Task Where_443_and_8443_are_both_taken_it_says_what_holds_them()
+    {
+        await using var h = await StartAsync();
+        h.Caddy.Listening.UnionWith([80, 443, 8443]);
+
+        var status = await CallAsync<EdgeStatus>(h, AgentOps.EdgeStatus);
+
+        Assert.StartsWith("Ports 443 and 8443 are both in use", status.Problem, StringComparison.Ordinal);
+        Assert.Contains("Port 443 is held by", status.Problem, StringComparison.Ordinal);
+        Assert.Contains("Web Station", status.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Drift_says_when_DSM_s_rule_to_Caddy_is_removed_and_puts_it_back()
+    {
+        await using var h = await StartAsync(synology: true);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        await SetUpAsync(h);
+        var made = await h.Get<RoutesService>().SaveRuleAsync(h.HostId,
+            new(EdgeNames.ConnectionId, "photos.example.com", "http", "localhost", 2283, "Photos", Front: true),
+            EngineHarness.Admin, h.Ct);
+        Assert.True(made.Ok, made.Message);
+        await AgentTestHost.WithDbAsync(h.App, async db =>
+        {
+            await WiringStore.SaveAsync(db, WiringStore.Key(h.HostId, "compose:photos"),
+                new WiringRecord("Photos", "photos.example.com", "rigging-photos", new PlanRef("p"),
+                    Proxy: new(h.HostId, made.ConnectionId, made.Id), Done: true),
+                isNew: true, "sam", null, "wiring.wire", h.Ct);
+            return true;
+        });
+        var watcher = h.Get<DriftWatcher>();
+        await watcher.CheckAsync(h.Ct);
+        Assert.Empty(await watcher.ListAsync(h.Ct));
+
+        h.Synology.Rules.Clear();
+        await watcher.CheckAsync(h.Ct);
+
+        var found = Assert.Single(await watcher.ListAsync(h.Ct));
+        Assert.Equal("DSM's rule that sends photos.example.com to Caddy is gone", found.Title);
+        Assert.True(found.CanPutBack);
+        var (ok, message) = await watcher.PutBackAsync(found.Key, EngineHarness.Admin, h.Ct);
+        Assert.True(ok, message);
+        Assert.Single(h.Synology.Rules);
+        Assert.Empty(await watcher.ListAsync(h.Ct));
+    }
+
+    [Fact]
     public async Task A_route_gets_its_own_certificate_and_its_key_stays_on_the_host()
     {
         await using var h = await StartAsync();

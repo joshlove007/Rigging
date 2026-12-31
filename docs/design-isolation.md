@@ -302,7 +302,7 @@ OwnWaters chat.
 
 | Stage | What you get |
 | --- | --- |
-| 1 | Read only: the status badges from live inventory, the subnet pool setting (Settings > Containers, stored in Rigging's database), `firewall.plan` and `firewall.check` on the Host page. Confirms the Arcane calls in §3 and the override checks of 2.2: override loading (and that a set `COMPOSE_FILE` skips it), `!reset` and `!override` in Arcane's compose-go, `pullPolicy: "never"` with `forceRecreate: false` |
+| 1 | Read only: the status badges from live inventory, the subnet pool setting (Settings > Container managers, stored in Rigging's database), `firewall.plan` and `firewall.check` on the Host page. Confirms the Arcane calls in §3 and the override checks of 2.2: override loading (and that a set `COMPOSE_FILE` skips it), `!reset` and `!override` in Arcane's compose-go, `pullPolicy: "never"` with `forceRecreate: false` |
 | 2 | **Isolate** and **Unrig** for Arcane projects behind HomePort's gate, with the writable-layer guard, the refusals of 2.3 and event-driven repair (it can't wait: every HomePort update would break isolated apps) |
 | 3 | Drift and Re-isolate; Keep connected switches; the agent's own write path once its design is built; partly isolated for other apps; Library installs born isolated with the same code |
 | 4 | Standalone edge (Rigging's own proxy, when built) as the "gate" |

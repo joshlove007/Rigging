@@ -1,4 +1,4 @@
-# Start, stop, restart and remove (docs/design-host-control.md A.2). These are the lines Settings > Containers shows;
+# Start, stop, restart and remove (docs/design-host-control.md A.2). These are the lines Settings > Container managers shows;
 # a test keeps the two the same.
 -allowPOST=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/(start|stop|restart)
 -allowDELETE=(/v[\d.]+)?/(containers|networks)/[a-zA-Z0-9][a-zA-Z0-9_.-]*

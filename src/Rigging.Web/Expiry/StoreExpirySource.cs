@@ -90,9 +90,11 @@ internal sealed class StoreExpirySource : IExpirySource
             {
                 // Whatever the agent sent is checked here: one odd entry is left out, never the whole list.
                 // Names under "rigging/" are the agent's own workings (SecretStore.ReservedPrefix), so they're listed only
-                // when someone set a date on one, such as a reminder for a host's alert password.
+                // when someone set a date on one. The host's alert target is an admin's own, so it's always listed.
                 items.AddRange((store.Items ?? []).Where(i => i is { Name.Length: > 0, Kind: not null })
-                    .Select(i => Item(hostId, hostName, i) with { OnlyWithDate = i.Name.StartsWith("rigging/", StringComparison.Ordinal) }));
+                    .Select(i => i.Name == AgentAlertWords.TargetSecret
+                        ? AlertTarget(hostId, hostName, i)
+                        : Item(hostId, hostName, i) with { OnlyWithDate = i.Name.StartsWith("rigging/", StringComparison.Ordinal) }));
             }
         }
 
@@ -140,6 +142,19 @@ internal sealed class StoreExpirySource : IExpirySource
                 ? ["Replace the certificate where it's used; the new date shows here once the host reports it."]
                 : ["Make a new one where it's issued and enter it where it's used in Settings, then set the next date here."]);
     }
+
+    // Its date can't be known: it holds whatever password or token the channel takes.
+    private static ExpiryItem AlertTarget(string hostId, string hostName, SecretItemInfo item) => new(
+        Key(hostId, item),
+        $"Alerts from {hostName}",
+        "Alert password or token",
+        [new ExpiryUse($"Agent on {hostName}", hostId)],
+        item.ExpiresAt,
+        ManualDate: item.ExpiresAt is null,
+        Note: "Rigging can't see when its password or token runs out. Set a date to be reminded to replace it.",
+        DatedNote: "Where this host's own alerts go.",
+        Action: new ExpiryAction("Open alerts", Links.AgentAlerts(hostId), TopLevelOnly: true),
+        Steps: ["Make a new password or token where it's issued, enter it in Settings > Alerts for this host, then set the next date here."]);
 
     // Keyed store:<host>, which no secret's key (store:<host>:<name>) can be.
     private static ExpiryItem? StoreRow(string hostId, string hostName, SecretStoreInfo store)

@@ -32,7 +32,7 @@ internal sealed class AgentAlerts : IDisposable
 
     public const int MaxWrongCodes = 5;
 
-    internal const string ActiveName = SecretStore.ReservedPrefix + "alerts/target";
+    internal const string ActiveName = AgentAlertWords.TargetSecret;
     internal const string PendingName = SecretStore.ReservedPrefix + "alerts/pending";
     internal const string TestName = SecretStore.ReservedPrefix + "alerts/test";
 

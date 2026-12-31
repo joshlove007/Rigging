@@ -91,17 +91,30 @@ public sealed class StoreExpirySourceTests
     {
         var items = StoreExpirySource.Items([Open(
             Secret("rigging/write-probe", SecretKinds.Other),
-            Secret("rigging/alerts/target", SecretKinds.Other),
+            Secret("rigging/alerts/pending", SecretKinds.Other),
             Secret("certs/wildcard", SecretKinds.Certificate))]);
 
         Assert.Equal(["store:h1:certs/wildcard"], ExpiryService.ApplyDates(items, new Dictionary<string, ManualDate>()).Select(i => i.Key));
         var dated = ExpiryService.ApplyDates(items, new Dictionary<string, ManualDate>
         {
-            ["store:h1:rigging/alerts/target"] = new(new DateOnly(2027, 3, 1), ExpiryDateKind.RotateBy, "rigging/alerts/target", "Secret", []),
+            ["store:h1:rigging/alerts/pending"] = new(new DateOnly(2027, 3, 1), ExpiryDateKind.RotateBy, "rigging/alerts/pending", "Secret", []),
         });
-        Assert.Equal(["store:h1:rigging/alerts/target", "store:h1:certs/wildcard"], dated.Select(i => i.Key));
+        Assert.Equal(["store:h1:rigging/alerts/pending", "store:h1:certs/wildcard"], dated.Select(i => i.Key));
         Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 3, 1)), dated[0].ExpiresAt);
         Assert.Equal("/hosts/h1", dated[0].Action!.Href);
+    }
+
+    [Fact]
+    public void A_host_s_alert_target_is_listed_so_it_can_be_given_a_first_date()
+    {
+        var item = Assert.Single(ExpiryService.ApplyDates(
+            StoreExpirySource.Items([Open(Secret(AgentAlertWords.TargetSecret, SecretKinds.Other))]),
+            new Dictionary<string, ManualDate>()));
+
+        Assert.Equal(("store:h1:rigging/alerts/target", "Alerts from nas"), (item.Key, item.Name));
+        Assert.True(item.ManualDate);
+        Assert.Null(item.ExpiresAt);
+        Assert.Equal("/settings/alerts?host=h1#agent-alerts", item.Action!.Href);
     }
 
     [Fact]

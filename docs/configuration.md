@@ -920,6 +920,7 @@ hourly instead (and on **Check again**), since reading them signs in to DSM, whi
 | A rigged app's DNS record | it's gone, changed or replaced | A missing record |
 | Other DNS records Rigging made | someone changed them | No |
 | A rigged app's DSM reverse proxy rule | it's gone, changed in DSM or made again by hand | A missing rule |
+| DSM's rule that sends a rigged app's name to Rigging's Caddy | it's gone or changed in DSM | A missing rule |
 | A rigged app's HomePort gate route | it's gone, turned off, renamed, sends people elsewhere, or who gets in changed (red unless it's surely fewer people) | No: unrig and rig again |
 | A rigged app's HomePort tab | it's gone or points elsewhere | No: unrig and rig again |
 | Router port forwards Rigging made | someone changed or removed them | A removed forward |
@@ -1112,9 +1113,9 @@ Rigging deploys one complete file of ready-made images. It refuses anything that
 - A **named volume** needs nothing. It's always new: its real name gets a random ending, so it never picks up what
   another app left behind.
 - A **folder** must be the app's own, `<allowed folder>/<project name>/...`, with no files in it yet and no other
-  container using it. The allowed folder is added under **Settings > Containers** (it takes 15 minutes), and the agent
-  must be able to see it: mount it read-only into the agent at the same path. Folders must sit side by side, not one
-  inside another that the app can write.
+  container using it. The allowed folder is added under **Settings > Container managers** (it takes 15 minutes), and
+  the agent must be able to see it: mount it read-only into the agent at the same path. Folders must sit side by side,
+  not one inside another that the app can write.
 - `./data` is kept in Arcane's own folder for the project.
 
 The `.env` is sent encrypted to the host. Every variable in the file must be in it or have a default. Values used in

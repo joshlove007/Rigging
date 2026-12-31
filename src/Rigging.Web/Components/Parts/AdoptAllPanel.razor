@@ -45,7 +45,8 @@
                     }
                 </tbody>
             </MudSimpleTable>
-            @if (status.Projects.Any(p => p.Problems.Any(x => x.Contains("Settings > Containers", StringComparison.Ordinal))))
+            @* An older agent calls the page "Settings > Containers". *@
+            @if (status.Projects.Any(p => p.Problems.Any(x => x.Contains("Settings > Container", StringComparison.Ordinal))))
             {
                 <p class="rg-small mb-2"><a href="/settings/containers">Open Settings &gt; Container managers</a></p>
             }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using Rigging.Contracts;
 using Rigging.Web.HomePort;
 using Rigging.Web.Wiring;
@@ -60,6 +61,8 @@ internal static class DriftRules
     public static string DnsKey(string name, string type) => $"dns|{name.ToLowerInvariant()}|{type}";
 
     public static string ProxyKey(string hostId, string address) => $"proxy|{hostId}|{address}";
+
+    public static string FrontKey(string hostId, string address) => $"front|{hostId}|{address}";
 
     public static string GateKey(string ownerRef) => $"gate|{ownerRef}";
 
@@ -148,6 +151,48 @@ internal static class DriftRules
             $"The reverse proxy rule for {address} was changed",
             $"It was changed in {proxy}, or made again by hand: {rule.SourceHost} now goes to {destination}. Rigging leaves it alone.",
             false, now, made.HostId, appId));
+    }
+
+    /// <summary>
+    /// The rule DSM keeps to send a wiring's name on to Rigging's Caddy. Null when there's nothing to say: Caddy holds 443
+    /// itself or its route doesn't ask for the rule, or there's no DSM connection to see it with.
+    /// </summary>
+    public static Observation? Front(
+        WiringProxy made, string address, ProxyRuleList rules, string owner, string appId, DateTimeOffset now)
+    {
+        bool For(ProxyRule r) => r.SourceHost.Equals(address, StringComparison.OrdinalIgnoreCase);
+        if (made.ConnectionId != EdgeNames.ConnectionId
+            || rules.Rules.FirstOrDefault(r => r.ConnectionId == EdgeNames.ConnectionId && For(r)) is not { SentOn: { } port } route
+            || rules.Addresses.Keys.All(id => id == EdgeNames.ConnectionId))
+        {
+            return null;
+        }
+
+        var key = FrontKey(made.HostId, address);
+        var source = ProxySource(made.HostId, EdgeNames.ConnectionId);
+        // Caddy's own route: saving it again is what asks DSM for the rule.
+        var caddy = new Seen($"{route.DestinationScheme}://{route.DestinationHost}:{route.DestinationPort}", Name: route.Description,
+            Scheme: route.DestinationScheme, Host: route.DestinationHost, Port: route.DestinationPort, Connection: route.ConnectionId);
+        var named = rules.Rules.Where(r => r.ConnectionId != EdgeNames.ConnectionId && For(r) && r.SourcePort == 443).ToList();
+        if (named.Exists(r => r.Owned && r.DestinationPort == port && IsThisComputer(r.DestinationHost)))
+        {
+            return new(key, source, owner, caddy);
+        }
+
+        if (named.Count == 0)
+        {
+            return new(key, source, owner, caddy, "gone", new(key, $"DSM's rule that sends {address} to Caddy is gone",
+                $"Rigging made it, and DSM doesn't list it any more, so https://{address} doesn't reach the app.",
+                false, now, made.HostId, appId, true));
+        }
+
+        var destination = $"{named[0].DestinationScheme}://{named[0].DestinationHost}:{named[0].DestinationPort}";
+        return new(key, source, owner, caddy, $"changed:{destination}", new(key, $"DSM's rule that sends {address} to Caddy was changed",
+            $"It was changed in DSM, or made again by hand: {address} now goes to {destination}. Rigging leaves it alone.",
+            false, now, made.HostId, appId));
+
+        static bool IsThisComputer(string host) =>
+            host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || (IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip));
     }
 
     /// <summary>

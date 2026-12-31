@@ -4,7 +4,7 @@ namespace Rigging.Agent.Stacks;
 
 /// <summary>
 /// Images every container write refuses, whatever the registry says (docs/design-host-control.md A.3): Rigging, its
-/// agent and socket proxy, Arcane, HomePort, SHIP and Vaultwarden, plus what an admin adds in Settings > Containers.
+/// agent and socket proxy, Arcane, HomePort, SHIP and Vaultwarden, plus what an admin adds in Settings > Container managers.
 /// An entry with a slash (<c>vaultwarden/server</c>) matches the end of the repository; one without matches its last
 /// part, as <c>AppActions.IsProtected</c> does.
 /// </summary>

@@ -205,7 +205,10 @@ public sealed partial class StackOperationsTests : IDisposable
 
         _containers = [Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server")];
         _arcane = new(true, [new ArcaneProject("1", "immich", "running", 1, 1, ComposeName: "immich")]);
-        Assert.Equal(StackCodes.ExecutorIsArcane, (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Code);
+        var arcanes = await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken);
+        Assert.Equal(StackCodes.ExecutorIsArcane, arcanes.Code);
+        // It's never adopted, so it isn't told to sort anything out.
+        Assert.DoesNotContain("folder", arcanes.Message, StringComparison.OrdinalIgnoreCase);
         _arcane = new(true, [], "The agent couldn't reach Arcane.");
         Assert.False((await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Ok);
     }

@@ -75,6 +75,10 @@ public sealed class EdgeDockerTests
             Assert.True(await admin.LoadAsync(config, Ct));
             Assert.Equal(second, (await GetAsync($"https://{Name}:18443/", 18443)).Certificate);
 
+            // Caddy's own folders are its to write, or it can't keep its storage.
+            await RunAsync("docker", "compose", "-p", "rigging-edge-test", "-f", compose, "exec", "-T", "caddy",
+                "touch", "/data/caddy/probe", "/config/caddy/probe");
+
             var listening = await RunAsync("docker", "compose", "-p", "rigging-edge-test", "-f", compose, "exec", "-T", "caddy",
                 "netstat", "-lnt");
             Assert.Contains("8443", listening, StringComparison.Ordinal);

@@ -195,7 +195,7 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
 
     private static AgentAlert Asked(Change change) => new("container setting widening asked for",
         $"{Words(change.Kind, change.Value)}. It takes effect at {(change.RequestedAt + CoolDown).UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)} UTC " +
-        "unless it's cancelled in Rigging (Settings > Containers). If this wasn't you, cancel it and check who has admin access.");
+        "unless it's cancelled in Rigging (Settings > Container managers). If this wasn't you, cancel it and check who has admin access.");
 
     // The warning's result is written to the change it was about, if that's still the one waiting.
     private void Warn(Change change, AgentAlert alert) => alerts.SendWarning(alert, delivered =>

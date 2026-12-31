@@ -125,7 +125,8 @@
         }
     </ChildContent>
     <Otherwise>
-        <a class="rg-button rg-button-link" href="/settings/alerts" target="_blank" rel="noopener">Open Alerts in a new tab</a>
+        <a class="rg-button rg-button-link" href="@(string.IsNullOrEmpty(RequestedHost) ? "/settings/alerts" : Links.AgentAlerts(RequestedHost))"
+           target="_blank" rel="noopener">Open Alerts in a new tab</a>
     </Otherwise>
 </Rigging.Web.Components.Tokens.TopLevelOnly>
 
@@ -134,6 +135,10 @@
 
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    // The host a link here asked for (AgentAlertsPanel picks it).
+    [SupplyParameterFromQuery(Name = "host")]
+    public string? RequestedHost { get; set; }
 
     private sealed record AdminChoice(int Id, string UserName, string? Email);
 

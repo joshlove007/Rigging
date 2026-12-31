@@ -265,6 +265,7 @@ internal static class ChannelCommands
                 CanFront = () => connections.List(ConnectionKind.ReverseProxy).Any(c => c.Provider == ProviderCatalog.SynologyProxy),
             };
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler) { Edge = edge };
+            edge.ProxyRules = async ct => (await proxy.RulesAsync(ct)).Rules;
             // Its own reading of the home address, so a leak is compared with what it is now.
             using var vpnHome = new HomeAddress(HomeAddress.CreateHandler(), TimeProvider.System);
             using var vpn = new GluetunReader(() => operations, () => connections.List(ConnectionKind.Vpn), vpnHome,

@@ -169,7 +169,7 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
 - `/state/projects.json` is owner-only and carries an HMAC keyed by the reserved secret-store entry
   `rigging/registry-hmac`, which the agent makes itself. It catches corruption and casual edits, not someone who can
   already read the state folder. A file that doesn't check out is reported as damaged and never written over.
-- `stack.adopt` records a project only if its compose files are inside a folder allowed in Settings > Containers and
+- `stack.adopt` records a project only if its compose files are inside a folder allowed in Settings > Container managers and
   readable by the agent, no container is privileged, on the host network, or shares the host's or another container's
   PID namespace, the host's IPC, user or cgroup namespace, the network or IPC of a container outside the project, is
   given devices, added capabilities or the Docker socket, or turns off a security profile (seccomp, AppArmor, SELinux,
@@ -191,7 +191,7 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
 - The agent probes which write calls its Docker path lets through, on a random name. It first asks Docker that no
   container or network has it, and sends no write otherwise. The proxy's 403 means blocked, Docker's 404 means
   allowed, and a change is alerted. A proxy with only the read rules shows the one command that adds the other two.
-- **Turning changes on** (Settings > Containers, one switch per host) takes a step-up in the UI, and on the agent a
+- **Turning changes on** (Settings > Container managers, one switch per host) takes a step-up in the UI, and on the agent a
   working alert target, a warning delivered there and 15 minutes. Turning it off applies at once and stops a running
   plan before its next step.
 - **Start, stop and restart** are plans. The agent answers with the steps in plain words and a hash; the hash is
