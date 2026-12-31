@@ -20,6 +20,7 @@ public static class AgentsSetup
         // the one saved on Settings › Address and framing.
         builder.Services.AddOptions<AgentOptions>().Bind(builder.Configuration.GetSection("Rigging:Agents"));
         builder.Services.AddSingleton<OfflineAfter>();
+        builder.Services.AddSingleton<AgentTiming>();
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ControlPlaneKey>();
         builder.Services.AddSingleton<HostChanges>();

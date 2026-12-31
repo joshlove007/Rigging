@@ -17,6 +17,7 @@
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject TimeProvider Time
 @inject OfflineAfter Offline
+@inject AgentTiming Timing
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
@@ -85,7 +86,8 @@
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">
                     Rigging's address for agents is <code>@_code.Url</code>. Inside the agent's container that means the
-                    container itself, not Rigging. Enter the address this host reaches Rigging at.
+                    container itself, not Rigging. Enter the address this host reaches Rigging at, or save one for every new host
+                    on <a href="/settings/address">Address and framing</a>.
                 </MudAlert>
                 <MudTextField T="string" @bind-Value="_agentAddress" Label="Rigging's address from the host" Immediate="true"
                               Placeholder="http://192.168.1.10:8080" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off"
@@ -234,6 +236,29 @@ else
         </div>
         <p class="rg-muted rg-small">Between 5 minutes and 7 days. The server's setting is <code>Rigging__Agents__ReconnectingFor</code> (for example <code>01:00:00</code>).</p>
     </section>
+
+    <section class="rg-panel mt-4" aria-labelledby="timing">
+        <h2 id="timing" class="rg-panel-title">How often Rigging asks</h2>
+        <p class="rg-uses">
+            Rigging asks each connected agent what's running every @AgentTiming.Describe(Timing.Refresh), and waits up to
+            @AgentTiming.Describe(Timing.Wait) for an answer. Changes count at once.
+        </p>
+        <div class="d-flex gap-2 align-center flex-wrap">
+            <MudNumericField T="int" @bind-Value="_refreshSeconds" Label="Ask every (seconds)" Min="1" Max="600" Variant="Variant.Outlined"
+                             Margin="Margin.Dense" Style="max-width: 12rem" Error="@(_refreshError is not null)" ErrorText="@_refreshError" />
+            <MudNumericField T="int" @bind-Value="_waitSeconds" Label="Wait up to (seconds)" Min="1" Max="300" Variant="Variant.Outlined"
+                             Margin="Margin.Dense" Style="max-width: 12rem" Error="@(_waitError is not null)" ErrorText="@_waitError" />
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_timingBusy || !TimingChanged)"
+                       OnClick="@(() => SaveTimingAsync(reset: false))">Save</MudButton>
+            @if (Timing.RefreshSaved || Timing.WaitSaved)
+            {
+                <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="_timingBusy" OnClick="@(() => SaveTimingAsync(reset: true))">
+                    Use the server's setting
+                </MudButton>
+            }
+        </div>
+        <p class="rg-muted rg-small">Ask every 15 to 600 seconds, and wait 10 to 300 seconds.</p>
+    </section>
 }
 
 <AdoptAllPanel />
@@ -252,6 +277,9 @@ else
     private string _offlineUnit = "hours";
     private string? _offlineError;
     private bool _offlineBusy;
+    private int _refreshSeconds, _waitSeconds;
+    private string? _refreshError, _waitError;
+    private bool _timingBusy;
 
     // "Reconnecting" is the glossary's word for a state that fixes itself, so only while the agent's retries can still
     // bring it back; a host gone longer is offline and needs someone to look.
@@ -387,10 +415,64 @@ else
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _hosts = await HostList.ListAsync(db, _cts.Token);
         _wirings = await HostWirings.GetAllAsync(db, _cts.Token);
-        (_reconnectingFor, _offlineSaved) = await Offline.GetAsync(_cts.Token);
-        (_offlineAmount, _offlineUnit) = _reconnectingFor.TotalDays >= 1 && _reconnectingFor.TotalDays % 1 == 0 ? ((int)_reconnectingFor.TotalDays, "days")
-            : _reconnectingFor.TotalHours >= 1 && _reconnectingFor.TotalHours % 1 == 0 ? ((int)_reconnectingFor.TotalHours, "hours")
-            : ((int)_reconnectingFor.TotalMinutes, "minutes");
+        // This runs again every round, so the fields are only filled when the saved value moved: not over what's being typed.
+        var (reconnecting, offlineSaved) = await Offline.GetAsync(_cts.Token);
+        if (_loaded != (reconnecting, Timing.Refresh, Timing.Wait))
+        {
+            _loaded = (reconnecting, Timing.Refresh, Timing.Wait);
+            FillFields(reconnecting);
+        }
+
+        (_reconnectingFor, _offlineSaved) = (reconnecting, offlineSaved);
+    }
+
+    // The values the fields were last filled from.
+    private (TimeSpan Offline, TimeSpan Refresh, TimeSpan Wait) _loaded;
+
+    private void FillFields(TimeSpan reconnecting)
+    {
+        (_offlineAmount, _offlineUnit) = reconnecting.TotalDays >= 1 && reconnecting.TotalDays % 1 == 0 ? ((int)reconnecting.TotalDays, "days")
+            : reconnecting.TotalHours >= 1 && reconnecting.TotalHours % 1 == 0 ? ((int)reconnecting.TotalHours, "hours")
+            : ((int)reconnecting.TotalMinutes, "minutes");
+        (_refreshSeconds, _waitSeconds) = ((int)Timing.Refresh.TotalSeconds, (int)Timing.Wait.TotalSeconds);
+    }
+
+    private bool TimingChanged => _refreshSeconds != (int)Timing.Refresh.TotalSeconds || _waitSeconds != (int)Timing.Wait.TotalSeconds;
+
+    private async Task SaveTimingAsync(bool reset)
+    {
+        // Only a number that was changed is saved, so the other stays with the server's setting.
+        TimeSpan? refresh = reset ? null
+            : _refreshSeconds != (int)Timing.Refresh.TotalSeconds || Timing.RefreshSaved ? TimeSpan.FromSeconds(_refreshSeconds) : null;
+        TimeSpan? wait = reset ? null
+            : _waitSeconds != (int)Timing.Wait.TotalSeconds || Timing.WaitSaved ? TimeSpan.FromSeconds(_waitSeconds) : null;
+        _refreshError = refresh < AgentTiming.MinRefresh || refresh > AgentTiming.MaxRefresh ? AgentTiming.RefreshRule : null;
+        _waitError = wait < AgentTiming.MinWait || wait > AgentTiming.MaxWait ? AgentTiming.WaitRule : null;
+        if (_refreshError is not null || _waitError is not null)
+        {
+            return;
+        }
+
+        _timingBusy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
+                return;
+            }
+
+            if (await Timing.SetAsync(refresh, wait, actor.Name, actor.Address, CancellationToken.None) is null)
+            {
+                FillFields(_reconnectingFor);
+                _loaded = (_reconnectingFor, Timing.Refresh, Timing.Wait);
+                Snackbar.Add($"Hosts are asked every {AgentTiming.Describe(Timing.Refresh)}", Severity.Normal);
+            }
+        }
+        finally
+        {
+            _timingBusy = false;
+        }
     }
 
     private TimeSpan OfflineChoice => _offlineUnit switch

@@ -8,6 +8,9 @@
 @inject IConfiguration Configuration
 @inject Microsoft.AspNetCore.Hosting.Server.IServer Server
 @inject ConnectionsService Connections
+@inject Rigging.Web.Hosting.HostingSettings Hosting
+@inject Rigging.Web.Agents.AgentTiming Timing
+@inject Rigging.Web.Agents.OfflineAfter Offline
 
 <PageTitle>System settings · Rigging</PageTitle>
 
@@ -28,7 +31,7 @@
     <h2 id="server" class="rg-panel-title">Rigging server <span class="rg-muted rg-small">version @RiggingVersion.Current</span></h2>
     <div class="rg-table-scroll">
         <table class="rg-table rg-table-cards">
-            <thead><tr><th>Setting</th><th>Value in effect</th><th>From</th><th>Set it with</th></tr></thead>
+            <thead><tr><th>Setting</th><th>Value in effect</th><th>From</th><th>Change it</th></tr></thead>
             <tbody>
                 @foreach (var setting in _server)
                 {
@@ -36,13 +39,25 @@
                         <td data-label="Setting"><span class="rg-strong" title="@setting.What">@setting.Name</span><div class="rg-muted rg-small">@setting.What</div></td>
                         <td data-label="Value" class="rg-wrap"><code>@setting.Value</code></td>
                         <td data-label="From">@setting.Source</td>
-                        <td data-label="Variable"><code class="rg-small">@setting.Variable</code></td>
+                        <td data-label="Change it">
+                            @if (setting.Page is { } change)
+                            {
+                                <a href="@change.Href">@change.Name</a>
+                            }
+                            else
+                            {
+                                <code class="rg-small">@setting.Variable</code>
+                            }
+                        </td>
                     </tr>
                 }
             </tbody>
         </table>
     </div>
-    <div class="rg-muted rg-small mt-2">These come from the server's compose file or settings files and need a restart to change. Connections are set on their <a href="/settings">Settings tabs</a>.</div>
+    <div class="rg-muted rg-small mt-2">
+        A setting with a page is changed there and applies at once. The others come from the server's compose file or
+        settings files and need a restart. Connections are set on their <a href="/settings">Settings tabs</a>.
+    </div>
 </section>
 
 <section class="rg-panel" aria-labelledby="agents">
@@ -95,8 +110,53 @@
     private IReadOnlyList<EffectiveSetting> _server = [];
     private ConnectionsOverview? _overview;
 
-    protected override void OnInitialized() => _server = EffectiveSettings.Read(
-        Configuration, Server.Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()?.Addresses);
+    protected override async Task OnInitializedAsync() => _server = EffectiveSettings.Read(
+        Configuration, Server.Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()?.Addresses,
+        await SavedAsync());
+
+    // What Rigging's own pages saved: without it, this would show the server's value as in effect when it isn't.
+    private async Task<Dictionary<string, SavedSetting>> SavedAsync()
+    {
+        var saved = new Dictionary<string, SavedSetting>(StringComparer.Ordinal);
+        if (Hosting.PublicAddressSaved)
+        {
+            saved["Rigging:PublicUrl"] = new(Hosting.PublicAddress!.AbsoluteUri);
+        }
+
+        Entries("Rigging:TrustedProxies", Hosting.TrustedProxyEntries);
+        Entries("Rigging:FrameAncestors", Hosting.FrameAncestorEntries);
+        if (Hosting.SavedAgentAddress is { } agents)
+        {
+            saved["Rigging:Agents:PublicUrl"] = new(agents.AbsoluteUri);
+        }
+
+        if (Timing.RefreshSaved)
+        {
+            saved["Rigging:Agents:InventoryInterval"] = new(Rigging.Web.Agents.AgentTiming.Describe(Timing.Refresh));
+        }
+
+        if (Timing.WaitSaved)
+        {
+            saved["Rigging:Agents:CallTimeout"] = new(Rigging.Web.Agents.AgentTiming.Describe(Timing.Wait));
+        }
+
+        var (offline, offlineSaved) = await Offline.GetAsync(_cts.Token);
+        if (offlineSaved)
+        {
+            saved["Rigging:Agents:ReconnectingFor"] = new(Rigging.Web.Agents.OfflineAfter.Describe(offline));
+        }
+
+        return saved;
+
+        void Entries(string key, IReadOnlyList<Rigging.Web.Hosting.HostingEntry> entries)
+        {
+            if (entries.Any(e => !e.FromCompose))
+            {
+                saved[key] = new(string.Join(", ", entries.Select(e => e.Value)),
+                    entries.Any(e => e.FromCompose) ? "Server and saved in Rigging" : "Saved in Rigging");
+            }
+        }
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

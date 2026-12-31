@@ -86,6 +86,23 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
     }
 
     [Fact]
+    public void The_system_page_shows_what_was_saved_in_Rigging_as_in_effect_and_where_to_change_it()
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddCommandLine(["--Rigging:PublicUrl=https://old.example.com"])
+            .Build();
+
+        var settings = Rigging.Web.Components.Parts.EffectiveSettings.Read(configuration,
+            saved: new Dictionary<string, Rigging.Web.Components.Parts.SavedSetting> { ["Rigging:PublicUrl"] = new("https://rigging.example.com/") })
+            .ToDictionary(s => s.Variable);
+
+        Assert.Equal(("https://rigging.example.com/", "Saved in Rigging"), (settings["Rigging__PublicUrl"].Value, settings["Rigging__PublicUrl"].Source));
+        Assert.Equal("/settings/address", settings["Rigging__PublicUrl"].Page?.Href);
+        Assert.Equal("/hosts", settings["Rigging__Agents__InventoryInterval"].Page?.Href);
+        Assert.Null(settings["Rigging__DataPath"].Page);
+    }
+
+    [Fact]
     public void The_system_page_shows_where_the_server_really_listens()
     {
         var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
