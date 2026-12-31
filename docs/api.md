@@ -73,6 +73,127 @@ sent is echoed back.
 
 Reads are limited to 300 a minute per token (per address for sessions); over that is a plain `429`.
 
+### App status for HomePort (C18)
+
+> **Draft, needs HomePort review and Suite sign-off.** Nothing here is built yet.
+
+HomePort's tab health dot should show **Off**, not **Problem**, when an app was stopped on purpose. Under C21 HomePort
+reads this from Rigging, never from the container manager.
+
+**`GET /api/v1/status/apps`**, read-only.
+
+```json
+{
+  "generatedAt": "2026-12-31T08:59:20Z",
+  "items": [
+    {
+      "appId": "abc123/compose:photos",
+      "name": "photos",
+      "host": "nas",
+      "state": "stopped",
+      "since": "2026-12-31T08:12:40Z",
+      "observedAt": "2026-12-31T08:59:20Z",
+      "containers": { "running": 0, "stopped": 2, "exited": 0 },
+      "ownerRefs": ["wire-ab12", "wire-ab12:web"],
+      "upstreams": ["http://rg-photos:2283"]
+    },
+    {
+      "appId": "abc123/compose:wiki", "name": "wiki", "host": "nas", "state": "running",
+      "since": "2026-12-30T22:01:05Z", "observedAt": "2026-12-31T08:59:20Z",
+      "containers": { "running": 1, "stopped": 0, "exited": 0 }
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `generatedAt` | **How old the data is**, not the answer: the oldest inventory refresh among the hosts in the list whose data **isn't stale** (under 3 minutes old). A stale host's items already say `unknown`, so it's left out and one offline host doesn't age the whole answer. If every host is stale, it's the oldest refresh of all, and every item is `unknown`. If the cache stops updating, this stops moving |
+| `appId` | The app's id, as in `GET /api/v1/apps` (`<hostId>/<appId>`) |
+| `name`, `host` | The app's and its host's names. Untrusted text, as everywhere |
+| `state` | `running`, `stopped`, `exited` or `unknown` (below) |
+| `since` | When the app entered that state, as far as Rigging knows |
+| `observedAt` | When this app's host data was last refreshed |
+| `containers` | How many of the app's long-running containers are `running`, `stopped` (on purpose) and `exited`, so HomePort can show detail. One-off containers (below) aren't counted |
+| `ownerRefs[]` | The refs of every HomePort entry Rigging made for this app: each gate route (`<rigRef>:<route>`) and its tab (`<rigRef>`), in the format of HomePort #276. Absent where Rigging made none |
+| `upstreams[]` | The addresses HomePort proxies to for this app, listing **only what Rigging itself rigged** (with Rig). Upstreams someone set up by hand or in another tool are never listed. Absent for an app Rigging didn't rig |
+
+**What a container's state means.**
+
+- **Stopped on purpose:** Rigging saw the stop itself: a stop through Rigging (it's in the audit log), or, while the
+  agent was connected and its Docker event stream unbroken, a `stop` or `kill` event before the container's `die`.
+  That covers stops from Arcane or the Docker CLI. Rigging keeps that record (container id and finish time), so a
+  container it saw stopped stays "on purpose" after the agent reconnects.
+- **Crashed:** it died with no stop first, or it's restart-looping.
+- **Not seen:** Rigging didn't see it stop: it went down while the agent was away, or with a host reboot or a Docker
+  daemon restart (the daemon's own stops at shutdown are never "on purpose"). It counts as crashed if its exit code
+  isn't 0 or it's looping, and as unknown otherwise.
+
+**How an app's state is worked out from its containers.** One-off containers are left out: those that exited with
+code 0, have restart policy `no` (jobs, migrations, init containers), **and** weren't seen being stopped on purpose.
+Compose's default restart policy is `no` and many apps exit with 0 when stopped cleanly, so a container Rigging saw
+being stopped on purpose is never a one-off: it counts as stopped. Then, over the long-running ones:
+
+1. Its host's agent is offline or its data is older than 3 minutes: `unknown`.
+2. Any one crashed or is restart-looping: `exited`. A crash always wins over a stop, so it never hides behind **Off**.
+3. Any one not seen, with no crash: `unknown`.
+4. At least one running, and every other one stopped on purpose: `running`.
+5. Every one stopped on purpose: `stopped`.
+6. Only one-offs are left (nothing long-running to judge): `unknown`.
+
+**Not in the list.** An app that isn't in the list (Rigging doesn't know it, or its containers were removed) means
+the same as `unknown`: HomePort uses its own result.
+
+**Caching.** The answer comes from the inventory cache, never from a live Docker call, so it's cheap to call once a
+minute. The list isn't paged: it's the whole snapshot.
+
+- Every answer, `200` and `304`, has a `Rigging-Generated-At` header with the same value as `generatedAt`.
+- The `ETag` covers the items but **not** `generatedAt` or `observedAt`, so it changes only when something HomePort
+  shows changes.
+- Rigging answers `304 Not Modified` to a matching `If-None-Match`. A `304` means the list is still true as of
+  `Rigging-Generated-At`, which counts only hosts that aren't stale. Staleness is in the items themselves: when a host
+  goes stale its items turn `unknown`, and when it's fresh again they change back, and either way the `ETag` changes
+  and HomePort gets a `200`. So one offline host never stops the `304`s for the others, and a `304` is never stale.
+
+**Limits.** 12 calls a minute per token. Over that is `429` with code `status.throttled` and a `Retry-After` header
+in seconds; wait that long before calling again.
+
+**HomePort's side.** If Rigging doesn't answer (a timeout, an error, a 429), says `unknown`, doesn't list the app, or
+`Rigging-Generated-At` is older than 3 minutes, HomePort falls back to its own health result for that tab. Only a fresh `stopped` turns the dot to
+**Off**.
+
+**The token.** A separate token with the scope `status:read`. It grants this one call and nothing else, and can't be
+combined with any other scope, and never with a write scope (a token asking for `status:read` and anything else, `read` included, is refused when it's made). Any other call with it is `403 auth.scope`.
+
+- **Handing it over.** Rigging creates the token when it connects to HomePort and sends it with HomePort's
+  `PUT /api/admin/v1/integrations/rigging/credential`, as settled in
+  [HomePort #276 §8, draft 3](https://github.com/joshlove007/HomePort/issues/276#issuecomment-8246187873). HomePort
+  owns that API. The body is `{ "token", "scope": "status:read", "expires" }` and carries **no address**: HomePort
+  sends the token only to the Rigging address an Admin confirmed when the two were connected. Rigging first reads
+  `GET /api/admin/v1/integrations/rigging/credential` for its `ETag` and sends the `PUT` with `If-Match`, also the
+  first time.
+- **What HomePort needs.** Rigging's own HomePort token needs the scope `integrations:credential`, which a HomePort
+  Admin grants; without it Rigging shows the handover as **Needs setup** and makes no token. HomePort tries the new
+  token once against `GET /api/v1/status/apps` before storing it: if Rigging refuses it (`422
+  integrations.token-refused`) or can't be reached (`503 integrations.unreachable`), HomePort keeps the old token and
+  Rigging tries again later. `409 integrations.no-address` means no Rigging address is confirmed yet.
+- **Expiry.** Each token expires 120 days after it's made (HomePort accepts at most 180), so the 90-day rotation always
+  has time to spare.
+- **Rotation.** Every 90 days Rigging makes the new token **live first**, sends the `PUT`, and revokes the old one
+  only after HomePort answers `200`. Until then both work. On unpair Rigging revokes its token and sends
+  `DELETE /api/admin/v1/integrations/rigging/credential`.
+- **Removed in HomePort.** If an Admin removes the token in HomePort,
+  `GET /api/admin/v1/integrations/rigging/credential` answers `"state": "none"` with `"removedByAdmin": true`. Rigging
+  then revokes its side and doesn't hand over a new one by itself until an Admin connects the two again. After a
+  restore of HomePort the state is `none` without `removedByAdmin`, and Rigging may hand over a new token by itself.
+- It acts for no admin. It shows under **Settings > Portals**, by prefix, with when it was made, last used, when it
+  expires and its next rotation, and a **Revoke** button.
+- Making, handing over, rotating, revoking and refusing it are in the audit log, by prefix only.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| <a id="status.throttled"></a>`status.throttled` | 429 | Over 12 calls a minute for this token; see `Retry-After` |
+
 ## MCP, `/mcp`
 
 Streamable HTTP, stateless, with the official C# SDK. It needs a token (a browser session isn't enough) and refuses
