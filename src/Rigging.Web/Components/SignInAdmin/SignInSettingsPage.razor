@@ -14,111 +14,122 @@
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Sign-in</MudText>
 
 @* Never inside a frame, like API tokens: this decides who can become an admin. *@
-@if (!PublicUrl.IsConfigured)
-{
-    <MudAlert Severity="Severity.Warning" Class="mb-4">
-        Set <code>Rigging:PublicUrl</code> on the server before turning a provider on: providers send people back to it.
-    </MudAlert>
-}
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+    <ChildContent>
+        @if (!PublicUrl.IsConfigured)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">
+                Set <code>Rigging:PublicUrl</code> on the server before turning a provider on: providers send people back to it.
+            </MudAlert>
+        }
 
-@foreach (var warning in _expiring)
-{
-    <MudAlert Severity="Severity.Warning" Class="mb-4">@warning</MudAlert>
-}
+        @foreach (var warning in _expiring)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">@warning</MudAlert>
+        }
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Identity providers</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Let admins sign in with Microsoft Entra ID, SHIP or another OpenID Connect provider. Changes work at once,
-        without a restart. Local admin accounts keep working whatever is set here.
-    </MudText>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Identity providers</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Let admins sign in with Microsoft Entra ID, SHIP or another OpenID Connect provider. Changes work at once,
+                without a restart. Local admin accounts keep working whatever is set here.
+            </MudText>
 
-    @if (Providers.Count == 0)
-    {
-        <MudText Typo="Typo.body2" Class="rg-muted mb-4">No providers yet.</MudText>
-    }
-    else
-    {
-        <MudSimpleTable Dense="true" Class="mb-4">
-            <thead>
-                <tr><th>Provider</th><th>Kind</th><th>State</th><th></th></tr>
-            </thead>
-            <tbody>
-                @foreach (var provider in Providers)
-                {
-                    <tr>
-                        <td><a href="@EditPath(provider.Id)">@provider.Name</a> <span class="rg-muted">(@provider.Id)</span></td>
-                        <td>@Kind(provider.Preset)</td>
-                        <td>
-                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(provider.Enabled ? Color.Success : Color.Default)">
-                                @(provider.Enabled ? "On" : "Off")
-                            </MudChip>
-                        </td>
-                        <td>
-                            <MudButton Variant="Variant.Text" Size="Size.Small" Href="@EditPath(provider.Id)">Edit</MudButton>
-                            <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" OnClick="() => DeleteAsync(provider)">Delete</MudButton>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </MudSimpleTable>
-    }
-
-    <div class="rg-field-row">
-        <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
-            @foreach (var preset in ProviderPreset.All)
+            @if (Providers.Count == 0)
             {
-                <MudSelectItem Value="@preset.Id">@preset.Kind</MudSelectItem>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-4">No providers yet.</MudText>
             }
-            <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
-        </MudSelect>
-        <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
-                      Error="@(_idError is not null)" ErrorText="@_idError" autocomplete="off" />
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync">Add provider</MudButton>
-    </div>
-</MudPaper>
-
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in page</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">Layout, heading, links and background photo.</MudText>
-    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/page">Change the sign-in page</MudButton>
-</MudPaper>
-
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Local accounts</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">Lockout, remember me, registration and password recovery by email.</MudText>
-    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/local">Local account options</MudButton>
-</MudPaper>
-
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">LDAP / Active Directory</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        Sign in with a directory account over LDAPS, followed by Rigging's authenticator code. Currently
-        <strong>@(Settings.Ldap.Enabled ? "on" : "off")</strong>.
-    </MudText>
-    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/ldap">Set up LDAP</MudButton>
-</MudPaper>
-
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Automatic sign-in</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        The sign-in page goes straight to this provider. <a href="/signin?local=1">/signin?local=1</a> always shows the
-        local form, and nothing redirects right after signing out or after a failed sign-in.
-    </MudText>
-    <div class="rg-field-row">
-        <MudSelect T="string" @bind-Value="_auto" Label="Sign in automatically with" Variant="Variant.Outlined">
-            <MudSelectItem Value="@Off">Off</MudSelectItem>
-            @foreach (var provider in Providers.Where(p => p.Enabled))
+            else
             {
-                <MudSelectItem Value="@provider.Id">@provider.Name</MudSelectItem>
+                <MudSimpleTable Dense="true" Class="mb-4">
+                    <thead>
+                        <tr><th>Provider</th><th>Kind</th><th>State</th><th></th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var provider in Providers)
+                        {
+                            <tr>
+                                <td><a href="@EditPath(provider.Id)">@provider.Name</a> <span class="rg-muted">(@provider.Id)</span></td>
+                                <td>@Kind(provider.Preset)</td>
+                                <td>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(provider.Enabled ? Color.Success : Color.Default)">
+                                        @(provider.Enabled ? "On" : "Off")
+                                    </MudChip>
+                                </td>
+                                <td>
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" Href="@EditPath(provider.Id)">Edit</MudButton>
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Error" OnClick="() => DeleteAsync(provider)">Delete</MudButton>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
             }
-        </MudSelect>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAutoAsync">Save</MudButton>
-    </div>
-</MudPaper>
+
+            <div class="rg-field-row">
+                <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
+                    @foreach (var preset in ProviderPreset.All)
+                    {
+                        <MudSelectItem Value="@preset.Id">@preset.Kind</MudSelectItem>
+                    }
+                    <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
+                </MudSelect>
+                <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
+                              Error="@(_idError is not null)" ErrorText="@_idError" autocomplete="off" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="AddAsync">Add provider</MudButton>
+            </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in page</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">Layout, heading, links and background photo.</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/page">Change the sign-in page</MudButton>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Local accounts</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">Lockout, remember me, registration and password recovery by email.</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/local">Local account options</MudButton>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">LDAP / Active Directory</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Sign in with a directory account over LDAPS, followed by Rigging's authenticator code. Currently
+                <strong>@(Settings.Ldap.Enabled ? "on" : "off")</strong>.
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/ldap">Set up LDAP</MudButton>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Automatic sign-in</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                The sign-in page goes straight to this provider. <a href="/signin?local=1">/signin?local=1</a> always shows the
+                local form, and nothing redirects right after signing out or after a failed sign-in.
+            </MudText>
+            <div class="rg-field-row">
+                <MudSelect T="string" @bind-Value="_auto" Label="Sign in automatically with" Variant="Variant.Outlined">
+                    <MudSelectItem Value="@Off">Off</MudSelectItem>
+                    @foreach (var provider in Providers.Where(p => p.Enabled))
+                    {
+                        <MudSelectItem Value="@provider.Id">@provider.Name</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAutoAsync">Save</MudButton>
+            </div>
+        </MudPaper>
+    </ChildContent>
+    <Otherwise>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">This page opens in its own tab here. To use it inside this site too, turn on Everything works inside for the site on Settings › Address and framing.</MudText>
+            <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
+        </MudPaper>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
 
 @code {
     public const string Path = "/settings/sign-in";
+    public const string NewTabText = "Open sign-in settings in a new tab";
     private const string Generic = "oidc";
     private const string Off = "";
 

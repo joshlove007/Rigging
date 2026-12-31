@@ -43,6 +43,14 @@ internal static class DockScript
             .AllowAnonymous()
             .ExcludeFromDescription();
 
+    /// <summary>The host origins where everything works inside (Dock §12.2), space-separated; empty when there are none.</summary>
+    public static string FullAppOrigins(Hosting.HostingSettings hosting)
+    {
+        ArgumentNullException.ThrowIfNull(hosting);
+        var full = hosting.FullAppAncestors;
+        return full == "'none'" ? string.Empty : full;
+    }
+
     /// <summary>The paired host origins dock.js may speak to, space-separated; empty when framing is off.</summary>
     public static string HostOrigins(Hosting.HostingSettings hosting)
     {

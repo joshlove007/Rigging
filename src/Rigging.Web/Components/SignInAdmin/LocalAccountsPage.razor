@@ -14,53 +14,60 @@
 <MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Local accounts</MudText>
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Lockout and remember me</MudText>
-    <MudNumericField T="int" @bind-Value="_attempts" Min="1" Max="20" Label="Failed attempts before a lockout" HelperText="Per address and user name." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <MudNumericField T="int" @bind-Value="_lockout" Min="1" Max="1440" Label="Lockout, minutes" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <MudNumericField T="int" @bind-Value="_days" Min="1" Max="90" Label="Remember me for, days" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <MudSwitch @bind-Value="_rememberDefault" Color="Color.Primary" Label="Tick &quot;Remember me&quot; by default" Class="mt-2" />
-</MudPaper>
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+    <ChildContent>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Lockout and remember me</MudText>
+            <MudNumericField T="int" @bind-Value="_attempts" Min="1" Max="20" Label="Failed attempts before a lockout" HelperText="Per address and user name." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudNumericField T="int" @bind-Value="_lockout" Min="1" Max="1440" Label="Lockout, minutes" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudNumericField T="int" @bind-Value="_days" Min="1" Max="90" Label="Remember me for, days" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudSwitch @bind-Value="_rememberDefault" Color="Color.Primary" Label="Tick &quot;Remember me&quot; by default" Class="mt-2" />
+        </MudPaper>
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Registration</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        People with the registration password can create a local admin account. It waits for approval on Users.
-    </MudText>
-    <MudSwitch @bind-Value="_registration" Color="Color.Primary" Label="Show &quot;Create account&quot; on the sign-in page" />
-    <MudTextField @bind-Value="_registrationPassword" Label="Registration password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="new-password"
-                  HelperText="@(Store.Current.RegistrationPasswordHash is null ? "Not set." : "Set. Leave empty to keep it.")" />
-</MudPaper>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Registration</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                People with the registration password can create a local admin account. It waits for approval on Users.
+            </MudText>
+            <MudSwitch @bind-Value="_registration" Color="Color.Primary" Label="Show &quot;Create account&quot; on the sign-in page" />
+            <MudTextField @bind-Value="_registrationPassword" Label="Registration password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="new-password"
+                          HelperText="@(Store.Current.RegistrationPasswordHash is null ? "Not set." : "Set. Leave empty to keep it.")" />
+        </MudPaper>
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-    <MudText Typo="Typo.h6" HtmlTag="h2">Password recovery by email</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-        "Forgot password?" emails a link to the address on a local admin's account (set it on Your account). Two-factor
-        sign-in still applies.
-    </MudText>
-    <MudSwitch @bind-Value="_recovery" Color="Color.Primary" Label="Allow password recovery" />
-    <MudTextField @bind-Value="_host" Label="Mail server (SMTP)" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <MudNumericField T="int" @bind-Value="_port" Min="1" Max="65535" Label="Port" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <MudSelect T="string" @bind-Value="_security" Label="Security" Variant="Variant.Outlined" Class="mt-4">
-        <MudSelectItem Value="@(MailSettings.SecurityStartTls)">STARTTLS (usually 587)</MudSelectItem>
-        <MudSelectItem Value="@(MailSettings.SecurityTls)">TLS (usually 465)</MudSelectItem>
-        <MudSelectItem Value="@(MailSettings.SecurityNone)">None (no password)</MudSelectItem>
-    </MudSelect>
-    <MudTextField @bind-Value="_user" Label="Mail user name (optional)" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
-    <MudTextField @bind-Value="_password" Label="Mail password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="new-password"
-                  HelperText="@(Store.Current.MailPasswordProtected is null ? "Stored encrypted." : "Stored (encrypted). Leave empty to keep it.")" />
-    <MudTextField @bind-Value="_from" Label="Sender address" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <div class="rg-field-row mt-4">
-        <MudTextField @bind-Value="_testTo" Label="Send a test email to" Variant="Variant.Outlined" Immediate="true" />
-        <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Send test</MudButton>
-    </div>
-</MudPaper>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Password recovery by email</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                "Forgot password?" emails a link to the address on a local admin's account (set it on Your account). Two-factor
+                sign-in still applies.
+            </MudText>
+            <MudSwitch @bind-Value="_recovery" Color="Color.Primary" Label="Allow password recovery" />
+            <MudTextField @bind-Value="_host" Label="Mail server (SMTP)" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudNumericField T="int" @bind-Value="_port" Min="1" Max="65535" Label="Port" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudSelect T="string" @bind-Value="_security" Label="Security" Variant="Variant.Outlined" Class="mt-4">
+                <MudSelectItem Value="@(MailSettings.SecurityStartTls)">STARTTLS (usually 587)</MudSelectItem>
+                <MudSelectItem Value="@(MailSettings.SecurityTls)">TLS (usually 465)</MudSelectItem>
+                <MudSelectItem Value="@(MailSettings.SecurityNone)">None (no password)</MudSelectItem>
+            </MudSelect>
+            <MudTextField @bind-Value="_user" Label="Mail user name (optional)" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
+            <MudTextField @bind-Value="_password" Label="Mail password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="new-password"
+                          HelperText="@(Store.Current.MailPasswordProtected is null ? "Stored encrypted." : "Stored (encrypted). Leave empty to keep it.")" />
+            <MudTextField @bind-Value="_from" Label="Sender address" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <div class="rg-field-row mt-4">
+                <MudTextField @bind-Value="_testTo" Label="Send a test email to" Variant="Variant.Outlined" Immediate="true" />
+                <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Send test</MudButton>
+            </div>
+        </MudPaper>
 
-@if (_message is { } message)
-{
-    <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
-}
-<UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
+        @if (_message is { } message)
+        {
+            <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
+        }
+        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
+    </ChildContent>
+    <Otherwise>
+        <a class="rg-button rg-button-link" href="/settings/sign-in/local" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
 
 @code {
     [CascadingParameter]

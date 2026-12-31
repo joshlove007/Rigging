@@ -11,59 +11,66 @@
 <MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Sign-in page</MudText>
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings">
-    <MudSelect T="string" @bind-Value="_layout" Label="Layout" Variant="Variant.Outlined"
-               HelperText="Only matters when a provider is on. /signin?local=1 always shows the local form.">
-        <MudSelectItem T="string" Value="@SignInPageSettings.LayoutSsoFirst">Provider buttons first</MudSelectItem>
-        <MudSelectItem T="string" Value="@SignInPageSettings.LayoutClassic">Form first</MudSelectItem>
-        <MudSelectItem T="string" Value="@SignInPageSettings.LayoutSsoOnly">Provider buttons only</MudSelectItem>
-    </MudSelect>
-    <MudTextField @bind-Value="_title" Label="Heading" Placeholder="Sign in" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-    <MudTextField @bind-Value="_text" Label="Text under the heading" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+    <ChildContent>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudSelect T="string" @bind-Value="_layout" Label="Layout" Variant="Variant.Outlined"
+                       HelperText="Only matters when a provider is on. /signin?local=1 always shows the local form.">
+                <MudSelectItem T="string" Value="@SignInPageSettings.LayoutSsoFirst">Provider buttons first</MudSelectItem>
+                <MudSelectItem T="string" Value="@SignInPageSettings.LayoutClassic">Form first</MudSelectItem>
+                <MudSelectItem T="string" Value="@SignInPageSettings.LayoutSsoOnly">Provider buttons only</MudSelectItem>
+            </MudSelect>
+            <MudTextField @bind-Value="_title" Label="Heading" Placeholder="Sign in" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudTextField @bind-Value="_text" Label="Text under the heading" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
 
-    <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Links</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted">
-        Links to your identity provider's own pages. Rigging's recovery and registration, when on, replace the first and last.
-    </MudText>
-    <div class="rg-field-row mt-2">
-        <MudTextField @bind-Value="_resetUrl" Label="Forgot password link" Variant="Variant.Outlined" Immediate="true" />
-        <MudTextField @bind-Value="_resetText" Label="Text" Placeholder="Forgot password?" Variant="Variant.Outlined" Immediate="true" />
-    </div>
-    <div class="rg-field-row mt-2">
-        <MudTextField @bind-Value="_usernameUrl" Label="Forgot username link" Variant="Variant.Outlined" Immediate="true" />
-        <MudTextField @bind-Value="_usernameText" Label="Text" Placeholder="Forgot username?" Variant="Variant.Outlined" Immediate="true" />
-    </div>
-    <div class="rg-field-row mt-2">
-        <MudTextField @bind-Value="_registerUrl" Label="Create account link" Variant="Variant.Outlined" Immediate="true" />
-        <MudTextField @bind-Value="_registerText" Label="Text" Placeholder="Create account" Variant="Variant.Outlined" Immediate="true" />
-    </div>
-    <MudSwitch @bind-Value="_newTab" Color="Color.Primary" Label="Open links in a new tab" />
+            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Links</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted">
+                Links to your identity provider's own pages. Rigging's recovery and registration, when on, replace the first and last.
+            </MudText>
+            <div class="rg-field-row mt-2">
+                <MudTextField @bind-Value="_resetUrl" Label="Forgot password link" Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_resetText" Label="Text" Placeholder="Forgot password?" Variant="Variant.Outlined" Immediate="true" />
+            </div>
+            <div class="rg-field-row mt-2">
+                <MudTextField @bind-Value="_usernameUrl" Label="Forgot username link" Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_usernameText" Label="Text" Placeholder="Forgot username?" Variant="Variant.Outlined" Immediate="true" />
+            </div>
+            <div class="rg-field-row mt-2">
+                <MudTextField @bind-Value="_registerUrl" Label="Create account link" Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_registerText" Label="Text" Placeholder="Create account" Variant="Variant.Outlined" Immediate="true" />
+            </div>
+            <MudSwitch @bind-Value="_newTab" Color="Color.Primary" Label="Open links in a new tab" />
 
-    <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Background photo</MudText>
-    <MudText Typo="Typo.body2" Class="rg-muted">
-        @(_upload is not null ? "The new photo is used once you save." : Store.Current.Background is null ? "None." : "A photo is set.")
-        Shown to anyone who opens the sign-in page.
-    </MudText>
-    <div class="rg-field-row mt-2">
-        <MudFileUpload T="IBrowserFile" Accept=".jpg,.jpeg,.png,.gif,.webp" FilesChanged="ReadAsync">
-            <CustomContent>
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Choose photo</MudButton>
-            </CustomContent>
-        </MudFileUpload>
-        @if (Store.Current.Background is not null)
-        {
-            <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="() => SaveAsync(removeBackground: true)">Remove</MudButton>
-        }
-    </div>
-    <MudNumericField T="int" @bind-Value="_dim" Label="Darken the photo (%)" Min="@SignInPageSettings.MinDim" Max="@SignInPageSettings.MaxDim" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Background photo</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted">
+                @(_upload is not null ? "The new photo is used once you save." : Store.Current.Background is null ? "None." : "A photo is set.")
+                Shown to anyone who opens the sign-in page.
+            </MudText>
+            <div class="rg-field-row mt-2">
+                <MudFileUpload T="IBrowserFile" Accept=".jpg,.jpeg,.png,.gif,.webp" FilesChanged="ReadAsync">
+                    <CustomContent>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Choose photo</MudButton>
+                    </CustomContent>
+                </MudFileUpload>
+                @if (Store.Current.Background is not null)
+                {
+                    <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="() => SaveAsync(removeBackground: true)">Remove</MudButton>
+                }
+            </div>
+            <MudNumericField T="int" @bind-Value="_dim" Label="Darken the photo (%)" Min="@SignInPageSettings.MinDim" Max="@SignInPageSettings.MaxDim" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
 
-    @if (_error is { } error)
-    {
-        <MudAlert Severity="Severity.Error" Class="mt-4">@error</MudAlert>
-    }
-    <p class="mt-4"><a href="/signin?preview=1" target="_blank" rel="noopener">Preview the sign-in page</a> (saved settings only)</p>
-</MudPaper>
-<UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="() => SaveAsync(removeBackground: false)" OnDiscard="Discard" />
+            @if (_error is { } error)
+            {
+                <MudAlert Severity="Severity.Error" Class="mt-4">@error</MudAlert>
+            }
+            <p class="mt-4"><a href="/signin?preview=1" target="_blank" rel="noopener">Preview the sign-in page</a> (saved settings only)</p>
+        </MudPaper>
+        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="() => SaveAsync(removeBackground: false)" OnDiscard="Discard" />
+    </ChildContent>
+    <Otherwise>
+        <a class="rg-button rg-button-link" href="/settings/sign-in/page" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
 
 @code {
     [CascadingParameter]

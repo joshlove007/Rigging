@@ -49,28 +49,35 @@
     {
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
             <MudText Typo="Typo.h6" HtmlTag="h2">Password, email and recovery codes</MudText>
-        <MudTextField @bind-Value="_current_password" Label="Current password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" autocomplete="current-password" Immediate="true" />
-        <div class="rg-field-row mt-4">
-            <MudTextField @bind-Value="_newPassword" Label="New password" InputType="InputType.Password" Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ChangePasswordAsync">Change password</MudButton>
-        </div>
-        <div class="rg-field-row mt-4">
-            <MudTextField @bind-Value="_email" Label="Email (for password recovery)" Variant="Variant.Outlined" Immediate="true" />
-            <MudButton Variant="Variant.Outlined" OnClick="SaveEmailAsync">Save email</MudButton>
-        </div>
-        <MudText Typo="Typo.body2" Class="rg-muted mt-4">
-            Recovery codes sign you in when you don't have your authenticator. Each works once.
-            @(admin.RecoveryCodes is { Length: > 0 } left ? $"{left.Split(' ').Length} left." : "You have none.")
-        </MudText>
-        <MudButton Variant="Variant.Outlined" OnClick="NewCodesAsync" Class="mt-2">New recovery codes</MudButton>
-        @if (_codes is not null)
-        {
-            <MudAlert Severity="Severity.Success" Class="mt-4" ContentAlignment="HorizontalAlignment.Left">
-                Save these now; they won't be shown again.
-                <pre class="rg-codes">@string.Join('\n', _codes)</pre>
-                <Rigging.Web.Components.Parts.CopyBox Value="@string.Join(' ', _codes)" Label="Recovery codes" />
-            </MudAlert>
-        }
+        <Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+            <ChildContent>
+            <MudTextField @bind-Value="_current_password" Label="Current password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" autocomplete="current-password" Immediate="true" />
+            <div class="rg-field-row mt-4">
+                <MudTextField @bind-Value="_newPassword" Label="New password" InputType="InputType.Password" Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ChangePasswordAsync">Change password</MudButton>
+            </div>
+            <div class="rg-field-row mt-4">
+                <MudTextField @bind-Value="_email" Label="Email (for password recovery)" Variant="Variant.Outlined" Immediate="true" />
+                <MudButton Variant="Variant.Outlined" OnClick="SaveEmailAsync">Save email</MudButton>
+            </div>
+            <MudText Typo="Typo.body2" Class="rg-muted mt-4">
+                Recovery codes sign you in when you don't have your authenticator. Each works once.
+                @(admin.RecoveryCodes is { Length: > 0 } left ? $"{left.Split(' ').Length} left." : "You have none.")
+            </MudText>
+            <MudButton Variant="Variant.Outlined" OnClick="NewCodesAsync" Class="mt-2">New recovery codes</MudButton>
+            @if (_codes is not null)
+            {
+                <MudAlert Severity="Severity.Success" Class="mt-4" ContentAlignment="HorizontalAlignment.Left">
+                    Save these now; they won't be shown again.
+                    <pre class="rg-codes">@string.Join('\n', _codes)</pre>
+                    <Rigging.Web.Components.Parts.CopyBox Value="@string.Join(' ', _codes)" Label="Recovery codes" />
+                </MudAlert>
+            }
+            </ChildContent>
+            <Otherwise>
+                <a class="rg-button rg-button-link" href="/account" target="_blank" rel="noopener">Open your account in a new tab</a>
+            </Otherwise>
+        </Rigging.Web.Components.Tokens.TopLevelOnly>
         </MudPaper>
     }
 
