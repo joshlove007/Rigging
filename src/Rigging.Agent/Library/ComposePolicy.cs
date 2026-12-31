@@ -116,7 +116,7 @@ internal sealed partial class ComposePolicy
 
     /// <param name="document">The compose file as a JSON document.</param>
     /// <param name="envText">The <c>.env</c> text, possibly empty.</param>
-    /// <param name="folders">The folders allowed in Settings, Containers.</param>
+    /// <param name="folders">The folders allowed in Settings, Container managers.</param>
     /// <param name="containers">The host's containers, for folders, ports and names already taken.</param>
     /// <param name="folder">What a folder looks like to the agent.</param>
     public static ComposeVerdict Check(
@@ -1025,8 +1025,8 @@ internal sealed partial class ComposePolicy
         if (root is null)
         {
             Refuse(_folders.Count == 0
-                ? $"`{shown}`: no folder on this computer is allowed yet. Use a named volume, or allow a folder in Settings, Containers, and use a sub-folder named {_project} in it."
-                : $"`{shown}`: this app may only use its own folder, {_folders[0].TrimEnd('/')}/{_project}, or a named volume. Allowed folders are in Settings, Containers.");
+                ? $"`{shown}`: no folder on this computer is allowed yet. Use a named volume, or allow a folder in Settings, Container managers, and use a sub-folder named {_project} in it."
+                : $"`{shown}`: this app may only use its own folder, {_folders[0].TrimEnd('/')}/{_project}, or a named volume. Allowed folders are in Settings, Container managers.");
             return;
         }
 

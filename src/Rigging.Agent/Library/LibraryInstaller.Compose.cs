@@ -15,7 +15,7 @@ internal sealed partial class LibraryInstaller
 {
     private const int MaxSealed = 500_000;
 
-    /// <summary>The folders allowed in Settings, Containers.</summary>
+    /// <summary>The folders allowed in Settings, Container managers.</summary>
     public Func<IReadOnlyList<string>> Folders { get; init; } = () => [];
 
     /// <summary>Opens what was sealed to this agent; throws when it can't.</summary>
