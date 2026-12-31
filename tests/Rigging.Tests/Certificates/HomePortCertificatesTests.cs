@@ -329,6 +329,81 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         Assert.NotNull(_homePort.Certs["wildcard"].PreviousFingerprint);
     }
 
+    [Fact]
+    public async Task In_test_mode_a_renewal_tries_staging_and_leaves_HomePort_as_it_is()
+    {
+        var services = await StartAsync();
+        await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+        var fingerprint = _homePort.Certs["wildcard"].Fingerprint;
+        await Service(services).SetTestModeAsync(true, Admin, Ct);
+
+        for (var i = 0; i < HomePortCertificates.WeeklyLimit + 1; i++)
+        {
+            var result = await Service(services).RenewAsync("homeport", "wildcard", null, false, Admin, Ct);
+            Assert.True(result.Health == CertHealth.Ok, result.Message);
+            Assert.Contains("Test passed", result.Message, StringComparison.Ordinal);
+        }
+
+        Assert.Equal(HomePortCertificates.WeeklyLimit + 1, _issuing.StagingOrders);
+        Assert.Equal(fingerprint, _homePort.Certs["wildcard"].Fingerprint);
+        Assert.Single(_homePort.Log, l => l.Method == "PUT");
+        // Test orders don't count against Let's Encrypt's weekly limit.
+        Assert.Single((await StateAsync(services)).Issued);
+        Assert.Contains(HomePortCertificates.TestAction, await AuditAsync(services));
+
+        // A new key is for a key someone else may have, so it's never a test.
+        Assert.Equal(CertHealth.Ok, (await Service(services).RenewAsync("homeport", "wildcard", null, true, Admin, Ct)).Health);
+        Assert.Equal(HomePortCertificates.WeeklyLimit + 1, _issuing.StagingOrders);
+        Assert.NotEqual(fingerprint, _homePort.Certs["wildcard"].Fingerprint);
+    }
+
+    [Fact]
+    public async Task Testing_other_names_does_not_change_what_a_certificate_is_renewed_with()
+    {
+        var services = await StartAsync();
+        await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+        await Service(services).SetTestModeAsync(true, Admin, Ct);
+
+        await Service(services).RenewAsync("homeport", "wildcard", [Names[0]], false, Admin, Ct);
+
+        Assert.Equal(Names.Order(StringComparer.Ordinal), (await StateAsync(services)).Entries["homeport/wildcard"].Names!.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_new_certificate_only_tested_is_not_ordered_for_real_by_the_scheduled_run()
+    {
+        var services = await StartAsync();
+        await Service(services).SetTestModeAsync(true, Admin, Ct);
+        await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+
+        await Service(services).RunDueAsync(Ct);
+
+        Assert.Equal(1, _issuing.Orders);
+        Assert.DoesNotContain(_homePort.Log, l => l.Method == "PUT");
+        var row = Assert.Single((await Service(services).ReadAsync("homeport", Ct)).Rows);
+        Assert.Contains("Only tested", row.Message, StringComparison.Ordinal);
+
+        await Service(services).SetTestModeAsync(false, Admin, Ct);
+        Assert.Equal(CertHealth.Ok, (await Service(services).RenewAsync("homeport", "wildcard", null, false, Admin, Ct)).Health);
+        Assert.Equal("ok", _homePort.Certs["wildcard"].State);
+    }
+
+    [Fact]
+    public async Task A_failed_test_is_no_alert_and_holds_nothing_back()
+    {
+        var services = await StartAsync();
+        await Service(services).SetTestModeAsync(true, Admin, Ct);
+        _issuing.Answer = new IssueOutcome(false, null, "acme.challenge-invalid", "The record wasn't seen.", Staging: true);
+
+        var result = await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+
+        Assert.Equal((CertHealth.Problem, "Test failed: The record wasn't seen."), (result.Health, result.Message));
+        Assert.DoesNotContain(HomePortCertificates.FailedAction, await AuditAsync(services));
+        var state = await StateAsync(services);
+        Assert.Null(state.Entries["homeport/wildcard"].NextTry);
+        Assert.Empty(state.Issued);
+    }
+
     [Theory]
     [InlineData(404, "certificates.no-previous", CertHealth.Ok)]
     [InlineData(409, "certificates.last-one", CertHealth.Problem)]

@@ -9,13 +9,15 @@ namespace Rigging.Web.Certificates;
 /// <summary>What getting a certificate signed came to.</summary>
 /// <param name="MaybeIssued">The answer was lost after the order may have gone through: it counts against Let's Encrypt's limit.</param>
 /// <param name="NeedsSetup">Nothing was tried because something has to be set up first (<see cref="Message"/> says what).</param>
+/// <param name="Staging">The order went to Let's Encrypt's staging service.</param>
 public sealed record IssueOutcome(
-    bool Ok, string? ChainPem, string? Code, string Message, bool MaybeIssued = false, bool NeedsSetup = false, string? Host = null);
+    bool Ok, string? ChainPem, string? Code, string Message, bool MaybeIssued = false, bool NeedsSetup = false, string? Host = null,
+    bool Staging = false);
 
 /// <summary>Gets a signing request signed. The control plane's side holds no DNS credential; tests fake this.</summary>
 public interface ICertificateIssuing
 {
-    Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, CancellationToken ct);
+    Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool staging, CancellationToken ct);
 }
 
 /// <summary>
@@ -27,7 +29,7 @@ internal sealed class AgentCertificateIssuing(DnsService dns, AgentConnections a
     /// <summary>An ACME order waits for DNS to spread, so it gets minutes, not seconds.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromMinutes(10);
 
-    public async Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, CancellationToken ct)
+    public async Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool staging, CancellationToken ct)
     {
         var first = names[0].StartsWith("*.", StringComparison.Ordinal) ? names[0][2..] : names[0];
         if (await dns.FindZoneAsync(first, ct) is not var (host, zone))
@@ -38,12 +40,13 @@ internal sealed class AgentCertificateIssuing(DnsService dns, AgentConnections a
         try
         {
             var result = await agents.AskAsync<CertIssueResult>(host.Id, AgentOps.CertIssue,
-                new CertIssueArgs(Convert.ToBase64String(csrDer), names, CertIssueArgs.Dns01, zone), ct, Timeout);
-            return result.Ok && result.ChainPem is { Length: > 0 }
+                new CertIssueArgs(Convert.ToBase64String(csrDer), names, CertIssueArgs.Dns01, zone, staging), ct, Timeout);
+            IssueOutcome outcome = result.Ok && result.ChainPem is { Length: > 0 }
                 ? new(true, result.ChainPem, null, "Issued.", Host: host.Name)
                 : new(false, null, result.Code, Describe(result.Code, result.Message), NeedsSetup: result.Code == CertIssueCodes.DnsNotSetUp,
                     // A timeout may come after the order was finalised: count it, to stay under Let's Encrypt's limit.
                     MaybeIssued: result.Code == "acme.timeout", Host: host.Name);
+            return outcome with { Staging = result.Staging };
         }
         catch (AgentCallException e)
         {

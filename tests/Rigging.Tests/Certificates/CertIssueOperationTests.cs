@@ -66,6 +66,18 @@ public sealed class CertIssueOperationTests
     }
 
     [Fact]
+    public async Task A_test_order_goes_to_the_staging_directory_and_says_so()
+    {
+        var acme = new FakeAcme(new AcmeResult(true, "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n", DateTimeOffset.UtcNow.AddDays(90), null, null));
+
+        var result = await Operation(acme).IssueAsync(new CertIssueArgs(Csr(Names), Names, Staging: true), Ct);
+
+        Assert.True(result is { Ok: true, Staging: true });
+        Assert.Equal(AcmeDirectories.LetsEncryptStaging, acme.Order!.Directory);
+        Assert.False((await Operation(acme).IssueAsync(new CertIssueArgs(Csr(Names), Names), Ct)).Staging);
+    }
+
+    [Fact]
     public async Task Refusals_come_back_as_codes()
     {
         var acme = new FakeAcme(new AcmeResult(true, "x", null, null, null));

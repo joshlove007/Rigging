@@ -20,19 +20,16 @@ namespace Rigging.Agent.Channel;
 /// <summary>The <c>pair</c> and <c>run</c> commands.</summary>
 internal static class ChannelCommands
 {
-    /// <summary>Set to <c>staging</c> for Let's Encrypt's staging directory, to try certificates out; production otherwise.</summary>
-    internal const string AcmeDirectorySetting = "RIGGING_ACME_DIRECTORY";
-
     /// <summary>
     /// The agent's <c>cert.issue</c>, as <c>run</c> builds it: the ACME client with its account key in the secret store,
-    /// the agent's own DNS for the challenges, and the directory <see cref="AcmeDirectorySetting"/> picks. Dispose the
-    /// handler with the agent.
+    /// the agent's own DNS for the challenges, and Let's Encrypt (staging when a request asks for it). Dispose the handler
+    /// with the agent.
     /// </summary>
     internal static (CertIssueOperation Operation, HttpMessageHandler Handler) CertIssueFor(
-        SecretStore secrets, DnsRecords dns, Func<string, string?> environment, TextWriter log)
+        SecretStore secrets, DnsRecords dns, TextWriter log)
     {
         var (acme, handler) = AcmeClient.Live(secrets, log);
-        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.For(environment(AcmeDirectorySetting))), handler);
+        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.LetsEncrypt), handler);
     }
 
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
@@ -123,7 +120,7 @@ internal static class ChannelCommands
                 // The challenge records it sets and removes for an ACME order go to the agent's log.
                 Log = Console.Out,
             };
-            var (certs, acmeHandler) = CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable, Console.Out);
+            var (certs, acmeHandler) = CertIssueFor(secrets, dns, Console.Out);
             using var acmeHttp = acmeHandler;
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);

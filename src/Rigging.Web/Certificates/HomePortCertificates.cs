@@ -59,6 +59,37 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
     public const string FailedAction = "certificates.failed";
     public const string RenewedAction = "certificates.renewed";
 
+    /// <summary>A test order in test mode, whether it passed or not. Not an alert: someone is watching it.</summary>
+    public const string TestAction = "certificates.test";
+
+    /// <summary>The setting for test mode: "true" while it's on.</summary>
+    public const string TestModeKey = "certificates.test-mode";
+
+    /// <summary>
+    /// Test mode: "Renew now" and "Get a certificate" order from Let's Encrypt's staging service and send HomePort no
+    /// certificate. The scheduled renewals and "Replace key" are always real.
+    /// </summary>
+    public static async Task<bool> TestModeAsync(RiggingDb db, CancellationToken ct = default) =>
+        (await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == TestModeKey, ct))?.Value == "true";
+
+    public async Task SetTestModeAsync(bool on, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == TestModeKey, ct);
+        if (row is null)
+        {
+            row = new Setting { Key = TestModeKey };
+            db.Settings.Add(row);
+        }
+
+        row.Value = on ? "true" : "false";
+        row.UpdatedAt = time.GetUtcNow();
+        AuditLog.Add(db, actor.Name, "certificates.test-mode", on ? "Certificate test mode turned on" : "Certificate test mode turned off", actor.Address);
+        await db.SaveChangesAsync(ct);
+    }
+
     /// <summary>Let's Encrypt's limit for the exact same set of names.</summary>
     public const int WeeklyLimit = 5;
 
@@ -279,6 +310,11 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             message = waiting;
         }
 
+        if (entry?.TestOnly == true && c.Fingerprint is null)
+        {
+            message = "Only tested so far. With test mode off, Renew now gets the real certificate.";
+        }
+
         return new(c, names, health, label, message.Trim(), renewAt, names.Count > 0);
     }
 
@@ -288,7 +324,8 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
     /// </summary>
     internal static bool IsDue(HomePortCertificate c, CertEntry? entry, DateTimeOffset now)
     {
-        if (!c.IsRiggings || NamesOf(c, entry).Count == 0 || entry?.NextTry > now)
+        // A new id that was only tested waits for someone to ask for the real one.
+        if (!c.IsRiggings || NamesOf(c, entry).Count == 0 || entry?.NextTry > now || (entry?.TestOnly == true && c.Fingerprint is null))
         {
             return false;
         }
@@ -328,7 +365,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             {
                 if (IsDue(row.Certificate, state.Entries.GetValueOrDefault(EntryKey(portal.Id, row.Certificate.Id)), time.GetUtcNow()))
                 {
-                    await RenewAsync(portal.Id, row.Certificate.Id, null, false, new Actor(AuditLog.System), ct, wait: true);
+                    await RenewAsync(portal.Id, row.Certificate.Id, null, false, new Actor(AuditLog.System), ct, scheduled: true);
                 }
             }
         }
@@ -340,10 +377,11 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
     /// the new certificate is in, Rigging destroys the previous one's key.
     /// </summary>
     public async Task<CertResult> RenewAsync(
-        string portalId, string id, IReadOnlyList<string>? names, bool newKey, Actor actor, CancellationToken ct, bool wait = false)
+        string portalId, string id, IReadOnlyList<string>? names, bool newKey, Actor actor, CancellationToken ct, bool scheduled = false)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (wait)
+        // The scheduled run waits its turn; a click is told to try again.
+        if (scheduled)
         {
             await _running.WaitAsync(ct);
         }
@@ -356,7 +394,7 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
         {
             Running = EntryKey("", id);
             await using var scope = scopes.CreateAsyncScope();
-            var run = new Run(this, scope.ServiceProvider, portalId, id, actor, ct);
+            var run = new Run(this, scope.ServiceProvider, portalId, id, actor, scheduled, ct);
             var result = await run.ExecuteAsync(names, newKey);
             return result;
         }
@@ -413,7 +451,8 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
     }
 
     /// <summary>One renewal, step by step. Each step is audited; the state is saved before anything that can't be taken back.</summary>
-    private sealed class Run(HomePortCertificates owner, IServiceProvider services, string portalId, string id, Actor actor, CancellationToken ct)
+    private sealed class Run(
+        HomePortCertificates owner, IServiceProvider services, string portalId, string id, Actor actor, bool scheduled, CancellationToken ct)
     {
         private readonly RiggingDb _db = services.GetRequiredService<RiggingDb>();
         private readonly HomePortClient _client = services.GetRequiredService<HomePortClient>();
@@ -475,8 +514,16 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                 return await FailAsync(CertHealth.Problem, "A new key must keep every name the certificate covers today.");
             }
 
+            // A test never touches what a real renewal has waiting.
+            var test = !scheduled && !newKey && await TestModeAsync(_db, ct);
+            if (test && (_entry.Delivery is not null || _entry.DeletePrevious is not null))
+            {
+                return new(CertHealth.Problem, "A real change to this certificate is still waiting to finish, so nothing was tested. Turn test mode off and press Renew now.");
+            }
+
             _askedBefore = _entry.Names;
-            _entry = _entry with { Names = names };
+            var has = current.Certificate?.Fingerprint is not null;
+            _entry = _entry with { Names = names, TestOnly = test && !has };
 
             // A Replace key that didn't finish: while the compromised certificate is still the current one, carry on
             // with a new key, and never call the delete done.
@@ -550,32 +597,62 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             // Counted before it's sent: an order whose answer is lost may still have been issued.
             _state = _state with { Issued = [.. _state.Issued, new IssuedSet(nameSet, owner.Time.GetUtcNow())] };
             await SaveEntryAsync();
-            await AuditAsync("certificates.issue", $"{_label} ({string.Join(", ", names)}): asked Let's Encrypt through DNS-01");
+            await AuditAsync("certificates.issue",
+                $"{_label} ({string.Join(", ", names)}): asked Let's Encrypt{(test ? "'s staging service (test)" : "")} through DNS-01");
 
-            var issued = await services.GetRequiredService<ICertificateIssuing>().IssueAsync(csrDer, names, ct);
+            var issued = await services.GetRequiredService<ICertificateIssuing>().IssueAsync(csrDer, names, test, ct);
+
+            // Nothing was issued, or only a staging certificate: it doesn't count against Let's Encrypt's limit.
+            if (issued.Staging || (!issued.Ok && !issued.MaybeIssued))
+            {
+                var mine = _state.Issued.LastOrDefault(i => i.NameSet == nameSet);
+                _state = _state with { Issued = [.. _state.Issued.Where(i => !ReferenceEquals(i, mine))] };
+            }
+
             if (!issued.Ok || issued.ChainPem is not { } chain)
             {
-                if (!issued.MaybeIssued)
-                {
-                    // Nothing was issued: give the count back.
-                    var mine = _state.Issued.LastOrDefault(i => i.NameSet == nameSet);
-                    _state = _state with { Issued = [.. _state.Issued.Where(i => !ReferenceEquals(i, mine))] };
-                }
-
-                return await FailAsync(issued.NeedsSetup ? CertHealth.NeedsSetup : CertHealth.Problem, issued.Message);
+                return test
+                    ? await TestedAsync(false, issued.Message, has)
+                    : await FailAsync(issued.NeedsSetup ? CertHealth.NeedsSetup : CertHealth.Problem, issued.Message);
             }
 
             var (leaf, problem) = ChainCheck.Check(chain, csrDer, names, owner.Time.GetUtcNow());
             if (leaf is null)
             {
-                return await FailAsync(CertHealth.Problem, $"The new certificate failed Rigging's own check, so it wasn't sent: {problem}");
+                return test
+                    ? await TestedAsync(false, $"The certificate failed Rigging's own check: {problem}", has)
+                    : await FailAsync(CertHealth.Problem, $"The new certificate failed Rigging's own check, so it wasn't sent: {problem}");
             }
+
+            if (issued.Staging)
+            {
+                return await TestedAsync(true, "", has);
+            }
+
+            // An agent from before test mode got a real certificate anyway, so it's used.
+            _entry = _entry with { TestOnly = false };
 
             var delivery = new Delivery(request.RequestId!, chain, leaf.Fingerprint, names, Guid.NewGuid().ToString("N"));
             _entry = _entry with { Delivery = delivery };
             await SaveEntryAsync();
             await AuditAsync("certificates.issued", $"{_label}: issued{(issued.Host is { } host ? $" through {host}" : "")}, fingerprint {leaf.Fingerprint[..16]}…, until {Day(leaf.NotAfter)}");
             return await DeliverAsync(delivery) ?? await FailAsync(CertHealth.Problem, "HomePort no longer takes that chain. Renew now starts a new request.");
+        }
+
+        private async Task<CertResult> TestedAsync(bool passed, string problem, bool has)
+        {
+            var message = passed
+                ? "Test passed: Let's Encrypt's staging service issued a certificate for these names, so DNS works. It wasn't sent to HomePort. Turn test mode off to get a real one."
+                : $"Test failed: {problem}";
+            // The names a certificate is renewed with stay the ones it had before the test.
+            if (has)
+            {
+                _entry = _entry with { Names = _askedBefore };
+            }
+
+            await SaveEntryAsync();
+            await AuditAsync(TestAction, $"{_label}: {message}");
+            return new(passed ? CertHealth.Ok : CertHealth.Problem, message);
         }
 
         private sealed record Requested(string? RequestId, string? Csr, CertResult? Failure);
@@ -857,6 +934,9 @@ internal sealed record CertEntry
 
     /// <summary>A compromised key to destroy once the new certificate is in.</summary>
     public PreviousToDelete? DeletePrevious { get; init; }
+
+    /// <summary>A new id that has only had test orders: the scheduled run leaves it until someone asks for the real one.</summary>
+    public bool TestOnly { get; init; }
 }
 
 internal sealed record PostKey(string Key, string Signature, DateTimeOffset At);

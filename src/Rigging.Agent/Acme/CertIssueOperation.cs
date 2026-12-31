@@ -9,11 +9,16 @@ namespace Rigging.Agent.Acme;
 /// for, so the control plane can't get a certificate for names it didn't say. No DNS credential ever leaves the agent.
 /// </summary>
 /// <param name="solverFor">The solver for these names and zone hint, or null when this agent manages none of them.</param>
+/// <param name="directory">The directory for a real certificate.</param>
+/// <param name="staging">The one for a test order (<see cref="CertIssueArgs.Staging"/>).</param>
 internal sealed partial class CertIssueOperation(
-    IAcmeIssuer issuer, Func<IReadOnlyList<string>, string?, IDnsChallengeSolver?> solverFor, Uri directory)
+    IAcmeIssuer issuer, Func<IReadOnlyList<string>, string?, IDnsChallengeSolver?> solverFor, Uri directory, Uri? staging = null)
 {
-    /// <summary>The ACME directory it orders from.</summary>
+    /// <summary>The ACME directory it orders real certificates from.</summary>
     internal Uri Directory => directory;
+
+    /// <summary>The one a test order goes to.</summary>
+    internal Uri StagingDirectory => staging ?? AcmeDirectories.LetsEncryptStaging;
 
     public static readonly Uri LetsEncrypt = new("https://acme-v02.api.letsencrypt.org/directory");
 
@@ -26,6 +31,12 @@ internal sealed partial class CertIssueOperation(
     public async Task<CertIssueResult> IssueAsync(CertIssueArgs args, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(args);
+        // Every answer says which service it was, a refusal too.
+        return await OrderAsync(args, ct) with { Staging = args.Staging };
+    }
+
+    private async Task<CertIssueResult> OrderAsync(CertIssueArgs args, CancellationToken ct)
+    {
         if (args.Challenge != CertIssueArgs.Dns01)
         {
             return Refused(CertIssueCodes.ChallengeNotSupported, "Only the dns-01 challenge is offered.");
@@ -62,7 +73,7 @@ internal sealed partial class CertIssueOperation(
             return Refused(CertIssueCodes.DnsNotSetUp, "This agent doesn't manage DNS for all of these names.");
         }
 
-        var result = await issuer.IssueAsync(new AcmeOrder(der, names, directory), solver, ct);
+        var result = await issuer.IssueAsync(new AcmeOrder(der, names, args.Staging ? StagingDirectory : directory), solver, ct);
         if (result.Ok)
         {
             return result.ChainPem is { Length: > 0 } chain

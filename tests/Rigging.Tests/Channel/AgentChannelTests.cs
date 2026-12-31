@@ -170,22 +170,21 @@ public sealed class AgentChannelTests
         }
     }
 
-    [Theory]
-    [InlineData(null, "https://acme-v02.api.letsencrypt.org/directory")]
-    [InlineData("staging", "https://acme-staging-v02.api.letsencrypt.org/directory")]
-    public async Task The_run_command_wires_cert_issue_into_the_agent(string? setting, string directory)
+    [Fact]
+    public async Task The_run_command_wires_cert_issue_into_the_agent()
     {
         // Built the way `run` builds it (ChannelCommands.CertIssueFor), not by hand.
         var state = Directory.CreateTempSubdirectory("rigging-agent-").FullName;
         try
         {
-            string? Environment(string name) => name == Rigging.Agent.Channel.ChannelCommands.AcmeDirectorySetting ? setting : null;
+            static string? Environment(string name) => null;
             var secrets = new Rigging.Agent.Secrets.SecretStore(state, TimeProvider.System);
             var settings = new Rigging.Agent.Settings.AgentSettings(state, Environment, secrets);
             using var dns = new Rigging.Agent.Dns.DnsRecords(settings, state, Rigging.Agent.Dns.DnsRecords.CreateHandler(), TimeProvider.System);
-            var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, Environment, TextWriter.Null);
+            var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, TextWriter.Null);
             using var acmeHttp = handler;
-            Assert.Equal(new Uri(directory), certs.Directory);
+            Assert.Equal(new Uri("https://acme-v02.api.letsencrypt.org/directory"), certs.Directory);
+            Assert.Equal(new Uri("https://acme-staging-v02.api.letsencrypt.org/directory"), certs.StagingDirectory);
 
             using var controlPlane = SigningKey.Create();
             using var agentKey = SigningKey.Create();
@@ -223,7 +222,7 @@ public sealed class AgentChannelTests
         }
 
         var source = await File.ReadAllTextAsync(Path.Combine(root!.FullName, "src", "Rigging.Agent", "Channel", "ChannelCommands.cs"), CancellationToken.None);
-        Assert.Contains("CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable", source, StringComparison.Ordinal);
+        Assert.Contains("CertIssueFor(secrets, dns, Console.Out)", source, StringComparison.Ordinal);
         Assert.Contains("Certs = certs,", source, StringComparison.Ordinal);
     }
 
