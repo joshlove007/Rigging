@@ -13,6 +13,8 @@ public static class ExpirySetup
         services.AddSingleton(sp => TlsProbes.For(sp.GetRequiredService<AgentConnections>()));
         services.AddExpirySource<TlsExpirySource>();
         services.AddExpirySource<RiggingExpirySource>();
+        // Before the connections: a secret both list (by the same key) is kept from the store, which says more about it.
+        services.AddExpirySource<StoreExpirySource>();
         services.AddExpirySource<ConnectionsExpirySource>();
         services.AddSingleton<ExpiryService>();
         services.AddHostedService(sp => sp.GetRequiredService<ExpiryService>());

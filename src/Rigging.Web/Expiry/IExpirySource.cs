@@ -8,14 +8,17 @@ namespace Rigging.Web.Expiry;
 /// handles the dates set by hand, the warnings and the list.
 /// <para>
 /// A source reports metadata only: names, kinds, dates and where each thing is used. It never reads or returns a
-/// secret's value. For example, a source for the agent's secret store reads the metadata each host's agent puts in its
+/// secret's value. For example, <see cref="StoreExpirySource"/> reads the metadata each host's agent puts in its
 /// stored inventory (<c>RiggingDb.Inventories</c>) and returns one item per secret, with <c>ManualDate: true</c> for
 /// the ones whose expiry the store can't know.
 /// </para>
 /// </summary>
 public interface IExpirySource
 {
-    /// <summary>Short and stable ("tls", "rigging", "connections"); every item key it makes starts with it and a colon.</summary>
+    /// <summary>
+    /// Short and stable ("tls", "rigging", "connections", "store"). Item keys start with it and a colon, unless an item is
+    /// the same thing another source lists (the store keys a connection's secret as the connections source does).
+    /// </summary>
     string Id { get; }
 
     /// <summary>

@@ -73,9 +73,10 @@ Each stage is useful on its own.
 - **Inventory and warnings: built.** **Settings > Expiring** lists the certificates served on every app's web address
   and on Rigging's own, sign-in providers' secrets and certificates, API tokens, enrollment codes, and every connection
   secret (with a date an admin sets by hand). It warns once at 30 (21 for certificates), 14 and 3 days and when
-  expired, on the overview, the app's page and in the audit log. Each source is a small adapter (`IExpirySource`), so the secure store adds one that
-  reads the metadata its agent reports. How it works for users: [configuration.md](configuration.md#certificates-and-secrets-that-expire).
-- **Secure store:** in progress separately.
+  expired, on the overview, the app's page and in the audit log. Each source is a small adapter (`IExpirySource`); the
+  secret store's source lists each host's stored secrets from the metadata its agent reports. How it works for users:
+  [configuration.md](configuration.md#certificates-and-secrets-that-expire).
+- **Secure store: built** ([#98](https://github.com/joshlove007/Rigging/pull/98)), and its secrets are in the expiry list.
 - **Events:** the warnings become Logbook events (`io.rigging.expiry.warning.v1`, proposed in
   [design-events.md](design-events.md)) once Rigging sends events at all.
 

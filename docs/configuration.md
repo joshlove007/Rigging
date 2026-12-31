@@ -503,6 +503,7 @@ date it expires, the days left and a status (OK, soon, urgent, expired, or unkno
 | API tokens | Their end date. Ones that ended more than 30 days ago drop off |
 | Enrollment codes not used yet | Their end date (listed only, no warnings) |
 | Connection secrets (Azure DNS client secret, DuckDNS token, Arcane and UniFi API keys, HomePort service token, DSM password) | Nobody can tell, so **Set date** lets you enter when it expires, or when you want to replace it ("rotate by") |
+| Secrets in a host's secret store | Read from what the host's agent last reported, so they show while it's offline too. A certificate's date comes from the certificate; the rest take **Set date**. A connection's secret is listed once, from the store, with when it was last replaced. A store that's locked, damaged or waiting for its recovery key to be saved gets a row that links to the host |
 
 Rigging checks every hour, also when nobody has a page open, and **Check now** checks at once. It warns once when
 something has **30, 14 or 3 days** left and once when it has expired (a "rotate by" date that's passed shows as
