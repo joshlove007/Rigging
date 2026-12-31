@@ -1,5 +1,7 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Rigging.Agent.Acme;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
@@ -51,8 +53,88 @@ internal static class ChannelCommands
             http, controlPlane, code, AgentState.Resolve(Option(args, "--state")), TimeProvider.System, Console.Out, ct);
     }
 
-    /// <summary><c>run [--state &lt;folder&gt;]</c></summary>
-    public static async Task<int> RunAsync(string[] args)
+    /// <summary>
+    /// The one command's first start: pairs with a code it hasn't settled yet, then <c>run</c> goes on. A code Rigging
+    /// accepted or refused is remembered (its hash), so a restart never sends it again; one that didn't get through is
+    /// tried again when Docker restarts the agent. A refused code leaves an earlier pairing in use. 0 to go on.
+    /// </summary>
+    /// <param name="onTurnedDown">Called when Rigging turned this code down, now or at an earlier start.</param>
+    internal static async Task<int> PairOnStartAsync(
+        HttpClient http, string? url, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct,
+        Action? onTurnedDown = null)
+    {
+        if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var controlPlane))
+        {
+            output.WriteLine("Usage: rigging-agent run --url <Rigging address> --code <code> [--state <folder>]");
+            return 2;
+        }
+
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code.Trim().ToUpperInvariant())));
+        var turnedDown = "refused " + hash;
+        try
+        {
+            var seen = File.Exists(state.CodePath) ? (await File.ReadAllTextAsync(state.CodePath, ct)).Trim() : null;
+            if (seen == turnedDown)
+            {
+                onTurnedDown?.Invoke();
+                return 0;
+            }
+
+            if (seen == hash)
+            {
+                return 0;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Pairing checks the folder and says what's wrong with it.
+        }
+
+        var refused = false;
+        var result = await AgentPairing.PairAsync(http, controlPlane, code, state, time, output, ct, () => refused = true);
+        if (result != 0 && !refused)
+        {
+            return result;
+        }
+
+        try
+        {
+            AgentState.ReplaceAll([(state.CodePath, refused ? turnedDown : hash)], ct);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            output.WriteLine($"Couldn't remember the code in {state.Directory}: {e.Message}");
+        }
+
+        if (refused)
+        {
+            output.WriteLine("Make a new command in Rigging (Hosts > Add host, with this host's name) and run it here.");
+            onTurnedDown?.Invoke();
+        }
+
+        return 0;
+    }
+
+    // Until Ctrl+C or Docker's stop.
+    private static async Task UntilStoppedAsync()
+    {
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Stop(PosixSignalContext context)
+        {
+            context.Cancel = true;
+            stopped.TrySetResult();
+        }
+
+        using var sigint = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
+        using var sigterm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+        await stopped.Task;
+    }
+
+    /// <summary><c>run [--url &lt;url&gt; --code &lt;code&gt;] [--state &lt;folder&gt;]</c></summary>
+    public static Task<int> RunAsync(string[] args) => RunAsync(args, null, UntilStoppedAsync);
+
+    /// <summary>For tests: <paramref name="pairingHttp"/> instead of the real client, and what waiting to be stopped does.</summary>
+    internal static async Task<int> RunAsync(string[] args, HttpClient? pairingHttp, Func<Task> untilStopped)
     {
         var state = AgentState.Resolve(Option(args, "--state"));
         if ((state.Tighten() ?? state.CheckEntries()) is { } problem)
@@ -61,7 +143,38 @@ internal static class ChannelCommands
             return 1;
         }
 
+        var turnedDown = false;
+        if (Option(args, "--code") is { } code)
+        {
+            using var own = pairingHttp is null ? AgentPairing.CreateHttpClient() : null;
+            var paired = await PairOnStartAsync(
+                pairingHttp ?? own!, Option(args, "--url"), code, state, TimeProvider.System, Console.Out, CancellationToken.None,
+                () => turnedDown = true);
+            if (paired != 0)
+            {
+                return paired;
+            }
+        }
+
         var pairing = state.ReadPairing();
+        var unpaired = pairing is null || !File.Exists(state.SigningKeyPath);
+        if (unpaired && turnedDown)
+        {
+            // The one command's code was turned down and there's nothing older to run with. Stay up, so the log ends on
+            // the reason; exiting would only have Docker restart it over and over.
+            await Console.Out.WriteLineAsync(
+                "Not paired: Rigging turned the code down. Make a new command in Rigging (Hosts > Add host) and run it here.");
+            await untilStopped();
+            return 0;
+        }
+
+        if (unpaired && Option(args, "--code") is not null)
+        {
+            await Console.Error.WriteLineAsync($"The pairing in {state.Directory} is missing or damaged, and this command's code "
+                + "is used up. Make a new command in Rigging (Hosts > Add host) and run it here.");
+            return 2;
+        }
+
         if (pairing is null || !File.Exists(state.SigningKeyPath))
         {
             await Console.Error.WriteLineAsync($"Not paired yet: no pairing in {state.Directory}. Run rigging-agent pair first.");
@@ -136,6 +249,8 @@ internal static class ChannelCommands
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var backups = new AppBackupOperations(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out, TimeProvider.System);
             using var alertTransport = new AlertTransport(TimeProvider.System);
             using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
             var alertLoop = alerts.RunAsync(stop.Token);
@@ -149,6 +264,7 @@ internal static class ChannelCommands
                 Folders = () => hostControl.Current().Folders,
                 Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, ComposeArgs.Context(pairing.HostId)),
                 Alert = alerts.Send,
+                AlertsWorking = () => alerts.IsWorking,
                 UnsealTunnel = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, TunnelArgs.Context(pairing.HostId)),
                 KeepToken = (project, token) => secrets.ChangeReserved(new Dictionary<string, SecretPut?>
                 {
@@ -173,6 +289,7 @@ internal static class ChannelCommands
                 Azure = azure,
                 Proxy = proxy,
                 Library = library,
+                Backups = backups,
                 Apps = apps,
                 Jobs = jobs,
                 Router = router,

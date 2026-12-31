@@ -105,6 +105,28 @@ jobs:
           RIGGING_GATE_TESTS: '1'
         run: dotnet test --project tests/Rigging.GateTests -c Release
 
+  # The agent's Docker calls through the pinned socket proxy (docs/design-host-control.md A.2): every call it needs
+  # gets through, and exec, build, copying files in or out and updating a container are refused.
+  proxy:
+    name: Socket proxy rules
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            Directory.Packages.props
+            **/*.csproj
+            global.json
+      - name: Run Docker's calls through the proxy
+        run: tests/proxy-rules/run.sh
+
   docker:
     name: Docker image
     needs: changes
@@ -181,11 +203,16 @@ jobs:
           case "$user" in
             "" | 0 | 0:* | root | root:*) echo "::error::The agent image must not run as root (User is '$user')"; exit 1 ;;
           esac
+          # A new named volume at /state (the Docker Desktop command) must be writable by the agent. Nothing listens on
+          # the address, so a writable folder gets as far as failing to reach it.
+          paired=$(docker run --rm -v agent-smoke-state:/state rigging-agent:smoke pair --url http://127.0.0.1:1 --code 0000-0000-0000 || true)
+          echo "$paired"
+          case "$paired" in *"Couldn't reach"*) ;; *) echo "::error::The agent can't write to a new volume at /state"; exit 1 ;; esac
 
   publish:
     name: Publish images
-    needs: [build, docker, gate]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' && needs.gate.result == 'success' }}
+    needs: [build, docker, gate, proxy]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.docker.result == 'success' && needs.gate.result == 'success' && needs.proxy.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

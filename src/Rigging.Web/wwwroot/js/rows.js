@@ -22,5 +22,14 @@ function openRow(event) {
   }
 }
 
+// "Skip to content" puts the focus on the page's main part. On window and capturing, so it runs before Blazor takes
+// the link as navigation (with <base href="/">, "#main" alone would go to the overview).
+window.addEventListener('click', event => {
+  if (!(event.target instanceof Element) || !event.target.closest('a.rg-skip')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  document.getElementById('main')?.focus();
+}, true);
+
 document.addEventListener('click', openRow);
 document.addEventListener('auxclick', event => { if (event.button === 1) openRow(event); });

@@ -20,8 +20,8 @@ wiring plans (design §5) come in v1.
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
-   `compose.deploy`, `tunnel.deploy`, `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
+   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
+   `compose.deploy`, `tunnel.deploy`, `arcane.action`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
    with `proxy.rules`, its alert target with `alerts.get` and its project registry with `stack.status`.
@@ -226,8 +226,8 @@ This is the one place the control plane sends a compose file, so the agent is th
   anyway" for these.
 - **Folders and volumes are the app's own.** A folder must be inside `<allowed folder>/<project>`, which the agent has to
   see, with no files or links in it yet and no other container using it. No mounted folder may sit inside another that
-  the file lets an app write, or that app could swap it for a link to anywhere. Named volumes get a random ending, so
-  none is ever reused.
+  the file lets an app write, or that app could swap it for a link to anywhere. Volumes and networks, the default one
+  too, get a random ending: Compose takes over one that already has the name, so none is ever reused or joined.
 - **What runs is what was checked.** The agent resolves every variable from the pasted `.env` itself, checks the result,
   and writes a new compose file from it; the pasted text never reaches Arcane. After the start it checks the containers
   in Docker, and alerts if one has more access than was checked.
@@ -244,16 +244,17 @@ Arcane adds its own global variables to every project's containers, these includ
 
 ### Cloudflare Tunnel
 
-A tunnel is a way in that the router never sees, so installing one needs a fresh step-up, is audited, alerts as a
-tier-0 credential change, and sends the agent's own alert. The agent writes the compose file itself (Cloudflare's image,
+A tunnel is a way in that the router never sees, so installing one needs a fresh step-up, is audited, and alerts as a
+tier-0 credential change. The agent refuses to install one unless this host's own alerts work, and sends one. The agent writes the compose file itself (Cloudflare's image,
 pinned by digest, no ports); the control plane sends only the name and the token, sealed to the agent's key. The token
 is never logged, audited or shown back. Whoever controls the tunnel's Cloudflare account can publish anything this host
 can reach, on its network too.
 
 A pasted compose file that runs a tunnel or remote-access client (cloudflared, Tailscale, ngrok, frp and the like) gets
 the same step-up, audit entry and alerts. **These are recognised by the image's name only**: a renamed or copied image,
-or a general image told to run a tunnel, isn't caught. The step-up is the control plane's check: a compromised control
-plane could skip it, and the agent's alert is what says so.
+or a general image told to run a tunnel, isn't caught: it deploys like any other compose file, alerting only if the host
+has a target. The step-up is the control plane's check, so a compromised control plane could skip it; the agent's
+alert, which these need to have working, is what says so.
 
 ## Router (optional)
 

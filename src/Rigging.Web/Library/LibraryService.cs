@@ -161,6 +161,11 @@ internal sealed class LibraryService(
             return (null, unreadable);
         }
 
+        if (document.Length > ComposeArgs.MaxDocument)
+        {
+            return (null, "That file is too large once its repeated parts (anchors) are written out.");
+        }
+
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         const string cantSeal = "This host's agent can't receive files from the UI. Update it and pair it again.";

@@ -32,6 +32,11 @@ internal sealed partial class LibraryInstaller
             return Refused(problem);
         }
 
+        if (!AlertsWorking())
+        {
+            return Refused(NoAlerts);
+        }
+
         string? token;
         try
         {

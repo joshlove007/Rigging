@@ -12,6 +12,28 @@ public sealed class ConfirmDialogs(IDialogService dialogs)
 
     private bool _open;
 
+    /// <summary>
+    /// Two ways of going ahead, and Cancel: true for <paramref name="first"/>, false for <paramref name="other"/>, null
+    /// when cancelled.
+    /// </summary>
+    public async Task<bool?> ChooseAsync(string title, string message, string first, string other)
+    {
+        if (_open)
+        {
+            return null;
+        }
+
+        _open = true;
+        try
+        {
+            return await dialogs.ShowMessageBoxAsync(title, message, yesText: first, noText: other, cancelText: "Cancel", options: Options);
+        }
+        finally
+        {
+            _open = false;
+        }
+    }
+
     /// <summary>True only when the person chose <paramref name="yes"/>.</summary>
     public async Task<bool> AskAsync(string title, string message, string yes, string? cancel = "Cancel")
     {

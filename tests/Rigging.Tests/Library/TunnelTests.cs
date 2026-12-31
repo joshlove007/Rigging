@@ -51,6 +51,7 @@ public sealed class TunnelTests
             Containers = () => arcane.Requests.Count < 2 ? [] : [FakeDocker.Container("tunnel-cloudflared-1", "cloudflare/cloudflared", "tunnel")],
         };
         var kept = new List<(string, string)>();
+        var alertsWork = false;
         var alerts = new List<AgentAlert>();
         using var installer = new LibraryInstaller(() => new ArcaneSettings("http://arcane.test:3552", null, ApiKey: arcane.ApiKey),
             () => docker, arcane, jobs, TextWriter.Synchronized(log))
@@ -59,7 +60,16 @@ public sealed class TunnelTests
             UnsealTunnel = box => box == "box" ? Token : throw new CryptographicException(),
             KeepToken = (project, token) => kept.Add((project, token)),
             Alert = alerts.Add,
+            AlertsWorking = () => alertsWork,
         };
+
+        // With nowhere to send the warning, nothing is opened or kept.
+        var silent = await installer.TunnelAsync(new("tunnel", "box"), Ct);
+        Assert.Equal(LibraryStates.Refused, silent!.State);
+        Assert.Contains("alerts first", silent.Message, StringComparison.Ordinal);
+        Assert.Empty(kept);
+        Assert.Empty(arcane.Requests);
+        alertsWork = true;
 
         Assert.Equal(LibraryStates.Refused, (await installer.TunnelAsync(new("tunnel", "other"), Ct))!.State);
         Assert.Empty(kept);

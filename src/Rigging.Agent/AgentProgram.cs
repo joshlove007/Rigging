@@ -17,7 +17,8 @@ internal static class AgentProgram
           rigging-agent facts                Show facts about this host
           rigging-agent cert <host> [port]   Check the TLS certificate at host:port (default 443)
           rigging-agent pair --url <url> --code <code> [--state <dir>]   Pair this host with a Rigging control plane
-          rigging-agent run [--state <dir>]  Connect to the paired control plane and answer its requests
+          rigging-agent run [--url <url> --code <code>] [--state <dir>]   Connect to the control plane and answer its
+                                             requests, pairing first when given a new code
           rigging-agent store status [--state <dir>]   Show what the encrypted secret store holds (never a value)
           rigging-agent store restore [--state <dir>]  Unlock a restored secret store with its recovery key (read from input)
         """;

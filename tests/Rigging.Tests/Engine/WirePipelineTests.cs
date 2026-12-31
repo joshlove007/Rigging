@@ -391,6 +391,8 @@ public sealed class WirePipelineTests
         var container = Assert.Single(extras.ContainerUrls).Url;
         Assert.StartsWith("http://192.168.1.10:3552/containers/", container, StringComparison.Ordinal);
         Assert.EndsWith("?env=0", container, StringComparison.Ordinal);
+        // Arcane picks the tab from the query.
+        Assert.EndsWith("?env=0&tab=logs", Rigging.Web.Components.Parts.Links.ArcaneTab(container, "logs"), StringComparison.Ordinal);
         Assert.DoesNotContain("abc123", extras.Compose!, StringComparison.Ordinal);
         Assert.DoesNotContain("hunter2", extras.Env!, StringComparison.Ordinal);
         Assert.Contains("TZ=Europe/Paris", extras.Env!, StringComparison.Ordinal);

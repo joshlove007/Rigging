@@ -24,10 +24,11 @@ public static class EffectiveSettings
         ("Rigging:Agents:CallTimeout", "Agent call timeout", "30 seconds", "How long to wait for an agent."),
         ("Rigging:Agents:PublicUrl", "Address for agents", "the public address", "Used in the pairing command when agents reach Rigging differently."),
         ("Rigging:Agents:AgentImage", "Agent image", "joshlove007/rigging-agent", "The image in the pairing command."),
-        ("ASPNETCORE_HTTP_PORTS", "Listens on port", "8080 in the image", "The port inside the container."),
     ];
 
-    public static IReadOnlyList<EffectiveSetting> Read(IConfiguration configuration)
+    /// <param name="configuration">Where each setting comes from.</param>
+    /// <param name="addresses">The addresses the server is really listening on, when it can say.</param>
+    public static IReadOnlyList<EffectiveSetting> Read(IConfiguration configuration, IEnumerable<string>? addresses = null)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         return [.. Known.Select(k =>
@@ -39,7 +40,19 @@ public static class EffectiveSettings
             return new EffectiveSetting(k.Name, k.Key.Replace(":", "__", StringComparison.Ordinal),
                 values.Count == 0 ? k.Default : value,
                 values.Count == 0 ? "Default" : SourceOf(configuration, k.Key), k.What);
-        })];
+        }), Listening(configuration, addresses)];
+    }
+
+    // ASPNETCORE_URLS (or --urls) replaces ASPNETCORE_HTTP_PORTS, so the one in use is named; the value is what the
+    // server actually bound.
+    private static EffectiveSetting Listening(IConfiguration configuration, IEnumerable<string>? addresses)
+    {
+        string[] keys = ["urls", "ASPNETCORE_URLS", "ASPNETCORE_HTTP_PORTS"];
+        var key = keys.FirstOrDefault(k => !string.IsNullOrWhiteSpace(configuration[k]));
+        var bound = string.Join(", ", addresses ?? []);
+        return new EffectiveSetting("Listens on", key is null or "ASPNETCORE_HTTP_PORTS" ? "ASPNETCORE_HTTP_PORTS" : "ASPNETCORE_URLS",
+            bound.Length > 0 ? bound : key is null ? "port 8080 in the image" : configuration[key]!,
+            key is null ? "Default" : SourceOf(configuration, key), "Where the server accepts connections, inside the container.");
     }
 
     // The last provider that has the key wins, as in the configuration itself.
@@ -56,10 +69,10 @@ public static class EffectiveSettings
             {
                 return provider switch
                 {
-                    EnvironmentVariablesConfigurationProvider => "Environment (compose file)",
+                    EnvironmentVariablesConfigurationProvider => "Environment variable",
                     CommandLineConfigurationProvider => "Command line",
                     JsonConfigurationProvider json => json.Source.Path ?? "Settings file",
-                    ChainedConfigurationProvider => "Environment (compose file)",
+                    ChainedConfigurationProvider => "Environment variable",
                     _ => "Configuration",
                 };
             }

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
@@ -69,6 +70,7 @@ public sealed class ComposeTests
     [InlineData("network_mode: host", "network_mode")]
     [InlineData("network_mode: ${MODE:-host}", "network_mode")]
     [InlineData("network_mode: container:vaultwarden", "network_mode")]
+    [InlineData("network_mode: bridge", "shared network")]
     [InlineData("pid: host", "pid")]
     [InlineData("cap_add: [SYS_ADMIN]", "cap_add")]
     [InlineData("devices: [/dev/sda:/dev/sda]", "devices")]
@@ -296,6 +298,57 @@ public sealed class ComposeTests
         Assert.Matches("app_data_[0-9a-f]{6}", created);
         Assert.Contains("nginx:1.27", Assert.Single(alerts).Text, StringComparison.Ordinal);
         Assert.DoesNotContain("s3cret-value", log + alerts[0].Text + JsonSerializer.Serialize(check), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("services:\n  web:\n    image: nginx:1\n", "default")]
+    [InlineData("services:\n  web:\n    image: nginx:1\n    networks: [default, stack_default]\n  db:\n    image: nginx:1\nnetworks:\n  stack_default:\n", "default stack_default")]
+    [InlineData("services:\n  web:\n    image: nginx:1\n    networks: {proxy: {aliases: [db]}}\nnetworks:\n  proxy: {internal: true}\n", "proxy")]
+    public async Task Every_network_is_a_new_one_of_the_apps_own(string yaml, string networks)
+    {
+        var arcane = new FakeArcane();
+        using var jobs = new AgentJobs(TextWriter.Null, TimeProvider.System);
+        var docker = new FakeDocker
+        {
+            Containers = () => arcane.Requests.Count < 2 ? [] : [FakeDocker.Container("media-web-1", "nginx:1", "media")],
+        };
+        var source = new ComposeSource(ComposeYaml.ToDocument(yaml).Document!, "");
+        using var installer = new LibraryInstaller(() => new ArcaneSettings("http://arcane.test:3552", null, ApiKey: arcane.ApiKey),
+            () => docker, arcane, jobs, TextWriter.Null)
+        {
+            VerifyDelay = TimeSpan.Zero,
+            Unseal = _ => JsonSerializer.Serialize(source),
+        };
+
+        var check = await installer.CheckAsync(new("media", "box"), Ct);
+        Assert.Equal(check!.Plan, (await installer.CheckAsync(new("media", "box"), Ct))!.Plan);
+        var started = await installer.ComposeAsync(new("media", "box", check.Plan), Ct);
+        await jobs.WaitAsync(started!.Code!, TimeSpan.FromSeconds(10), Ct);
+
+        var sent = JsonElement.Parse(Regex.Match(arcane.Requests[0].Body, @"\{""name"".*\}").Value);
+        var names = Regex.Matches(sent.GetProperty("composeContent").GetString()!, @"name: ""media_(\w+)_[0-9a-f]{6}""")
+            .Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal);
+        Assert.Equal(networks, string.Join(' ', names));
+    }
+
+    [Fact]
+    public async Task A_way_in_is_never_opened_where_no_alert_could_say_so()
+    {
+        var arcane = new FakeArcane();
+        using var jobs = new AgentJobs(TextWriter.Null, TimeProvider.System);
+        var source = new ComposeSource(ComposeYaml.ToDocument("services:\n  web:\n    image: cloudflare/cloudflared:1\n").Document!, "");
+        using var installer = new LibraryInstaller(() => new ArcaneSettings("http://arcane.test:3552", null, ApiKey: arcane.ApiKey),
+            () => new FakeDocker(), arcane, jobs, TextWriter.Null)
+        {
+            Unseal = _ => JsonSerializer.Serialize(source),
+        };
+
+        var check = await installer.CheckAsync(new("way", "box"), Ct);
+        Assert.Contains("alerts first", check!.Message, StringComparison.Ordinal);
+        var refused = await installer.ComposeAsync(new("way", "box", check.Plan), Ct);
+        Assert.Equal(LibraryStates.Refused, refused!.State);
+        Assert.Contains("alerts first", refused.Message, StringComparison.Ordinal);
+        Assert.Empty(arcane.Requests);
     }
 
     [Fact]

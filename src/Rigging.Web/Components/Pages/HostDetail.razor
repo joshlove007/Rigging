@@ -133,6 +133,11 @@ else
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected"
                                OnClick="@(() => ConfirmedAsync(KeyAction.Unlock))">Unlock</MudButton>
                 </div>
+                @* Here, not only a toast that's gone before it's read. *@
+                @if (_unlockError is { } why)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" role="alert">@why</MudAlert>
+                }
             }
             else if (store.State == SecretStoreStates.Damaged)
             {
@@ -281,6 +286,7 @@ else
     // Shown once, held only by this page until the admin says it's saved.
     private string? _recoveryKey;
     private string? _unlockKey;
+    private string? _unlockError;
     private bool _recoveryBusy;
 
     private enum KeyAction { Show, Unlock, Replace }
@@ -310,7 +316,7 @@ else
 
         var id = _loadedId = HostId;
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
-        (_secrets, _recoveryKey, _unlockKey) = (null, null, null);
+        (_secrets, _recoveryKey, _unlockKey, _unlockError) = (null, null, null, null);
         (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
         _report = Status.Latest;
         await using var scope = Scopes.CreateAsyncScope();
@@ -666,6 +672,7 @@ else
                 return;
             }
 
+            _unlockError = null;
             var result = await RecoveryKeys.UnlockAsync(id, _unlockKey ?? "", actor, await SessionIdAsync(), _cts.Token);
             if (id != HostId)
             {
@@ -676,9 +683,12 @@ else
             {
                 _unlockKey = null;
                 await RefreshHostAsync();
+                Snackbar.Add(result.Message, Severity.Success);
             }
-
-            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+            else
+            {
+                _unlockError = result.Message;
+            }
         }
         finally
         {
