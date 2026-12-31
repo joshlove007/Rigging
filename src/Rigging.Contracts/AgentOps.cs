@@ -18,6 +18,13 @@ public static class AgentOps
 
     /// <summary>Gets a certificate for a signing request through ACME DNS-01 (contract C26). The key never comes near it.</summary>
     public const string CertIssue = "cert.issue";
+
+    /// <summary>
+    /// The same at Let's Encrypt's staging service. Its own operation, so an agent that can't test refuses rather than
+    /// order a real certificate.
+    /// </summary>
+    public const string CertIssueTest = "cert.issue.test";
+
     public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
     public const string DnsDelete = "dns.delete";
@@ -140,7 +147,7 @@ public static class AgentOps
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
     };

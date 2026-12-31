@@ -300,10 +300,10 @@ internal sealed class AgentChannel(
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
-            case AgentOps.CertIssue when Certs is not null:
+            case AgentOps.CertIssue or AgentOps.CertIssueTest when Certs is not null:
                 return ChannelMessages.ReadBody<CertIssueArgs>(args) is { } issue && CertIssueOperation.IsValid(issue)
-                    ? Ok(await ChangedAsync(Certs.IssueAsync(issue, ct),
-                        r => $"cert.issue {string.Join(' ', issue.Names.Select(ReadCommands.TerminalSafe))}: {(r.Ok ? "issued" : r.Code)}"))
+                    ? Ok(await ChangedAsync(op == AgentOps.CertIssueTest ? Certs.IssueTestAsync(issue, ct) : Certs.IssueAsync(issue, ct),
+                        r => $"{op} {string.Join(' ', issue.Names.Select(ReadCommands.TerminalSafe))}: {(r.Ok ? "issued" : r.Code)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.DnsFollowList when Dns is not null:
                 return Ok(Dns.FollowView());

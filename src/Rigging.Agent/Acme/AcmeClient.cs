@@ -8,15 +8,11 @@ using System.Text.Json.Nodes;
 
 namespace Rigging.Agent.Acme;
 
-/// <summary>The ACME directories Rigging knows. Production unless the agent's settings ask for staging.</summary>
+/// <summary>The ACME directories Rigging knows. Production unless the request asks for staging.</summary>
 internal static class AcmeDirectories
 {
     public static readonly Uri LetsEncrypt = new("https://acme-v02.api.letsencrypt.org/directory");
     public static readonly Uri LetsEncryptStaging = new("https://acme-staging-v02.api.letsencrypt.org/directory");
-
-    /// <summary>The setting's directory: <c>staging</c> is Let's Encrypt's staging, anything else production.</summary>
-    public static Uri For(string? setting) =>
-        string.Equals(setting?.Trim(), "staging", StringComparison.OrdinalIgnoreCase) ? LetsEncryptStaging : LetsEncrypt;
 }
 
 /// <summary>How long the client waits for things, so tests can make them short.</summary>
