@@ -46,7 +46,7 @@ else
     <div class="rg-facts-strip mb-2">
         @foreach (var group in _report.Items.GroupBy(i => ExpiryRules.Status(i, now)).OrderBy(g => ExpiryRules.Rank(g.Key)))
         {
-            <Pill Text="@($"{group.Count()} {ExpiryRules.Label(group.Key, ExpiryDateKind.Expires).ToLowerInvariant()}")" Tone="@ExpiryView.ToneOf(group.Key)" />
+            <StatusBadge Label="@($"{group.Count()} {ExpiryRules.Label(group.Key, ExpiryDateKind.Expires).ToLowerInvariant()}")" Status="@ExpiryView.ToneOf(group.Key)" />
         }
     </div>
 
@@ -87,7 +87,7 @@ else
                         </td>
                         <td data-label="Expires" class="rg-nowrap" title="@item.ExpiresAt?.UtcDateTime.ToString("u", CultureInfo.InvariantCulture)">@ExpiryView.DateText(item)</td>
                         <td data-label="Days left" class="rg-nowrap">@(item.ExpiresAt is { } at ? ExpiryRules.When(at, now) : "–")</td>
-                        <td data-label="Status"><Pill Text="@ExpiryRules.Label(status, item.DateKind)" Tone="@ExpiryView.ToneOf(status)" /></td>
+                        <td data-label="Status"><StatusBadge Label="@ExpiryRules.Label(status, item.DateKind)" Status="@ExpiryView.ToneOf(status)" /></td>
                         <td class="rg-row-actions">
                             <div class="rg-actions">
                                 @if (item.ManualDate)
@@ -185,15 +185,16 @@ else
 
     protected override void OnInitialized() => _report = Expiry.Latest;
 
-    // The first list can take a few seconds (it asks agents), so only once the page is live.
+    // The first list can take a few seconds (it asks agents), so only once the page is live. With a list already
+    // there, everything but the certificates is read again, so what was made since the hourly check shows up.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _report is not null)
+        if (!firstRender)
         {
             return;
         }
 
-        await LoadAsync(ct => Expiry.GetAsync(ct));
+        await LoadAsync(ct => _report is null ? Expiry.GetAsync(ct) : Expiry.RefreshCheapAsync(ct));
     }
 
     private async Task CheckAsync()

@@ -1,6 +1,6 @@
 # Rigging design: network isolation ("close the side door")
 
-**Status: Proposed, 2026-12-30. Nothing here is built until the owner approves it.** Once approved, it replaces the
+**Status: Approved, 2026-12-30.** It replaces the
 isolation parts of [design-v1.md](design-v1.md) (D7, the direct-routing part of v1 §2.4, `stack.isolate` and
 `stack.restore` in v1 §4.1, and the isolation half of v1 §7). The rest of v1 is unchanged. It follows today's
 model as built ([security-model.md](security-model.md)): an admin asks, the change is audited, and there's no approval

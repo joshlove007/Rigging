@@ -61,7 +61,7 @@ public sealed class AdminCliSignInTests : IDisposable
     [Fact]
     public async Task An_entra_link_takes_an_object_id_only()
     {
-        Assert.Equal(2, await RunAsync(["link", "kim", "entra", "kim@josh-nas.com"]));
+        Assert.Equal(2, await RunAsync(["link", "kim", "entra", "kim@example.com"]));
         Assert.Contains("Object ID", _error.ToString(), StringComparison.Ordinal);
 
         // An issuer given by hand is stored the way sign-in writes Entra's, so the link is found.

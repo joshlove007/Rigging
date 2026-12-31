@@ -214,7 +214,7 @@ public sealed class WirePipelineTests
 
         Assert.False(held.Succeeded);
         Assert.Equal(StepState.Failed, held.Step(WireSteps.HomePort).State);
-        Assert.Contains("still lists this wiring's gate app or tab", held.Step(WireSteps.HomePort).Message, StringComparison.Ordinal);
+        Assert.Contains("still lists this rig's gate app or tab", held.Step(WireSteps.HomePort).Message, StringComparison.Ordinal);
         Assert.Equal((StepState.Skipped, StepState.Skipped), (held.Step(WireSteps.Edge).State, held.Step(WireSteps.Dns).State));
         Assert.Equal("home.lab.example.com", h.Azure.Cname("who"));
         Assert.NotNull(await AgentTestHost.WithDbAsync(h.App,

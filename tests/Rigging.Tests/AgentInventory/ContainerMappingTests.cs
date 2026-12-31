@@ -29,8 +29,8 @@ public sealed class ContainerMappingTests
         Assert.NotNull(info.Compose);
         Assert.Equal("arr", info.Compose.Project);
         Assert.Equal("sonarr", info.Compose.Service);
-        Assert.Equal("/volume1/docker/arr", info.Compose.WorkingDir);
-        Assert.Equal(["/volume1/docker/arr/compose.yaml", "/volume1/docker/arr/compose.override.yaml"], info.Compose.ConfigFiles);
+        Assert.Equal("/path/to/docker/arr", info.Compose.WorkingDir);
+        Assert.Equal(["/path/to/docker/arr/compose.yaml", "/path/to/docker/arr/compose.override.yaml"], info.Compose.ConfigFiles);
         Assert.Equal("9c1d5e2f3a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5", info.Compose.ConfigHash);
 
         var network = Assert.Single(info.Networks);
@@ -41,8 +41,8 @@ public sealed class ContainerMappingTests
         Assert.Equal(
         [
             new MountInfo(MountKind.Volume, "/cache", null, "arr_cache", "local", null, true),
-            new MountInfo(MountKind.Bind, "/config", "/volume1/docker/sonarr", null, null, null, false),
-            new MountInfo(MountKind.Volume, "/data", ":/volume1/media", "arr_media", "local", "nfs", false),
+            new MountInfo(MountKind.Bind, "/config", "/path/to/docker/sonarr", null, null, null, false),
+            new MountInfo(MountKind.Volume, "/data", ":/path/to/media", "arr_media", "local", "nfs", false),
             new MountInfo(MountKind.Tmpfs, "/run", null, null, null, null, false),
         ], info.Mounts);
 
@@ -110,7 +110,7 @@ public sealed class ContainerMappingTests
 
         Assert.Equal(
         [
-            new PortBinding("192.168.0.113", 53, 53, "udp"),
+            new PortBinding("192.168.1.10", 53, 53, "udp"),
             new PortBinding("0.0.0.0", 8080, 80, "tcp"),
             new PortBinding("::", 8443, 443, "tcp"),
             new PortBinding("127.0.0.1", 9090, 9090, "tcp"),
@@ -208,7 +208,7 @@ public sealed class ContainerMappingTests
             """);
         var volumes = new Dictionary<string, DockerVolume>(StringComparer.Ordinal)
         {
-            ["share"] = JsonSerializer.Deserialize("""{ "Driver": "local", "Options": { "type": "cifs", "device": "//josh:hunter2@nas/share", "o": "password=x" } }""", DockerJson.Default.DockerVolume)!,
+            ["share"] = JsonSerializer.Deserialize("""{ "Driver": "local", "Options": { "type": "cifs", "device": "//alex:hunter2@nas/share", "o": "password=x" } }""", DockerJson.Default.DockerVolume)!,
             ["plugin"] = JsonSerializer.Deserialize("""{ "Driver": "rclone", "Options": { "type": "s3", "device": "/never/read" } }""", DockerJson.Default.DockerVolume)!,
         };
 
@@ -247,8 +247,8 @@ public sealed class ContainerMappingTests
     [Fact]
     public void The_socket_named_by_DOCKER_HOST_counts_too()
     {
-        var sockets = ContainerMapper.DaemonSockets("unix:///home/josh/.docker/run/docker.sock");
-        var container = BindOf("/home/josh/.docker", "/mnt/x");
+        var sockets = ContainerMapper.DaemonSockets("unix:///home/alex/.docker/run/docker.sock");
+        var container = BindOf("/home/alex/.docker", "/mnt/x");
 
         Assert.True(ContainerMapper.Map(container, SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
         Assert.False(ContainerMapper.Map(container, SonarrVolumes, null).Risk.DockerSocketMounted);
@@ -258,10 +258,10 @@ public sealed class ContainerMappingTests
     [Fact]
     public void The_DOCKER_HOST_socket_is_normalised_too()
     {
-        var sockets = ContainerMapper.DaemonSockets("unix:///home/josh/./.docker//run/../run/docker.sock");
+        var sockets = ContainerMapper.DaemonSockets("unix:///home/alex/./.docker//run/../run/docker.sock");
 
-        Assert.Contains("/home/josh/.docker/run/docker.sock", sockets);
-        Assert.True(ContainerMapper.Map(BindOf("/home/josh/.docker", "/mnt/x"), SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
+        Assert.Contains("/home/alex/.docker/run/docker.sock", sockets);
+        Assert.True(ContainerMapper.Map(BindOf("/home/alex/.docker", "/mnt/x"), SonarrVolumes, null, sockets).Risk.DockerSocketMounted);
     }
 
     [Theory]
@@ -309,7 +309,7 @@ public sealed class ContainerMappingTests
     public void Bind_volume_options_are_read_for_the_bind_flag_only()
     {
         var volume = JsonSerializer.Deserialize("""
-            { "Driver": "local", "Options": { "type": "cifs", "device": "//nas/run", "o": "bind,username=josh,password=CANARY-OPT-bind" } }
+            { "Driver": "local", "Options": { "type": "cifs", "device": "//nas/run", "o": "bind,username=alex,password=CANARY-OPT-bind" } }
             """, DockerJson.Default.DockerVolume)!;
         var container = Parse("""
             { "Id": "abc", "Name": "/web", "Mounts": [ { "Type": "volume", "Name": "share", "Destination": "/share", "Driver": "local", "RW": true } ] }

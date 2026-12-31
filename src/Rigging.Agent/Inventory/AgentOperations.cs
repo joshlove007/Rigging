@@ -35,7 +35,35 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             version?.Version ?? "unknown",
             ComposeVersion: null,
             DiskFreeBytes(),
-            time.GetUtcNow());
+            time.GetUtcNow(),
+            Health.Read(info, await OwnMountsAsync(ct)));
+    }
+
+    /// <summary>Reads host health; a test swaps in its own files.</summary>
+    internal HostHealthReader Health { get; init; } = HostHealthReader.Live;
+
+    // Where the agent's own mounts come from on the host, from its own container's inspect (the hostname Docker gives
+    // a container is its short id). Only labels for the disks, so any problem just leaves them out.
+    private async Task<IReadOnlyDictionary<string, string>> OwnMountsAsync(CancellationToken ct)
+    {
+        var self = Environment.GetEnvironmentVariable("HOSTNAME");
+        if (string.IsNullOrEmpty(self) || !ContainerId().IsMatch(self))
+            return new Dictionary<string, string>();
+        try
+        {
+            var container = await docker.GetJsonAsync($"/containers/{Uri.EscapeDataString(self)}/json", DockerJson.Default.DockerContainer, ct);
+            // With host networking the hostname is the host's, which could name some other container: only a
+            // container whose id starts with it is the agent's own.
+            if (container is null || !container.Id.StartsWith(self, StringComparison.Ordinal))
+                return new Dictionary<string, string>();
+            return (container.Mounts ?? []).Where(m => m is { Type: "bind" or "volume", Source.Length: > 0 })
+                .GroupBy(m => m.Destination, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First().Source!, StringComparer.Ordinal);
+        }
+        catch (Exception e) when (IsItemFailure(e))
+        {
+            return new Dictionary<string, string>();
+        }
     }
 
     public async Task<InventorySnapshot> InventoryListAsync(CancellationToken ct)

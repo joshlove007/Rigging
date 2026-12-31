@@ -37,7 +37,7 @@ public sealed class RedactionCanaryTests
             Assert.NotNull(sonarr);
             Assert.NotNull(monitor);
             Assert.Equal("sha256:5c7e1f0a9b8d7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e", sonarr.Image.Digest);
-            Assert.Contains(sonarr.Mounts, m => m is { VolumeName: "arr_media", VolumeType: "nfs", Source: ":/volume1/media" });
+            Assert.Contains(sonarr.Mounts, m => m is { VolumeName: "arr_media", VolumeType: "nfs", Source: ":/path/to/media" });
             foreach (var json in new[]
             {
                 JsonSerializer.Serialize(snapshot, RiggingJson.Options),

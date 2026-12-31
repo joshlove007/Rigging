@@ -102,7 +102,7 @@ public sealed class RecoveryKeyFlowTests
             var protector = h.App.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector(SignInFlow.TotpPurpose);
             var admin = new Admin
             {
-                UserName = "josh", PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "stamp",
+                UserName = "alex", PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "stamp",
                 TotpSecretProtected = protector.Protect(Rigging.Web.Auth.Totp.ToBase32(secret)),
             };
             db.Admins.Add(admin);

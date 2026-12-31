@@ -85,7 +85,6 @@
                 <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4">@message.Text</MudAlert>
             }
             <div class="rg-field-row mt-4">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_busy">Save</MudButton>
                 <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Test connection</MudButton>
             </div>
 
@@ -101,6 +100,7 @@
                 <MudAlert Severity="@(test.Ok ? Severity.Success : Severity.Error)" Class="mt-2">@test.Text</MudAlert>
             }
         </MudPaper>
+        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
     </ChildContent>
     <Otherwise>
         <a class="rg-button rg-button-link" href="/settings/sign-in/ldap" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
@@ -134,6 +134,22 @@
     private LdapTrust _ca = LdapTrust.None;
     private (bool Ok, string Text)? _message;
     private bool _busy;
+    private readonly FormSnapshot _saved = new();
+
+    // What the bar saves. A typed password counts as a change without being copied anywhere. The CA certificate and the
+    // test sign-in apply at once and aren't part of the form.
+    private object Snapshot => new
+    {
+        _enabled, _hosts, _baseDn, _bindUser, _type, _startTls, _prefix, _suffix, _directoryOnly, _autoCreate,
+        Groups = _groups.Select(g => g.Name ?? string.Empty).ToArray(),
+        Password = !string.IsNullOrEmpty(_password),
+    };
+
+    private void Discard()
+    {
+        _message = null;
+        Load();
+    }
 
     private string PasswordHelp => Settings.Ldap switch
     {
@@ -160,6 +176,7 @@
         _autoCreate = ldap.AutoCreate;
         _groups = [.. ldap.GroupMappings.Keys.Select(g => new GroupRow { Name = g })];
         _ca = Authority.GetConnectionTrust();
+        _saved.Take(Snapshot);
     }
 
     private LdapSignIn Draft()
@@ -259,7 +276,7 @@
 
             _message = null;
             Load();
-            Snackbar.Add("Saved.", Severity.Success);
+            Snackbar.Add("Directory sign-in saved", Severity.Normal);
         }
         finally
         {

@@ -109,16 +109,33 @@ public static class ExpiryRules
         _ => "Unknown",
     };
 
-    /// <summary>"in 12 days", "today", "2 days ago".</summary>
+    /// <summary>
+    /// "in 12 days", "in 5 hours", "3 hours ago", "2 days ago". Under a day it counts hours from the real time left,
+    /// never "today": a calendar day in UTC isn't the reader's, so "today" could mean tomorrow where they are.
+    /// </summary>
     public static string When(DateTimeOffset expiresAt, DateTimeOffset now)
     {
         if (expiresAt <= now)
         {
-            var ago = (int)Math.Floor((now - expiresAt).TotalDays);
-            return ago switch { 0 => "today", 1 => "1 day ago", _ => $"{ago} days ago" };
+            var past = now - expiresAt;
+            if (past < TimeSpan.FromDays(1))
+            {
+                var hoursAgo = (int)Math.Floor(past.TotalHours);
+                return hoursAgo switch { 0 => "less than an hour ago", 1 => "1 hour ago", _ => $"{hoursAgo} hours ago" };
+            }
+
+            var ago = (int)Math.Floor(past.TotalDays);
+            return ago == 1 ? "1 day ago" : $"{ago} days ago";
         }
 
-        return DaysLeft(expiresAt, now) switch { 0 => "today", 1 => "in 1 day", var d => $"in {d} days" };
+        var left = expiresAt - now;
+        if (left < TimeSpan.FromDays(1))
+        {
+            var hours = (int)Math.Ceiling(left.TotalHours);
+            return hours <= 1 ? "within the hour" : $"in {hours} hours";
+        }
+
+        return DaysLeft(expiresAt, now) switch { 1 => "in 1 day", var d => $"in {d} days" };
     }
 
     public static string Date(DateTimeOffset at) => at.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture);

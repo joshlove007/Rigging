@@ -49,6 +49,22 @@ public sealed class PagesTests
     }
 
     [Fact]
+    public async Task DNS_settings_offer_a_free_DuckDNS_name_to_people_without_a_domain()
+    {
+        await using var factory = new RiggingFactory();
+        var (admin, _) = await CreateAdminAsync(factory, "pages");
+        var token = await AddSessionAsync(factory, admin.Id);
+        using var client = Client(factory, cookies: false);
+
+        using var page = await GetWithSessionAsync(client, "/settings/dns", token);
+        var body = await page.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("No domain? Get a free web address", body, StringComparison.Ordinal);
+        Assert.Contains("myhome.duckdns.org", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Settings_tells_the_two_kinds_of_token_apart_and_the_menu_links_to_api_tokens()
     {
         await using var factory = new RiggingFactory();
@@ -126,15 +142,21 @@ public sealed class PagesTests
         Assert.Equal(HttpStatusCode.OK, hosts.StatusCode);
         Assert.Contains("nas", hostsBody, StringComparison.Ordinal);
 
+        // The host was last heard from with its clock well ahead: that's why it's offline, so both pages say so.
+        factory.Services.GetRequiredService<Rigging.Web.Agents.AgentConnections>()
+            .NoteClock("h1", DateTimeOffset.UtcNow.AddMinutes(4).ToUnixTimeMilliseconds(), accepted: true);
         using var host = await GetWithSessionAsync(client, "/hosts/h1", token);
         var hostBody = await host.Content.ReadAsStringAsync(Ct);
         Assert.Contains("otter maple comet lunar pilot ember", hostBody, StringComparison.Ordinal);
+        Assert.Contains("id=\"host-health\"", hostBody, StringComparison.Ordinal);
+        Assert.Contains("ahead of Rigging&#x27;s", hostBody, StringComparison.Ordinal);
         Assert.Contains("0.1.0", hostBody, StringComparison.Ordinal);
 
         // The overview links what's wrong to the page that deals with it, and the app page holds everything about it.
         using var overview = await GetWithSessionAsync(client, "/", token);
         var overviewBody = await overview.Content.ReadAsStringAsync(Ct);
         Assert.Contains("nas is offline", overviewBody, StringComparison.Ordinal);
+        Assert.Contains("nas: clock", overviewBody, StringComparison.Ordinal);
         Assert.Contains("href=\"/hosts/h1\"", overviewBody, StringComparison.Ordinal);
         using var app = await GetWithSessionAsync(client, "/apps/h1/container%3Asonarr", token);
         var appBody = await app.Content.ReadAsStringAsync(Ct);

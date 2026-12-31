@@ -5,7 +5,7 @@
 @inject SignInProviderStore Store
 @inject SignInSettings Settings
 @inject ISnackbar Snackbar
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject Rigging.Web.Hosting.PublicUrl PublicUrl
@@ -338,10 +338,10 @@ else
 
     private async Task CreateCertificateAsync()
     {
-        if ((_thumbprint is not null || _stored?.Enabled == true) && await Dialogs.ShowMessageBoxAsync(
+        if ((_thumbprint is not null || _stored?.Enabled == true) && !await Confirm.AskAsync(
                 "Use a new certificate?",
                 "It's used at once: sign-in with this provider stops working until the new certificate is uploaded to it.",
-                yesText: "Create", cancelText: "Cancel") != true)
+                "Create", "Cancel"))
         {
             return;
         }

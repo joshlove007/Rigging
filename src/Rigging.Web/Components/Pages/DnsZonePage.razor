@@ -8,7 +8,7 @@
 @inject StatusService Status
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -138,7 +138,7 @@ else
                                         <span class="rg-chips"><a class="rg-row-link" href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
                                         @if (dns?.State == DnsState.WrongIp)
                                         {
-                                            <Pill Text="Wrong address" Tone="Tone.Warn" Title="@dns.Text" />
+                                            <StatusBadge Label="Wrong address" Status="Tone.Warn" Title="@dns.Text" />
                                         }</span>
                                     }
                                     else
@@ -152,10 +152,10 @@ else
                                     @switch (record.Owner)
                                     {
                                         case DnsRecordOwner.Rigging:
-                                            <Pill Text="Rigging" Tone="Tone.Good" />
+                                            <StatusBadge Label="Rigging" Status="Tone.Good" />
                                             break;
                                         case DnsRecordOwner.RiggingChangedElsewhere:
-                                            <Pill Text="Changed outside Rigging" Tone="Tone.Warn" Title="Rigging made it, but it was edited since, so it's left alone." />
+                                            <StatusBadge Label="Changed outside Rigging" Status="Tone.Warn" Title="Rigging made it, but it was edited since, so it's left alone." />
                                             break;
                                         default:
                                             <span class="rg-muted">You, outside Rigging</span>
@@ -369,9 +369,9 @@ else
     private async Task DeleteAsync(DnsRecordInfo record)
     {
         var (hostId, zone) = (_view!.HostId, _view.Zone!);
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
-            $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", yesText: "Delete", cancelText: "Cancel");
-        if (confirmed != true)
+        var confirmed = await Confirm.AskAsync(
+            $"Delete {record.FullName}?", "The name stops working as soon as caches expire.", "Delete", "Cancel");
+        if (!confirmed)
         {
             return;
         }

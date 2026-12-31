@@ -26,20 +26,23 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
    command line:
 
    ```sh
-   docker exec -it rigging dotnet Rigging.Web.dll admin create josh
+   docker exec -it rigging dotnet Rigging.Web.dll admin create alex
    ```
 
    From a script, pipe it in instead (`read -rs PASSWORD` keeps it out of your shell history):
 
    ```sh
-   printf '%s\n' "$PASSWORD" | docker exec -i rigging dotnet Rigging.Web.dll admin create josh
+   printf '%s\n' "$PASSWORD" | docker exec -i rigging dotnet Rigging.Web.dll admin create alex
    ```
+
+   It prints a one-time enrollment code like `K7QXM-2PD4R`. Keep it: you need it the first time you sign in. It works
+   once, for 24 hours; `admin reset-totp <name>` makes a new one.
 
    Other admin commands: `admin list`, `admin reset-password <name>`, `admin reset-totp <name>`, `admin disable <name>`
    and `admin enable <name>`.
 
-3. **Sign in and set up two-factor sign-in.** Open the public URL and sign in. The first time, Rigging shows a QR code:
-   scan it with an authenticator app and enter the 6-digit code.
+3. **Sign in and set up two-factor sign-in.** Open the public URL and sign in. The first time, Rigging asks for the
+   enrollment code from step 2, then shows a QR code: scan it with an authenticator app and enter the 6-digit code.
 
 4. **Add a host.** Go to **Hosts > Add host** and give the host a name. Rigging shows a pair command with a one-time
    code like `7KQ2-K7QX-M2PD`: a public id, then the secret. The code works once, for 10 minutes.
@@ -87,7 +90,7 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
      In v0 a container-name route is confirmed when the container **publishes or exposes** the route's port over TCP
      (here, container port 8989, either mapped to a host port or only exposed by the container or its image). A route
      to the container's own address on a network HomePort's container shares (for example
-     `http://10.250.80.11:8080`) is matched the same way.
+     `http://10.20.80.11:8080`) is matched the same way.
    - **Edge container (optional):** HomePort's container name or id on this host. Leave it empty and Rigging finds
      HomePort's container by its image, which works when there's exactly one.
 

@@ -64,13 +64,13 @@ stops that request.
 Admins are created on the server, never in the browser. In the container:
 
 ```sh
-docker exec -it rigging dotnet Rigging.Web.dll admin create josh       # asks for the password twice; prints an enrollment code
+docker exec -it rigging dotnet Rigging.Web.dll admin create alex       # asks for the password twice; prints an enrollment code
 docker exec rigging dotnet Rigging.Web.dll admin list
-docker exec -it rigging dotnet Rigging.Web.dll admin reset-password josh
-docker exec rigging dotnet Rigging.Web.dll admin reset-totp josh       # set up the authenticator again; prints a new enrollment code
-docker exec rigging dotnet Rigging.Web.dll admin approve josh          # a new enrollment code for someone who never set one up
-docker exec rigging dotnet Rigging.Web.dll admin disable josh          # also revokes their API tokens
-docker exec rigging dotnet Rigging.Web.dll admin enable josh
+docker exec -it rigging dotnet Rigging.Web.dll admin reset-password alex
+docker exec rigging dotnet Rigging.Web.dll admin reset-totp alex       # set up the authenticator again; prints a new enrollment code
+docker exec rigging dotnet Rigging.Web.dll admin approve alex          # a new enrollment code for someone who never set one up
+docker exec rigging dotnet Rigging.Web.dll admin disable alex          # also revokes their API tokens
+docker exec rigging dotnet Rigging.Web.dll admin enable alex
 ```
 
 Passwords are never accepted on the command line. Without a terminal (`-i` only), the first line of stdin is the
@@ -94,9 +94,9 @@ they signed in. Then their sessions and API tokens stop until they sign in again
 release).
 
 ```sh
-docker exec rigging dotnet Rigging.Web.dll admin link josh entra <object id>          # issuer from the provider's settings, or --issuer
-docker exec rigging dotnet Rigging.Web.dll admin link josh ship <objectGUID> --replace  # move an admin to another provider
-docker exec rigging dotnet Rigging.Web.dll admin unlink josh entra --force            # the last way in: deprovisions them
+docker exec rigging dotnet Rigging.Web.dll admin link alex entra <object id>          # issuer from the provider's settings, or --issuer
+docker exec rigging dotnet Rigging.Web.dll admin link alex ship <objectGUID> --replace  # move an admin to another provider
+docker exec rigging dotnet Rigging.Web.dll admin unlink alex entra --force            # the last way in: deprovisions them
 docker exec rigging dotnet Rigging.Web.dll admin sso off                              # emergency: external sign-in off
 docker exec rigging dotnet Rigging.Web.dll admin sso on
 ```
@@ -325,7 +325,7 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
   sign in.
-- The token is named after Rigging and you ("Rigging on nas for josh"), so HomePort's audit log shows what it read.
+- The token is named after Rigging and you ("Rigging on nas for alex"), so HomePort's audit log shows what it read.
   Revoke it on *Admin > API tokens* at any time; Rigging then shows "HomePort refused the token".
 
 Rigging sends the token only as `Authorization: Bearer hp_...`, the only form HomePort's admin API takes, never puts it
@@ -378,7 +378,7 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
   be matched to an app, and certificates are checked from this host when its agent is connected. Such a route is
   confirmed when the container publishes or exposes the route's port over TCP (container port 8989, mapped to a host
   port or only exposed by the container or, when the container lists none, its image). A route to a container's own
-  address on a network the edge container shares (`http://10.250.80.11:8080`) is matched the same way; the same
+  address on a network the edge container shares (`http://10.20.80.11:8080`) is matched the same way; the same
   address on another host isn't, since Docker gives out the same private addresses on every host.
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
   `192.168.0.10`), separated by commas.
@@ -401,9 +401,11 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 - In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
   HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
   and asks you to acknowledge that.
-- Docked, HomePort's top bar is the only one: Rigging hides its own and keeps its side menu. **Settings > Portals >
-  Show navigation in HomePort's top bar when docked** moves the menu (Overview, Apps, Containers, Hosts, DNS, Reverse
-  proxy, Network, Settings) into HomePort's bar instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- Docked, HomePort's top bar is the only one: Rigging hides its own and its menu (Overview, Apps, Containers, Hosts,
+  DNS, Reverse proxy, Network, Settings) moves into HomePort's bar, so the frame shows one menu. **Settings > Portals >
+  Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, and Ctrl+K inside Rigging opens it. **Settings >
+  Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages.
 - Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
   When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
   then reload the tab in HomePort.
@@ -452,8 +454,8 @@ older agent image can't read them: rolled back, it runs without its Azure DNS, A
 lost, as the store stays in the state folder, so update the agent again instead of entering the secrets into the old one.
 
 The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
-you to show it: write it down or put it in your password manager, then click **I've saved it**, and the agent forgets
-it. Lost it, or think someone else has it? **Replace recovery key** on the same page makes a new one and shows it once;
+you to show it: copy it into your password manager or write it down, then click **I've saved it**, and the agent forgets
+it. Lost it, or think someone else has it? **Replace recovery key** on the same page makes a new one and shows it the same way;
 the old one stops working straight away. A backup made before the replace still opens with the old key, and replacing
 the key doesn't change the secrets inside. If the old key may have leaked along with a backup, replace the secrets
 themselves (new API keys, tokens and passwords), and delete or replace those backups.

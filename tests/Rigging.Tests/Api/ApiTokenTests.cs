@@ -144,7 +144,7 @@ public sealed partial class ApiTokenTests(ApiFixture fixture) : IClassFixture<Ap
         var admin = await AddAdminAsync(fixture.App, $"tokens-name-{name.GetHashCode(StringComparison.Ordinal)}");
         await Assert.ThrowsAsync<ArgumentException>(() => CreateTokenAsync(fixture.App, admin, name: name));
         Assert.Null(ApiTokens.CleanName(new string('a', 81)));
-        Assert.Equal("Claude Code on josh-laptop", ApiTokens.CleanName("  Claude Code on josh-laptop "));
+        Assert.Equal("Claude Code on laptop", ApiTokens.CleanName("  Claude Code on laptop "));
     }
 
     [Fact]

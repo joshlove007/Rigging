@@ -1,13 +1,13 @@
 # Rigging sign-in design
 
-**Status: agreed design, 2026-12-22.** Josh decided the open questions (section 11), and SHIP reviewed it against its
+**Status: agreed design, 2026-12-22.** The owner decided the open questions (section 11), and SHIP reviewed it against its
 provider plan. Nothing here is built yet. Rigging's work packages are R1 to R6 (section 10), so they don't clash with
 SHIP's S numbers.
 
-Rigging is part of OwnWaters, Josh's family of self-hosted apps (with HomePort, SHIP and others), and follows the
+Rigging is part of OwnWaters, the owner's family of self-hosted apps (with HomePort, SHIP and others), and follows the
 OwnWaters sign-in profile. The profile lives in SHIP's repository for now and moves to joshlove007/ownwaters later.
 
-Josh's goal: "sign-ins figured out. It needs to do both LDAP and SSO with at least Entra ID but also SHIP."
+The owner's goal: "sign-ins figured out. It needs to do both LDAP and SSO with at least Entra ID but also SHIP."
 
 ## 1. Summary
 
@@ -272,9 +272,9 @@ A removed admin must lose access in bounded time on every path, not only when th
 - **SHIP:** Rigging sends `acr_values=mfa`; `TwoFactor: provider` with `TwoFactorAcr: mfa`, as SHIP asks for Rigging
   admins. SHIP's `acr` is `mfa` or `pwd`, and its `amr` always includes `mfa` when a second factor was used.
 - **Entra:** v2.0 ID tokens don't reliably carry `amr`, so the default is `provider-or-totp`. If a Conditional Access
-  policy requires MFA for the Rigging app, Josh can set `TwoFactor: trust-provider` (decision 2).
+  policy requires MFA for the Rigging app, the owner can set `TwoFactor: trust-provider` (decision 2).
 - **MFA freshness for Entra:** `max_age` only bounds `auth_time`, and Entra ignores `acr_values`, so nothing
-  Rigging sends makes Entra prove MFA again. If Josh wants Entra MFA re-proved on a schedule, he sets **sign-in
+  Rigging sends makes Entra prove MFA again. If the owner wants Entra MFA re-proved on a schedule, they set **sign-in
   frequency** on the Rigging app's Conditional Access policy. Otherwise, under `provider-or-totp`, a renewal
   without `amr` MFA falls back to an interactive sign-in with Rigging's TOTP (section 4), which covers it.
 
@@ -404,8 +404,8 @@ account in 30 minutes, settings in the database, and 8-hour sessions until a bac
 
 - `ldaps://` only. The profile also allows StartTLS; Rigging doesn't, so a downgrade can never leave a plain
   connection. The CA is pinned with the same checks as HomePort's
-  `LdapCertificateAuthority`: PEM in `<data>/certs/ldap-ca.pem`, chain to it only, host name checked. For Josh: the
-  AD CS root `local-WIN25VM01-CA`, not the DC's leaf certificate.
+  `LdapCertificateAuthority`: PEM in `<data>/certs/ldap-ca.pem`, chain to it only, host name checked. With AD CS, for example: the
+  AD CS root `example-DC1-CA`, not the DC's leaf certificate.
 - Flow: bind as the read-only search account; search by `sAMAccountName` (RFC 4515 filter escaping) for one user with
   `objectGUID`; then **one** base-scope read of that entry's `tokenGroups` with the search account (nested groups and
   the primary group, as SIDs; `tokenGroups` only comes back on a base-scope read), all before the bind; then bind as
@@ -530,27 +530,27 @@ creates a new admin for it, even after a rename gives it an unused user name; on
 that identity clears the entry. There's no state where an admin has no way in but still holds live sessions or
 tokens.
 
-## 8. Configuration for Josh's NAS
+## 8. Configuration for a Synology NAS
 
-Example only; ids are placeholders, secrets live in files. Rigging's address here is `https://rigging.josh-nas.com`.
+Example only; ids are placeholders, secrets live in files. Rigging's address here is `https://rigging.example.com`.
 Setting names follow HomePort's `oidc` and `ldap` settings where they mean the same thing.
 
 ```json
 {
   "Rigging": {
-    "PublicUrl": "https://rigging.josh-nas.com",
+    "PublicUrl": "https://rigging.example.com",
     "SignIn": {
       "LocalNetworks": [ "127.0.0.0/8", "192.168.0.0/16", "fc00::/7" ], "ClientAddressFrom": "proxy",
       "Providers": {
         "entra": {
           "Enabled": true, "Preset": "entra", "Name": "Microsoft",
-          "TenantId": "<tenant GUID of josh-nas.com>", "ClientId": "<application (client) id>",
+          "TenantId": "<tenant GUID of example.com>", "ClientId": "<application (client) id>",
           "ClientAuth": "certificate", "CertificateFile": "/run/secrets/rigging-entra.pfx",
           "GroupClaim": "roles", "GroupMappings": { "Rigging.Admin": "admin" },
           "TwoFactor": "provider-or-totp", "RecheckHours": 8, "SignOutAtProvider": true
         },
         "ship": {
-          "Enabled": false, "Preset": "ship", "Name": "SHIP", "Issuer": "https://ship.josh-nas.com",
+          "Enabled": false, "Preset": "ship", "Name": "SHIP", "Issuer": "https://ship.example.com",
           "ClientId": "rigging", "ClientAuth": "secret", "ClientSecretFile": "/run/secrets/rigging-ship-secret",
           "Scopes": [ "openid", "profile", "email", "groups" ],
           "GroupClaim": "groups", "GroupMappings": { "Rigging-Admins": "admin" },
@@ -559,25 +559,25 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
         }
       },
       "Ldap": {
-        "Enabled": false, "Hosts": [ "ldaps://win25vm01.local.josh-nas.com:636" ], "PdcHost": "ldaps://win25vm01.local.josh-nas.com:636",
-        "BaseDn": "DC=local,DC=josh-nas,DC=com", "DecoyDn": "CN=rigging-decoy-not-an-account,DC=local,DC=josh-nas,DC=com",
-        "BindUsername": "svc-ldap-read@local.josh-nas.com", "BindPasswordFile": "/run/secrets/rigging-ldap-bind",
-        "GroupMappings": { "CN=Rigging-Admins,OU=Groups,DC=local,DC=josh-nas,DC=com": "admin" }, "NestedGroups": true
+        "Enabled": false, "Hosts": [ "ldaps://dc1.example.com:636" ], "PdcHost": "ldaps://dc1.example.com:636",
+        "BaseDn": "DC=example,DC=com", "DecoyDn": "CN=rigging-decoy-not-an-account,DC=example,DC=com",
+        "BindUsername": "svc-ldap-read@example.com", "BindPasswordFile": "/run/secrets/rigging-ldap-bind",
+        "GroupMappings": { "CN=Rigging-Admins,OU=Groups,DC=example,DC=com": "admin" }, "NestedGroups": true
       }
     }
   }
 }
 ```
 
-- Redirect URIs to register exactly: `https://rigging.josh-nas.com/signin/oidc/entra/callback` (Entra, web platform)
+- Redirect URIs to register exactly: `https://rigging.example.com/signin/oidc/entra/callback` (Entra, web platform)
   and `.../signin/oidc/ship/callback` (SHIP, Settings > Apps, with `AllowedGroups` and `GroupClaimFilter`), each with
-  `https://rigging.josh-nas.com/signin` as the exact `post_logout_redirect_uri`. For SHIP also the back-channel
+  `https://rigging.example.com/signin` as the exact `post_logout_redirect_uri`. For SHIP also the back-channel
   logout URI `.../signin/oidc/ship/backchannel`.
 - The `ship` preset (R2) sets `TwoFactor: provider`, `TwoFactorAcr: mfa` and `acr_values=mfa`, with
   `DeniedMeansDeprovision: false` until R5 turns it on (once SHIP's provider passes the `renewal.provider` vectors); the Entra preset sets `DeniedMeansDeprovision: false`.
 - SHIP's `ClientAuth` starts as `secret` (SHIP shows it once and keeps a hash) and moves to `private_key_jwt` when
   SHIP supports it, by configuration only.
-- Entra: an app registration in the `josh-nas.com` tenant (configured by its GUID), with an app role `Rigging.Admin`
+- Entra: an app registration in the `example.com` tenant (configured by its GUID), with an app role `Rigging.Admin`
   assigned to a group, certificate credentials (preferred over a secret), and `amr` enabled in the app's manifest so
   Entra can prove MFA (profile §2.3).
 - The LDAP block is off on the NAS (decision 1), shown only so a standalone install can copy it. The AD CS root goes in with
@@ -677,7 +677,7 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
     known (LDAP off);
 - **Linux LDAPS integration tests** (trait `Needs=Docker`, skipped without Docker): a throwaway `rigging-test-*`
   Samba AD container with its own CA, testing the real `System.DirectoryServices.Protocols` path on Linux: the CA pin,
-  a wrong host name, nested groups, binds. Josh's real AD stays a manual check.
+  a wrong host name, nested groups, binds. The owner's real AD stays a manual check.
 - **Real browser through HomePort's gate** (Playwright, in a CI job before any OIDC release): a HomePort container in
   front of Rigging, Entra replaced by the fake IdP served over HTTPS, checking the callback with app 23's Host-only
   cookie on, and off with the shared cookie (turned away without the Public `/signin/oidc/` rule, through with it), the continue page, the framed sign-in notice, RP
@@ -727,9 +727,9 @@ LDAP rechecks; and, for OIDC, the real-browser gate test and the `prompt=none` r
 
 Later, not sign-in: SSO clients for wired apps (v1) should use `private_key_jwt` with SHIP where apps support it.
 
-## 11. Decisions (Josh, 2026-12-22)
+## 11. Decisions (the owner, 2026-12-22)
 
-Josh took every recommended default.
+The owner took every recommended default.
 
 1. **LDAP sign-in is not enabled on the NAS.** Rigging would see AD passwords, and a bind can't prove MFA, so every
    LDAP sign-in would also need Rigging's TOTP. Entra now and SHIP later; LDAP stays built and documented for

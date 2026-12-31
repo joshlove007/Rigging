@@ -58,7 +58,7 @@ public sealed class AttentionTests
 
     [Theory]
     [InlineData("0.0.0.0", "Port 8080")]
-    [InlineData("127.0.0.1", "Internal only")]
+    [InlineData("127.0.0.1", "This host only")]
     public void An_app_without_a_route_is_described_by_how_it_can_be_reached(string hostIp, string label)
     {
         var container = Container("web", ports: [Port(hostIp, 8080, 80)]);

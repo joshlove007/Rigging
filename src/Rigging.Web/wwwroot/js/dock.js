@@ -1,12 +1,19 @@
 // Rigging's side of the Dock protocol, version 1 (HomePort docs/dock/protocol.md). Written for Rigging from the spec
 // and served from Rigging's own origin; it loads nothing from the host. It speaks only to the host origins in
 // <meta name="rigging-dock-hosts"> (Rigging:FrameAncestors) and only while the page is framed.
-// Capabilities: theme, navigate, sections. It never turns strings into HTML or code, so it's CSP- and Trusted Types-safe.
+// Capabilities: theme, navigate, sections, search, shortcuts. It never turns strings into HTML or code, so it's CSP- and
+// Trusted Types-safe. Search and the Ctrl+K shortcut follow SHIP's dock-ship.js (SHIP 5be74b15): one reply per search,
+// on time, navigation only.
 
 const WIRE_VERSION = 1;
-const CAPABILITIES = ['theme', 'navigate', 'sections'];
+const CAPABILITIES = ['theme', 'navigate', 'sections', 'search', 'shortcuts'];
 const MAX_MESSAGE = 16 * 1024;
 const TOKEN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const REQUEST_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const MAX_QUERY = 100;
+const MAX_RESULTS = 15;
+// The manifest promises an answer within 800 ms (DockSearch.TimeoutMs); this leaves room for the message.
+const SEARCH_REPLY_MS = 700;
 // Each icon is the exact path the manifest declares (§8.2); a host ignores any other.
 const SECTIONS = [
   { id: 'overview', label: 'Overview', path: '/', icon: '/dock/sections/overview.svg' },
@@ -25,7 +32,8 @@ const NO_NAVIGATE = ['/signin', '/signout', '/settings/tokens', '/settings/sign-
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));
-// Off by default: Rigging keeps its side menu and the host's bar gets no sections (Settings > Portals).
+// On by default: the menu moves into the host's bar. The page leaves the tag out when an admin keeps Rigging's side
+// menu (Settings > Portals).
 const navInHost = document.querySelector('meta[name="rigging-dock-nav"]')?.content === 'host';
 
 let host = null;     // the host origin that welcomed us
@@ -57,7 +65,7 @@ function sayHello() {
 }
 
 // Receiving rate: 20 a second overall, navigation 4 a second (§6). Over the limit is dropped silently.
-const buckets = { all: bucket(20, 40), navigate: bucket(4, 4) };
+const buckets = { all: bucket(20, 40), navigate: bucket(4, 4), search: bucket(4, 4), shortcut: bucket(2, 2) };
 
 function bucket(perSecond, burst) {
   let tokens = burst;
@@ -94,6 +102,8 @@ function onMessage(event) {
     applyTheme(message.mode);
   } else if (message.type === 'dock:navigate' && granted.includes('navigate') && buckets.navigate()) {
     navigate(message.path);
+  } else if (message.type === 'dock:search' && granted.includes('search')) {
+    search(message);
   }
 }
 
@@ -138,18 +148,25 @@ function safePath(path) {
   return url;
 }
 
-function navigate(path) {
+// The URL for a path the host may send the frame to, or null: §9, then the pages the host may never open (§8.1).
+function allowedPath(path) {
   const url = safePath(path);
-  if (url === null) return;
+  if (url === null) return null;
   let lower;
   try {
     // Blazor routes the decoded path, so /settings/sign%2Din is /settings/sign-in.
     lower = decodeURIComponent(url.pathname).toLowerCase();
   } catch {
-    return;
+    return null;
   }
-  if (NO_NAVIGATE.some(p => lower === p || lower.startsWith(p + '/'))) return;
-  if (url.searchParams.has('do')) return;
+  if (NO_NAVIGATE.some(p => lower === p || lower.startsWith(p + '/'))) return null;
+  if (url.searchParams.has('do')) return null;
+  return url;
+}
+
+function navigate(path) {
+  const url = allowedPath(path);
+  if (url === null) return;
   const target = url.pathname + url.search;
   if (window.Blazor?.navigateTo) {
     window.Blazor.navigateTo(target);
@@ -168,6 +185,72 @@ function cleanText(text, max) {
     .trim()
     .slice(0, max);
 }
+
+// §8.1, §12.4: one search in flight; exactly one dock:results per accepted search, within the reply time, and nothing
+// kept. Rigging searches as the admin signed in here (POST /dock/search), within what Settings > Portals allows. Results
+// are navigation only, and a page the host couldn't open anyway (sign-in, tokens, users) is left out.
+let searching = false;
+
+function search(message) {
+  if (typeof message.requestId !== 'string' || !REQUEST_ID.test(message.requestId) || typeof message.query !== 'string' ||
+      message.query.length > MAX_QUERY || searching || !buckets.search()) {
+    return;
+  }
+  searching = true;
+  const requestId = message.requestId;
+  const abort = new AbortController();
+  let replied = false;
+  const reply = items => {
+    if (replied) return;
+    replied = true;
+    searching = false;
+    abort.abort();
+    send({ type: 'dock:results', requestId, items: cleanResults(items) });
+  };
+  setTimeout(() => reply([]), SEARCH_REPLY_MS);
+  fetch('/dock/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query: message.query }),
+    credentials: 'same-origin',
+    cache: 'no-store',
+    redirect: 'error',
+    signal: abort.signal,
+  })
+    .then(response => (response.ok ? response.json() : { items: [] }))
+    .then(body => reply(Array.isArray(body?.items) ? body.items : []), () => reply([]));
+}
+
+function cleanResults(items) {
+  const results = [];
+  for (const item of items) {
+    if (results.length >= MAX_RESULTS) break;
+    if (!item || typeof item !== 'object') continue;
+    const kind = typeof item.kind === 'string' && TOKEN.test(item.kind) && item.kind !== 'action' ? item.kind : null;
+    const label = typeof item.label === 'string' ? cleanText(item.label, 40) : '';
+    const detail = typeof item.detail === 'string' ? cleanText(item.detail, 80) : '';
+    const url = typeof item.path === 'string' ? allowedPath(item.path) : null;
+    if (!kind || !label || url === null) continue;
+    const path = url.pathname + url.search;
+    results.push(detail ? { kind, label, detail, path } : { kind, label, path });
+  }
+  return results;
+}
+
+// Ctrl+K (Cmd+K on Apple systems) opens the host's palette instead (§8.2 dock:shortcut). On Apple systems plain Ctrl+K
+// in a text field deletes to the end of the line, so it's left alone there. Ahead of any palette of Rigging's own.
+const apple = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigator.platform || '');
+
+window.addEventListener('keydown', event => {
+  if (host === null || !granted.includes('shortcuts') || event.isComposing) return;
+  if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'k' || event.altKey || event.shiftKey) return;
+  if (!(event.ctrlKey || event.metaKey)) return;
+  const field = event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+  if (apple && event.ctrlKey && !event.metaKey && field) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (buckets.shortcut()) send({ type: 'dock:shortcut', name: 'search' });
+}, true);
 
 let reportTimer = 0;
 

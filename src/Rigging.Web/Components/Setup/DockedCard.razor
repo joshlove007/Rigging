@@ -1,14 +1,20 @@
+@using Rigging.Web.Search
 @using Rigging.Web.Settings
+@inject MudBlazor.ISnackbar Snackbar
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 
 <section class="rg-panel" aria-labelledby="docked">
     <h2 id="docked" class="rg-panel-title">When docked in HomePort</h2>
-    <p class="rg-uses">Docked, HomePort's top bar is the only one, and Rigging keeps its side menu.</p>
-    <MudSwitch T="bool" Value="_inHost" ValueChanged="SaveAsync" Color="Color.Primary" Disabled="_busy"
-               Label="Show navigation in HomePort's top bar when docked" />
-    <p class="rg-small rg-muted">The menu moves into HomePort's bar, next to the Rigging tab, and the side menu is hidden.</p>
+    <p class="rg-uses">Docked, HomePort's top bar is the only one, and Rigging's menu sits in it, next to the Rigging tab.</p>
+    <MudSwitch T="bool" Value="!_inHost" ValueChanged="KeepSideMenuAsync" Color="Color.Primary" Disabled="_busy"
+               Label="Keep Rigging's own side menu when docked" />
+    <p class="rg-small rg-muted">For the older look: the menu stays at the side of the frame and HomePort's bar shows no Rigging sections.</p>
+
+    <MudSwitch T="bool" Value="@(_search == SearchCoverage.Everything)" ValueChanged="SaveSearchAsync" Color="Color.Primary"
+               Disabled="_busy" Class="mt-3" Label="Let HomePort's search (Ctrl+K) find apps, containers and hosts" />
+    <p class="rg-small rg-muted">Off, it finds Rigging's pages only. It searches as you, while you're signed in to Rigging, shows names only and keeps nothing you type.</p>
 </section>
 
 @code {
@@ -16,17 +22,21 @@
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
     private bool _inHost;
+    private SearchCoverage _search = SearchCoverage.Everything;
     private bool _busy = true;
 
     protected override async Task OnInitializedAsync()
     {
         await using var scope = Scopes.CreateAsyncScope();
-        _inHost = await DockSettings.NavigationInHostAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None);
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _inHost = await DockSettings.NavigationInHostAsync(db, CancellationToken.None);
+        _search = await DockSettings.SearchCoverageAsync(db, CancellationToken.None);
         _busy = false;
     }
 
-    private async Task SaveAsync(bool inHost)
+    private async Task KeepSideMenuAsync(bool keep)
     {
+        var inHost = !keep;
         _busy = true;
         if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
         {
@@ -39,5 +49,29 @@
             scope.ServiceProvider.GetRequiredService<RiggingDb>(), inHost, actor.Name, actor.Address, CancellationToken.None);
         // A full load, so the page tells the host about the menu again.
         Navigation.NavigateTo(Navigation.Uri, forceLoad: true);
+    }
+
+    private async Task SaveSearchAsync(bool everything)
+    {
+        var coverage = everything ? SearchCoverage.Everything : SearchCoverage.PagesOnly;
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/portals"), forceLoad: true);
+                return;
+            }
+
+            await using var scope = Scopes.CreateAsyncScope();
+            await DockSettings.SetSearchCoverageAsync(
+                scope.ServiceProvider.GetRequiredService<RiggingDb>(), coverage, actor.Name, actor.Address, CancellationToken.None);
+            _search = coverage;
+            Snackbar.Add("HomePort search setting saved", MudBlazor.Severity.Normal);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 }

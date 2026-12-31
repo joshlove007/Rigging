@@ -8,8 +8,10 @@
 @inject RoutesService Routes
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject Rigging.Web.Expiry.ExpiryService Expiry
 @inject AppsService Apps
+@inject Rigging.Web.Wiring.WirePipeline Pipeline
 @inject IDialogService Dialogs
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
@@ -83,8 +85,22 @@ else
         <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@Error</MudAlert>
     }
 
+    @if (Pipeline.Get(app.HostId, app.AppId) is { } run && Rigging.Web.Wiring.WirePipeline.IsWaiting(run))
+    {
+        @* Otherwise only the Rig page shows it, and the approval gets forgotten. *@
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-4">
+            @(run.Unwire ? "Unrigging" : "Rigging") @app.Name is waiting for approval in HomePort.
+            @if (Rigging.Web.Wiring.WirePipeline.ApprovalLink(run) is { } approve)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="@approve" Target="_blank"
+                           rel="noopener noreferrer" Class="ml-2">Approve in HomePort</MudButton>
+            }
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Href="@Links.Publish(app.HostId, app.AppId)" Class="ml-1">See the steps</MudButton>
+        </MudAlert>
+    }
+
     <div class="rg-facts-strip">
-        <Pill Text="@state" Tone="tone" Title="@app.Health.Text" />
+        <StatusBadge Label="@state" Status="tone" Title="@app.Health.Text" />
         <span class="rg-muted">@app.Health.Text</span>
     </div>
 
@@ -109,17 +125,17 @@ else
                 @if (stopped)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
-                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
+                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
                 }
                 @if (active)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
-                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
+                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
-                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
+                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
                 }
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
-                           Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Redeploy)"
+                           Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Redeploy)"
                            title="Pulls newer images and recreates the containers">Redeploy</MudButton>
             </div>
             @if (_details.ArcaneProject is { } project)
@@ -168,7 +184,7 @@ else
                         <article class="rg-container-card" @key="container.Id">
                             <header>
                                 <h3 class="rg-strong">@container.Name.TrimStart('/')</h3>
-                                <Pill Text="@containerState" Tone="@ContainerTone(container, containerState)" />
+                                <StatusBadge Label="@containerState" Status="@ContainerTone(container, containerState)" />
                             </header>
                             <dl class="rg-facts rg-facts-tight">
                                 <dt>Image</dt>
@@ -213,7 +229,7 @@ else
                 {
                     <p class="rg-muted">
                         @(_extras.Problem ?? (Compose is null ? "This app runs from plain Docker, so there's no compose file." : "Arcane didn't return a compose file."))
-                        <a href="/settings/containers">Container connections</a>
+                        <a href="/settings/containers">Container managers</a>
                     </p>
                 }
                 else
@@ -376,7 +392,7 @@ else
                     <dd>
                         @(_details?.ArcaneProject is { } project ? $"Project {project.Name}. " : "")
                         @(_extras?.Problem)
-                        <a href="/settings/containers">Container connections</a>
+                        <a href="/settings/containers">Container managers</a>
                     </dd>
                     <dt>Restarts</dt>
                     <dd>
@@ -448,6 +464,11 @@ else
                     else if (app.Address.State == AddressState.Unknown)
                     {
                         <span class="rg-muted">Unknown. @app.Address.Text</span>
+                        @if (app.Address.EdgeUnknown)
+                        {
+                            <div><MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Class="mt-1"
+                                            Href="@($"{Links.Host(app.HostId)}#network")">Name HomePort's container</MudButton></div>
+                        }
                     }
                     else
                     {
@@ -457,7 +478,7 @@ else
                 </dd>
 
                 <dt>Who can reach it</dt>
-                <dd><Pill Text="@access.Label" Tone="access.Tone" /> <div class="rg-muted rg-small">@access.Detail</div></dd>
+                <dd><StatusBadge Label="@access.Label" Status="access.Tone" /> <div class="rg-muted rg-small">@access.Detail</div></dd>
 
                 @foreach (var route in app.Route.Routes)
                 {
@@ -474,8 +495,8 @@ else
                 {
                     <dt>DNS</dt>
                     <dd>
-                        <Pill Tone="@(dns.State switch { DnsState.Resolves => Tone.Good, DnsState.WrongIp => Tone.Warn, DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
-                              Text="@(dns.State switch { DnsState.Resolves => "Resolves", DnsState.WrongIp => "Wrong address", DnsState.DoesNotResolve => "Missing", _ => "Not checked" })" />
+                        <StatusBadge Status="@(dns.State switch { DnsState.Resolves => Tone.Good, DnsState.WrongIp => Tone.Warn, DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
+                              Label="@(dns.State switch { DnsState.Resolves => "Resolves", DnsState.WrongIp => "Wrong address", DnsState.DoesNotResolve => "Missing", _ => "Not checked" })" />
                         <div class="rg-small rg-muted">@dns.Text</div>
                     </dd>
                 }
@@ -484,8 +505,8 @@ else
                 {
                     <dt>Certificate</dt>
                     <dd>
-                        <Pill Tone="@(certificate.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked => Tone.Neutral, _ => Tone.Bad })"
-                              Text="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } => "Not checked", _ => "Problem" })" />
+                        <StatusBadge Status="@(certificate.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked => Tone.Neutral, _ => Tone.Bad })"
+                              Label="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } => "Not checked", _ => "Problem" })" />
                         <div class="rg-small rg-muted">@certificate.Text@(certificate.Issuer is { Length: > 0 } issuer ? $" · issued by {issuer}" : "")</div>
                     </dd>
                 }
@@ -518,6 +539,10 @@ else
                     {
                         <div>Port @string.Join(", ", ports) on @row.HostName</div>
                         <div class="rg-small rg-muted">Add the host's IP address on its <a href="@Links.Host(app.HostId)">host page</a> to get a link.</div>
+                    }
+                    else if (AppFacts.HostOnlyPorts(row.Containers) is { Count: > 0 } hostOnly)
+                    {
+                        <span class="rg-muted">Not from your network. @AppFacts.HostOnlyText(hostOnly)</span>
                     }
                     else
                     {
@@ -757,7 +782,28 @@ else
         return text == key ? "" : text;
     }
 
+    // Set from the first click until the action ends (or is cancelled), so a double-click runs it once (UX-024).
+    private bool _asking;
+
     private async Task ActAsync(AppAction action)
+    {
+        if (_asking || _doing is not null || _checking)
+        {
+            return;
+        }
+
+        _asking = true;
+        try
+        {
+            await ActOnceAsync(action);
+        }
+        finally
+        {
+            _asking = false;
+        }
+    }
+
+    private async Task ActOnceAsync(AppAction action)
     {
         var (hostId, appId, name) = (HostId, AppId, _row!.Status.Name);
         var discard = false;
@@ -784,7 +830,7 @@ else
                 }
             }
 
-            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            if (!await Confirm.AskAsync(title, message, yes))
             {
                 return;
             }
