@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Channel;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Edge;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Agent.Network;
@@ -45,6 +46,11 @@ internal sealed class EngineHarness : IAsyncDisposable
     public FakeDuckDns DuckDns { get; } = new();
 
     public FakeDocker Docker { get; } = new();
+
+    /// <summary>The agent's Caddy: its admin socket, the ports taken on the host and the certificates it gets.</summary>
+    public FakeCaddy Caddy { get; } = new();
+
+    internal EdgeOperations Edge { get; private set; } = null!;
 
     /// <summary>The agent's project registry, when started with stacks.</summary>
     internal Rigging.Agent.Stacks.ProjectRegistry? Projects { get; private set; }
@@ -130,11 +136,24 @@ internal sealed class EngineHarness : IAsyncDisposable
         h.AgentDns = dns;
         h.Dns = dns;
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
-        var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
+        h.Edge = new EdgeOperations(state.Directory, store.Arcane, () => h.Docker, h.Arcane, h.Caddy.IssueAsync, jobs, TimeProvider.System, log)
+        {
+            AdminHandler = () => h.Caddy,
+            Listening = (_, port, _) => Task.FromResult(h.Caddy.Listening.Contains(port)),
+            Gateways = () => ["172.17.0.1"],
+            InContainer = false,
+            VerifyDelay = TimeSpan.Zero,
+            CertificateWait = TimeSpan.FromSeconds(30),
+            CanFront = () => store.List(Rigging.Contracts.ConnectionKind.ReverseProxy).Count > 0,
+        };
+        var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology) { Edge = h.Edge };
         var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System, store.RegistryLogin);
         var connectionOps = new ConnectionOperations(store, settings,
-            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest(), new RegistryTest(images)],
-            pairing.HostId, state.SealingKeyPath);
+            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest(), new RegistryTest(images), h.Edge],
+            pairing.HostId, state.SealingKeyPath)
+        {
+            Edge = h.Edge.Connection,
+        };
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
@@ -176,6 +195,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Connections = connectionOps,
             Azure = azureSetup,
             Proxy = proxy,
+            Edge = h.Edge,
             Library = library,
             Apps = apps,
             Backups = backups,
@@ -185,7 +205,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Stacks = stackOps,
             Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId, state.SealingKeyPath),
         };
-        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router, images]);
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, h.Edge, router, images]);
         var client = h.App.Server.CreateWebSocketClient();
         h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
         var connections = h.Get<AgentConnections>();

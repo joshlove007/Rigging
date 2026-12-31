@@ -25,10 +25,10 @@ wiring plans (design §5) come in v1.
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `compose.deploy`, `tunnel.deploy`, `arcane.action`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
-   `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
+   `proxy.delete`, `edge.deploy`, `edge.remove`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`
    and `stack.settings` (below); it reads reverse proxy rules
-   with `proxy.rules`, its alert target with `alerts.get` and its project registry with `stack.status`.
+   with `proxy.rules`, its own Caddy with `edge.status`, its alert target with `alerts.get` and its project registry with `stack.status`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk

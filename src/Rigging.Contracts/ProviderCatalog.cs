@@ -27,6 +27,7 @@ public static class ProviderCatalog
     public const string HomePort = "homeport";
     public const string HomePortGate = "homeport-gate";
     public const string SynologyProxy = "synology-proxy";
+    public const string CaddyEdge = "caddy-edge";
     public const string Unifi = "unifi";
     public const string Registry = "registry";
 
@@ -67,6 +68,7 @@ public static class ProviderCatalog
             new("token", "Service token", Secret: true),
         ]),
         new(HomePortGate, ConnectionKind.ReverseProxy, "HomePort gate", false, [], Derived: true),
+        new(CaddyEdge, ConnectionKind.ReverseProxy, "Caddy", true, [], Derived: true),
         new(SynologyProxy, ConnectionKind.ReverseProxy, "Synology DSM", true,
         [
             new("url", "DSM address", Help: "Such as https://192.168.1.10:5001"),

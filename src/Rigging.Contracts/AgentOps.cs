@@ -92,6 +92,15 @@ public static class AgentOps
     public const string ProxySave = "proxy.save";
     public const string ProxyDelete = "proxy.delete";
 
+    /// <summary>Whether Rigging's own Caddy is set up on this host, what it serves, and what setting it up would do.</summary>
+    public const string EdgeStatus = "edge.status";
+
+    /// <summary>Sets up Rigging's own Caddy as a Compose project through Arcane, or updates it.</summary>
+    public const string EdgeDeploy = "edge.deploy";
+
+    /// <summary>Removes Rigging's own Caddy and the certificates it kept.</summary>
+    public const string EdgeRemove = "edge.remove";
+
     /// <summary>The router's status, devices and port forwards.</summary>
     public const string RouterOverview = "router.overview";
 
@@ -160,7 +169,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -169,7 +178,7 @@ public static class AgentOps
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
-        StackStart, StackStop, StackRestart, StackRemove,
+        StackStart, StackStop, StackRestart, StackRemove, EdgeDeploy, EdgeRemove,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
@@ -192,6 +201,12 @@ public interface IAgentOperations
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
+
+    /// <summary>
+    /// Where the agent's own mounts come from on the host, by their path inside the agent. Empty when it isn't known.
+    /// </summary>
+    Task<IReadOnlyDictionary<string, string>> OwnMountsAsync(CancellationToken ct) =>
+        Task.FromResult<IReadOnlyDictionary<string, string>>(new Dictionary<string, string>());
 
     /// <summary>The networks Compose made for a project (they carry its label), so removing it can delete them.</summary>
     Task<IReadOnlyList<ProjectNetwork>> ProjectNetworksAsync(string project, CancellationToken ct) =>

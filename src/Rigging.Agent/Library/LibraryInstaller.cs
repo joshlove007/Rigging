@@ -97,7 +97,7 @@ internal sealed partial class LibraryInstaller(
     }
 
     // Docker's words for a port something else holds, on Linux and on Docker Desktop.
-    private static bool PortTaken(string? detail) =>
+    internal static bool PortTaken(string? detail) =>
         detail is not null && ((string[])["port is already allocated", "address already in use", "ports are not available"])
             .Any(words => detail.Contains(words, StringComparison.OrdinalIgnoreCase));
 
