@@ -7,7 +7,7 @@
 @inject IServiceScopeFactory Scopes
 @inject WirePipeline Pipeline
 @inject Rigging.Web.Status.StatusService Status
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject IDataProtectionProvider Protection
@@ -602,11 +602,11 @@ else if (_options is { } options)
 
     private async Task CancelAsync()
     {
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             "Cancel rigging?",
             "Stops waiting for approval and removes anything already made. The app keeps running.",
-            yesText: "Cancel and remove", cancelText: "Keep waiting");
-        if (confirmed == true)
+            "Cancel and remove", "Keep waiting");
+        if (confirmed)
         {
             await StartAsync(actor => Pipeline.Unwire(HostId!, AppId!, actor));
         }
@@ -627,11 +627,11 @@ else if (_options is { } options)
             return;
         }
 
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             $"Unrig {record.AppName}?",
             $"Removes what Rigging made for {record.Address}: the HomePort gate and tab, and any DNS record or proxy rule. The app keeps running.",
-            yesText: "Unrig", cancelText: "Cancel");
-        if (confirmed == true)
+            "Unrig", "Cancel");
+        if (confirmed)
         {
             await StartAsync(actor => Pipeline.Unwire(HostId!, AppId!, actor));
         }
@@ -657,10 +657,11 @@ else if (_options is { } options)
         }
     }
 
-    // The failed run's message stays on the form, and what was chosen is kept.
+    // What went wrong last time stays on the form, marked as the last try, and what was chosen is kept.
     private async Task BackToFormAsync()
     {
-        _message = _run?.Steps.FirstOrDefault(s => s.State == StepState.Failed)?.Message;
+        var last = _run;
+        _message = LastTry(last);
         _run = null;
         var chosen = (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health);
         var had = _options is not null;
@@ -669,7 +670,24 @@ else if (_options is { } options)
         {
             (_host, _group, _tabName, _category, _newCategory, _upstream, _dnsTarget, _proxy, _proxyTarget, _access, _dns, _gate, _tab, _health) = chosen;
         }
+
+        // A run shown after a reload or from another tab wasn't typed on this page, but its address was still chosen.
+        if (_record is null)
+        {
+            _host = AddressForRetry(last, _host);
+        }
     }
+
+    /// <summary>The message the form shows after "Try again": the failed step's, said to be from the last try.</summary>
+    internal static string? LastTry(WireRun? run) =>
+        run?.Steps.FirstOrDefault(s => s.State == StepState.Failed)?.Message is { } message ? $"Last try: {message}" : null;
+
+    /// <summary>
+    /// The web address the form gets back after a run: the one the rig used (what was typed, tidied), or what's in the
+    /// field when there's none.
+    /// </summary>
+    internal static string? AddressForRetry(WireRun? run, string? typed) =>
+        run is { Unwire: false, Address.Length: > 0 } ? run.Address : typed;
 
     // Neither applied directly nor sent as a plan, only the DNS record was made (the pipeline marks those), or the
     // reverse proxy never confirmed its rule.

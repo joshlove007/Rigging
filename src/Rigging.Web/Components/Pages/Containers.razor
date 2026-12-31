@@ -8,7 +8,7 @@
 @inject Rigging.Web.Status.StatusService Status
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -324,7 +324,7 @@ else
                 }
             }
 
-            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            if (!await Confirm.AskAsync(title, message, yes))
             {
                 return;
             }

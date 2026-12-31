@@ -6,6 +6,7 @@
 @inject SignInSettings Settings
 @inject ISnackbar Snackbar
 @inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 
@@ -19,7 +20,7 @@
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudSimpleTable Dense="true">
                 <thead>
-                    <tr><th></th><th>Name</th><th>Signs in with</th><th>Last sign-in (UTC)</th><th>State</th><th></th></tr>
+                    <tr><th></th><th>Name</th><th>Signs in with</th><th>Last sign-in</th><th>State</th><th></th></tr>
                 </thead>
                 <tbody>
                     @foreach (var user in _users)
@@ -31,7 +32,14 @@
                                 <div class="rg-muted">@user.Admin.UserName@(user.Admin.Email is { } email ? $" · {email}" : "")</div>
                             </td>
                             <td>@user.Methods</td>
-                            <td class="rg-nowrap">@(user.Admin.LastSignInAt?.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "Never")</td>
+                            <td class="rg-nowrap">@if (user.Admin.LastSignInAt is { } last)
+                                {
+                                    <LocalTime Value="@last.UtcDateTime" Focusable="false" />
+                                }
+                                else
+                                {
+                                    <span>Never</span>
+                                }</td>
                             <td>
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(user.Admin)">@State(user.Admin)</MudChip>
                             </td>
@@ -177,8 +185,8 @@
         var message = (code == 0 ? output : error).ToString().Trim();
         if (message.Contains("enrollment code", StringComparison.Ordinal))
         {
-            // Shown once, so in a dialog that stays until it's read.
-            await Dialogs.ShowMessageBoxAsync("Done", message, yesText: "I've noted it");
+            // Shown once, so in a dialog that stays until it's read: no Escape, no click outside.
+            await Dialogs.ShowMessageBoxAsync("Done", message, yesText: "I've noted it", options: OneTimeSecret);
         }
         else
         {
@@ -189,8 +197,11 @@
         return code == 0;
     }
 
+    /// <summary>A dialog with something shown only once in it: only its own button closes it.</summary>
+    internal static readonly DialogOptions OneTimeSecret = new() { CloseOnEscapeKey = false, BackdropClick = false };
+
     private async Task<bool> ConfirmAsync(string title, string text, string yes) =>
-        await Dialogs.ShowMessageBoxAsync(title, text, yesText: yes, cancelText: "Cancel") == true;
+        await Confirm.AskAsync(title, text, yes);
 
     private async Task ChangeAsync(Row user, string command)
     {

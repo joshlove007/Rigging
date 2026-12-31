@@ -1,0 +1,62 @@
+@* A time in words ("3 hours ago"), with the full local date and time on hover and focus (screen readers get it either
+   way). With Exact the local date and time is the text itself, for lists where it must be visible (audit, sessions),
+   and the words go in the hover. Inside a BrowserZone (every page has one) the words follow its once-a-minute tick. Taken from HomePort. *@
+@implements IDisposable
+@inject TimeProvider Time
+
+@if (Exact)
+{
+    <MudTooltip Text="@($"{Words} ({Zone.Label})")" Inline="true">
+        <time datetime="@Iso" class="rg-time">@Zone.Exact(Value)</time>
+    </MudTooltip>
+}
+else
+{
+    <MudTooltip Text="@Full" Inline="true">
+        <time datetime="@Iso" tabindex="@(Focusable ? "0" : null)" class="rg-time">@Words</time><span class="rg-visually-hidden"> (@Full)</span>
+    </MudTooltip>
+}
+
+@code {
+    [CascadingParameter]
+    private BrowserTimeZone Zone { get; set; } = BrowserTimeZone.Utc;
+
+    [CascadingParameter]
+    private BrowserZone? Clock { get; set; }
+
+    /// <summary>A UTC time.</summary>
+    [Parameter, EditorRequired]
+    public DateTime Value { get; set; }
+
+    /// <summary>False leaves it out of the Tab order (the full time is still on hover and read out), for long lists.</summary>
+    [Parameter]
+    public bool Focusable { get; set; } = true;
+
+    /// <summary>Show the exact local date and time as the text, not words.</summary>
+    [Parameter]
+    public bool Exact { get; set; }
+
+    private string Iso => Value.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
+
+    private string Words => RelativeTime.Describe(Value, Time.GetUtcNow().UtcDateTime, Zone.Zone);
+
+    private string Full => Zone.Full(Value);
+
+    protected override void OnInitialized()
+    {
+        if (Clock is not null)
+        {
+            Clock.Ticked += Refresh;
+        }
+    }
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        if (Clock is not null)
+        {
+            Clock.Ticked -= Refresh;
+        }
+    }
+}

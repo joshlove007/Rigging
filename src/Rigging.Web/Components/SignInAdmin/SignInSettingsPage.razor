@@ -4,7 +4,7 @@
 @inject SignInProviderStore Store
 @inject SignInSettings Settings
 @inject ISnackbar Snackbar
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject Rigging.Web.Hosting.PublicUrl PublicUrl
@@ -228,10 +228,10 @@
 
     private async Task DeleteAsync(SignInProvider provider)
     {
-        if (await Dialogs.ShowMessageBoxAsync(
+        if (!await Confirm.AskAsync(
                 "Delete this provider?",
                 $"Nobody can sign in with {provider.Name} any more, and anyone signed in with it (maybe you) is signed out. Their admin accounts stay.",
-                yesText: "Delete", cancelText: "Cancel") != true || await ActorAsync() is not { } actor)
+                "Delete", "Cancel") || await ActorAsync() is not { } actor)
         {
             return;
         }

@@ -4,7 +4,7 @@
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
 @inject ISnackbar Snackbar
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject Rigging.Web.Auth.CircuitClient Client
@@ -55,8 +55,8 @@
                     <th>Token</th>
                     <th>Scopes</th>
                     <th>Only from</th>
-                    <th>Created (UTC)</th>
-                    <th>Expires (UTC)</th>
+                    <th>Created</th>
+                    <th>Expires</th>
                     <th>Last used</th>
                     <th></th>
                 </tr>
@@ -69,9 +69,18 @@
                         <td><code>@token.Prefix…</code></td>
                         <td>@string.Join(", ", token.Scopes)</td>
                         <td>@(token.AllowedNetworks.Count == 0 ? "Any address" : string.Join(", ", token.AllowedNetworks))</td>
-                        <td class="rg-nowrap">@When(token.CreatedAt)</td>
-                        <td class="rg-nowrap">@When(token.ExpiresAt)</td>
-                        <td>@(token.LastUsedAt is { } used ? $"{When(used)} from {token.LastUsedAddress ?? "unknown"}" : "Never")</td>
+                        <td class="rg-nowrap"><LocalTime Value="@token.CreatedAt.UtcDateTime" Focusable="false" /></td>
+                        <td class="rg-nowrap"><LocalTime Value="@token.ExpiresAt.UtcDateTime" Focusable="false" /></td>
+                        <td>
+                            @if (token.LastUsedAt is { } used)
+                            {
+                                <LocalTime Value="@used.UtcDateTime" Focusable="false" /> <span>from @(token.LastUsedAddress ?? "unknown")</span>
+                            }
+                            else
+                            {
+                                <span>Never</span>
+                            }
+                        </td>
                         <td>
                             @if (token.RevokedAt is not null)
                             {
@@ -146,7 +155,6 @@
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
-    private static string When(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
 
     private async Task LoadAsync()
     {
@@ -191,10 +199,10 @@
 
     private async Task RevokeAsync(ApiTokenSummary token)
     {
-        var confirmed = await Dialogs.ShowMessageBoxAsync(
+        var confirmed = await Confirm.AskAsync(
             "Revoke this token?", $"Anything using \"{token.Name}\" ({token.Prefix}…) stops working straight away.",
-            yesText: "Revoke", cancelText: "Cancel");
-        if (confirmed != true)
+            "Revoke", "Cancel");
+        if (!confirmed)
         {
             return;
         }

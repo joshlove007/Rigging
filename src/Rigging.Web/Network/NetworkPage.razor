@@ -9,7 +9,7 @@
 @inject NetworkService Network
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -434,7 +434,7 @@ else
     }
 
     private async Task<bool> ConfirmAsync(string title, string message, string yes) =>
-        await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") == true;
+        await Confirm.AskAsync(title, message, yes);
 
     private async Task ChangeAsync(Func<RouterChoice, Actor, Task<ForwardChange>> change)
     {

@@ -63,6 +63,14 @@ public static class PublicAddressSettings
 
     public static string Format(IReadOnlyList<IPAddress> addresses) => string.Join(", ", addresses);
 
+    /// <summary>
+    /// The address a DuckDNS name is set to, as Rig sets it: the first expected IPv4 address, or <c>auto</c> (the one
+    /// DuckDNS sees the agent call from) when none is set.
+    /// </summary>
+    public static async Task<string> DuckDnsTargetAsync(RiggingDb db, CancellationToken cancellationToken = default) =>
+        (await GetAsync(db, cancellationToken)).FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)?.ToString()
+            ?? "auto";
+
     /// <summary>Saves the addresses (empty clears them) and audits the change, from <paramref name="address"/> when known.</summary>
     public static Task SetAsync(
         RiggingDb db, IReadOnlyList<IPAddress> addresses, string actor, string? address, CancellationToken cancellationToken = default)
