@@ -108,7 +108,7 @@ reads this from Rigging, never from the container manager.
 | `state` | `running`, `stopped`, `exited` or `unknown` (below) |
 | `since` | When the app entered that state, as far as Rigging knows |
 | `ownerRef` | Only where Rigging made the HomePort entry (gate app or tab `ownerRef`) |
-| `upstreams[]` | The addresses HomePort proxies to for this app, and only those Rigging wired. Absent otherwise |
+| `upstreams[]` | The addresses HomePort proxies to for this app, listing **only what Rigging itself rigged** (with Rig). Upstreams someone set up by hand or in another tool are never listed. Absent for an app Rigging didn't rig |
 
 **What the states mean.** An app's state is its containers' state together: `running` only if all are running.
 
@@ -130,7 +130,7 @@ than 3 minutes, HomePort falls back to its own health result for that tab. Only 
 **Off**.
 
 **The token.** A separate token with the scope `status:read`. It grants this one call and nothing else, and can't be
-combined with any other scope (a token with `status:read` and `read` is refused when it's made). Any other call with it is `403 auth.scope`.
+combined with any other scope, and never with a write scope (a token asking for `status:read` and anything else, `read` included, is refused when it's made). Any other call with it is `403 auth.scope`.
 
 - Rigging creates it when it connects to HomePort, and hands it over with a HomePort credential call that doesn't
   exist yet: for example `PUT /gate/integrations/rigging/credential` with `If-Match`, authenticated with Rigging's
