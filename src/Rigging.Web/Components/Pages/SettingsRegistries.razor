@@ -1,0 +1,10 @@
+@page "/settings/registries"
+@attribute [SettingsNav("Image registries", Order = 25, Icon = Icons.Material.Outlined.Inventory2)]
+@using Rigging.Web.Components.Setup
+
+<PageTitle>Image registries · Rigging</PageTitle>
+
+<PageHeader Title="Image registries" Subtitle="Sign-ins for private images, so Rigging can tell when they have updates. Public images need none." />
+
+<ConnectionsPanel Kind="ConnectionKind.Registry" Icon="@Icons.Material.Outlined.Inventory2"
+                  Empty="No registry sign-in yet. Add one if some of your images are private." />

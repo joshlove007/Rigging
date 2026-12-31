@@ -445,7 +445,8 @@ it replaces: dynamic DNS follows one address.
 Before a host's agent moves a record, or takes a ticked one, it reads the address itself: it asks `api.ipify.org`,
 `checkip.amazonaws.com` and `ipv4.icanhazip.com`, and two have to agree with what Rigging asked for. So that host has to
 reach at least two of them, from the network whose address the records follow (not through a VPN). If it can't confirm
-the address, nothing moves and the card says why.
+the address, nothing moves and the card says why. A ticked record also only moves off an address the agent has itself
+seen as yours: while anything is ticked it reads the address every hour.
 
 A record that couldn't be updated (the agent was offline, say) is tried again on every check until it is
 (`dns.public-address.retried`). An address the internet can't reach (private, carrier-grade NAT like `100.64.0.1`, or a
@@ -543,7 +544,6 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `pair-code` (the hash of the last one-command code), `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
-| `RIGGING_ACME_DIRECTORY` | production | Which Let's Encrypt the agent's `cert.issue` orders from. `staging` uses Let's Encrypt's staging directory, to try certificates out without using up the real limits (HomePort refuses staging certificates, so nothing gets installed). Anything else, or unset, is production |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
@@ -622,10 +622,18 @@ do that in Arcane for now (Rigging's own update policy comes later).
 
 Each host's agent asks its images' registries every 6 hours, and when you press **Check for updates** on an app's
 Containers tab (an image checked in the last 10 minutes isn't asked again). It only asks about the images of its own
-containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, without signing in, which
-doesn't count against Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
+containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, which doesn't count against
+Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
 again until the registry says it may (an hour if it doesn't say, a day at most).
 One check stops after 2 minutes; images it didn't reach say so and are checked next time. A registry can be on your LAN, but the token address it names can't be a local or private one on another host.
+
+**Private images** need a sign-in: **Settings > Image registries > Add Image registry**. Give the registry as your image
+names have it (`ghcr.io`, `registry.example.com:5000`, or `docker.io` for Docker Hub), a user name and an access token
+that can only read, and pick the host that runs those images. That host's agent keeps the token in its secret store and
+uses it only for images from that registry: it sends it when the registry asks for a sign-in, over HTTPS, to the
+registry itself or its token service (`auth.docker.io` for Docker Hub, `gitlab.com` for `registry.gitlab.com`). A
+registry that wants the password sent anywhere else doesn't get it, so a self-hosted GitLab whose registry has another
+host name than GitLab itself can't be checked yet. **Test** tries the sign-in without reading any image.
 
 What the Updates line on a container means:
 
@@ -670,6 +678,22 @@ Restoring from the page and exports come later (see [plan.md](plan.md)). To rest
 
 Use a backup from the same version of Rigging or an older one. A backup made by a newer version can't be restored
 onto an older one, because its database may already have been upgraded past what the older version knows.
+
+## HomePort certificates
+
+**Settings > Portals** lists the certificates each HomePort keeps. For Rigging's own, HomePort makes the private key and
+a signing request, the agent that manages the names' DNS gets it signed by Let's Encrypt (DNS-01), and Rigging sends the
+certificate back. Rigging renews it by itself at about two thirds of its life. HomePort keeps these certificates but
+doesn't answer on HTTPS with them yet.
+
+**Test mode** (a switch on the same card) is for trying DNS out without using up Let's Encrypt's real limits: **Renew
+now** and **Get a certificate** then order from Let's Encrypt's staging service and check the answer. HomePort is asked
+for the signing request but sent no certificate (HomePort refuses staging certificates). The automatic renewals and **Replace key** are always real. A test
+doesn't count towards the weekly limit, and a failed one raises no alert and holds nothing back. The host's agent needs
+to be up to date for it; with an older one, Rigging says to update it and orders nothing.
+
+Test mode replaces the agent's old `RIGGING_ACME_DIRECTORY` setting. An agent that still has
+`RIGGING_ACME_DIRECTORY=staging` orders no real certificate until you remove it, and says so.
 
 ## Certificates and secrets that expire
 

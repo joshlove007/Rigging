@@ -215,7 +215,11 @@ internal sealed class DockerImageConfig
 /// <summary>From <c>/networks</c>: a network's name and its IPAM subnets. Its options and labels are never read.</summary>
 internal sealed class DockerNetwork
 {
+    public string? Id { get; init; }
     public string? Name { get; init; }
+
+    /// <summary>Only Compose's project label is read, to tell which project made it. Never reported.</summary>
+    public IReadOnlyDictionary<string, string>? Labels { get; init; }
     public string? Driver { get; init; }
     public DockerIpam? IPAM { get; init; }
 }

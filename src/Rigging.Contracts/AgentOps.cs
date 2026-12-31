@@ -2,8 +2,9 @@ namespace Rigging.Contracts;
 
 /// <summary>
 /// The agent's named operations (docs/design.md §4.3). There's nothing else: no shell, no Docker passthrough, and the
-/// agent's Docker client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
-/// and only Rigging's own records) and Arcane (bundled recipes and lifecycle actions).
+/// agent's inventory client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
+/// and only Rigging's own records), Arcane (bundled recipes and lifecycle actions) and, where an admin turned it on,
+/// the agent's own start, stop, restart and remove of adopted projects (docs/design-host-control.md).
 /// </summary>
 public static class AgentOps
 {
@@ -18,6 +19,13 @@ public static class AgentOps
 
     /// <summary>Gets a certificate for a signing request through ACME DNS-01 (contract C26). The key never comes near it.</summary>
     public const string CertIssue = "cert.issue";
+
+    /// <summary>
+    /// The same at Let's Encrypt's staging service. Its own operation, so an agent that can't test refuses rather than
+    /// order a real certificate.
+    /// </summary>
+    public const string CertIssueTest = "cert.issue.test";
+
     public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
     public const string DnsDelete = "dns.delete";
@@ -113,6 +121,18 @@ public static class AgentOps
     /// <summary>Forgets an adopted project. No Docker writes.</summary>
     public const string StackRelease = "stack.release";
 
+    /// <summary>Starts an adopted project's stopped containers, by a plan.</summary>
+    public const string StackStart = "stack.start";
+
+    /// <summary>Stops an adopted project's containers, by a plan.</summary>
+    public const string StackStop = "stack.stop";
+
+    /// <summary>Restarts an adopted project's containers, by a plan.</summary>
+    public const string StackRestart = "stack.restart";
+
+    /// <summary>Stops and deletes an adopted project's containers and networks, by a plan. Volumes stay.</summary>
+    public const string StackRemove = "stack.remove";
+
     /// <summary>Changes the agent's container settings: allowed folders and protected images.</summary>
     public const string StackSettings = "stack.settings";
 
@@ -131,9 +151,10 @@ public static class AgentOps
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
+        StackStart, StackStop, StackRestart, StackRemove,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
@@ -156,4 +177,11 @@ public interface IAgentOperations
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
+
+    /// <summary>The networks Compose made for a project (they carry its label), so removing it can delete them.</summary>
+    Task<IReadOnlyList<ProjectNetwork>> ProjectNetworksAsync(string project, CancellationToken ct) =>
+        throw new NotSupportedException();
 }
+
+/// <summary>A network a compose project made: its full id and name.</summary>
+public sealed record ProjectNetwork(string Id, string Name);

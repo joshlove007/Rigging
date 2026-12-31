@@ -31,6 +31,9 @@ public static class CertIssueCodes
     public const string NamesMismatch = "acme.names-mismatch";
     public const string DnsNotSetUp = "acme.dns-not-set-up";
     public const string Failed = "acme.failed";
+
+    /// <summary>The agent still has the old staging setting, so it orders nothing real until that's removed.</summary>
+    public const string OldStagingSetting = "acme.old-staging-setting";
 }
 
 /// <summary>Reading the names out of a signing request, the same way on both sides of the channel.</summary>

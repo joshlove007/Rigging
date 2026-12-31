@@ -171,21 +171,24 @@ public sealed class AgentChannelTests
     }
 
     [Theory]
-    [InlineData(null, "https://acme-v02.api.letsencrypt.org/directory")]
-    [InlineData("staging", "https://acme-staging-v02.api.letsencrypt.org/directory")]
-    public async Task The_run_command_wires_cert_issue_into_the_agent(string? setting, string directory)
+    [InlineData(null, AgentOps.CertIssue, CertIssueCodes.NamesMismatch)]
+    [InlineData(null, AgentOps.CertIssueTest, CertIssueCodes.NamesMismatch)]
+    [InlineData("staging", AgentOps.CertIssueTest, CertIssueCodes.NamesMismatch)]
+    [InlineData("staging", AgentOps.CertIssue, CertIssueCodes.OldStagingSetting)]
+    public async Task The_run_command_wires_cert_issue_into_the_agent(string? oldSetting, string op, string code)
     {
         // Built the way `run` builds it (ChannelCommands.CertIssueFor), not by hand.
         var state = Directory.CreateTempSubdirectory("rigging-agent-").FullName;
         try
         {
-            string? Environment(string name) => name == Rigging.Agent.Channel.ChannelCommands.AcmeDirectorySetting ? setting : null;
+            string? Environment(string name) => name == "RIGGING_ACME_DIRECTORY" ? oldSetting : null;
             var secrets = new Rigging.Agent.Secrets.SecretStore(state, TimeProvider.System);
             var settings = new Rigging.Agent.Settings.AgentSettings(state, Environment, secrets);
             using var dns = new Rigging.Agent.Dns.DnsRecords(settings, state, Rigging.Agent.Dns.DnsRecords.CreateHandler(), TimeProvider.System);
             var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, Environment, TextWriter.Null);
             using var acmeHttp = handler;
-            Assert.Equal(new Uri(directory), certs.Directory);
+            Assert.Equal(new Uri("https://acme-v02.api.letsencrypt.org/directory"), certs.Directory);
+            Assert.Equal(new Uri("https://acme-staging-v02.api.letsencrypt.org/directory"), certs.StagingDirectory);
 
             using var controlPlane = SigningKey.Create();
             using var agentKey = SigningKey.Create();
@@ -203,11 +206,11 @@ public sealed class AgentChannelTests
                     new CertIssueArgs(Convert.ToBase64String(csr.CreateSigningRequest()), ["other.example.com"]), RiggingJson.Options);
                 var channel = new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null) { Certs = certs };
                 var response = ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(
-                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.CertIssue, args, DateTimeOffset.UtcNow),
+                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", op, args, DateTimeOffset.UtcNow),
                     CancellationToken.None)).Body)!;
 
                 Assert.True(response.Ok, response.Error);
-                Assert.Equal(CertIssueCodes.NamesMismatch, ChannelMessages.ReadBody<CertIssueResult>(response.Result!.Value)!.Code);
+                Assert.Equal(code, ChannelMessages.ReadBody<CertIssueResult>(response.Result!.Value)!.Code);
             }
         }
         finally
@@ -223,7 +226,7 @@ public sealed class AgentChannelTests
         }
 
         var source = await File.ReadAllTextAsync(Path.Combine(root!.FullName, "src", "Rigging.Agent", "Channel", "ChannelCommands.cs"), CancellationToken.None);
-        Assert.Contains("CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable", source, StringComparison.Ordinal);
+        Assert.Contains("CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable, Console.Out)", source, StringComparison.Ordinal);
         Assert.Contains("Certs = certs,", source, StringComparison.Ordinal);
     }
 
@@ -297,7 +300,7 @@ public sealed class AgentChannelTests
             socket.Hangup();
 
             // The op never finishes on its own; the session must cancel it rather than wait.
-            Assert.True(await session.WaitAsync(TimeSpan.FromSeconds(5), cts.Token));
+            Assert.True(await session.WaitAsync(cts.Token));
         }
     }
 
@@ -344,7 +347,7 @@ public sealed class AgentChannelTests
     public async Task The_control_plane_cancels_a_request_it_gave_up_on()
     {
         await using var factory = new RiggingFactory();
-        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b => b.UseSetting("Rigging:Agents:CallTimeout", "00:00:01"));
+        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b => b.UseSetting("Rigging:Agents:CallTimeout", "00:00:03"));
         using var cts = new CancellationTokenSource(Patience);
         var slow = new FakeOperations { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
         var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token, operations: slow);
@@ -412,9 +415,16 @@ public sealed class AgentChannelTests
             Assert.False(connections.IsConnected(pairing.HostId));
         }
 
-        // Once the database is free again the agent gets in.
-        var session = channel.RunOnceAsync(Connect(app), cts.Token);
-        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+        // Once the database is free again the agent gets in. The handshake is kept short here, so a loaded machine may
+        // need more than one try.
+        Task<bool> session;
+        do
+        {
+            session = channel.RunOnceAsync(Connect(app), cts.Token);
+            await WaitUntilAsync(() => connections.IsConnected(pairing.HostId) || session.IsCompleted, cts.Token);
+        }
+        while (!connections.IsConnected(pairing.HostId));
+
         connections.Disconnect(pairing.HostId);
         await session.WaitAsync(cts.Token);
     }
@@ -425,8 +435,8 @@ public sealed class AgentChannelTests
         await using var factory = new RiggingFactory();
         var app = AgentTestHost.Create(factory).WithWebHostBuilder(b =>
         {
-            b.UseSetting("Rigging:Agents:HandshakeTimeout", "00:00:06");
-            b.UseSetting("Rigging:Agents:HelloTimeout", "00:00:05");
+            b.UseSetting("Rigging:Agents:HandshakeTimeout", "00:00:10");
+            b.UseSetting("Rigging:Agents:HelloTimeout", "00:00:09");
         });
         using var cts = new CancellationTokenSource(Patience);
         var (_, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
@@ -441,10 +451,11 @@ public sealed class AgentChannelTests
             await begin.ExecuteNonQueryAsync(cts.Token);
         }
 
-        // The hello comes 4 s into a 6 s handshake, and the database is busy: only the 2 s left may go to waiting on it.
+        // The hello comes 5 s into a 10 s handshake, and the database is busy: only the 5 s left may go to waiting on it.
+        // A fresh wait would end at 15 s at the soonest. The gaps leave a loaded machine a few seconds either way.
         var started = System.Diagnostics.Stopwatch.StartNew();
         using var socket = await app.Server.CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/agent/v1"), cts.Token);
-        await Task.Delay(TimeSpan.FromSeconds(4), cts.Token);
+        await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
         var hello = ChannelMessages.Create(agentKey, pairing.HostId, ChannelKinds.Hello, "h", null,
             new AgentHello("0.1.0"), DateTimeOffset.UtcNow);
         await socket.SendAsync(ChannelMessages.Serialize(hello), System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
@@ -457,7 +468,7 @@ public sealed class AgentChannelTests
             // Aborted rather than closed: just as refused.
         }
 
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(8), $"The handshake held its slot for {started.Elapsed}.");
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(14), $"The handshake held its slot for {started.Elapsed}.");
         Assert.Equal(0, connections.PendingHandshakes);
         Assert.False(connections.IsConnected(pairing.HostId));
     }

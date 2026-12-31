@@ -66,6 +66,21 @@ public sealed class CertIssueOperationTests
     }
 
     [Fact]
+    public async Task A_test_order_goes_to_the_staging_directory_even_when_real_ones_are_off()
+    {
+        var acme = new FakeAcme(new AcmeResult(true, "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n", DateTimeOffset.UtcNow.AddDays(90), null, null));
+        var off = new CertIssueOperation(acme, (_, _) => null, AcmeDirectories.LetsEncrypt, noRealOrders: "Remove the old setting.");
+
+        var real = await off.IssueAsync(new CertIssueArgs(Csr(Names), Names), Ct);
+
+        Assert.Equal((false, CertIssueCodes.OldStagingSetting, "Remove the old setting."), (real.Ok, real.Code, real.Message));
+        Assert.Null(acme.Order);
+
+        Assert.True((await Operation(acme).IssueTestAsync(new CertIssueArgs(Csr(Names), Names), Ct)).Ok);
+        Assert.Equal(AcmeDirectories.LetsEncryptStaging, acme.Order!.Directory);
+    }
+
+    [Fact]
     public async Task Refusals_come_back_as_codes()
     {
         var acme = new FakeAcme(new AcmeResult(true, "x", null, null, null));

@@ -62,6 +62,11 @@
                 <MudAlert Severity="Severity.Warning" Class="mb-2">This host's agent has no working alert target yet. Set it up under Alerts from each host's agent on the <a href="/settings/alerts">Alerts</a> page: writes need it.</MudAlert>
             }
 
+            <MudSwitch T="bool" Value="status.WritesOn" ValueChanged="SwitchAsync" Color="Color.Primary"
+                       Disabled="@(_busy || status.Pending.Any(p => p.Kind == StackSettingKinds.WritesOn && p.Warning != AgentAlertWarnings.Failed))"
+                       Label="Rigging changes containers on this host" />
+            <p class="rg-muted rg-small">Turning it on takes a second factor, and 15 minutes after the alert target is told. Turning it off is at once.</p>
+
             <MudText Typo="Typo.subtitle1" HtmlTag="h3">What the socket proxy lets through</MudText>
             <MudSimpleTable Dense="true" Class="mb-2">
                 <tbody>
@@ -169,8 +174,11 @@
         }
     }
 
+    private Task SwitchAsync(bool on) => ChangeAsync(on ? StackSettingKinds.WritesOn : StackSettingKinds.WritesOff, "");
+
     private static string Words(StackPendingChange change) => change.Kind switch
     {
+        StackSettingKinds.WritesOn => "Turn on container changes",
         StackSettingKinds.AddFolder => $"Allow {change.Value}",
         StackSettingKinds.RemoveProtected => $"Stop protecting {change.Value}",
         _ => $"{change.Kind} {change.Value}",

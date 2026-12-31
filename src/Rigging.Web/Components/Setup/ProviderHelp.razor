@@ -46,6 +46,17 @@
             </p>
         </details>
         break;
+    case ProviderCatalog.Registry:
+        <details class="rg-notes">
+            <summary>Which password?</summary>
+            <p class="rg-small">
+                Use an access token that can only read, not your account's password: on Docker Hub an access token with
+                <em>Read-only</em> access, on GitHub (<code>ghcr.io</code>) a classic token with
+                <code>read:packages</code>, on GitLab a deploy token with <code>read_registry</code>. The agent sends it
+                only to this registry and its own sign-in service, over HTTPS.
+            </p>
+        </details>
+        break;
     case ProviderCatalog.Unifi:
         <details class="rg-notes">
             <summary>How to make the API key</summary>

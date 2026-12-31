@@ -22,19 +22,30 @@ namespace Rigging.Agent.Channel;
 /// <summary>The <c>pair</c> and <c>run</c> commands.</summary>
 internal static class ChannelCommands
 {
-    /// <summary>Set to <c>staging</c> for Let's Encrypt's staging directory, to try certificates out; production otherwise.</summary>
-    internal const string AcmeDirectorySetting = "RIGGING_ACME_DIRECTORY";
-
     /// <summary>
     /// The agent's <c>cert.issue</c>, as <c>run</c> builds it: the ACME client with its account key in the secret store,
-    /// the agent's own DNS for the challenges, and the directory <see cref="AcmeDirectorySetting"/> picks. Dispose the
-    /// handler with the agent.
+    /// the agent's own DNS for the challenges, and Let's Encrypt (its staging service for <c>cert.issue.test</c>). Dispose
+    /// the handler with the agent. An agent still set to the old <c>RIGGING_ACME_DIRECTORY=staging</c> orders nothing real,
+    /// rather than start doing what it was set not to.
     /// </summary>
     internal static (CertIssueOperation Operation, HttpMessageHandler Handler) CertIssueFor(
         SecretStore secrets, DnsRecords dns, Func<string, string?> environment, TextWriter log)
     {
         var (acme, handler) = AcmeClient.Live(secrets, log);
-        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.For(environment(AcmeDirectorySetting))), handler);
+        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.LetsEncrypt, noRealOrders: OldStagingSetting(environment, log)), handler);
+    }
+
+    // Why cert.issue orders nothing, when the old staging setting is still there.
+    private static string? OldStagingSetting(Func<string, string?> environment, TextWriter log)
+    {
+        if (!string.Equals(environment("RIGGING_ACME_DIRECTORY")?.Trim(), "staging", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        const string why = "This agent still has RIGGING_ACME_DIRECTORY=staging, which Rigging no longer uses, so it orders no real certificate. Remove it from the agent's settings, and use Test mode under Settings > Portals to try certificates out.";
+        log.WriteLine(why);
+        return why;
     }
 
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
@@ -241,9 +252,12 @@ internal static class ChannelCommands
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();
+            using var registryHandler = Inventory.RegistryChecker.CreateHandler();
+            using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System, connections.RegistryLogin);
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images)],
+                pairing.HostId, state.SealingKeyPath);
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
@@ -261,12 +275,15 @@ internal static class ChannelCommands
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
             var hostControlLoop = hostControl.RunAsync(stop.Token);
+            var homeLoop = dns.WatchHomeAsync(stop.Token);
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
-                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
+                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System)
+            {
+                Writes = dockerWrites,
+                Jobs = jobs,
+            };
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
-            using var registryHandler = Inventory.RegistryChecker.CreateHandler();
-            using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
@@ -288,6 +305,7 @@ internal static class ChannelCommands
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
             await hostControlLoop;
+            await homeLoop;
         }
 
         return 0;

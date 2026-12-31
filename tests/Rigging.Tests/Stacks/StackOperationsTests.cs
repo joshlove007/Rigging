@@ -9,7 +9,7 @@ using Rigging.Tests.Channel;
 
 namespace Rigging.Tests.Stacks;
 
-public sealed class StackOperationsTests : IDisposable
+public sealed partial class StackOperationsTests : IDisposable
 {
     private const string Folder = "/path/to/docker";
     private const string ComposePath = Folder + "/immich/compose.yaml";
@@ -485,10 +485,18 @@ public sealed class StackOperationsTests : IDisposable
         public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct) =>
             Task.FromResult(new InventorySnapshot(DateTimeOffset.UnixEpoch, [.. containers()]));
 
-        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
+            Task.FromResult(containers().FirstOrDefault(c => c.Id == idOrName));
 
-        public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct) => throw new NotSupportedException();
+        public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct) =>
+            Task.FromResult<WritableLayer?>(containers().FirstOrDefault(c => c.Id == idOrName) is not { } c ? null
+                : c.Id == DbId ? new WritableLayer(c.Name, 1, ["/var/lib/extra.db"], 0) : new WritableLayer(c.Name, 0, [], 3));
 
         public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) => throw new NotSupportedException();
+
+        public Task<IReadOnlyList<ProjectNetwork>> ProjectNetworksAsync(string project, CancellationToken ct) =>
+            Task.FromResult(Networks);
+
+        public IReadOnlyList<ProjectNetwork> Networks { get; init; } = [];
     }
 }

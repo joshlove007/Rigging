@@ -1,8 +1,9 @@
 namespace Rigging.Contracts;
 
-// The agent's own container writes (docs/design-host-control.md, part A). Stage 1: the project registry, adopt and
-// release (no Docker writes), the write-call probe, and the agent-side container settings (allowed folders, protected
-// images). Projects are named by their compose project; the agent finds the containers itself.
+// The agent's own container writes (docs/design-host-control.md, part A): the project registry, adopt and release,
+// start, stop and restart of adopted projects, the write-call probe, and the agent-side container settings (the writes
+// switch, allowed folders, protected images). Projects are named by their compose project; the agent finds the
+// containers itself.
 
 /// <summary>The refusal codes a stack op answers with, in <see cref="StackReply.Code"/>.</summary>
 public static class StackCodes
@@ -32,25 +33,37 @@ public static class StackExecutors
 {
     public const string Agent = "agent";
     public const string Arcane = "arcane";
+
+    /// <summary>Arcane listed an adopted project: the agent leaves it alone until it's accepted again.</summary>
+    public const string NeedsALook = "needs-a-look";
 }
 
 /// <summary>
-/// <c>stack.adopt</c> and <c>stack.release</c>. Without <see cref="Plan"/> the agent answers with the plan (what it
-/// would do, in words, and its hash) and changes nothing; with the hash it was shown, it does it, if nothing moved.
+/// <c>stack.adopt</c>, <c>stack.release</c>, <c>stack.start</c>, <c>stack.stop</c> and <c>stack.restart</c>. Without
+/// <see cref="Plan"/> the agent answers with the plan (what it would do, in words, and its hash) and changes nothing;
+/// with the hash it was shown, it does it, if nothing moved.
 /// </summary>
-public sealed record StackArgs(string Project, string? Plan = null);
+/// <param name="Service">For start, stop and restart: only this service; null for the whole project.</param>
+/// <param name="By">Who approved it, for the host's alert; the control plane's word, so it decides nothing.</param>
+public sealed record StackArgs(string Project, string? Plan = null, string? Service = null, string? By = null);
 
 /// <summary>A plan, as the agent made it: words for people and a hash the admin's click approves.</summary>
 /// <param name="Hash">Lower-case hex SHA-256 of the plan's canonical JSON.</param>
-public sealed record StackPlan(string Op, string Project, string Hash, IReadOnlyList<string> Steps, DateTimeOffset MadeAt);
+/// <param name="ExpiresAt">When the agent stops accepting it, on its own clock; null for adopt and release.</param>
+public sealed record StackPlan(
+    string Op, string Project, string Hash, IReadOnlyList<string> Steps, DateTimeOffset MadeAt, DateTimeOffset? ExpiresAt = null);
 
 /// <summary>The answer to a stack op. <see cref="Code"/> is one of <see cref="StackCodes"/> when it refused.</summary>
-public sealed record StackReply(bool Ok, string Message, string? Code = null, StackPlan? Plan = null);
+/// <param name="Job">The job doing an approved start, stop or restart, to follow with <c>job.status</c>.</param>
+public sealed record StackReply(bool Ok, string Message, string? Code = null, StackPlan? Plan = null, string? Job = null);
 
 /// <summary>One compose project on the host, as the agent sees it for adoption.</summary>
 /// <param name="Adopted">It's in the agent's registry.</param>
 /// <param name="Problems">Why it can't be adopted (empty when it can, or is).</param>
 /// <param name="Services">Its service names.</param>
+/// <param name="Changes">
+/// For an adopted project, what differs from the adoption, so the agent won't change it until it's accepted.
+/// </param>
 public sealed record StackProject(
     string Project,
     bool Adopted,
@@ -58,7 +71,8 @@ public sealed record StackProject(
     string? Source,
     DateTimeOffset? AdoptedAt,
     IReadOnlyList<string> Services,
-    IReadOnlyList<string> Problems);
+    IReadOnlyList<string> Problems,
+    IReadOnlyList<string>? Changes = null);
 
 /// <summary>One write call Docker could be asked for, and whether the agent's Docker path lets it through.</summary>
 /// <param name="Call">For example <c>POST /containers/{id}/start</c>.</param>
