@@ -1117,7 +1117,7 @@ else
             if (action == AppAction.Redeploy && CanBackUp)
             {
                 var status = Rigging.Web.Status.BackupStatuses.Of(_backups, appId, Time.GetUtcNow());
-                if (await Confirm.ChooseAsync(title, $"{message} {status.Text.TrimEnd('.')}. If you back up first: {BackupWarning(name)}",
+                if (await Confirm.ChooseAsync(title, $"{message}\n\n{status.Text.TrimEnd('.')}.\n\nIf you back up first: {BackupWarning(name)}",
                         $"Back up, then {yes.ToLowerInvariant()}", yes)
                     is not { } choice)
                 {

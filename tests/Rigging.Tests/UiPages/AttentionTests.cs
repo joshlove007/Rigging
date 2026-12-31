@@ -31,6 +31,18 @@ public sealed class AttentionTests
         Assert.Equal("/apps?show=direct", issues[2].Href);
     }
 
+    [Theory]
+    [InlineData(ContainerState.Exited, HealthState.None, "media is only partly running")]
+    [InlineData(ContainerState.Running, HealthState.Unhealthy, "media is unhealthy")]
+    public void An_app_with_something_wrong_is_not_titled_just_running(ContainerState state, HealthState health, string title)
+    {
+        var web = Container("web", project: "media");
+        var db = Container("db", project: "media", state: state, exitCode: state == ContainerState.Exited ? 1 : null) with { Health = health };
+        var status = Assert.Single(Compute(HomePort(), Host("h1", Snapshot(web, db))));
+
+        Assert.Contains(AppFacts.Issues(new AppRow(status, "nas", [web, db])), i => i.Title == title);
+    }
+
     [Fact]
     public void Path_mode_and_ipv6_addresses_link_correctly_and_an_unserved_route_is_reported()
     {

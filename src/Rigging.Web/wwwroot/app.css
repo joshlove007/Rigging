@@ -764,6 +764,11 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   margin-bottom: 8px;
 }
 
+/* A confirmation's paragraphs stay apart. */
+.mud-message-box .mud-dialog-content {
+  white-space: pre-line;
+}
+
 .rg-app-actions {
   display: flex;
   flex-wrap: wrap;

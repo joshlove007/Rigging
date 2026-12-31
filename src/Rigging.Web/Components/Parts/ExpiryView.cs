@@ -11,6 +11,16 @@ public static class ExpiryView
     /// <summary>Past this many warnings, the overview shows one line for all of them.</summary>
     public const int MostIssues = 3;
 
+    /// <summary>
+    /// The list's name for an item. An agent's secret store is named to follow its kind ("Secret store on nas"), which
+    /// alone in the Name column would read "on nas".
+    /// </summary>
+    public static string NameText(ExpiryItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return item.Name.StartsWith("on ", StringComparison.Ordinal) && item.Kind == "Secret store" ? $"{item.Kind} {item.Name}" : item.Name;
+    }
+
     public static Tone ToneOf(ExpiryStatus status) => status switch
     {
         ExpiryStatus.Ok => Tone.Good,

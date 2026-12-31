@@ -57,6 +57,14 @@ public static class AppFacts
             _ => ("Running", Tone.Good),
         };
 
+    // The run state alone would read "media is running" for an app that's only partly up, or unhealthy.
+    private static string Trouble(HealthVerdict verdict, string state) => verdict switch
+    {
+        HealthVerdict.PartlyRunning => "only partly running",
+        HealthVerdict.Unhealthy => "unhealthy",
+        _ => state.ToLowerInvariant(),
+    };
+
     /// <summary>What follows the run state after a dot ("Running · unhealthy"); null when the word says it all.</summary>
     public static string? StateDetail(AppStatus app)
     {
@@ -223,7 +231,7 @@ public static class AppFacts
                 .Select(c => c.Name.TrimStart('/'))
                 .ToList();
             var detail = broken.Count == 0 ? app.Health.Text : $"{string.Join(", ", broken)}: {app.Health.Text}";
-            issues.Add(new Issue(Tone.Bad, $"{app.Name} is {state.ToLowerInvariant()}", detail, containers, "See containers")
+            issues.Add(new Issue(Tone.Bad, $"{app.Name} is {Trouble(app.Health.Overall, state)}", detail, containers, "See containers")
             {
                 App = (app.HostId, app.AppId),
             });
