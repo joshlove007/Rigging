@@ -5,7 +5,9 @@ using Rigging.Contracts;
 
 namespace Rigging.Agent.Library;
 
-/// <summary><c>library.deploy</c>: installs exactly a bundled recipe's text as a new project through Arcane.</summary>
+/// <summary>
+/// <c>library.deploy</c>: installs exactly a bundled recipe's text (or SHIP Directory's) as a new project through Arcane.
+/// </summary>
 internal sealed partial class LibraryInstaller(
     Func<ArcaneSettings> arcane, Func<IAgentOperations> docker, HttpMessageHandler handler, AgentJobs jobs, TextWriter log)
     : IDisposable
@@ -15,6 +17,9 @@ internal sealed partial class LibraryInstaller(
 
     /// <summary>How long to wait between looks at Docker after Arcane says it's done.</summary>
     internal TimeSpan VerifyDelay { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>The SHIP Directory this agent installs.</summary>
+    internal DirectoryRecipe DirectoryApp { get; init; } = DirectoryRecipe.Current;
 
     public void Dispose() => handler.Dispose();
 
@@ -36,7 +41,13 @@ internal sealed partial class LibraryInstaller(
             return new(problem is null, Message: problem);
         }
 
-        if (args.Project is not { } project || args.Compose is not { } compose || !Recipe.IsBuiltIn(project, compose))
+        if (args.Project is not { } project || args.Compose is not { } compose)
+        {
+            return null;
+        }
+
+        var directory = DirectoryApp.Read(project, compose);
+        if (directory is null && !Recipe.IsBuiltIn(project, compose))
         {
             return null;
         }
@@ -54,10 +65,40 @@ internal sealed partial class LibraryInstaller(
         var env = RecipeEnv(compose);
         // Arcane's words about a recipe with a password could quote it, so only one without goes to this host's log.
         var hasPassword = compose.Contains("${RIGGING_ENV_", StringComparison.Ordinal);
-        var job = jobs.Start($"install {project}", $"library:{project}", DeployLimit,
-            ct => hasPassword ? DeployOwnAsync(settings, project, compose, env, ct) : DeployAsync(settings, project, compose, ct, env));
+        // A directory's name can't be changed later, so a request for another one mustn't pass for the one running.
+        var what = directory is null ? $"install {project}" : $"install {project} ({args.ComposeSha256![7..19]})";
+        var job = jobs.Start(what, $"library:{project}", DeployLimit,
+            ct => directory is { } ports ? DeployDirectoryAsync(settings, ports.Ldap, ports.Ldaps, compose, env, ct)
+                : hasPassword ? DeployOwnAsync(settings, project, compose, env, ct)
+                : DeployAsync(settings, project, compose, ct, env));
         return Status(job, true);
     }
+
+    // It listens on the two ports every directory wants, so say which one is taken, before making a project when we can.
+    private async Task<string> DeployDirectoryAsync(
+        ArcaneSettings settings, int ldap, int ldaps, string compose, string? env, CancellationToken ct)
+    {
+        if (DirectoryRecipe.Conflict((await docker().InventoryListAsync(ct)).Containers, ldap, ldaps) is { } conflict)
+        {
+            throw new ArcaneException(conflict);
+        }
+
+        try
+        {
+            return await DeployAsync(settings, DirectoryRecipe.Project, compose, ct, env);
+        }
+        catch (ArcaneException e) when (PortTaken(e.Detail))
+        {
+            throw new ArcaneException(
+                $"Port {ldap} or {ldaps} is already in use on this computer. In Arcane, remove the project "
+                + $"{DirectoryRecipe.Project}, then pick other ports and install again.", e.Detail);
+        }
+    }
+
+    // Docker's words for a port something else holds, on Linux and on Docker Desktop.
+    private static bool PortTaken(string? detail) =>
+        detail is not null && ((string[])["port is already allocated", "address already in use", "ports are not available"])
+            .Any(words => detail.Contains(words, StringComparison.OrdinalIgnoreCase));
 
     // The passwords and name endings a recipe asks for, made here so they never leave this host. A new ending means a new
     // password never meets a database made with an old one, and an install never joins a network that's already there.

@@ -1,0 +1,348 @@
+@page "/library/install/ship-directory"
+@attribute [Authorize]
+@using System.Globalization
+@using Rigging.Contracts
+@using Rigging.Web.Agents
+@using Rigging.Web.Auth
+@using Rigging.Web.Engine
+@using Rigging.Web.Library
+@implements IDisposable
+@inject LibraryService Library
+@inject DirectoryRecipe DirectoryApp
+@inject SignInSettings SignInSettings
+@inject AgentConnections Agents
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+@inject ISnackbar Snackbar
+
+<PageTitle>Install SHIP Directory · Rigging</PageTitle>
+
+<PageHeader Title="Install SHIP Directory" Subtitle="A directory for your apps: a Samba Active Directory and SHIP's broker in one container, installed through your Arcane." />
+
+@if (DirectoryApp.Image is null)
+{
+    <MudAlert Severity="Severity.Info" Class="mb-3">
+        SHIP Directory hasn't published its first release yet, so there's nothing to install. A later version of Rigging turns this on.
+    </MudAlert>
+}
+@if (_unusable)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-3">
+        The link had a directory name or user name Rigging can't use, so that box is empty. Type it below.
+    </MudAlert>
+}
+
+@if (_hosts is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Asking your hosts about Arcane…</MudText>
+}
+else if (_hosts.Hosts.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.LibraryAdd" Text="Connect Arcane to install apps: enter its address and an API key under Settings, Container managers. Then open this page again.">
+        <Action><MudButton Href="/settings/containers" Variant="Variant.Filled" Color="Color.Primary">Connect Arcane</MudButton></Action>
+    </EmptyState>
+    @foreach (var note in _hosts.Notes)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@note</MudAlert>
+    }
+}
+else
+{
+    <section class="rg-panel" aria-label="SHIP Directory">
+        <h2 class="rg-panel-title">Check these, then install</h2>
+        <div class="rg-form-grid">
+            @if (_hosts.Hosts.Count > 1)
+            {
+                <MudSelect T="string" Value="@_hostId" ValueChanged="SelectHostAsync" Label="Install on" Variant="Variant.Outlined" Disabled="_busy">
+                    @foreach (var host in _hosts.Hosts)
+                    {
+                        <MudSelectItem T="string" Value="@host.HostId">@host.HostName</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            <MudTextField T="string" @bind-Value="_realm" Immediate="true" Label="Directory name" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Disabled="_busy" autocomplete="off" autocapitalize="none" spellcheck="false" MaxLength="DirectoryRecipe.MaxRealm"
+                          Error="@(!string.IsNullOrEmpty(_realm) && !DirectoryRecipe.IsRealm(_realm))" ErrorText="@DirectoryRecipe.RealmRule"
+                          HelperText="Such as home.example.com" />
+            <MudTextField T="string" @bind-Value="_firstUser" Immediate="true" Label="First person's user name" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Disabled="_busy" autocomplete="off" autocapitalize="none" spellcheck="false" MaxLength="20"
+                          Error="@(!string.IsNullOrEmpty(_firstUser) && !DirectoryRecipe.IsFirstUser(_firstUser))"
+                          ErrorText="@DirectoryRecipe.FirstUserRule" HelperText="Becomes a SHIP admin" />
+            <MudNumericField T="int" @bind-Value="_ldap" Min="1" Max="65535" Label="LDAP port" Variant="Variant.Outlined" Margin="Margin.Dense"
+                             Disabled="_busy" HideSpinButtons="true" HelperText="389, unless it's taken" />
+            <MudNumericField T="int" @bind-Value="_ldaps" Min="1" Max="65535" Label="LDAPS port" Variant="Variant.Outlined" Margin="Margin.Dense"
+                             Disabled="_busy" HideSpinButtons="true" HelperText="636, unless it's taken" />
+        </div>
+
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+            The directory name can never be changed after the first start. Check it now.
+        </MudAlert>
+        <p class="rg-small rg-muted">
+            Creates a project <code>@DirectoryRecipe.Project</code> on @HostName, listening on ports @_ldap and @_ldaps, with its data in a
+            new Docker volume. Rigging only sees ports that containers use: if something else on @HostName has one (a NAS's own directory
+            service, say), the install says so.
+        </p>
+        <p class="rg-small">
+            The first person's password is made inside the container, in <code>/data/secrets/users</code>. Rigging never reads it.
+        </p>
+
+        @if (Installed && _result is null)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                @HostName already has a @DirectoryRecipe.Project app.
+                <a href="@Links.App(_hostId!, $"compose:{DirectoryRecipe.Project}")">Open it</a>
+            </MudAlert>
+        }
+
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
+        }
+
+        @if (_result is { } result)
+        {
+            @if (result.State == LibraryStates.Deploying)
+            {
+                <div class="rg-waiting mb-2">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <span>Installing: Arcane is pulling the image and starting it…</span>
+                </div>
+            }
+            else if (result.State == LibraryStates.Running)
+            {
+                <MudAlert Severity="Severity.Success" Dense="true" Class="mb-2">
+                    <p>Running. The first start makes the directory, which takes a minute or two.</p>
+                    <p>
+                        @_madeFor's first password is in the container, in <code>/data/secrets/users</code>. Read it on @HostName with:
+                    </p>
+                    <pre class="rg-code-block"><code>docker exec @DirectoryRecipe.Project cat /data/secrets/users/@(_madeFor).password</code></pre>
+                    <p>They change it the first time they sign in. Then finish in SHIP, which shows how to pair with the directory.</p>
+                </MudAlert>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@(result.Message ?? "It didn't install.")</MudAlert>
+            }
+        }
+
+        @if (_result?.State != LibraryStates.Running)
+        {
+            <div class="rg-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(!CanInstall)" OnClick="InstallAsync">Install</MudButton>
+            </div>
+        }
+
+        @if (Valid)
+        {
+            <details class="rg-notes">
+                <summary>Show the compose file it installs</summary>
+                <pre class="rg-code-block"><code>@DirectoryRecipe.Preview(DirectoryApp.Image, _realm!, _firstUser!, _ldap, _ldaps)</code></pre>
+            </details>
+        }
+    </section>
+}
+
+@if (_back is not null)
+{
+    <div class="rg-actions mt-2">
+        <MudButton Href="@_back" rel="noreferrer" Color="Color.Primary"
+                   Variant="@(_result?.State == LibraryStates.Running ? Variant.Filled : Variant.Text)">
+            Back to SHIP
+        </MudButton>
+    </div>
+}
+
+@code {
+    private const string PagePath = "/library/install/ship-directory";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    // The link's three parameters (OwnWaters contract C28).
+    [SupplyParameterFromQuery(Name = "realm")]
+    private string? Realm { get; set; }
+
+    [SupplyParameterFromQuery(Name = "firstUser")]
+    private string? FirstUser { get; set; }
+
+    [SupplyParameterFromQuery(Name = "returnUrl")]
+    private string? ReturnUrl { get; set; }
+
+    // Rigging's own, so what was picked is still there after signing in again to confirm it's you.
+    [SupplyParameterFromQuery(Name = "ldap")]
+    private string? LdapQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "ldaps")]
+    private string? LdapsQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "host")]
+    private string? HostQuery { get; set; }
+
+    private readonly CancellationTokenSource _cts = new();
+    private LibraryHosts? _hosts;
+    private InventorySnapshot? _inventory;
+    private string? _hostId;
+    private string? _realm;
+    private string? _firstUser;
+    private int _ldap = DirectoryRecipe.LdapPort;
+    private int _ldaps = DirectoryRecipe.LdapsPort;
+    private string? _back;
+    private string? _madeFor;
+    private bool _unusable;
+    private StepUpNeed? _stepUp;
+    private LibraryDeployResult? _result;
+    private bool _busy;
+
+    private string HostName => _hosts?.Hosts.FirstOrDefault(h => h.HostId == _hostId)?.HostName ?? "the host";
+
+    private bool Valid => DirectoryRecipe.IsRealm(_realm) && DirectoryRecipe.IsFirstUser(_firstUser) && DirectoryRecipe.ArePorts(_ldap, _ldaps);
+
+    private bool Installed => _inventory?.Containers.Any(c => c.Compose?.Project == DirectoryRecipe.Project) == true;
+
+    private bool CanInstall => !_busy && !Installed && DirectoryApp.Image is not null && _hostId is not null && Valid;
+
+    // Only prefills: nothing is installed without the button and the second factor.
+    protected override void OnInitialized()
+    {
+        _realm = DirectoryRecipe.IsRealm(Realm) ? Realm : null;
+        _firstUser = DirectoryRecipe.IsFirstUser(FirstUser) ? FirstUser : null;
+        _unusable = (!string.IsNullOrEmpty(Realm) && _realm is null) || (!string.IsNullOrEmpty(FirstUser) && _firstUser is null);
+        _back = ShipReturn.Match(ReturnUrl, SignInSettings.Providers.Values.Where(p => p.Preset == "ship").Select(p => p.Issuer));
+    }
+
+    // Only once the page is live: asking the agents would hold up prerendering.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            var hosts = await Library.FindHostsAsync(_cts.Token);
+            if (hosts.Hosts.Count > 0)
+            {
+                await SelectHostAsync((hosts.Hosts.FirstOrDefault(h => h.HostId == HostQuery) ?? hosts.Hosts[0]).HostId);
+                if (Port(LdapQuery) is { } ldap && Port(LdapsQuery) is { } ldaps && _hostId == HostQuery)
+                {
+                    (_ldap, _ldaps) = (ldap, ldaps);
+                }
+            }
+
+            _hosts = hosts;
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+
+        static int? Port(string? text) =>
+            int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535 ? port : null;
+    }
+
+    private async Task SelectHostAsync(string hostId)
+    {
+        _busy = true;
+        try
+        {
+            _hostId = hostId;
+            _inventory = null;
+            try
+            {
+                _inventory = await Agents.CallAsync<InventorySnapshot>(hostId, AgentOps.InventoryList, null, _cts.Token);
+            }
+            catch (AgentCallException)
+            {
+                // Then the ports are only a guess, and the host still refuses what's taken.
+            }
+
+            (_ldap, _ldaps) = DirectoryRecipe.FreePorts(_inventory);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // This page with what's on it now, not what the link said.
+    private string Here() => Navigation.GetUriWithQueryParameters(PagePath, new Dictionary<string, object?>
+    {
+        ["realm"] = DirectoryRecipe.IsRealm(_realm) ? _realm : null,
+        ["firstUser"] = DirectoryRecipe.IsFirstUser(_firstUser) ? _firstUser : null,
+        ["ldap"] = _ldap.ToString(CultureInfo.InvariantCulture),
+        ["ldaps"] = _ldaps.ToString(CultureInfo.InvariantCulture),
+        ["host"] = _hostId,
+        ["returnUrl"] = _back,
+    });
+
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    private async Task ConfirmAsync(string? code)
+    {
+        _busy = true;
+        try
+        {
+            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
+            {
+                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+                return;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await InstallAsync();
+    }
+
+    private async Task InstallAsync()
+    {
+        if (!CanInstall)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Here()), forceLoad: true);
+                return;
+            }
+
+            var session = await SessionIdAsync();
+            if (!StepUp.IsFresh(session))
+            {
+                _stepUp = await StepUp.HowAsync(session, Here(), _cts.Token);
+                return;
+            }
+
+            _stepUp = null;
+            _madeFor = _firstUser;
+            _result = new LibraryDeployResult(true, LibraryStates.Deploying);
+            StateHasChanged();
+            // Not the page's token: leaving the page mustn't stop an install being followed and audited.
+            _result = await Library.InstallDirectoryAsync(_hostId!, _realm!, _firstUser!, _ldap, _ldaps, actor, session,
+                result => _ = InvokeAsync(() =>
+                {
+                    _result = result;
+                    StateHasChanged();
+                }),
+                CancellationToken.None);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}
