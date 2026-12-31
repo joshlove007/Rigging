@@ -657,13 +657,15 @@ public sealed partial class HostingSettings : IDisposable
             }
 
             // From here on nothing is cancelled: a closed tab mustn't stop a change half way, or the cache after it.
-            var to = saved?.AbsoluteUri ?? "the server's setting";
+            var other = ComposeAgentAddress ?? _publicUrl.Base?.AbsoluteUri ?? "not set";
+            var change = $"from {_publicUrl.SavedForAgents?.AbsoluteUri ?? other} to {saved?.AbsoluteUri ?? other}" +
+                (saved is null ? " (the server's setting)" : string.Empty);
             await using var scope = _scopes.CreateAsyncScope();
             await HomePortSettings.WriteAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), AgentUrlKey,
                 s => s.Value = saved?.AbsoluteUri, actor.Name, actor.Address, "settings.hosting.agent-url",
-                $"new hosts are told to reach Rigging at {to}", CancellationToken.None);
+                $"the address new hosts are told to reach Rigging at changed {change}", CancellationToken.None);
             await LoadAsync(CancellationToken.None);
-            await AlertAsync(new("agent-url-changed", $"{actor.Name} changed the address new hosts are told to reach Rigging at to {to}.", actor.Name), CancellationToken.None);
+            await AlertAsync(new("agent-url-changed", $"{actor.Name} changed the address new hosts are told to reach Rigging at {change}.", actor.Name), CancellationToken.None);
             return new(HostingOutcome.Saved);
         }
         finally
@@ -852,8 +854,8 @@ public sealed partial class HostingSettings : IDisposable
 public sealed record SecurityAlert(string Kind, string Summary, string Actor);
 
 /// <summary>
-/// Raises security alerts. Until FEAT-008's alerts land this does nothing: the change it reports is already in the
-/// audit log. Replace the registration with the real sender then.
+/// A hook for security alerts that does nothing by default. What admins are sent comes from the audit log: an action
+/// alerts only when it's listed in <see cref="Alerts.AlertWatcher"/>.
 /// </summary>
 public interface ISecurityAlerts
 {

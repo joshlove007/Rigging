@@ -736,7 +736,8 @@ otherwise it gives the steps. Rigging doesn't renew certificates or rotate secre
 HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
-tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+tokens; Rigging's public address and the address for agents, the sites that may frame it (Dock pairing included) and
+the proxies it believes; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
 warnings (see above), container problems (see Health over time) and changes made outside Rigging (see Drift) can be
 switched off. A public IP change or a held
 one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.

@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Agents;
+using Rigging.Web.Alerts;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
@@ -377,6 +378,38 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(HostingOutcome.Saved, (await again.SetAgentAddressAsync("", Admin, fresh, Ct)).Outcome);
         Assert.Equal("https://rigging.example.com/", PairingCodes.AgentUrl(
             second.Services.GetRequiredService<IOptions<AgentOptions>>().Value, second.Services.GetRequiredService<PublicUrl>())?.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task What_address_and_framing_changes_write_to_the_audit_log_is_what_alerts()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+
+        HostingResult[] results =
+        [
+            await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct),
+            await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct),
+            await hosting.SetAgentAddressAsync("", Admin, session, Ct),
+            await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct),
+            await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, Ct),
+            await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct),
+            await hosting.RemoveTrustedProxyAsync("172.18.0.2", Admin, Ct),
+        ];
+        Assert.All(results, r => Assert.Equal(HostingOutcome.Saved, r.Outcome));
+
+        List<AuditEntry> entries = [];
+        await WithDbAsync(app, async db => entries = await db.Audit.AsNoTracking()
+            .Where(a => a.Action.StartsWith("settings.hosting.") && a.Action != "settings.hosting.public-url.previous")
+            .OrderBy(a => a.Id).ToListAsync(Ct));
+        Assert.Equal(results.Length, entries.Count);
+        Assert.All(entries, e => Assert.Equal("access-change", Alert.Key(AlertWatcher.Classify(e)!.Event)));
+        Assert.Equal(
+            ["the address new hosts are told to reach Rigging at changed from https://rigging.example.com/ to http://192.168.1.10:8080/",
+             "the address new hosts are told to reach Rigging at changed from http://192.168.1.10:8080/ to https://rigging.example.com/ (the server's setting)"],
+            entries.Where(e => e.Action == "settings.hosting.agent-url").Select(e => e.Details));
     }
 
     private static async Task<List<(string Action, string Actor)>> AuditAsync(WebApplicationFactory<Program> app)
