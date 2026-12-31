@@ -37,6 +37,9 @@ internal enum AlertEvent
 
     /// <summary>Something Rigging set up was changed or removed outside it (FEAT-011).</summary>
     Drift,
+
+    /// <summary>Rigging's addresses, the sites that may frame it or the proxies it believes changed (tier 0).</summary>
+    AccessChange,
 }
 
 /// <summary>
@@ -62,7 +65,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
 
     public static bool IsTier0(AlertEvent kind) => kind is AlertEvent.AdminChange or AlertEvent.SignInChange
         or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged or AlertEvent.Missed
-        or AlertEvent.PublicAddressChanged;
+        or AlertEvent.PublicAddressChanged or AlertEvent.AccessChange;
 
     public static string Key(AlertEvent kind) => kind switch
     {
@@ -77,6 +80,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.ContainerProblem => "container-problem",
         AlertEvent.PublicAddressChanged => "public-address-changed",
         AlertEvent.Drift => "drift",
+        AlertEvent.AccessChange => "access-change",
         _ => "test",
     };
 
@@ -93,6 +97,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.ContainerProblem => "Containers crashing, out of memory, unhealthy or stopped",
         AlertEvent.PublicAddressChanged => "Public IP changed",
         AlertEvent.Drift => "Something Rigging set up was changed or removed",
+        AlertEvent.AccessChange => "Address and framing changes",
         _ => "Test",
     };
 }

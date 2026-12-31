@@ -9,8 +9,8 @@ code, recipes or assets.
 
 The Sora and Inter typefaces used for the outlined text in docs/branding are licensed under the SIL Open Font License 1.1.
 
-The web UI ships the Inter typeface (Copyright (c) 2016 The Inter Project Authors) as
-src/Rigging.Web/wwwroot/fonts/InterVariable.woff2, under the SIL Open Font License 1.1; the licence is next to it in
-LICENSE-Inter.txt.
+The web UI includes the OwnWaters library (Copyright (c) Josh Lovelace, Apache-2.0), and with it the Inter typeface
+(Copyright (c) 2016 The Inter Project Authors), under the SIL Open Font License 1.1; the licence is next to the font in
+the library's src/OwnWaters.UI/wwwroot/fonts/LICENSE-Inter.txt.
 
 The web and agent images include YamlDotNet (Copyright (c) Antoine Aubry and contributors), under the MIT licence.

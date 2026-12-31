@@ -137,9 +137,11 @@ Docker Desktop runs Docker in a small Linux VM, which changes a few things:
 
 The compose files and the pair command use `joshlove007/rigging` and `joshlove007/rigging-agent` from Docker Hub.
 Those are published from `main` by CI once it has the Docker Hub credentials; until then, or to run your own changes,
-build them from the repository root:
+build them from the repository root. The control plane uses the shared OwnWaters library, a git submodule, so fetch it
+first:
 
 ```sh
+git submodule update --init
 docker build -f docker/Dockerfile -t rigging:local .
 docker build -f docker/agent.Dockerfile -t rigging-agent:local .
 ```

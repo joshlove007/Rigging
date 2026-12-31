@@ -5,6 +5,9 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using Rigging.Web.Agents;
+using Rigging.Web.Alerts;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
@@ -333,6 +336,80 @@ public sealed partial class HostingSettingsTests
     {
         using var response = await client.GetAsync(new Uri("/healthz", UriKind.Relative), Ct);
         return response.Headers.GetValues("Content-Security-Policy").Single();
+    }
+
+    [Fact]
+    public async Task The_address_for_agents_needs_a_confirmation_wins_over_Compose_and_survives_a_restart()
+    {
+        var alerts = new CapturedAlerts();
+        await using var factory = new RiggingFactory();
+        var first = factory.WithWebHostBuilder(b => b
+            .UseSetting("Rigging:PublicUrl", "https://rigging.example.com")
+            .UseSetting("Rigging:Agents:PublicUrl", "http://compose.example.com:8080")
+            .ConfigureTestServices(s => s.AddSingleton<ISecurityAlerts>(alerts)));
+        var hosting = first.Services.GetRequiredService<HostingSettings>();
+        var publicUrl = first.Services.GetRequiredService<PublicUrl>();
+        var options = first.Services.GetRequiredService<IOptions<AgentOptions>>().Value;
+        var (session, code) = await SessionWithCodeAsync(first);
+
+        // What a new host couldn't use, or the command couldn't carry, is refused before anything is asked.
+        foreach (var bad in new[] { "http://localhost:8080", "http://127.0.0.1", "ftp://nas.example.com", "nas", "http://nas.example.com/path" })
+        {
+            Assert.Equal(HostingOutcome.Refused, (await hosting.SetAgentAddressAsync(bad, Admin, session, Ct)).Outcome);
+        }
+
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct)).Outcome);
+        Assert.Equal("http://compose.example.com:8080/", PairingCodes.AgentUrl(options, publicUrl)?.AbsoluteUri);
+
+        Assert.True(await first.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, Admin.Address, Ct));
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct)).Outcome);
+        Assert.Equal("http://192.168.1.10:8080/", PairingCodes.AgentUrl(options, publicUrl)?.AbsoluteUri);
+        Assert.Equal("agent-url-changed", Assert.Single(alerts.Raised).Kind);
+        Assert.Contains(("settings.hosting.agent-url", "admin alex"), await AuditAsync(first));
+        await first.DisposeAsync();
+
+        await using var second = factory.WithWebHostBuilder(b => b.UseSetting("Rigging:PublicUrl", "https://rigging.example.com"));
+        var again = second.Services.GetRequiredService<HostingSettings>();
+        Assert.Equal("http://192.168.1.10:8080/", again.SavedAgentAddress?.AbsoluteUri);
+
+        // Emptied, it goes back to the public address, with a confirmation again.
+        var fresh = await FreshSessionAsync(second);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await again.SetAgentAddressAsync("", Admin, "another-session", Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await again.SetAgentAddressAsync("", Admin, fresh, Ct)).Outcome);
+        Assert.Equal("https://rigging.example.com/", PairingCodes.AgentUrl(
+            second.Services.GetRequiredService<IOptions<AgentOptions>>().Value, second.Services.GetRequiredService<PublicUrl>())?.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task What_address_and_framing_changes_write_to_the_audit_log_is_what_alerts()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+
+        HostingResult[] results =
+        [
+            await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct),
+            await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct),
+            await hosting.SetAgentAddressAsync("", Admin, session, Ct),
+            await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct),
+            await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, Ct),
+            await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct),
+            await hosting.RemoveTrustedProxyAsync("172.18.0.2", Admin, Ct),
+        ];
+        Assert.All(results, r => Assert.Equal(HostingOutcome.Saved, r.Outcome));
+
+        List<AuditEntry> entries = [];
+        await WithDbAsync(app, async db => entries = await db.Audit.AsNoTracking()
+            .Where(a => a.Action.StartsWith("settings.hosting.") && a.Action != "settings.hosting.public-url.previous")
+            .OrderBy(a => a.Id).ToListAsync(Ct));
+        Assert.Equal(results.Length, entries.Count);
+        Assert.All(entries, e => Assert.Equal("access-change", Alert.Key(AlertWatcher.Classify(e)!.Event)));
+        Assert.Equal(
+            ["the address new hosts are told to reach Rigging at changed from https://rigging.example.com/ to http://192.168.1.10:8080/",
+             "the address new hosts are told to reach Rigging at changed from http://192.168.1.10:8080/ to https://rigging.example.com/ (the server's setting)"],
+            entries.Where(e => e.Action == "settings.hosting.agent-url").Select(e => e.Details));
     }
 
     private static async Task<List<(string Action, string Actor)>> AuditAsync(WebApplicationFactory<Program> app)

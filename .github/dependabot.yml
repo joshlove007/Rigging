@@ -8,6 +8,12 @@ updates:
       actions:
         patterns: ['*']
 
+  # The shared OwnWaters library: a safety net for new releases (.gitmodules follows its lib-release branch).
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: daily
+
   - package-ecosystem: nuget
     directory: /
     schedule:

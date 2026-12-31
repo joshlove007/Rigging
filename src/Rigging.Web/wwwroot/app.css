@@ -1,83 +1,32 @@
-/* Rigging's own styles. Colours, corners and type follow the suite's shared tokens (HomePort docs/branding/tokens.md,
-   version 1); the MudBlazor theme (Components/Layout/RiggingTheme.cs) has the same values. */
-
-@font-face {
-  font-family: "Inter";
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-  src: url("fonts/InterVariable.woff2") format("woff2");
-}
+/* Rigging's own styles. Colours, the font and the large corners are the shared library's (--ow-* in
+   _content/OwnWaters.UI/ownwaters.css, from OwnWaters' docs/branding/tokens.md), loaded before this file. */
 
 :root {
-  --rg-font: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
-  --rg-font-mono: ui-monospace, "Cascadia Mono", SFMono-Regular, Menlo, Consolas, monospace;
   --rg-radius-md: 8px;
-  --rg-radius-lg: 12px;
-  --rg-action-gradient: linear-gradient(135deg, #2563eb, #0f766e);
 }
 
-/* Light, then dark from the system unless the rigging_theme cookie says otherwise (data-theme). */
-.rg-signin-page {
-  --rg-primary: #1d4ed8;
-  --rg-bg: #f6f8fb;
-  --rg-surface: #ffffff;
-  --rg-text: #0f172a;
-  --rg-muted: #475569;
-  --rg-divider: #e2e8f0;
-  --rg-input-border: #7b8794;
-  --rg-focus: #1d4ed8;
-  --rg-danger: #b91c1c;
-  --rg-danger-tint: #fef2f2;
-  --rg-shadow: 0 12px 32px rgba(15, 23, 42, .18), 0 2px 6px rgba(15, 23, 42, .08);
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  .rg-signin-page:not([data-theme="light"]) {
-    --rg-primary: #60a5fa;
-    --rg-bg: #0b1220;
-    --rg-surface: #111a2e;
-    --rg-text: #e2e8f0;
-    --rg-muted: #94a3b8;
-    --rg-divider: #1e293b;
-    --rg-input-border: #64748b;
-    --rg-focus: #60a5fa;
-    --rg-danger: #fca5a5;
-    --rg-danger-tint: #3b1a20;
-    --rg-shadow: 0 12px 32px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .3);
-    color-scheme: dark;
-  }
-}
-
-.rg-signin-page[data-theme="dark"] {
-  --rg-primary: #60a5fa;
-  --rg-bg: #0b1220;
-  --rg-surface: #111a2e;
-  --rg-text: #e2e8f0;
-  --rg-muted: #94a3b8;
-  --rg-divider: #1e293b;
-  --rg-input-border: #64748b;
-  --rg-focus: #60a5fa;
-  --rg-danger: #fca5a5;
-  --rg-danger-tint: #3b1a20;
-  --rg-shadow: 0 12px 32px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .3);
-  color-scheme: dark;
+/* The admin pages are MudBlazor's, whose light or dark can differ from the system's (the theme menu, a Dock host), so
+   there the library's status and text colours follow MudBlazor's palette. */
+html:has(.mud-layout) {
+  --ow-ok: var(--mud-palette-success);
+  --ow-warn: var(--mud-palette-warning);
+  --ow-error: var(--mud-palette-error);
+  --ow-muted: var(--mud-palette-text-secondary);
 }
 
 html, body {
   margin: 0;
-  font-family: var(--rg-font);
+  font-family: var(--ow-font);
   font-size: 16px;
   line-height: 1.5;
 }
 
 code, .rg-secret {
-  font-family: var(--rg-font-mono);
+  font-family: var(--ow-font-mono);
 }
 
 :focus-visible {
-  outline: 2px solid var(--rg-focus, var(--mud-palette-primary));
+  outline: 2px solid var(--ow-signin-focus, var(--mud-palette-primary));
   outline-offset: 2px;
 }
 
@@ -85,50 +34,11 @@ code, .rg-secret {
    needs a more specific rule for links, buttons and anything else people can Tab to. Its table rows already draw their
    own ring around the row. */
 html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):not(.mud-table-row-link-anchor):focus-visible {
-  outline: 2px solid var(--rg-focus, var(--mud-palette-primary));
+  outline: 2px solid var(--ow-signin-focus, var(--mud-palette-primary));
   outline-offset: 2px;
 }
 
-/* Sign-in pages */
-
-.rg-signin-page {
-  min-height: 100vh;
-  background: var(--rg-bg);
-  color: var(--rg-text);
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding: 10vh 16px 32px;
-  box-sizing: border-box;
-}
-
-.rg-signin-main {
-  width: 100%;
-  max-width: 400px;
-}
-
-.rg-signin-brand {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-bottom: 24px;
-  font-size: 1.5rem;
-  font-weight: 650;
-  letter-spacing: -.01em;
-}
-
-.rg-signin-photo .rg-signin-brand {
-  color: #fff;
-}
-
-.rg-card {
-  background: var(--rg-surface);
-  border: 1px solid var(--rg-divider);
-  border-radius: var(--rg-radius-lg);
-  box-shadow: var(--rg-shadow);
-  padding: 32px;
-}
+/* Sign-in pages: the frame, card and theme row are the library's (ownwaters-signin.css); these are the forms'. */
 
 .rg-signin h1 {
   margin: 0 0 16px;
@@ -140,7 +50,7 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 
 .rg-signin-intro {
   margin: 0 0 16px;
-  color: var(--rg-muted);
+  color: var(--ow-muted);
 }
 
 .rg-signin-form {
@@ -157,9 +67,9 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 
 .rg-signin-form input {
   font: inherit;
-  color: var(--rg-text);
-  background: var(--rg-surface);
-  border: 1px solid var(--rg-input-border);
+  color: var(--ow-text);
+  background: var(--ow-surface);
+  border: 1px solid var(--ow-signin-field-border);
   border-radius: var(--rg-radius-md);
   padding: 10px 12px;
 }
@@ -179,7 +89,7 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   font-size: .875rem;
   font-weight: 600;
   color: #ffffff;
-  background: var(--rg-action-gradient);
+  background: var(--ow-action-gradient);
   border: 0;
   border-radius: var(--rg-radius-md);
   padding: 12px 16px;
@@ -196,9 +106,9 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   margin: 0 0 12px;
   padding: 10px 12px;
   border-radius: var(--rg-radius-md);
-  color: var(--rg-danger);
-  background: var(--rg-danger-tint);
-  border: 1px solid var(--rg-danger);
+  color: var(--ow-signin-error-text);
+  background: var(--ow-signin-error-bg);
+  border: 1px solid var(--ow-signin-error-border);
 }
 
 .rg-signin-remember {
@@ -217,7 +127,7 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 }
 
 .rg-signin-links a {
-  color: var(--rg-primary);
+  color: var(--ow-signin-link);
 }
 
 .rg-qr {
@@ -235,18 +145,18 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 .rg-signin-manual {
   margin-bottom: 8px;
   font-size: .875rem;
-  color: var(--rg-muted);
+  color: var(--ow-muted);
 }
 
 .rg-signin-manual summary {
   cursor: pointer;
-  color: var(--rg-primary);
+  color: var(--ow-signin-link);
 }
 
 .rg-secret {
   display: block;
   padding: 8px;
-  color: var(--rg-text);
+  color: var(--ow-text);
   word-spacing: .3em;
   user-select: all;
 }
@@ -615,26 +525,6 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   margin-top: 24px;
 }
 
-.rg-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 48px 16px;
-  text-align: center;
-  color: var(--mud-palette-text-secondary);
-}
-
-.rg-empty-icon {
-  width: 48px !important;
-  height: 48px !important;
-}
-
-.rg-empty-text {
-  margin: 0;
-  max-width: 480px;
-}
-
 #blazor-error-ui {
   display: none;
   position: fixed;
@@ -726,7 +616,7 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 .rg-panel {
   background: var(--mud-palette-surface);
   border: 1px solid var(--mud-palette-divider);
-  border-radius: var(--rg-radius-lg);
+  border-radius: var(--ow-radius);
   padding: 20px;
   min-width: 0;
 }
@@ -847,7 +737,7 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 }
 
 .rg-code-input textarea {
-  font-family: var(--rg-font-mono);
+  font-family: var(--ow-font-mono);
   font-size: .8125rem;
 }
 
@@ -915,7 +805,7 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   padding: 16px 20px;
   background: var(--mud-palette-surface);
   border: 1px solid var(--mud-palette-divider);
-  border-radius: var(--rg-radius-lg);
+  border-radius: var(--ow-radius);
   color: inherit;
   text-decoration: none;
 }
@@ -969,46 +859,9 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 .rg-text-warn { color: var(--mud-palette-warning); }
 .rg-text-good { color: var(--mud-palette-success); }
 
-/* Status (Components/Parts/StatusBadge.razor): the word in its colour after a dot. Ported from HomePort's
-   wwwroot/css/admin-pages.css at ae4644a4. Off is muted, Needs setup amber, OK green, Problem red. */
-.rg-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+/* The library's status chip never widens its column. */
+.ow-status {
   max-width: 100%;
-  font-size: .8125rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.rg-status::before {
-  content: "";
-  flex-shrink: 0;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.rg-status-off {
-  color: var(--mud-palette-text-secondary);
-}
-
-.rg-status-setup {
-  color: var(--mud-palette-warning);
-}
-
-.rg-status-ok {
-  color: var(--mud-palette-success);
-}
-
-.rg-status-problem {
-  color: var(--mud-palette-error);
-}
-
-.rg-status-detail {
-  color: var(--mud-palette-text-secondary);
-  font-weight: 400;
 }
 
 .rg-issues {
@@ -1344,7 +1197,7 @@ a.rg-list-row:hover {
   overflow-wrap: anywhere;
 }
 
-.rg-container-card header .rg-status, .rg-host-card header .rg-status {
+.rg-container-card header .ow-status, .rg-host-card header .ow-status {
   flex: none;
 }
 
@@ -1376,7 +1229,7 @@ a.rg-list-row:hover {
   display: block;
   background: var(--mud-palette-surface);
   border: 1px solid var(--mud-palette-divider);
-  border-radius: var(--rg-radius-lg);
+  border-radius: var(--ow-radius);
   padding: 20px;
   color: inherit;
   text-decoration: none;
@@ -1385,7 +1238,7 @@ a.rg-list-row:hover {
 /* MudBlazor, adjusted to the shared tokens: the action gradient on filled main buttons in both modes, and the
    primary tint behind the selected menu item. */
 .mud-button-filled.mud-button-filled-primary:not(:disabled):not(.mud-button-disabled) {
-  background: var(--rg-action-gradient);
+  background: var(--ow-action-gradient);
   color: #ffffff;
 }
 
@@ -1545,7 +1398,7 @@ code.rg-code {
   flex: 1;
   min-width: 0;
   padding: 8px 10px;
-  font-family: var(--rg-font-mono);
+  font-family: var(--ow-font-mono);
   font-size: .875rem;
   color: var(--mud-palette-text-primary);
   background: var(--mud-palette-surface);
@@ -1981,7 +1834,7 @@ html[data-rg-apple] .rg-key-cmd {
 }
 
 /* A status with a sentence for a label wraps in a narrow column. */
-.rg-facts dd .rg-status {
+.rg-facts dd .ow-status {
   white-space: normal;
 }
 

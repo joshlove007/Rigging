@@ -18,14 +18,17 @@ connection, is set in the web UI.
 
 ## Address and framing in the UI
 
-**Settings > Address and framing** changes three of these without a restart: the public address, the sites that may
-frame Rigging (`Rigging:FrameAncestors`) and the trusted proxies (`Rigging:TrustedProxies`). The server's settings stay
-the floor:
+**Settings > Address and framing** changes four of these without a restart: the public address, the address for agents
+(`Rigging:Agents:PublicUrl`), the sites that may frame Rigging (`Rigging:FrameAncestors`) and the trusted proxies
+(`Rigging:TrustedProxies`). The server's settings stay the floor:
 
 - Frame ancestors and trusted proxies from the environment always apply. The page lists them as "From Compose" and
   can't remove them. Entries added on the page apply on top of them.
 - A public address saved on the page replaces `Rigging:PublicUrl`. Clearing it goes back to `Rigging:PublicUrl`. The
   address in effect before the last change stays on the page as a one-click undo.
+- An address for agents saved on the page replaces `Rigging:Agents:PublicUrl`, and clearing it goes back. A new host
+  connects to it and takes its instructions from whatever answers there, so every change to it, clearing included,
+  needs a fresh second factor and raises a security alert. It can't be localhost, and hosts already paired keep theirs.
 
 Each change is audited (`settings.hosting.*`) and counts from the next request. Adding a site or a proxy, and changing
 the address, widen who Rigging trusts, so they need a fresh second factor first: an authenticator code, or signing in
@@ -77,16 +80,16 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory. A value saved on **Hosts** (*How often Rigging asks*, 15 seconds to 10 minutes) wins |
 | `Rigging:Agents:ReconnectingFor` | `01:00:00` | How long a disconnected host shows as Reconnecting before it's Offline (5 minutes to 7 days). The floor: a value saved on **Hosts** (*When a host counts as offline*) wins |
-| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
+| `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it. A value saved on **Hosts** (10 seconds to 5 minutes) wins |
 | `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
 | `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
 | `Rigging:Agents:PairPermitsPerMinute` | `10` | Pairing attempts per minute from one client |
 | `Rigging:Agents:ConnectPermitsPerMinute` | `30` | Agent connections per minute from one client |
 | `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
 | `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
-| `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
+| `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do. One saved on **Settings > Address and framing** wins |
 | `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command on *Hosts*. The command pulls it first, so it must be in a registry |
 
 A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
@@ -734,7 +737,8 @@ otherwise it gives the steps. Rigging doesn't renew certificates or rotate secre
 HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
-tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+tokens; Rigging's public address and the address for agents, the sites that may frame it (Dock pairing included) and
+the proxies it believes; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
 warnings (see above), container problems (see Health over time) and changes made outside Rigging (see Drift) can be
 switched off. A public IP change or a held
 one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.

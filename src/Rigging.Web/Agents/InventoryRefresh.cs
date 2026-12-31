@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Rigging.Contracts;
 using Rigging.Web.Data;
 using Rigging.Web.Status;
@@ -10,7 +9,7 @@ namespace Rigging.Web.Agents;
 
 /// <summary>
 /// Asks every connected agent for <c>host.facts</c> and <c>inventory.list</c> when it connects and then every
-/// <see cref="AgentOptions.InventoryInterval"/>, and stores the latest answer as the host's <see cref="InventoryRecord"/>.
+/// <see cref="AgentTiming.Refresh"/>, and stores the latest answer as the host's <see cref="InventoryRecord"/>.
 /// Hosts are refreshed in parallel, at most one refresh per host at a time, so a slow agent only delays itself. The
 /// first inventory stored after a host connects is announced through <see cref="HostChanges"/>.
 /// </summary>
@@ -20,7 +19,7 @@ public sealed partial class InventoryRefresh(
     HostChanges changes,
     IServiceScopeFactory scopes,
     Health.HealthWatch health,
-    IOptions<AgentOptions> options,
+    AgentTiming timing,
     TimeProvider time,
     ILogger<InventoryRefresh> log) : BackgroundService
 {
@@ -42,13 +41,24 @@ public sealed partial class InventoryRefresh(
 
         try
         {
-            using var timer = new PeriodicTimer(options.Value.InventoryInterval, time);
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            using var timer = new PeriodicTimer(timing.Refresh, time);
+            void Retime() => timer.Period = timing.Refresh;
+            timing.Changed += Retime;
+            try
             {
-                foreach (var hostId in connections.ConnectedHostIds)
+                // One saved between reading it and subscribing counts too.
+                Retime();
+                while (await timer.WaitForNextTickAsync(stoppingToken))
                 {
-                    TryStart(hostId, stoppingToken);
+                    foreach (var hostId in connections.ConnectedHostIds)
+                    {
+                        TryStart(hostId, stoppingToken);
+                    }
                 }
+            }
+            finally
+            {
+                timing.Changed -= Retime;
             }
         }
         finally

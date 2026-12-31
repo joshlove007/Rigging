@@ -401,7 +401,8 @@ may be imported with notices; GPL, AGPL and unlicensed ones are only read at run
 ## 10. UI, API and MCP
 
 - **UI:** Blazor with MudBlazor and the shared design tokens ([OwnWaters `docs/branding/tokens.md`](https://github.com/joshlove007/OwnWaters/blob/main/docs/branding/tokens.md)), like HomePort and
-  SHIP. Pages: **Apps** (the wired-status table), **Hosts**, **Plans**, later **Recipes**. Works standalone at its own
+  SHIP. The tokens, theme, status chip, empty state and sign-in frame come from the shared library
+  ([design](https://github.com/joshlove007/OwnWaters/blob/main/docs/design-common-library.md), C27), a git submodule. Pages: **Apps** (the wired-status table), **Hosts**, **Plans**, later **Recipes**. Works standalone at its own
   address.
 - **Dock app** inside HomePort: `/.well-known/dock-app.json` with sections Apps, Hosts, Plans and Settings
   (`requires: admin`), and capabilities `theme`, `navigate`, `sections`, `badge` ("3 apps not wired", "1 plan

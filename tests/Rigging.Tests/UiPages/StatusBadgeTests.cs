@@ -11,7 +11,7 @@ using static Rigging.Tests.WebAuth.WebAuthSupport;
 
 namespace Rigging.Tests.UiPages;
 
-/// <summary>One status look (cohesion item 7): HomePort's StatusBadge, ported, wherever Rigging shows a status.</summary>
+/// <summary>One status look (cohesion item 7): the shared library's chip, wherever Rigging shows a status.</summary>
 public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 {
     [Theory]
@@ -22,7 +22,7 @@ public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixt
     public async Task Four_states_each_with_its_own_class_and_word(Tone status, string css, string words)
     {
         var html = await RenderAsync(new() { [nameof(StatusBadge.Status)] = status });
-        Assert.Equal($"<span class=\"rg-status rg-status-{css}\">{words}</span>", html);
+        Assert.Equal($"<span class=\"ow-status ow-status-{css}\">{words}</span>", html);
     }
 
     [Fact]
@@ -35,7 +35,7 @@ public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixt
             [nameof(StatusBadge.Detail)] = "2 hours",
             [nameof(StatusBadge.Title)] = "<b>not markup</b>",
         });
-        Assert.Equal("<span class=\"rg-status rg-status-setup\" title=\"&lt;b&gt;not markup&lt;/b&gt;\">Offline<span class=\"rg-status-detail\"> · 2 hours</span></span>", html);
+        Assert.Equal("<span class=\"ow-status ow-status-setup\" title=\"&lt;b&gt;not markup&lt;/b&gt;\">Offline<span class=\"ow-status-detail\"> · 2 hours</span></span>", html);
     }
 
     [Fact]
@@ -49,7 +49,7 @@ public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixt
         var html = await page.Content.ReadAsStringAsync(Ct);
 
         // The glossary's word for a state that fixes itself, in amber (cohesion item 8).
-        Assert.Matches("<span class=\"rg-status rg-status-setup\" title=\"[^\"]+\">Reconnecting</span>", html);
+        Assert.Matches("<span class=\"ow-status ow-status-setup\" title=\"[^\"]+\">Reconnecting</span>", html);
         Assert.DoesNotContain("rg-pill", html, StringComparison.Ordinal);
     }
 
@@ -72,7 +72,7 @@ public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixt
 
         // It won't fix itself any more, so it isn't "Reconnecting" (glossary D4): red, and the title says what to check.
         var card = html[html.IndexOf("gone.example.com", StringComparison.Ordinal)..];
-        Assert.Matches("^[^§]*?<span class=\"rg-status rg-status-problem\" title=\"The agent was last connected [^\"]+\">Offline</span>", card);
+        Assert.Matches("^[^§]*?<span class=\"ow-status ow-status-problem\" title=\"The agent was last connected [^\"]+\">Offline</span>", card);
     }
 
     /// <summary>No page draws a status of its own: no old pill, dot or tone classes outside the shared ones.</summary>

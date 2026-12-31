@@ -9,6 +9,8 @@
     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- The OwnWaters projects aren't in Rigging.slnx, and a solution build would otherwise build them as Debug. -->
+    <ShouldUnsetParentConfigurationAndPlatform>false</ShouldUnsetParentConfigurationAndPlatform>
     <Authors>Josh Lovelace</Authors>
     <Product>Rigging</Product>
     <Copyright>Copyright (c) Josh Lovelace</Copyright>

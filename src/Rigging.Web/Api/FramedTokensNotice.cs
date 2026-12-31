@@ -47,14 +47,10 @@ internal static class FramedTokensNotice
         response.Headers.CacheControl = "no-store";
         response.ContentType = "text/html; charset=utf-8";
         await response.WriteAsync(
-            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />" +
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" /><meta name=\"color-scheme\" content=\"light dark\" />" +
-            $"<title>{page.Title} · Rigging</title><link rel=\"stylesheet\" href=\"/app.css\" /></head><body>" +
-            "<div class=\"rg-signin-page\"><main class=\"rg-signin-main\"><section class=\"rg-card rg-signin\">" +
-            $"<h1>{page.Title}</h1>" +
-            $"<p class=\"rg-signin-intro\">For your safety, {page.What}, never inside another site.</p>" +
-            $"<a class=\"rg-button rg-button-link\" href=\"{HtmlEncoder.Default.Encode(page.Path)}\" target=\"_blank\" rel=\"noopener\">{page.LinkText}</a>" +
-            "</section></main></div></body></html>",
+            StaticSignInPage.Html($"{page.Title} · Rigging",
+                $"<h1>{page.Title}</h1>" +
+                $"<p class=\"rg-signin-intro\">For your safety, {page.What}, never inside another site.</p>" +
+                $"<a class=\"rg-button rg-button-link\" href=\"{HtmlEncoder.Default.Encode(page.Path)}\" target=\"_blank\" rel=\"noopener\">{page.LinkText}</a>"),
             context.RequestAborted);
     });
 }
