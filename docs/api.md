@@ -84,7 +84,7 @@ reads this from Rigging, never from the container manager.
 
 ```json
 {
-  "generatedAt": "2026-12-31T09:00:00Z",
+  "generatedAt": "2026-12-31T08:59:20Z",
   "items": [
     {
       "appId": "abc123/compose:photos",
@@ -92,41 +92,70 @@ reads this from Rigging, never from the container manager.
       "host": "nas",
       "state": "stopped",
       "since": "2026-12-31T08:12:40Z",
-      "ownerRef": "abc123/compose:photos",
+      "observedAt": "2026-12-31T08:59:20Z",
+      "containers": { "running": 0, "stopped": 2, "exited": 0 },
+      "ownerRefs": ["wire-ab12", "wire-ab12:web"],
       "upstreams": ["http://rg-photos:2283"]
     },
-    { "appId": "abc123/compose:wiki", "name": "wiki", "host": "nas", "state": "running", "since": "2026-12-30T22:01:05Z" }
+    {
+      "appId": "abc123/compose:wiki", "name": "wiki", "host": "nas", "state": "running",
+      "since": "2026-12-30T22:01:05Z", "observedAt": "2026-12-31T08:59:20Z",
+      "containers": { "running": 1, "stopped": 0, "exited": 0 }
+    }
   ]
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `generatedAt` | When Rigging built this answer from its inventory cache |
+| `generatedAt` | **How old the data is**, not the answer: the oldest inventory refresh among the hosts in the list. If the cache stops updating, this stops moving |
 | `appId` | The app's id, as in `GET /api/v1/apps` (`<hostId>/<appId>`) |
 | `name`, `host` | The app's and its host's names. Untrusted text, as everywhere |
 | `state` | `running`, `stopped`, `exited` or `unknown` (below) |
 | `since` | When the app entered that state, as far as Rigging knows |
-| `ownerRef` | Only where Rigging made the HomePort entry (gate app or tab `ownerRef`) |
+| `observedAt` | When this app's host data was last refreshed |
+| `containers` | How many of the app's long-running containers are `running`, `stopped` (on purpose) and `exited`, so HomePort can show detail. One-off containers (below) aren't counted |
+| `ownerRefs[]` | The refs of every HomePort entry Rigging made for this app: each gate route (`<rigRef>:<route>`) and its tab (`<rigRef>`), in the format of HomePort #276. Absent where Rigging made none |
 | `upstreams[]` | The addresses HomePort proxies to for this app, listing **only what Rigging itself rigged** (with Rig). Upstreams someone set up by hand or in another tool are never listed. Absent for an app Rigging didn't rig |
 
-**What the states mean.** An app's state is its containers' state together: `running` only if all are running.
+**What a container's state means.**
 
-- `stopped`: stopped **on purpose**. Either a stop through Rigging (it's in the audit log), or a `stop` or `kill`
-  event in that host's Docker event stream before the container's `die`. That covers stops from Arcane or the
-  Docker CLI.
-- `exited`: it died with no stop first, or it's restart-looping.
-- `unknown`: the host's agent is offline, or Rigging's data for that host is older than about 3 minutes.
+- **Stopped on purpose:** Rigging saw the stop itself: a stop through Rigging (it's in the audit log), or, while the
+  agent was connected and its Docker event stream unbroken, a `stop` or `kill` event before the container's `die`.
+  That covers stops from Arcane or the Docker CLI. Rigging keeps that record (container id and finish time), so a
+  container it saw stopped stays "on purpose" after the agent reconnects.
+- **Crashed:** it died with no stop first, or it's restart-looping.
+- **Not seen:** Rigging didn't see it stop: it went down while the agent was away, or with a host reboot or a Docker
+  daemon restart (the daemon's own stops at shutdown are never "on purpose"). It counts as crashed if its exit code
+  isn't 0 or it's looping, and as unknown otherwise.
+
+**How an app's state is worked out from its containers.** One-off containers, those that exited with code 0 and have
+restart policy `no` (jobs, migrations, init containers), are left out. Then, over the long-running ones:
+
+1. Its host's agent is offline or its data is older than 3 minutes: `unknown`.
+2. Any one crashed or is restart-looping: `exited`. A crash always wins over a stop, so it never hides behind **Off**.
+3. Any one not seen, with no crash: `unknown`.
+4. At least one running, and every other one stopped on purpose: `running`.
+5. Every one stopped on purpose: `stopped`.
+
+**Not in the list.** An app that isn't in the list (Rigging doesn't know it, or its containers were removed) means
+the same as `unknown`: HomePort uses its own result.
 
 **Caching.** The answer comes from the inventory cache, never from a live Docker call, so it's cheap to call once a
-minute. It carries an `ETag`; send it back as `If-None-Match` and an unchanged answer is `304 Not Modified` with no
-body. The list isn't paged: it's the whole snapshot.
+minute. The list isn't paged: it's the whole snapshot.
+
+- Every answer, `200` and `304`, has a `Rigging-Generated-At` header with the same value as `generatedAt`.
+- The `ETag` covers the items but **not** `generatedAt` or `observedAt`, so it changes only when something HomePort
+  shows changes.
+- Rigging answers `304 Not Modified` to a matching `If-None-Match` only while **every** host in the list has data
+  under 3 minutes old. A `304` means the list is still true as of `Rigging-Generated-At`. Once a host goes stale, its
+  items turn `unknown`, which changes the `ETag`, so HomePort gets a `200` and never a stale `304`.
 
 **Limits.** 12 calls a minute per token. Over that is `429` with code `status.throttled` and a `Retry-After` header
 in seconds; wait that long before calling again.
 
-**HomePort's side.** If Rigging doesn't answer (a timeout, an error, a 429), says `unknown`, or `generatedAt` is older
-than 3 minutes, HomePort falls back to its own health result for that tab. Only a fresh `stopped` turns the dot to
+**HomePort's side.** If Rigging doesn't answer (a timeout, an error, a 429), says `unknown`, doesn't list the app, or
+`Rigging-Generated-At` is older than 3 minutes, HomePort falls back to its own health result for that tab. Only a fresh `stopped` turns the dot to
 **Off**.
 
 **The token.** A separate token with the scope `status:read`. It grants this one call and nothing else, and can't be
