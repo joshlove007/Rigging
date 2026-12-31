@@ -15,97 +15,90 @@
 <MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">LDAP / Active Directory</MudText>
 
-<Rigging.Web.Components.Tokens.TopLevelOnly>
-    <ChildContent>
-        <MudPaper Outlined="true" Class="pa-6 rg-settings">
-            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                People sign in on the sign-in page with their directory name and password, then Rigging's authenticator code.
-                A new account waits for <code>admin approve &lt;name&gt;</code>. Encrypted connections only. Local admin passwords are never
-                sent to the directory.
-            </MudText>
-            <MudSwitch @bind-Value="_enabled" Color="Color.Primary" Label="Allow signing in with a directory account" />
-            <MudSelect T="string" @bind-Value="_type" Label="Directory type" Variant="Variant.Outlined" Class="mt-4">
-                <MudSelectItem T="string" Value="@("activeDirectory")">Active Directory</MudSelectItem>
-                <MudSelectItem T="string" Value="@("openLdap")">OpenLDAP (including Synology LDAP Server)</MudSelectItem>
-                <MudSelectItem T="string" Value="@("freeIpa")">FreeIPA</MudSelectItem>
-            </MudSelect>
-            <MudTextField @bind-Value="_hosts" Label="Servers" Placeholder="@(_startTls ? "ldap://dc.example.com" : "ldaps://dc.example.com")" HelperText="Space-separated; tried in order." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-            <MudSwitch @bind-Value="_startTls" Color="Color.Primary" Label="Use StartTLS (port 389) instead of LDAPS (port 636)" />
-            <MudTextField @bind-Value="_baseDn" Label="Base DN" Placeholder="DC=example,DC=com" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
-            <MudTextField @bind-Value="_bindUser" Label="Search account" Placeholder="svc-ldap-read@@example.com" HelperText="A read-only account that looks people and their groups up. Leave empty to bind as the person, with the prefix and suffix below." Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
-            <MudTextField @bind-Value="_password" Label="Search account password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off"
-                          HelperText="@PasswordHelp" />
-            <div class="rg-field-row mt-4">
-                <MudTextField @bind-Value="_prefix" Label="Bind name prefix" Placeholder="uid=" Variant="Variant.Outlined" Immediate="true" />
-                <MudTextField @bind-Value="_suffix" Label="Bind name suffix" Placeholder="@(_type == "activeDirectory" ? "@example.com" : ",cn=users,dc=example,dc=com")" Variant="Variant.Outlined" Immediate="true" />
-            </div>
-            <MudText Typo="Typo.caption" Class="rg-muted d-block">Only used without a search account: people are bound as prefix + name + suffix.</MudText>
-            <MudSwitch @bind-Value="_autoCreate" Color="Color.Primary" Label="Create accounts for new people who are in an admin group" Class="mt-2" />
-            <MudSwitch @bind-Value="_directoryOnly" Color="Color.Primary" Label="Directory only: refuse local admin passwords while the directory answers" />
-            @if (_directoryOnly)
-            {
-                <MudAlert Severity="Severity.Warning" Class="mt-2">Local admin passwords then only work when the directory can't be reached. Make sure a directory sign-in works before turning this on.</MudAlert>
-            }
+<MudPaper Outlined="true" Class="pa-6 rg-settings">
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        People sign in on the sign-in page with their directory name and password, then Rigging's authenticator code.
+        A new account waits for <code>admin approve &lt;name&gt;</code>. Encrypted connections only. Local admin passwords are never
+        sent to the directory.
+    </MudText>
+    <MudSwitch @bind-Value="_enabled" Color="Color.Primary" Label="Allow signing in with a directory account" />
+    <MudSelect T="string" @bind-Value="_type" Label="Directory type" Variant="Variant.Outlined" Class="mt-4">
+        <MudSelectItem T="string" Value="@("activeDirectory")">Active Directory</MudSelectItem>
+        <MudSelectItem T="string" Value="@("openLdap")">OpenLDAP (including Synology LDAP Server)</MudSelectItem>
+        <MudSelectItem T="string" Value="@("freeIpa")">FreeIPA</MudSelectItem>
+    </MudSelect>
+    <MudTextField @bind-Value="_hosts" Label="Servers" Placeholder="@(_startTls ? "ldap://dc.example.com" : "ldaps://dc.example.com")" HelperText="Space-separated; tried in order." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+    <MudSwitch @bind-Value="_startTls" Color="Color.Primary" Label="Use StartTLS (port 389) instead of LDAPS (port 636)" />
+    <MudTextField @bind-Value="_baseDn" Label="Base DN" Placeholder="DC=example,DC=com" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+    <MudTextField @bind-Value="_bindUser" Label="Search account" Placeholder="svc-ldap-read@@example.com" HelperText="A read-only account that looks people and their groups up. Leave empty to bind as the person, with the prefix and suffix below." Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
+    <MudTextField @bind-Value="_password" Label="Search account password" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off"
+                  HelperText="@PasswordHelp" />
+    <div class="rg-field-row mt-4">
+        <MudTextField @bind-Value="_prefix" Label="Bind name prefix" Placeholder="uid=" Variant="Variant.Outlined" Immediate="true" />
+        <MudTextField @bind-Value="_suffix" Label="Bind name suffix" Placeholder="@(_type == "activeDirectory" ? "@example.com" : ",cn=users,dc=example,dc=com")" Variant="Variant.Outlined" Immediate="true" />
+    </div>
+    <MudText Typo="Typo.caption" Class="rg-muted d-block">Only used without a search account: people are bound as prefix + name + suffix.</MudText>
+    <MudSwitch @bind-Value="_autoCreate" Color="Color.Primary" Label="Create accounts for new people who are in an admin group" Class="mt-2" />
+    <MudSwitch @bind-Value="_directoryOnly" Color="Color.Primary" Label="Directory only: refuse local admin passwords while the directory answers" />
+    @if (_directoryOnly)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mt-2">Local admin passwords then only work when the directory can't be reached. Make sure a directory sign-in works before turning this on.</MudAlert>
+    }
 
-            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">CA certificate</MudText>
-            <MudText Typo="Typo.body2" Class="rg-muted">
-                @(_ca.State switch
-                {
-                    LdapTrustState.Ready => "A CA certificate is uploaded: the server must chain to it.",
-                    LdapTrustState.Error => $"The uploaded CA certificate can't be read ({_ca.Error}); LDAPS is refused.",
-                    _ => "None: the system's trusted CAs apply. Upload your domain's root CA for AD CS.",
-                })
-            </MudText>
-            <div class="rg-field-row mt-2">
-                <MudFileUpload T="IBrowserFile" Accept=".pem,.crt,.cer,.der" FilesChanged="UploadCaAsync">
-                    <CustomContent>
-                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Upload CA certificate</MudButton>
-                    </CustomContent>
-                </MudFileUpload>
-                @if (_ca.State != LdapTrustState.None)
-                {
-                    <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveCaAsync">Remove</MudButton>
-                }
-            </div>
+    <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">CA certificate</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted">
+        @(_ca.State switch
+        {
+            LdapTrustState.Ready => "A CA certificate is uploaded: the server must chain to it.",
+            LdapTrustState.Error => $"The uploaded CA certificate can't be read ({_ca.Error}); LDAPS is refused.",
+            _ => "None: the system's trusted CAs apply. Upload your domain's root CA for AD CS.",
+        })
+    </MudText>
+    <div class="rg-field-row mt-2">
+        <MudFileUpload T="IBrowserFile" Accept=".pem,.crt,.cer,.der" FilesChanged="UploadCaAsync">
+            <CustomContent>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Upload CA certificate</MudButton>
+            </CustomContent>
+        </MudFileUpload>
+        @if (_ca.State != LdapTrustState.None)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="RemoveCaAsync">Remove</MudButton>
+        }
+    </div>
 
-            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Groups that make an admin</MudText>
-            <MudText Typo="Typo.body2" Class="rg-muted">The group's sign-in name (sAMAccountName) or full DN; nested membership counts.</MudText>
-            @foreach (var row in _groups)
-            {
-                <div class="rg-field-row mt-2">
-                    <MudTextField @bind-Value="row.Name" Label="Group" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
-                    <MudText Typo="Typo.body2">→ Admin</MudText>
-                    <MudIconButton Icon="@Icons.Material.Outlined.Delete" OnClick="() => _groups.Remove(row)" aria-label="Remove this group" />
-                </div>
-            }
-            <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _groups.Add(new())" Class="mt-1">Add group</MudButton>
+    <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Groups that make an admin</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted">The group's sign-in name (sAMAccountName) or full DN; nested membership counts.</MudText>
+    @foreach (var row in _groups)
+    {
+        <div class="rg-field-row mt-2">
+            <MudTextField @bind-Value="row.Name" Label="Group" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" />
+            <MudText Typo="Typo.body2">→ Admin</MudText>
+            <MudIconButton Icon="@Icons.Material.Outlined.Delete" OnClick="() => _groups.Remove(row)" aria-label="Remove this group" />
+        </div>
+    }
+    <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _groups.Add(new())" Class="mt-1">Add group</MudButton>
 
-            @if (_message is { } message)
-            {
-                <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4">@message.Text</MudAlert>
-            }
-            <div class="rg-field-row mt-4">
-                <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Test connection</MudButton>
-            </div>
+    @if (_message is { } message)
+    {
+        <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4">@message.Text</MudAlert>
+    }
+    <div class="rg-field-row mt-4">
+        <MudButton Variant="Variant.Outlined" OnClick="TestAsync" Disabled="_busy">Test connection</MudButton>
+    </div>
 
-            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-6">Test a sign-in</MudText>
-            <MudText Typo="Typo.body2" Class="rg-muted">Uses the saved settings. Nobody is signed in and no account is created.</MudText>
-            <div class="rg-field-row mt-2">
-                <MudTextField @bind-Value="_testUser" Label="Directory user name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
-                <MudTextField @bind-Value="_testPassword" Label="Password" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
-                <MudButton Variant="Variant.Outlined" OnClick="TestSignInAsync" Disabled="_busy">Test sign-in</MudButton>
-            </div>
-            @if (_testResult is { } test)
-            {
-                <MudAlert Severity="@(test.Ok ? Severity.Success : Severity.Error)" Class="mt-2">@test.Text</MudAlert>
-            }
-        </MudPaper>
-        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
-    </ChildContent>
-    <Otherwise>
-        <a class="rg-button rg-button-link" href="/settings/sign-in/ldap" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
-    </Otherwise>
-</Rigging.Web.Components.Tokens.TopLevelOnly>
+    <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-6">Test a sign-in</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted">Uses the saved settings. Nobody is signed in and no account is created.</MudText>
+    <div class="rg-field-row mt-2">
+        <MudTextField @bind-Value="_testUser" Label="Directory user name" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+        <MudTextField @bind-Value="_testPassword" Label="Password" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Immediate="true" autocomplete="off" />
+        <MudButton Variant="Variant.Outlined" OnClick="TestSignInAsync" Disabled="_busy">Test sign-in</MudButton>
+    </div>
+    @if (_testResult is { } test)
+    {
+        <MudAlert Severity="@(test.Ok ? Severity.Success : Severity.Error)" Class="mt-2">@test.Text</MudAlert>
+    }
+</MudPaper>
+<UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
 
 @code {
     private sealed class GroupRow

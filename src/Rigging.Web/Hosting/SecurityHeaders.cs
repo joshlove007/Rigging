@@ -13,11 +13,12 @@ internal static class SecurityHeaders
     public const string FrameAncestorsSetting = "Rigging:FrameAncestors";
 
     /// <summary>
-    /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: the sign-in pages, where
-    /// passwords are typed, and token management and sign-in settings, where credentials are made (a framing host could
-    /// steer clicks).
+    /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: sign-in (providers won't be
+    /// framed, and <see cref="Auth.FramedSignIn"/> covers a framed request) and Address and framing, which decides who
+    /// may frame Rigging. Every other page, account, token and sign-in settings included, sends the docking list, so
+    /// only a site on it can frame them (Josh's call, 2026-12-31).
     /// </summary>
-    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens", "/settings/sign-in", "/settings/users", "/account", "/settings/address"];
+    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/address"];
 
     public static string ContentSecurityPolicy(string frameAncestors) =>
         "default-src 'self'; " +
