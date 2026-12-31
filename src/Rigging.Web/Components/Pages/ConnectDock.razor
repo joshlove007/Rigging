@@ -1,0 +1,270 @@
+@page "/connect/dock"
+@attribute [ExcludeFromInteractiveRouting]
+@layout Rigging.Web.Components.Layout.SignInLayout
+@using Rigging.Web.Dock
+@using Rigging.Web.Hosting
+@inject HostingSettings Hosting
+@inject StepUp StepUp
+@inject NavigationManager Navigation
+
+@* A home portal (a Dock host) asks to show Rigging inside it (Dock protocol §10). It opens this page top-level: it's
+   never framed (SecurityHeaders.TopLevelOnlyPaths). A Rigging admin who has just confirmed it's them sees the portal's
+   address and each capability it asks for, approves all or some of them (and whether everything works inside it), and
+   Rigging sends the browser back to the portal with its state, the answer and the approved capabilities
+   (DockPairingEndpoints). Nothing is saved before the admin allows it. Ported from SHIP's ConnectDock (SHIP 4b4dba06,
+   src/Ship.Portal/Components/Pages/ConnectDock.razor), with Rigging's own capabilities and step-up. *@
+
+<PageTitle>Connect a home portal · Rigging</PageTitle>
+
+<section class="rg-card rg-signin rg-connect">
+    <h1>Connect a home portal</h1>
+    @if (_request is not { } request)
+    {
+        <p class="rg-signin-error" role="alert">This link to connect a home portal can't be used. @_problem</p>
+        <p class="rg-muted">Start again from the portal's own settings.</p>
+    }
+    else if (_refusal is not null)
+    {
+        <p class="rg-signin-error" role="alert">@_refusal</p>
+        @if (_back is not null)
+        {
+            @* Only when clicked: the return address comes from the link, so Rigging never sends the browser there by itself. *@
+            <a class="rg-button rg-button-secondary rg-button-link" href="@_back" rel="noreferrer">Back to @request.Origin</a>
+        }
+    }
+    else if (_stepUp is { } need)
+    {
+        <p>
+            Before <strong class="rg-connect-origin">@request.Origin</strong> can show Rigging, confirm it's you.
+        </p>
+        @if (need.Way == StepUpWay.Code)
+        {
+            @if (WrongCode == "wrong")
+            {
+                <p class="rg-signin-error" role="alert">That code didn't work. Wait for the next one, then try again.</p>
+            }
+            <form method="post" action="@DockPairingNames.ConfirmPath" class="rg-signin-form">
+                <AntiforgeryToken />
+                <input type="hidden" name="return" value="@request.PagePath" />
+                <label for="connect-code">Two-factor code</label>
+                <input id="connect-code" name="@DockPairingNames.CodeField" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required autofocus />
+                <button type="submit" class="rg-button">Confirm it's you</button>
+            </form>
+        }
+        else
+        {
+            <p>Sign in again with @need.ProviderName. You come back here afterwards.</p>
+            <a class="rg-button rg-button-link" href="@need.StartUrl">Sign in again</a>
+        }
+    }
+    else
+    {
+        <p class="rg-connect-ask">
+            Allow <strong class="rg-connect-origin">@request.Origin</strong>@(request.Name.Length > 0 ? $" ({request.Name})" : null)
+            to show Rigging inside it?
+        </p>
+        <p class="rg-muted">
+            People will use Rigging inside that page, where they can't see Rigging's address. Only allow a portal you run
+            yourself. You can remove it any time on Settings › Address and framing.
+        </p>
+        @if (request.Gated)
+        {
+            <p class="rg-signin-error" role="status">
+                <strong>@request.DisplayName serves Rigging through its own gate</strong>, so it can see everything Rigging shows
+                and everything you type into it.
+            </p>
+        }
+        @if (_current is not null)
+        {
+            <p class="rg-muted" role="status">
+                This portal is already paired. The choices below start from what it may do now; anything it newly asks for
+                starts unticked.
+            </p>
+        }
+        @if (request.Permissions.Count > 0)
+        {
+            <p class="rg-muted">This portal will also let Rigging's frame use: @string.Join(", ", request.Permissions).</p>
+        }
+        @if (!_sameSite)
+        {
+            <p class="rg-muted" role="status">
+                Rigging can't confirm this portal is on the same site as Rigging (@_rigging.Host). If it's on another site,
+                browsers keep Rigging's sign-in apart from it, so Rigging can't sign you in there. Put both under one domain,
+                for example home.example.com and rigging.example.com.
+            </p>
+        }
+        @if (request.Origin.StartsWith("http://", StringComparison.Ordinal))
+        {
+            <p class="rg-muted" role="status">
+                This portal uses plain http, so anyone on your network could change what it shows around Rigging. Use https if you can.
+            </p>
+        }
+        <form method="post" action="@DockPairingNames.AnswerPath" class="rg-signin-form rg-connect-form">
+            <AntiforgeryToken />
+            <input type="hidden" name="@DockPairingNames.Marker" value="@DockPairingNames.MarkerValue" />
+            <input type="hidden" name="@DockPairingNames.HostOrigin" value="@request.Origin" />
+            <input type="hidden" name="@DockPairingNames.HostName" value="@request.Name" />
+            <input type="hidden" name="@DockPairingNames.ReturnUri" value="@request.Return.AbsoluteUri" />
+            <input type="hidden" name="@DockPairingNames.State" value="@request.State" />
+            <input type="hidden" name="@DockPairingNames.Capabilities" value="@string.Join(' ', request.Capabilities)" />
+            @if (request.Gated)
+            {
+                <input type="hidden" name="@DockPairingNames.Gated" value="1" />
+            }
+
+            @if (request.Capabilities.Count > 0)
+            {
+                <fieldset class="rg-connect-caps">
+                    <legend>What it may do</legend>
+                    @foreach (var token in request.Capabilities)
+                    {
+                        var (label, shares) = Describe(token);
+                        var id = $"rg-cap-{token}";
+                        <label class="rg-connect-cap" for="@id">
+                            <input type="checkbox" id="@id" name="@DockPairingNames.ApproveField" value="@token"
+                                   checked="@(_current is not { } stored || stored.Capabilities.Contains(token))" />
+                            <span><strong>@label</strong> <span class="rg-muted">@shares</span></span>
+                        </label>
+                    }
+                </fieldset>
+            }
+            else
+            {
+                <p class="rg-muted">It doesn't ask to do anything besides showing Rigging.</p>
+            }
+
+            <label class="rg-connect-cap" for="rg-full-app">
+                <input type="checkbox" id="rg-full-app" name="@DockPairingNames.FullAppField" checked="@_fullApp" disabled="@_fullAppFromCompose" />
+                <span>
+                    <strong>Everything works inside @request.DisplayName</strong>
+                    <span class="rg-muted">
+                        Your account, API tokens, sign-in settings, users and alerts work inside the portal too; without it
+                        they open in their own tab there. Rigging still asks you to confirm it's you before changes there.
+                        Sign-in, this page and Address and framing always open on their own.
+                        @if (_fullAppFromCompose)
+                        {
+                            <span> Set in the server's settings (@HostingSettings.LimitedAncestorsSetting) for this portal.</span>
+                        }
+                    </span>
+                </span>
+            </label>
+            @if (_fullAppFromCompose && _fullApp)
+            {
+                @* A disabled box isn't sent; Compose decides anyway. *@
+                <input type="hidden" name="@DockPairingNames.FullAppField" value="on" />
+            }
+
+            <div class="rg-connect-buttons">
+                <button type="submit" name="@DockPairingNames.DecisionField" value="@DockPairingNames.Allow" class="rg-button">Allow</button>
+                <button type="submit" name="@DockPairingNames.DecisionField" value="@DockPairingNames.Deny" class="rg-button rg-button-secondary" formnovalidate>Cancel</button>
+            </div>
+        </form>
+    }
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.Marker)]
+    public string? Marker { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.HostOrigin)]
+    public string? HostOrigin { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.HostName)]
+    public string? HostName { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.ReturnUri)]
+    public string? ReturnUri { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.State)]
+    public string? State { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.Capabilities)]
+    public string? Capabilities { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.Permissions)]
+    public string? Permissions { get; set; }
+
+    [SupplyParameterFromQuery(Name = DockPairingNames.Gated)]
+    public string? Gated { get; set; }
+
+    [SupplyParameterFromQuery(Name = "code")]
+    public string? WrongCode { get; set; }
+
+    private DockPairingRequest? _request;
+    private string? _problem;
+    private string? _refusal;
+    private string? _back;
+    private StepUpNeed? _stepUp;
+    private DockApproval? _current;
+    private bool _sameSite = true;
+    private bool _fullApp = true;
+    private bool _fullAppFromCompose;
+    private Uri _rigging = default!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _request = DockPairingRequest.Read(Marker, HostOrigin, HostName, ReturnUri, State, Capabilities, Gated, out _problem) is { } read
+            ? read with { Permissions = DockPairingRequest.ReadPermissions(Permissions) }
+            : null;
+        if (_request is not { } request)
+        {
+            return;
+        }
+
+        _rigging = DockPairingEndpoints.RiggingAddress(Hosting, HttpContext.Request);
+        _sameSite = DockPairingEndpoints.LooksSameSite(new Uri(request.Origin), _rigging);
+
+        // §10.3: the form may go back to the validated return address's origin, on this page only.
+        if (request.Origin != DockPairingRequest.OriginOf(_rigging))
+        {
+            HttpContext.Response.Headers.ContentSecurityPolicy = SecurityHeaders.ContentSecurityPolicy("'none'")
+                .Replace("form-action 'self';", $"form-action 'self' {request.Origin};", StringComparison.Ordinal);
+        }
+
+        HttpContext.Response.Headers.CacheControl = "no-store";
+
+        // A gated request Rigging can't accept is answered at once: nothing is shown or saved.
+        if (request.Gated && !DockPairingEndpoints.GatedAllowed(request.Origin, _rigging))
+        {
+            _refusal = $"{request.Origin} asks to serve Rigging through its own gate, and Rigging only allows that for a portal "
+                + $"on https on the same site as Rigging ({_rigging.Host}). Nothing was saved.";
+            _back = request.ReturnWith(DockPairingNames.Denied);
+            return;
+        }
+
+        var session = (await AuthenticationState).User.FindFirst(Rigging.Web.Auth.AdminClaims.SessionId)?.Value;
+        if (!StepUp.IsFresh(session))
+        {
+            _stepUp = await StepUp.HowAsync(session, request.PagePath, CancellationToken.None);
+            if (_stepUp.Way == StepUpWay.None)
+            {
+                (_stepUp, _refusal) = (null, "Rigging can't confirm it's you for this session. Sign out, sign in again, then open this link again.");
+            }
+
+            return;
+        }
+
+        // Re-approval starts from the host's current approval, never from the defaults, so Allow can't quietly widen it.
+        _current = Hosting.ApprovalFor(request.Origin);
+        var entry = Hosting.FrameAncestorEntries.FirstOrDefault(e => e.Value == request.Origin);
+        _fullAppFromCompose = entry is { FromCompose: true };
+        _fullApp = entry?.FullApp ?? true;
+    }
+
+    // What each capability lets the portal do, and what Rigging shares with it for that.
+    private static (string Label, string Shares) Describe(string token) => token switch
+    {
+        "theme" => ("Use its light or dark mode", "Rigging follows the portal's choice. Nothing is shared."),
+        "navigate" => ("Keep its address in step, and open Rigging pages", "The portal learns which Rigging page is open (its address and title)."),
+        "sections" => ("Show Rigging's menu in its bar", "Rigging's sections, such as Apps, Hosts and Settings."),
+        "search" => ("Include Rigging in its search", "What people type in the portal's search is sent to Rigging, which answers with names and links they may open."),
+        "shortcuts" => ("Open its search with Ctrl+K inside Rigging", "Only that the shortcut was pressed."),
+        _ => (token, string.Empty),
+    };
+}
