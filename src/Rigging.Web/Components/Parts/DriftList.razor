@@ -1,0 +1,106 @@
+@* What Rigging set up that isn't as it left it (Drift/DriftWatcher), with what can be done about each. *@
+@using Rigging.Web.Drift
+@inject DriftWatcher Watcher
+@inject ConfirmDialogs Confirm
+@inject IServiceScopeFactory Scopes
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject NavigationManager Navigation
+
+@if (_result is { } result)
+{
+    <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-2">@result.Message</MudAlert>
+}
+
+<ul class="rg-issues rg-drift">
+    @foreach (var finding in Findings)
+    {
+        <li class="rg-issue rg-tone-@(finding.Serious ? "bad" : "warn")" @key="finding.Key">
+            <MudIcon Icon="@(finding.Serious ? Icons.Material.Outlined.ErrorOutline : Icons.Material.Outlined.SyncProblem)" Class="rg-issue-icon" />
+            <div class="rg-issue-text">
+                <div class="rg-strong">@finding.Title</div>
+                <div class="rg-muted rg-small">@finding.Detail</div>
+            </div>
+            <div class="rg-drift-actions">
+                @if (finding.CanPutBack)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                               OnClick="() => PutBackAsync(finding)" aria-label="@($"Put it back: {finding.Title}")">Put it back</MudButton>
+                }
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                           OnClick="() => KeepAsync(finding)" title="Stop listing it until it changes again"
+                           aria-label="@($"Keep the change: {finding.Title}")">Keep the change</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Href="@PageFor(finding)" Class="rg-nowrap">Open</MudButton>
+            </div>
+        </li>
+    }
+</ul>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<DriftFinding> Findings { get; set; } = default!;
+
+    /// <summary>Raised after something was put back or kept, so the page reads the list again.</summary>
+    [Parameter]
+    public EventCallback Changed { get; set; }
+
+    private bool _busy;
+    private (bool Ok, string Message)? _result;
+
+    // The page that deals with that kind of thing.
+    private static string PageFor(DriftFinding finding) => finding.Key.Split('|')[0] switch
+    {
+        "dns" => "/dns",
+        "forward" => "/network",
+        _ when finding is { HostId: { } host, AppId: { } app } => Links.Publish(host, app),
+        _ => "/proxy",
+    };
+
+    private async Task PutBackAsync(DriftFinding finding)
+    {
+        if (_busy || !await Confirm.AskAsync("Put it back?",
+                $"{finding.Title}. {finding.Detail} Rigging will make it again as it was.", "Put it back"))
+        {
+            return;
+        }
+
+        await ActAsync(actor => Watcher.PutBackAsync(finding.Key, actor, CancellationToken.None));
+    }
+
+    private Task KeepAsync(DriftFinding finding) => ActAsync(async actor =>
+        await Watcher.KeepAsync(finding.Key, actor, CancellationToken.None)
+            ? (true, $"Kept: {finding.Title}. It's listed again if it changes once more.")
+            : (false, "It isn't listed any more."));
+
+    private async Task ActAsync(Func<Rigging.Web.Engine.Actor, Task<(bool Ok, string Message)>> action)
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/"), forceLoad: true);
+                return;
+            }
+
+            _result = await action(actor);
+            await Changed.InvokeAsync();
+        }
+        catch (Exception)
+        {
+            // Never the exception's text.
+            _result = (false, "That didn't work. Check again, then try once more.");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

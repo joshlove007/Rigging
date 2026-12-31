@@ -1029,6 +1029,15 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   overflow-wrap: anywhere;
 }
 
+.rg-drift .rg-issue { flex-wrap: wrap; }
+.rg-drift .rg-issue-text { flex: 1 1 240px; }
+
+.rg-drift-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .rg-all-good {
   display: flex;
   gap: 10px;

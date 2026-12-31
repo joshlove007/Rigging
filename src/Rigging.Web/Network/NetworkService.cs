@@ -89,14 +89,23 @@ public sealed class NetworkService(IServiceScopeFactory scopes, AgentConnections
             "router.forward.saved", Detail(detail, current, confirmed), actor, ct);
     }
 
-    public Task<ForwardChange> DeleteAsync(
+    /// <summary>Raised with the host, connection and id of a forward deleted from here.</summary>
+    public event Action<string, string, string>? ForwardDeleted;
+
+    public async Task<ForwardChange> DeleteAsync(
         RouterChoice router, PortForwardInfo current, bool confirmed, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(router);
         ArgumentNullException.ThrowIfNull(current);
-        return ChangeAsync(router, AgentOps.RouterForwardDelete,
+        var change = await ChangeAsync(router, AgentOps.RouterForwardDelete,
             new ForwardDeleteArgs(router.ConnectionId, current.Id, current.Revision, confirmed), current.Id,
             "router.forward.deleted", Detail(Describe(current.Forward), current, confirmed), actor, ct);
+        if (change.State is RouterStates.Applied or RouterStates.Unchanged)
+        {
+            ForwardDeleted?.Invoke(router.HostId, router.ConnectionId, current.Id);
+        }
+
+        return change;
     }
 
     internal static string Describe(PortForwardSpec f) => string.Create(CultureInfo.InvariantCulture,

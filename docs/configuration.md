@@ -734,7 +734,8 @@ HomePort. Changes to Rigging's own trust always go out, ahead of anything else, 
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
 tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
-warnings (see above) and container problems (see Health over time) can be switched off. A public IP change or a held
+warnings (see above), container problems (see Health over time) and changes made outside Rigging (see Drift) can be
+switched off. A public IP change or a held
 one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.
 
 | Channel | What it needs |
@@ -783,6 +784,28 @@ inspect this time keeps the problems it had. Restart counts, start failures and 
 out-of-memory flag need an agent from this release; an older one still gets the unhealthy and stopped checks. Docker
 clears the out-of-memory flag when a container starts again, so one that is restarted straight away shows as "keeps
 restarting" (if it happens often enough) rather than "ran out of memory".
+
+## Drift
+
+Every 15 minutes, and when you press **Check again** on the Overview page, Rigging reads back what it set up and lists
+what isn't as it left it, under **Needs attention** there and on the app's page:
+
+| What | Listed when | Put it back |
+| --- | --- | --- |
+| A rigged app's DNS record | it's gone, changed or replaced | A missing record |
+| Other DNS records Rigging made | someone changed them | No |
+| A rigged app's DSM reverse proxy rule | it's gone, changed in DSM or made again by hand | A missing rule |
+| A rigged app's HomePort gate route | it's gone, turned off, renamed, or sends people elsewhere or lets in someone else (red when that's more people) | No: unrig and rig again |
+| A rigged app's HomePort tab | it's gone or points elsewhere | No: unrig and rig again |
+| Router port forwards Rigging made | someone changed or removed them | A removed forward |
+
+Checking only reads. **Put it back** asks first, looks again, and then makes the missing thing as Rigging last saw it,
+with the same guarded change that made it, so it never writes over what someone else put there. **Keep the change** stops
+listing it until it changes once more. A DNS record, rule or forward can only be put back once a check has seen it, and
+a removed forward is only noticed after that. What Rigging can't read (a host offline, HomePort or DSM not answering)
+says nothing either way. A change that is still there after 10 minutes is audited (`drift.found`, as "system (drift)")
+and sends one alert, unless switched off on *Settings > Alerts*. Changes to an app's compose file show on the app's page,
+as before.
 
 ## DuckDNS (free names)
 

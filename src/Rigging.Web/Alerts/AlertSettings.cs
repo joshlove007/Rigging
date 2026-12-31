@@ -21,6 +21,8 @@ internal sealed record AlertSettings
 
     public bool ContainerProblem { get; init; } = true;
 
+    public bool Drift { get; init; } = true;
+
     public EmailChannel Email { get; init; } = new();
 
     public WebhookChannel Webhook { get; init; } = new();
@@ -33,6 +35,7 @@ internal sealed record AlertSettings
     {
         AlertEvent.ExpiryWarning => ExpiryWarning,
         AlertEvent.ContainerProblem => ContainerProblem,
+        AlertEvent.Drift => Drift,
         _ => true,
     };
 
@@ -229,7 +232,7 @@ internal sealed class AlertSettingsStore(IServiceScopeFactory scopes, IDataProte
         if (settings.Webhook.Enabled) channels.Add($"webhook at {settings.Webhook.Host}");
         if (settings.Ntfy.Enabled) channels.Add($"ntfy at {AlertNetwork.HostOf(settings.Ntfy.Server)}");
         return (channels.Count == 0 ? "no channel" : string.Join(", ", channels))
-            + $"; expiry {(settings.ExpiryWarning ? "on" : "off")}; containers {(settings.ContainerProblem ? "on" : "off")}";
+            + $"; expiry {(settings.ExpiryWarning ? "on" : "off")}; containers {(settings.ContainerProblem ? "on" : "off")}; drift {(settings.Drift ? "on" : "off")}";
     }
 
     internal static AlertSettings Parse(string json)
