@@ -70,7 +70,7 @@ public sealed record HomePortGroup(int Id, string Name);
 public sealed partial class WiringService(HttpClient http, HomePortClient homePort)
 {
     public const string ScopesProblem =
-        "The HomePort token lacks a scope wiring needs. Make a service token owned by rigging with the read, gate:read, " +
+        "The HomePort token lacks a scope rigging needs. Make a service token owned by rigging with the read, gate:read, " +
         "config:plan and gate:write scopes, and replace the HomePort service token in Settings.";
 
     private const string PlansPath = "api/admin/v1/plans";
@@ -211,7 +211,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             lines.Add($"Tab {name} → https://{host}/" + (category is null ? "" : $" in {category}"));
         }
 
-        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = $"Rigging: wire {name} at {host}", ["steps"] = steps };
+        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = $"Rigging: rig {name} at {host}", ["steps"] = steps };
         return new(new PlanDraft(clientRef, body, lines));
     }
 
@@ -259,7 +259,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         }
 
         var clientRef = NewRef("unwire");
-        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = "Rigging: unwire", ["steps"] = steps };
+        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = "Rigging: unrig", ["steps"] = steps };
         return new(new PlanDraft(clientRef, body, lines));
     }
 

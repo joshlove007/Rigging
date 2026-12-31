@@ -8,6 +8,7 @@
 @inject RoutesService Routes
 @inject IServiceScopeFactory Scopes
 @inject TimeProvider Time
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject Rigging.Web.Expiry.ExpiryService Expiry
 @inject AppsService Apps
 @inject Rigging.Web.Wiring.WirePipeline Pipeline
@@ -124,17 +125,17 @@ else
                 @if (stopped)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
-                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
+                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
                 }
                 @if (active)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
-                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
+                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
-                               Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
+                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
                 }
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
-                           Disabled="_doing is not null || _checking" OnClick="() => ActAsync(AppAction.Redeploy)"
+                           Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Redeploy)"
                            title="Pulls newer images and recreates the containers">Redeploy</MudButton>
             </div>
             @if (_details.ArcaneProject is { } project)
@@ -228,7 +229,7 @@ else
                 {
                     <p class="rg-muted">
                         @(_extras.Problem ?? (Compose is null ? "This app runs from plain Docker, so there's no compose file." : "Arcane didn't return a compose file."))
-                        <a href="/settings/containers">Container connections</a>
+                        <a href="/settings/containers">Container managers</a>
                     </p>
                 }
                 else
@@ -391,7 +392,7 @@ else
                     <dd>
                         @(_details?.ArcaneProject is { } project ? $"Project {project.Name}. " : "")
                         @(_extras?.Problem)
-                        <a href="/settings/containers">Container connections</a>
+                        <a href="/settings/containers">Container managers</a>
                     </dd>
                     <dt>Restarts</dt>
                     <dd>
@@ -781,7 +782,28 @@ else
         return text == key ? "" : text;
     }
 
+    // Set from the first click until the action ends (or is cancelled), so a double-click runs it once (UX-024).
+    private bool _asking;
+
     private async Task ActAsync(AppAction action)
+    {
+        if (_asking || _doing is not null || _checking)
+        {
+            return;
+        }
+
+        _asking = true;
+        try
+        {
+            await ActOnceAsync(action);
+        }
+        finally
+        {
+            _asking = false;
+        }
+    }
+
+    private async Task ActOnceAsync(AppAction action)
     {
         var (hostId, appId, name) = (HostId, AppId, _row!.Status.Name);
         var discard = false;
@@ -808,7 +830,7 @@ else
                 }
             }
 
-            if (await Dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: "Cancel") != true)
+            if (!await Confirm.AskAsync(title, message, yes))
             {
                 return;
             }

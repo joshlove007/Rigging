@@ -29,6 +29,7 @@ internal static class WebSetup
             mud.SnackbarConfiguration.VisibleStateDuration = 4000;
             mud.SnackbarConfiguration.PreventDuplicates = true;
         });
+        services.AddScoped<Components.Parts.ConfirmDialogs>();
 
         services.AddAuthentication(AdminSessionHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, AdminSessionHandler>(AdminSessionHandler.SchemeName, null);

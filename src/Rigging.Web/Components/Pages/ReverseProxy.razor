@@ -7,7 +7,7 @@
 @inject ConnectionsService Connections
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject Rigging.Web.Auth.CircuitClient Client
 
 <PageTitle>Reverse proxy · Rigging</PageTitle>
@@ -239,8 +239,8 @@ else
 
     private async Task DeleteAsync(HostProxyRule item)
     {
-        if (await Dialogs.ShowMessageBoxAsync($"Remove the rule for {item.Rule.SourceHost}?",
-                "The name stops reaching its app through this proxy. DNS stays as it is.", yesText: "Remove", cancelText: "Cancel") != true)
+        if (!await Confirm.AskAsync($"Remove the rule for {item.Rule.SourceHost}?",
+                "The name stops reaching its app through this proxy. DNS stays as it is.", "Remove", "Cancel"))
         {
             return;
         }

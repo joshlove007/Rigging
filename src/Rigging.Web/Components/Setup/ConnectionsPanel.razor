@@ -5,6 +5,7 @@
 @using Rigging.Web.Engine
 @implements IDisposable
 @inject ConnectionsService Connections
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject IDialogService Dialogs
@@ -161,13 +162,17 @@ else
                 </MudSelect>
             }
             <MudTextField T="string" @bind-Value="edit.Name" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off"
-                          Disabled="NameFixed(edit)" HelperText="@(NameFixed(edit) ? "The first one keeps its name." : null)" />
+                          Disabled="NameFixed(edit)" HelperText="@NameHelp(edit.Type, NameFixed(edit))" />
             @foreach (var field in edit.Type.Fields)
             {
                 <MudTextField T="string" @key="@($"{edit.Key}/{field.Key}")" Value="@edit.Values.GetValueOrDefault(field.Key)" ValueChanged="v => edit.Set(field.Key, v)" Immediate="true"
                               Label="@(Label(edit.Type, field) + (field.Required ? "" : " (optional)"))" Lines="@(field.Key is "zones" or "names" ? 3 : 1)"
                               InputType="@(field.Secret ? InputType.Password : InputType.Text)" Placeholder="@Hint(edit, field)"
                               HelperText="@field.Help" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+            }
+            @if (PlainHttpWarning(edit.Type, edit.Values.GetValueOrDefault("url") ?? edit.Saved.GetValueOrDefault("url")?.Value) is { } plain)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">@plain</MudAlert>
             }
             @if (_editResult is { } result)
             {
@@ -376,6 +381,34 @@ else
         var checkKey = ConnectionState.CheckKey(key);
         _tried.Remove(checkKey);
         _generation[checkKey] = _generation.GetValueOrDefault(checkKey) + 1;
+    }
+
+    /// <summary>The Name field's help: what the name is for, and why the first connection's can't change.</summary>
+    internal static string NameHelp(ProviderType type, bool fixedName) => fixedName
+        ? "Shown in Rigging. The first one keeps this name."
+        : $"Shown in Rigging, for example \"{type.Name}\".";
+
+    /// <summary>
+    /// A warning when a connection with a secret is set to a plain http address on another machine: the secret would
+    /// cross the network unencrypted ("may": a container name on the same Docker network stays on the host). Null for
+    /// https, for this machine, and while the address isn't a full URL yet.
+    /// </summary>
+    internal static string? PlainHttpWarning(ProviderType type, string? url)
+    {
+        if (type.Fields.FirstOrDefault(f => f.Secret) is not { } secret
+            || !Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttp || address.IsLoopback)
+        {
+            return null;
+        }
+
+        return $"This address is plain http, so the {MidSentence(Label(type, secret))} may cross the network unencrypted. Use https if {type.Name} offers it.";
+    }
+
+    // "Password" becomes "password"; "API key" and "HomePort service token" stay as they are.
+    private static string MidSentence(string label)
+    {
+        var first = label.Split(' ')[0];
+        return first.Length > 1 && char.IsUpper(first[0]) && first[1..].All(char.IsLower) ? char.ToLowerInvariant(label[0]) + label[1..] : label;
     }
 
     private static string Label(ProviderType type, ProviderField field) =>
@@ -636,12 +669,12 @@ else
 
     private async Task RemoveAsync(ConnectionInfo connection)
     {
-        var confirmed = await Dialogs.ShowMessageBoxAsync($"Remove \"{connection.Name}\"?",
+        var confirmed = await Confirm.AskAsync($"Remove \"{connection.Name}\"?",
             IsFirst(connection.Key) && connection.HostId is not null
                 ? "Forgets what was saved here, secrets included. Settings in the agent's compose file still apply."
                 : "Rigging stops using it and forgets its secrets. Nothing it already made (records, routes, containers) is changed.",
-            yesText: "Remove", cancelText: "Cancel");
-        if (confirmed != true)
+            "Remove", "Cancel");
+        if (!confirmed)
         {
             return;
         }

@@ -68,7 +68,9 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
             }
         }
 
-        var problem = string.Join(" ", new[] { gateProblem, tabsProblem is null ? null : $"Tabs: {tabsProblem}" }.OfType<string>());
+        // The same refusal for both (one token) is said once.
+        var problem = string.Join(" ", new[] { gateProblem, tabsProblem is null || tabsProblem == gateProblem ? null : $"Tabs: {tabsProblem}" }
+            .OfType<string>());
         return new HomePortSnapshot(gateApps, tabs, fetchedAt, problem.Length == 0 ? null : problem, gate.Code,
             TabsNotOffered: tabsFetch.Status == HttpStatusCode.NotFound);
     }
@@ -252,7 +254,8 @@ public sealed partial class HomePortClient(HttpClient http, TimeProvider time)
     private static string TransportProblem(HttpRequestError error) => error switch
     {
         HttpRequestError.NameResolutionError => "HomePort's host name doesn't resolve.",
-        HttpRequestError.ConnectionError => "Couldn't connect to HomePort.",
+        HttpRequestError.ConnectionError =>
+            "Couldn't connect to HomePort: nothing answered at that address and port. Check that HomePort is running and the address is right.",
         HttpRequestError.SecureConnectionError => "Couldn't set up a secure connection to HomePort (check its certificate).",
         _ => "Couldn't read from HomePort.",
     };
