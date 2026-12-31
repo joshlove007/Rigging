@@ -35,37 +35,39 @@
         </MudAlert>
     }
 
-    <MudSimpleTable Dense="true" Class="mb-4">
+    <div class="rg-table-scroll mb-4">
+    <table class="rg-table rg-table-cards">
         <thead>
             <tr><th>Provider</th><th>State</th><th>Groups that make an admin</th><th>Admins</th></tr>
         </thead>
         <tbody>
             <tr>
-                <td>Local account</td>
-                <td>On, @(SignIn.LocalNetworks is null ? "from anywhere" : "local network only")</td>
-                <td>Not used</td>
-                <td>@Names(_local)</td>
+                <td data-label="Provider">Local account</td>
+                <td data-label="State">On, @(SignIn.LocalNetworks is null ? "from anywhere" : "local network only")</td>
+                <td data-label="Groups that make an admin">Not used</td>
+                <td data-label="Admins">@Names(_local)</td>
             </tr>
             @foreach (var provider in SignIn.Providers.Values.OrderBy(p => p.Id, StringComparer.Ordinal))
             {
                 <tr>
-                    <td>@provider.Name (@provider.Id)</td>
-                    <td>@(provider.Enabled ? "On" : "Off")</td>
-                    <td>@(provider.HasMapping ? string.Join(", ", provider.GroupMappings.Keys) : "None: only admins linked with the admin command")</td>
-                    <td>@Names(_byProvider.GetValueOrDefault(provider.Id) ?? [])</td>
+                    <td data-label="Provider">@provider.Name (@provider.Id)</td>
+                    <td data-label="State">@(provider.Enabled ? "On" : "Off")</td>
+                    <td data-label="Groups that make an admin">@(provider.HasMapping ? string.Join(", ", provider.GroupMappings.Keys) : "None: only admins linked with the admin command")</td>
+                    <td data-label="Admins">@Names(_byProvider.GetValueOrDefault(provider.Id) ?? [])</td>
                 </tr>
             }
             @if (SignIn.Ldap.Enabled || _byProvider.ContainsKey(AdminOrigins.Ldap))
             {
                 <tr>
-                    <td>LDAP</td>
-                    <td>@(SignIn.Ldap.Enabled ? "On" : "Off")</td>
-                    <td>@(SignIn.Ldap.GroupMappings.Count > 0 ? string.Join(", ", SignIn.Ldap.GroupMappings.Keys) : "None")</td>
-                    <td>@Names(_byProvider.GetValueOrDefault(AdminOrigins.Ldap) ?? [])</td>
+                    <td data-label="Provider">LDAP</td>
+                    <td data-label="State">@(SignIn.Ldap.Enabled ? "On" : "Off")</td>
+                    <td data-label="Groups that make an admin">@(SignIn.Ldap.GroupMappings.Count > 0 ? string.Join(", ", SignIn.Ldap.GroupMappings.Keys) : "None")</td>
+                    <td data-label="Admins">@Names(_byProvider.GetValueOrDefault(AdminOrigins.Ldap) ?? [])</td>
                 </tr>
             }
         </tbody>
-    </MudSimpleTable>
+    </table>
+    </div>
 
     <MudText Typo="Typo.subtitle2" HtmlTag="h3">Waiting for approval</MudText>
     @if (_pending.Count == 0)

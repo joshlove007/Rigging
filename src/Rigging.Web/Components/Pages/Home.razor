@@ -176,7 +176,7 @@ else
                                 </span>
                             </span>
                             <span class="rg-small rg-nowrap @(broken > 0 ? "rg-text-bad" : "rg-muted")">
-                                @Format.Count(hostApps.Count, "app")@(broken > 0 ? $", {broken} down" : "")
+                                @Format.Count(hostApps.Count, "app")@(broken > 0 ? $", {broken} with problems" : "")
                             </span>
                         </a>
                     </li>

@@ -22,8 +22,26 @@
         <MudTd DataLabel="Who">@Who(context.Actor)</MudTd>
         <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action, context.Details)</span></MudTd>
         @{ var (details, id) = SplitDetails(context.Details); }
-        <MudTd DataLabel="Details" Class="rg-wrap"><span title="@id">@details</span></MudTd>
-        <MudTd DataLabel="From">@context.Address</MudTd>
+        <MudTd DataLabel="Details" Class="rg-wrap">
+            @if (string.IsNullOrEmpty(details) && id is null)
+            {
+                <span class="rg-nothing">–</span>
+            }
+            else
+            {
+                <span title="@id">@details</span>
+            }
+        </MudTd>
+        <MudTd DataLabel="From">
+            @if (string.IsNullOrEmpty(context.Address))
+            {
+                <span class="rg-nothing">–</span>
+            }
+            else
+            {
+                @context.Address
+            }
+        </MudTd>
     </RowTemplate>
     <NoRecordsContent>
         <EmptyState Icon="@Icons.Material.Outlined.History" Text="Nothing has happened yet." />
