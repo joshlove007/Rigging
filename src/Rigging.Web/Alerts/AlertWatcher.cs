@@ -15,7 +15,8 @@ namespace Rigging.Web.Alerts;
 /// and never one it already delivered (HomePort's checkpoint, adapted); on its very first run it starts from the end of
 /// the log rather than alerting on history.
 /// </summary>
-internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSender sender, AlertSettingsStore store, TimeProvider time, ILogger<AlertWatcher> logger)
+internal sealed partial class AlertWatcher(
+    IServiceScopeFactory scopes, AlertSender sender, AlertSettingsStore store, AlertOutbox outbox, TimeProvider time, ILogger<AlertWatcher> logger)
     : BackgroundService
 {
     public const string CheckpointKey = "alerts.checkpoint";
@@ -52,6 +53,7 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         ["apitoken.create"] = (AlertEvent.Credential, "API token created"),
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
+        [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
     };
 
     /// <summary>The alert for <paramref name="entry"/>, or null when it isn't one that alerts.</summary>
@@ -79,6 +81,15 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         // used to find their address, never put in the alert.
         var subject = known.Event == AlertEvent.AdminChange && entry.Details is { } details && details.StartsWith("admin ", StringComparison.Ordinal)
             ? details[6..].Split([' ', ','], 2)[0] : null;
+        if (known.Event == AlertEvent.BackupFailed)
+        {
+            // The detail is Rigging's own wording. BackupService only writes this action once a day (stored, so a restart
+            // doesn't reset it); the daily key keeps a race between two failures to one alert too.
+            var text = AlertPayload.Short(entry.Details ?? "A backup failed.", 300);
+            return new Alert(known.Event, known.Title, $"The backup failed ({text}). See Settings > Backups.", entry.At,
+                "backup-failed:" + entry.At.UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        }
+
         var by = AlertPayload.Short(entry.Actor);
         var where = string.IsNullOrEmpty(entry.Address) ? "" : $" from {AlertPayload.Short(entry.Address, 45)}";
         return new Alert(known.Event, known.Title,
@@ -376,6 +387,9 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
             row.Value = JsonSerializer.Serialize(state);
             row.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
+
+            // The checkpoint now covers these entries, so their "sent" markers aren't needed to keep them from going twice.
+            await outbox.PruneSentAsync(state.After, ct);
         }
         finally
         {

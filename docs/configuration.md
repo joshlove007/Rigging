@@ -456,8 +456,11 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
 - Two pages stay top-level only: sign-in, and **Address and framing**, since that page decides who may frame
   Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
-  there, then reload the tab in HomePort. HomePort still can't send the frame to sign-in, sign-out, tokens, sign-in
-  settings, users or your account on its own (Dock protocol section 8.1); you get there by clicking inside Rigging.
+  there, then reload the tab in HomePort. HomePort can send the frame to any page (its search, a link in HomePort),
+  except sign-in and its links, sign-out, **Address and framing**, the pairing page, and any link that acts or opens
+  a dialog by itself (such as `?do=`). The account, token, sign-in settings, users and alerts pages are only open to it
+  where everything works inside (Dock protocol sections 8.1 and 12.2). Either way the page checks who you are and asks
+  you to confirm it's you as usual.
 
 ## Web server and health check
 
@@ -570,6 +573,40 @@ What the Updates line on a container means:
 - No registry digest: the image was built on the host, or never pulled from a registry.
 
 An agent from before this feature can't check; the page says so, and updating the agent fixes it.
+
+## Backups of Rigging's database
+
+**Settings > Backups** backs Rigging's database up every day by default (or every week, or only on request), keeps
+the newest 14 (1 to 365), and has **Back up now**. Each backup is a consistent copy made with SQLite's online backup
+while Rigging runs, checked with SQLite's integrity check, and saved as one self-contained file (no `-wal` or `-shm`
+beside it) in `backups` beside the database (`<Rigging:DataPath>/backups/rigging-<UTC time>.db`), readable only by
+the user Rigging runs as. Every backup, failure and settings change is in the audit log, and a failed backup sends
+an alert (see [Alerts](#alerts)), at most one a day, saying how long it's been since the last good one.
+
+Rigging refuses a backup when the disk is nearly full (it needs room for the copy plus 64 MB), and when `backups` is
+a link to somewhere else rather than a plain folder. After a failed scheduled backup it waits an hour before the
+next try. Retention never deletes the backup it just made.
+
+A backup holds exactly what the database holds: hosts, apps, settings, admin accounts with their password hashes,
+the audit log, and the secrets Rigging keeps itself, still encrypted. It doesn't hold the Data Protection keys in
+`<Rigging:DataPath>/keys`, which those secrets need, so keep a copy of that folder somewhere safe too. Nor does it
+hold anything an agent keeps on its host (its secret store and state): back those up with the host.
+
+These backups sit on the same volume as the database and the keys, so they protect against a bad change or a
+damaged database, not against losing the volume or the machine. Copy `backups` and `keys` off the volume too (with
+your NAS's own backup task, for example), and keep those copies private: they hold password hashes and the keys
+that decrypt Rigging's secrets.
+
+Restoring from the page and exports come later (see [plan.md](plan.md)). To restore by hand:
+
+1. Stop Rigging.
+2. Copy the backup over `rigging.db`, and delete any `rigging.db-wal` and `rigging.db-shm` beside it.
+3. Make sure `rigging.db` is owned by the user Rigging runs as, with mode `0600` (for example
+   `chown <rigging user> rigging.db && chmod 600 rigging.db`).
+4. Start Rigging.
+
+Use a backup from the same version of Rigging or an older one. A backup made by a newer version can't be restored
+onto an older one, because its database may already have been upgraded past what the older version knows.
 
 ## Certificates and secrets that expire
 
