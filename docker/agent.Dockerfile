@@ -13,6 +13,9 @@ ARG TARGETARCH
 ARG VCS_REF=unknown
 WORKDIR /src
 
+# The state folder, so a new named volume mounted there starts out owned by the agent's user.
+RUN mkdir /state-dir
+
 # Project files first, so the restore layer is cached until a dependency changes.
 COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 COPY src/Rigging.Contracts/Rigging.Contracts.csproj src/Rigging.Contracts/
@@ -28,6 +31,7 @@ RUN dotnet publish src/Rigging.Agent/Rigging.Agent.csproj -c Release -a "$TARGET
 FROM mcr.microsoft.com/dotnet/runtime:11.0-resolute-chiseled
 WORKDIR /app
 COPY --from=build /app ./
+COPY --from=build --chown=$APP_UID:$APP_UID --chmod=700 /state-dir /state
 
 ENV DOTNET_gcServer=0
 USER $APP_UID

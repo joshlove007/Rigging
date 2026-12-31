@@ -48,6 +48,12 @@ public static class AgentOps
     /// <summary>One app's Arcane project, links and masked compose file.</summary>
     public const string ArcaneApp = "arcane.app";
 
+    /// <summary>What Arcane has backed up of each app's volumes and folders.</summary>
+    public const string ArcaneBackups = "arcane.backups";
+
+    /// <summary>Asks Arcane to back one app up now.</summary>
+    public const string ArcaneBackup = "arcane.backup";
+
     /// <summary>The connections this agent holds, without their secrets.</summary>
     public const string ConnectionsList = "connections.list";
 
@@ -132,13 +138,13 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus,
+        AlertsGet, DnsFollowList, StackStatus, ArcaneBackups,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
         StackStart, StackStop, StackRestart, StackRemove,

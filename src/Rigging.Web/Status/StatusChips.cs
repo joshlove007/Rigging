@@ -187,7 +187,16 @@ public static partial class StatusChips
     public static StatusChip Backups(BackupStatus backups)
     {
         ArgumentNullException.ThrowIfNull(backups);
-        return new StatusChip("unknown", ChipTone.Neutral, "Rigging v0 doesn't know about backups yet");
+        var (label, tone) = backups.State switch
+        {
+            _ when backups.Failed => ("last failed", ChipTone.Bad),
+            BackupState.BackedUp => ("backed up", ChipTone.Good),
+            BackupState.Partly => ("partly backed up", ChipTone.Warning),
+            BackupState.None => ("no backup", ChipTone.Warning),
+            BackupState.NothingToBackUp => ("no data", ChipTone.Neutral),
+            _ => ("unknown", ChipTone.Neutral),
+        };
+        return new StatusChip(label, tone, backups.Text);
     }
 
     public static IReadOnlyList<StatusChip> Exposure(AppStatus app)
@@ -216,8 +225,9 @@ public static partial class StatusChips
     public static bool HasProblem(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return Dns(app).Concat(Certificates(app)).Concat(Exposure(app))
-            .Append(Route(app.Route)).Append(Tab(app.Tab)).Append(Health(app.Health))
+        var chips = Dns(app).Concat(Certificates(app)).Concat(Exposure(app)).Append(Route(app.Route)).Append(Tab(app.Tab));
+        // Down on purpose, or quieted, isn't a problem.
+        return (app.StoppedOnPurpose || app.Quiet ? chips : chips.Append(Health(app.Health)))
             .Any(c => c.Tone is ChipTone.Warning or ChipTone.Bad);
     }
 
