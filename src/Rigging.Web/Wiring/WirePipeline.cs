@@ -67,19 +67,26 @@ public sealed record WireProxy(string HostId, string? ConnectionId = null, strin
 
 public sealed record RigPortal(string Id, string Name);
 
-public sealed record RigProxy(string HostId, string HostName, string ConnectionId, string Name);
+/// <param name="KnowsGate">Rigging can tell where this proxy would reach HomePort's gate.</param>
+public sealed record RigProxy(string HostId, string HostName, string ConnectionId, string Name, bool KnowsGate = false);
 
 /// <summary>The choices for rigging an app, with what discovery suggests.</summary>
 /// <param name="Portal">The portal the groups and categories are from.</param>
+/// <param name="Taken">Names other apps are rigged at.</param>
 /// <param name="Proxy">The reverse proxy that already fronts the portal, if one does.</param>
 public sealed record RigOptions(
     WireSuggestion Suggestion, IReadOnlyList<string> Zones, IReadOnlyList<RigPortal> Portals, string? Portal,
-    IReadOnlyList<string> Categories, IReadOnlyList<RigProxy> Proxies, RigProxy? Proxy);
+    IReadOnlyList<string> Categories, IReadOnlyList<RigProxy> Proxies, RigProxy? Proxy, IReadOnlySet<string> Taken);
 
 /// <summary>What the Wire form starts with.</summary>
 public sealed record WireSuggestion(
     string AppName, string HostName, string? Upstream, string UpstreamNote, string TabName, string? Category, string Image,
-    IReadOnlyList<HomePortGroup> Groups, string? DnsTarget, WiringRecord? Existing);
+    IReadOnlyList<HomePortGroup> Groups, string? DnsTarget, WiringRecord? Existing,
+    UpstreamGap Gap = UpstreamGap.None, string? HomePortProblem = null)
+{
+    /// <summary>The services of a compose project with several, so a person can say which one people open.</summary>
+    public IReadOnlyList<RigService> Services { get; init; } = [];
+}
 
 /// <summary>
 /// One button: picks the upstream, creates the DNS record if the name doesn't resolve, adds the HomePort gate app and
@@ -104,7 +111,7 @@ public sealed partial class WirePipeline(
 {
     internal const string VerifyClient = "wire-verify";
 
-    private const string DnsOnlyRef = "rigging-dns-";
+    internal const string DnsOnlyRef = "rigging-dns-";
 
     private readonly ConcurrentDictionary<(string HostId, string AppId), Running> _runs = new();
     private readonly Lock _starting = new();
@@ -217,10 +224,13 @@ public sealed partial class WirePipeline(
             var rules = (await routes.ListRulesAsync(ct)).Rules;
             fronting = proxies.FirstOrDefault(p => rules.Any(r => r.HostId == p.HostId && r.Rule.ConnectionId == p.ConnectionId
                 && Serves(r.Rule, front)));
+            proxies = [.. proxies.Select(p => p with { KnowsGate = GateAddress(front, rules, p.HostId, p.ConnectionId) is not null })];
+            fronting = fronting is null ? null : proxies.First(p => p.HostId == fronting.HostId && p.ConnectionId == fronting.ConnectionId);
         }
 
+        var taken = await WiringStore.OtherAddressesAsync(db, WiringStore.Key(hostId, appId), ct);
         return new(suggestion, [.. (await dns.ZonesAsync(ct)).Select(z => z.Zone)],
-            [.. portals.Select(p => new RigPortal(p.Id, p.Name))], chosen?.Id, categories, proxies, fronting);
+            [.. portals.Select(p => new RigPortal(p.Id, p.Name))], chosen?.Id, categories, proxies, fronting, taken);
     }
 
     private async Task<WireSuggestion?> SuggestAsync(string hostId, string appId, string? portal, CancellationToken ct)
@@ -235,7 +245,8 @@ public sealed partial class WirePipeline(
         var services = scope.ServiceProvider;
         var db = services.GetRequiredService<RiggingDb>();
         var connection = await PortalAsync(db, portal, ct);
-        var choice = await UpstreamAsync(db, row, connection, ct);
+        var picker = await PickerAsync(db, row.Status.HostId, connection, ct);
+        var choice = picker.Pick(row.Containers, row.Status.Known?.HttpPort);
         var name = row.Status.Known?.Name ?? row.Status.Name;
         var label = row.Status.Known?.Suggest ?? row.Status.Name;
         var hostName = WiringDefaults.Host(label, connection.Url, publicUrl.Base);
@@ -246,15 +257,19 @@ public sealed partial class WirePipeline(
         }
 
         IReadOnlyList<HomePortGroup> groups = [new(0, "Admins only")];
+        string? homePortProblem = null;
         if (connection is { Url: { } url, Token: { } token })
         {
-            groups = await services.GetRequiredService<WiringService>().GroupsAsync(url, token, ct);
+            (groups, homePortProblem) = await services.GetRequiredService<WiringService>().GroupsAsync(url, token, ct);
         }
 
         return new(name, hostName, choice.Upstream, choice.Note, name, row.Status.Known?.Category,
             StatusChips.IconUrl(row.Status)?.AbsoluteUri ?? WiringDefaults.FallbackImage, groups,
             await DnsTargetAsync(db, connection, hostName, ct),
-            await WiringStore.GetAsync(db, WiringStore.Key(hostId, appId), ct));
+            await WiringStore.GetAsync(db, WiringStore.Key(hostId, appId), ct), choice.Gap, homePortProblem)
+        {
+            Services = picker.Services(row.Containers),
+        };
     }
 
     private WireRun Begin(WireRun run, bool unwire, Func<Running, CancellationToken, Task> work)
@@ -339,7 +354,7 @@ public sealed partial class WirePipeline(
 
         var name = request.HostName;
         var tabName = request.TabName.Trim();
-        if (!HostShape().IsMatch(name) || tabName.Length is 0 or > 50 || request.Category?.Trim().Length > 50)
+        if (!IsHostName(name) || tabName.Length is 0 or > 50 || request.Category?.Trim().Length > 50)
         {
             Stop("Enter a full host name like app.example.com, and a tab name and category of at most 50 characters.");
             return;
@@ -389,12 +404,7 @@ public sealed partial class WirePipeline(
             return;
         }
 
-        var hasHomePort = record is not null && !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal);
-        if (record?.Proxy is { } old && (request.Proxy is { } next
-                ? next.HostId != old.HostId || (next.ConnectionId is not null && old.ConnectionId is not null && next.ConnectionId != old.ConnectionId)
-                    // A rule never confirmed may be sent again when HomePort already has the gate it should point at.
-                    || (hasHomePort && !old.ToGate && request.Gate && !(old.RuleId is null && record.Gated))
-                : !old.ToGate && request.Gate))
+        if (ProxyChangeRefused(record, request.Proxy, request.Gate))
         {
             // The old rule would be lost track of, or would send the name past a new gate.
             Stop("This app has a reverse proxy rule from before. Unrig it first to change that.");
@@ -419,18 +429,17 @@ public sealed partial class WirePipeline(
         else if (!string.IsNullOrWhiteSpace(request.Upstream))
         {
             upstream = request.Upstream.Trim();
-            if (!Uri.TryCreate(upstream, UriKind.Absolute, out var given) || given.Scheme is not ("http" or "https")
-                || given.UserInfo.Length + given.Query.Length + given.Fragment.Length > 0)
+            if (!IsUpstream(upstream))
             {
                 Stop("The upstream must be an address like http://192.168.0.20:8080.");
                 return;
             }
 
-            Set(run, WireSteps.Upstream, StepState.Ok, $"Using {upstream}, as entered.");
+            Set(run, WireSteps.Upstream, StepState.Ok, $"Using {upstream}, as chosen.");
         }
         else
         {
-            var choice = await UpstreamAsync(db, row, connection, ct);
+            var choice = (await PickerAsync(db, row.Status.HostId, connection, ct)).Pick(row.Containers, row.Status.Known?.HttpPort);
             if (choice.Upstream is null)
             {
                 Stop(choice.Note);
@@ -474,7 +483,29 @@ public sealed partial class WirePipeline(
         await VerifyStepAsync(run, name, healthPath, upstream, wired && proxied, ct);
     }
 
-    private static bool IsLanName(string address) =>
+    /// <summary>A rule from before would be lost track of, or would send the name past a new gate.</summary>
+    internal static bool ProxyChangeRefused(WiringRecord? record, WireProxy? next, bool gate)
+    {
+        if (record?.Proxy is not { } old)
+        {
+            return false;
+        }
+
+        var hasHomePort = !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal);
+        return next is not null
+            ? next.HostId != old.HostId || (next.ConnectionId is not null && old.ConnectionId is not null && next.ConnectionId != old.ConnectionId)
+                // A rule never confirmed may be sent again when HomePort already has the gate it should point at.
+                || (hasHomePort && !old.ToGate && gate && !(old.RuleId is null && record.Gated))
+            : !old.ToGate && gate;
+    }
+
+    internal static bool IsHostName(string name) => HostShape().IsMatch(name);
+
+    internal static bool IsUpstream(string address) =>
+        Uri.TryCreate(address, UriKind.Absolute, out var given) && given.Scheme is "http" or "https"
+        && given.UserInfo.Length + given.Query.Length + given.Fragment.Length == 0;
+
+    internal static bool IsLanName(string address) =>
         Uri.TryCreate(address, UriKind.Absolute, out var uri)
         && (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6 || uri.Host.Contains('.', StringComparison.Ordinal));
 
@@ -544,7 +575,12 @@ public sealed partial class WirePipeline(
             return null;
         }
 
-        var rules = (await routes.ListRulesAsync(ct)).Rules
+        return GateAddress(url, (await routes.ListRulesAsync(ct)).Rules, hostId, connectionId);
+    }
+
+    private static string? GateAddress(Uri url, IReadOnlyList<HostProxyRule> all, string hostId, string? connectionId)
+    {
+        var rules = all
             .Where(r => r.HostId == hostId && r.Rule.ConnectionId == connectionId)
             .Select(r => r.Rule);
         if (rules.FirstOrDefault(r => Serves(r, url)) is { } rule)
@@ -563,11 +599,11 @@ public sealed partial class WirePipeline(
         rule.SourceHost.Equals(address.IdnHost, StringComparison.OrdinalIgnoreCase) && rule.SourcePort == address.Port
         && rule.SourceScheme == address.Scheme;
 
-    private static bool IsHealthPath(string path) =>
+    internal static bool IsHealthPath(string path) =>
         path.Length <= 200 && path[0] == '/' && !path.StartsWith("//", StringComparison.Ordinal)
         && !path.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '\\' or '#');
 
-    private static bool IsAddress(string text) =>
+    internal static bool IsAddress(string text) =>
         Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
         && uri.UserInfo.Length + uri.Query.Length + uri.Fragment.Length == 0 && uri.AbsolutePath == "/";
 
@@ -613,10 +649,9 @@ public sealed partial class WirePipeline(
         if (zone.EndsWith(".duckdns.org", StringComparison.Ordinal))
         {
             // Every name under a DuckDNS name shares its address, so there's no record to track or take back.
-            var wanted = string.IsNullOrWhiteSpace(request.DnsTarget)
-                ? await DnsTargetAsync(db, connection, name, ct)
+            var address = string.IsNullOrWhiteSpace(request.DnsTarget)
+                ? await PublicAddressSettings.DuckDnsTargetAsync(db, ct)
                 : request.DnsTarget.Trim();
-            var address = IPAddress.TryParse(wanted, out _) || !string.IsNullOrWhiteSpace(request.DnsTarget) ? wanted! : "auto";
             var set = await dns.CreateAsync(host.Id, zone, address, actor, CancellationToken.None);
             Set(run, WireSteps.Dns, set.State is DnsStates.Applied or DnsStates.Unchanged ? StepState.Ok : StepState.Failed,
                 set.Message);
@@ -856,7 +891,10 @@ public sealed partial class WirePipeline(
 
             if (await ResolveAsync(name, ct) is not { Length: > 0 })
             {
-                problem = $"{name} doesn't resolve yet. A new DNS record can take a few minutes; rig it again to check.";
+                // Waiting only helps when a record was made, or may have been.
+                problem = run.State.Step(WireSteps.Dns).State is StepState.Ok or StepState.Failed
+                    ? $"{name} doesn't resolve yet. A new DNS record can take a few minutes; rig it again to check."
+                    : $"{name} doesn't resolve. Add a DNS record for it, then rig it again to check.";
                 continue;
             }
 
@@ -1249,10 +1287,18 @@ public sealed partial class WirePipeline(
 
     private static string Origin(Uri uri) => $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}".ToLowerInvariant();
 
-    private async Task<UpstreamChoice> UpstreamAsync(
-        RiggingDb db, AppRow row, HomePortConnection connection, CancellationToken ct)
+    // What a pick on one host needs, gathered once for the app and each of its services.
+    private sealed record Picker(IReadOnlyList<ContainerInfo> Host, HostWiring Wiring, IReadOnlyList<string> Inferred)
     {
-        var hostId = row.Status.HostId;
+        public UpstreamChoice Pick(IReadOnlyList<ContainerInfo> app, int? httpPort) =>
+            UpstreamPicker.Pick(app, Host, Wiring, Inferred, httpPort);
+
+        public IReadOnlyList<RigService> Services(IReadOnlyList<ContainerInfo> app) =>
+            UpstreamPicker.Services(app, Host, Wiring, Inferred);
+    }
+
+    private async Task<Picker> PickerAsync(RiggingDb db, string hostId, HomePortConnection connection, CancellationToken ct)
+    {
         var wiring = await HostWirings.GetAsync(db, hostId, ct);
         var host = (await status.GetAsync(ct)).Apps.Where(a => a.Status.HostId == hostId)
             .SelectMany(a => a.Containers).ToList();
@@ -1284,8 +1330,7 @@ public sealed partial class WirePipeline(
             known.Add(new(url, c => LastSegment(c.Image.Reference) == "homeport"));
         }
 
-        return UpstreamPicker.Pick(row.Containers, host, wiring,
-            UpstreamPicker.InferAddresses(host, known), row.Status.Known?.HttpPort);
+        return new(host, wiring, UpstreamPicker.InferAddresses(host, known));
 
         static string LastSegment(string image)
         {

@@ -140,6 +140,7 @@ internal static class ChannelCommands
             dns.AlertsWorking = () => alerts.IsWorking;
             dns.Alert = alerts.Send;
             var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
+            var hostControlLoop = hostControl.RunAsync(stop.Token);
             using var library = new LibraryInstaller(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out)
             {
@@ -173,6 +174,7 @@ internal static class ChannelCommands
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
+            await hostControlLoop;
         }
 
         return 0;

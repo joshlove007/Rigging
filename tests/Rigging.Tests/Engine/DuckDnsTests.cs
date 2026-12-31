@@ -115,7 +115,7 @@ public sealed class DuckDnsTests
     }
 
     [Fact]
-    public async Task The_setup_warns_when_DuckDNS_saw_another_address_than_Settings_expects()
+    public async Task The_setup_does_not_compare_an_IPv4_address_with_an_IPv6_only_list()
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
         await using var h = await EngineHarness.StartAsync();
@@ -128,8 +128,8 @@ public sealed class DuckDnsTests
 
         var done = await h.Get<DuckDnsSetup>().ConnectAsync(h.HostId, "myhome", h.DuckDns.Token, EngineHarness.Admin, h.Ct);
 
-        Assert.True(done is { Ok: true, AddressSet: true, Warning: true }, done.Message);
-        Assert.Contains("isn't one of the public IPs in Settings", done.Message, StringComparison.Ordinal);
+        Assert.True(done is { Ok: true, AddressSet: true, Warning: false }, done.Message);
+        Assert.Contains("the address DuckDNS saw", done.Message, StringComparison.Ordinal);
     }
 
     [Fact]

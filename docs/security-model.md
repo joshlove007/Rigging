@@ -128,8 +128,14 @@ control plane can't hide what's done on a host (FEAT-008, [design-host-control.m
 - A target counts as working only once a test alert reached a person: the test carries a code the admin types back
   (five tries, 30 minutes). Container writes (stage 2) need a working target.
 - Moving or removing a working target is a widening change: the agent records the time on its own clock, warns the
-  current target at once, and puts the change in effect only after 15 minutes, telling the old target again then. A
-  new target must also have passed its test. Cancelling a waiting change works at once.
+  current target at once, and puts the change in effect only 15 minutes after that warning was delivered, telling the
+  old target again then. A new target must also have passed its test. Cancelling a waiting change works at once.
+- A warning that can't be delivered is sent again every half hour. Only after 24 hours without it does the change
+  happen, so a dead target can be replaced; a control plane that blocks or rate-limits the warning gains nothing for
+  that day. A warning not yet delivered when the agent stops is sent again when it starts.
+- **The first target is trusted as set up.** On a host with no working target yet, whoever controls the control plane
+  can save their own, confirm it and widen 15 minutes later with nobody else told. So set the alert target up yourself
+  when you pair a host, and check where it goes before you turn container changes on.
 - Saving or removing a target from the UI needs a fresh step-up. Testing, typing the code and cancelling don't.
 - What the agent sends goes only to https addresses (ntfy, Pushover) or the mail server given, never to loopback,
   link-local or metadata addresses, and to LAN addresses only when the target allows it. Messages hold no secrets.
@@ -143,18 +149,27 @@ may act on, with no Docker writes yet.
   `rigging/registry-hmac`, which the agent makes itself. It catches corruption and casual edits, not someone who can
   already read the state folder. A file that doesn't check out is reported as damaged and never written over.
 - `stack.adopt` records a project only if its compose files are inside a folder allowed in Settings > Containers and
-  readable by the agent, no container is privileged, on the host network or PID namespace, given devices, added
-  capabilities or the Docker socket, no volume uses another driver or mount options, no image is protected, and
-  Arcane (when set up) doesn't list it. It's a plan: the agent shows the steps and a hash, and the click with that hash
-  does it only if nothing moved (`stack.basis-moved`). An encrypted copy of the compose files and `.env` (at most
-  256 KB) goes into the secret store as `compose-snapshot`; nothing is copied in plain text. `stack.release` forgets
-  both. Neither changes Docker.
-- Adding an allowed folder or removing a protected image you added waits 15 minutes on the agent's clock and alerts
-  the agent's target at once; removing a folder or adding a protected image applies at once. The built-in protected
-  images (Rigging, its agent and socket proxy, Arcane, HomePort, SHIP, Vaultwarden) can't be removed.
-- The agent probes which write calls its Docker path lets through, on a random container name that can't exist
-  (the proxy's 403 means blocked, Docker's 404 means allowed), and alerts when that changes. The NAS keeps its
-  GET-only proxy, so it shows "writes not available".
+  readable by the agent, no container is privileged, on the host network, or shares the host's or another container's
+  PID namespace, the host's IPC, user or cgroup namespace, the network or IPC of a container outside the project, is
+  given devices, added capabilities or the Docker socket, or turns off a security profile (seccomp, AppArmor, SELinux,
+  masked and read-only system paths), no volume uses another driver or
+  mount options, no image is protected, and Arcane (when set up) doesn't list it. It's a plan: the agent shows the
+  steps and a hash, and the click with that hash does it only if nothing moved (`stack.basis-moved`).
+- Every file that shapes the project is hashed into the registry and the plan, and copied encrypted into the secret
+  store as `compose-snapshot` (at most 256 KB together): the compose files, the `.env` in the project folder (watched
+  even while there's none), each `env_file`, and the override and compose file names Compose would pick up by itself
+  (watched while absent too). A file that's there but can't be read is never taken as absent. Nothing is copied in
+  plain text. A compose file that uses `include`,
+  `extends` from another file or `label_file`, or a project started with `--env-file`, isn't adopted, since Rigging
+  wouldn't see those files change. `stack.release` forgets the entry and the copy. Neither op changes Docker.
+- Adding an allowed folder or removing a protected image you added needs a working alert target, warns it at once and
+  waits 15 minutes on the agent's clock. It only takes effect if that warning was delivered; a warning lost in a
+  restart is sent again and the wait starts over. Removing a folder or adding a protected image applies at once. The
+  built-in protected images (Rigging, its agent and socket proxy, Arcane, HomePort, SHIP, Vaultwarden) can't be
+  removed.
+- The agent probes which write calls its Docker path lets through, on a random name. It first asks Docker that no
+  container or network has it, and sends no write otherwise. The proxy's 403 means blocked, Docker's 404 means
+  allowed, and a change is alerted. The NAS keeps its GET-only proxy, so it shows "writes not available".
 
 ## DNS writes (optional)
 

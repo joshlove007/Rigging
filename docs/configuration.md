@@ -697,8 +697,8 @@ HomePort. Changes to Rigging's own trust always go out, ahead of anything else, 
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
 tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
-warnings (see above) can be switched off. A public IP change or a held one (see Dynamic DNS) is tier 0 too. Anything
-else alerts at most once per thing every 10 minutes.
+warnings (see above) and container problems (see Health over time) can be switched off. A public IP change or a held
+one (see Dynamic DNS) is tier 0 too. Anything else alerts at most once per thing every 10 minutes.
 
 | Channel | What it needs |
 | --- | --- |
@@ -718,6 +718,34 @@ restart or switching channels off can't lose one. Rigging also saves how far it 
 restart it sends what was still waiting, and never one it already delivered. A checkpoint that can't be read is
 reported as a tier-0 alert. If more than 200 are waiting, or some are over a day old, those older ones become one alert saying how many
 were missed (switched-off expiry warnings aren't counted), with their audit log entries.
+
+## Health over time
+
+Each time Rigging reads a host's inventory (every few minutes, and after a change) it compares each container with what
+the earlier reads said about it, by name, so a recreated container keeps its history. It remembers this in its database,
+so a restart of Rigging doesn't forget. **Home > Attention** shows, linked to the host:
+
+| Problem | When |
+| --- | --- |
+| Keeps restarting | Docker restarted it 3 times or more in 15 minutes, or it was restarting on two reads in a row |
+| Ran out of memory | The system's out-of-memory killer stopped it in the last 24 hours |
+| Is unhealthy | It is running and its health check has failed for 10 minutes or more |
+| Has stopped | On two reads in a row: Docker couldn't start it (restart policy `always`, `unless-stopped` or `on-failure`), or it exited under `on-failure` with an exit code that is not 0, 137 or 143 |
+
+Stopping a container yourself doesn't count. Docker doesn't record who stopped one, so a stopped container with
+`always` or `unless-stopped` is taken as your choice, and so are exit codes 137 and 143 (what a stop leaves behind).
+
+Problems that start are audited (`health.problem`, as "system (health)") and send an alert, unless
+**Containers crashing, out of memory, unhealthy or stopped** is switched off on *Settings > Alerts*. Everything that
+starts on a host at the same read goes in one entry and one alert, however many containers it is. The same problem on
+the same container alerts at most once an hour, so one that comes and goes doesn't flood you; one that is back within the
+hour and stays is alerted when the hour is up. A problem ending is
+audited (`health.problem.cleared`) without an alert. A container that's removed takes its problems with it. Low memory on a
+host only shows on Attention after two low readings in a row, so a short spike doesn't. A container Docker couldn't
+inspect this time keeps the problems it had. Restart counts, start failures and the
+out-of-memory flag need an agent from this release; an older one still gets the unhealthy and stopped checks. Docker
+clears the out-of-memory flag when a container starts again, so one that is restarted straight away shows as "keeps
+restarting" (if it happens often enough) rather than "ran out of memory".
 
 ## DuckDNS (free names)
 
