@@ -72,8 +72,8 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63da
        everything the certificate is for: an IP or email address beside the names is `certificates.names-mismatch`;
      - the certificate is valid now;
      - no certificate is in the chain twice, and nothing unrelated is in it;
-     - the chain leads to a publicly trusted root, or to a CA an admin added in HomePort. Self-signed and Let's Encrypt
-       staging chains are refused.
+     - it leads to an authority HomePort trusts: `public`, one that the system HomePort runs on trusts. Self-signed and
+       Let's Encrypt staging chains are refused.
    - A root at the end of the chain is accepted, but HomePort leaves it out of what it stores and compares.
    - If all checks pass, HomePort stores it and keeps the previous certificate as the fallback. It switches without a
      restart once it has its own HTTPS.
@@ -110,10 +110,11 @@ The exact shapes, codes and states are in [HomePort `docs/admin-api.md` at b63da
      sentence, never what was sent. It's `null` again once that request is answered, replaced or gone.
 4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key. When there's
    none left (an Admin deleted it first, say), it answers `404 certificates.no-previous`, which Rigging treats as done.
-5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. Once HomePort has HTTPS it
-   refuses for the last one while HTTPS is on (`certificates.last-one`, which HomePort doesn't answer yet). HomePort says that rule gets stricter before its
-HTTPS turns on: the last valid certificate covering its own public name can't be removed. Rigging only removes
-`previous`, after the new certificate is in, and if HomePort refuses with `last-one` it keeps trying later and says so.
+5. `DELETE /api/admin/v1/certificates/{id}` destroys the certificate and all its keys. The last certificate can't be
+   deleted while HomePort's HTTPS is on: `409 certificates.last-one`, which comes with HTTPS.
+   HomePort has also announced a stricter rule for then, by message; it isn't in `admin-api.md` yet: the last valid
+   certificate covering HomePort's own public name (exact SAN or one-label wildcard) can't be removed, and if none is
+   valid, the last one with a usable key stays. Rigging doesn't send this `DELETE`, only the one for `previous`.
 
 Both `DELETE`s need `If-Match` with the certificate's `ETag`. Without it, or with `If-Match: *`, the answer is
 `428 precondition-required`. A stale one is `412 precondition-failed` with the current `ETag`. The `ETag` covers the
@@ -132,14 +133,19 @@ normal renewal of the same `id` and names is marked routine, so admins can quiet
 
 ## Which certificate wins
 
-When two certificates cover the same name, HomePort uses, in order:
+As in HomePort's [`docs/certificates.md`](https://github.com/joshlove007/HomePort/blob/b63dac57/docs/certificates.md#which-certificate-a-name-uses).
+When several cover a name, the first rule that tells them apart decides:
 
-1. the certificate an admin chose for that name;
-2. one an admin loaded by hand, while it's valid;
-3. an exact name over a wildcard;
-4. the one that expires last.
+1. **One that's valid now goes before one that isn't**, even before one an Admin chose. An expired certificate is only
+   used when nothing valid covers the name. The choice is kept, so it wins again by itself once its certificate is valid.
+2. The one an Admin **chose for that name**.
+3. The one an Admin set to **use first**.
+4. One an Admin **added by hand**.
+5. One with the **exact name** before a wildcard.
+6. The one that **lasts longest**.
 
-A new certificate from Rigging never silently takes a name away from one an admin loaded by hand.
+A wildcard covers one label: `*.example.com` covers `app.example.com`, but not `example.com` or `a.b.example.com`.
+Rigging never chooses which certificate an address uses.
 
 ## After a restore or a move to a new host
 
