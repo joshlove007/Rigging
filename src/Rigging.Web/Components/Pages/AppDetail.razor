@@ -494,7 +494,7 @@ else
                             Logs in Arcane:
                             @foreach (var (name, address) in logs)
                             {
-                                <a class="ml-2" href="@address" target="_blank" rel="noopener noreferrer" aria-label="@($"Logs of {name} in Arcane")">@name</a>
+                                <a class="ml-2 mud-primary-text" href="@address" target="_blank" rel="noopener noreferrer" aria-label="@($"Logs of {name} in Arcane")">@name</a>
                             }
                         </p>
                     }
@@ -620,7 +620,7 @@ else
             </p>
             @if (AppBackup is { Data.Count: > 0 } backed)
             {
-                <ul class="rg-mounts">
+                <ul class="rg-mounts rg-backup-list">
                     @foreach (var data in backed.Data)
                     {
                         <li>
@@ -1123,7 +1123,7 @@ else
             if (action == AppAction.Redeploy && CanBackUp)
             {
                 var status = Rigging.Web.Status.BackupStatuses.Of(_backups, appId, Time.GetUtcNow());
-                if (await Confirm.ChooseAsync(title, $"{message} {status.Text.TrimEnd('.')}. If you back up first: {BackupWarning(name)}",
+                if (await Confirm.ChooseAsync(title, $"{message}\n\n{status.Text.TrimEnd('.')}.\n\nIf you back up first: {BackupWarning(name)}",
                         $"Back up, then {yes.ToLowerInvariant()}", yes)
                     is not { } choice)
                 {

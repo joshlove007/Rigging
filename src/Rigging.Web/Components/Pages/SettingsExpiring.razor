@@ -59,7 +59,7 @@ else
                     var status = ExpiryRules.Status(item, now);
                     <tr @key="item.Key">
                         <td data-label="Name">
-                            <span class="rg-strong rg-wrap">@item.Name</span>
+                            <span class="rg-strong rg-wrap">@ExpiryView.NameText(item)</span>
                             @if (item.Issuer is not null)
                             {
                                 <div class="rg-muted rg-small">Issued by @item.Issuer</div>

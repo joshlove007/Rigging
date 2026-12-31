@@ -6,6 +6,7 @@
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
+@inject Rigging.Web.Hosting.PublicUrl RiggingUrl
 @inject IJSRuntime JS
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -42,6 +43,14 @@
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.ContentCopy"
                            OnClick="CopyCreatedAsync">Copy</MudButton>
             </div>
+            <details class="mt-2">
+                <summary>Ready-made commands</summary>
+                <p class="rg-small mt-2">Claude Code, on the computer that will use it:</p>
+                <CopyBox Value="@($"claude mcp add --transport http rigging {Address}mcp --header \"Authorization: Bearer {_created}\"")"
+                         Label="Command for Claude Code" />
+                <p class="rg-small mt-2">Anything else: send the token to the API, for example</p>
+                <CopyBox Value="@($"curl -H \"Authorization: Bearer {_created}\" {Address}api/v1/apps")" Label="Example API request" />
+            </details>
             <MudButton Variant="Variant.Text" OnClick="() => _created = null" Class="mt-2">I've copied it</MudButton>
         </MudAlert>
     }
@@ -117,6 +126,9 @@
     private ElementReference _createdField;
     private IJSObjectReference? _copyModule;
     private IReadOnlyList<ApiTokenSummary> _tokens = [];
+
+    // The address set for Rigging, else the one this page is open at. Ends with "/".
+    private string Address => (RiggingUrl.Base ?? new Uri(Navigation.BaseUri)).AbsoluteUri;
 
     // The value is already in the field, so the script copies it from there rather than getting it again.
     private async Task CopyCreatedAsync()

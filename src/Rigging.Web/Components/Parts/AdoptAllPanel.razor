@@ -37,7 +37,7 @@
         else if (_status is { } status)
         {
             var ready = status.Projects.Where(p => !p.Adopted && p.Problems.Count == 0).ToList();
-            <MudSimpleTable Dense="true" Class="mb-2">
+            <MudSimpleTable Dense="true" Class="rg-adopt-all mb-2">
                 <tbody>
                     @foreach (var project in status.Projects)
                     {

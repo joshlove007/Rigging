@@ -68,7 +68,18 @@ else
                 }
                 else if (group.Select(a => a.ActionsProblem).FirstOrDefault(p => p is not null) is { } problem)
                 {
-                    <span class="rg-muted rg-small">@problem <a href="/settings/containers">Connect Arcane</a></span>
+                    <span class="rg-muted rg-small">
+                        @($"{problem} ")
+                        @* Only an Arcane problem is fixed on Container managers: an agent that's off or old is the host's. *@
+                        @if (problem.Contains("Arcane", StringComparison.Ordinal))
+                        {
+                            <a href="/settings/containers">Connect Arcane</a>
+                        }
+                        else
+                        {
+                            <a href="@Links.Host(hostId)">Open host</a>
+                        }
+                    </span>
                 }
             </header>
             <div class="rg-table-scroll">
