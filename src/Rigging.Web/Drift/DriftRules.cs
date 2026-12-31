@@ -123,6 +123,7 @@ internal static class DriftRules
     {
         var key = ProxyKey(made.HostId, address);
         var source = ProxySource(made.HostId, made.ConnectionId);
+        var proxy = made.ConnectionId == EdgeNames.ConnectionId ? "Caddy" : "DSM";
         var here = rules.Where(r => made.ConnectionId is null || r.ConnectionId == made.ConnectionId).ToList();
         var named = here.Where(r => r.SourceHost.Equals(address, StringComparison.OrdinalIgnoreCase) && r.SourcePort == 443).ToList();
         // By id, else by name: a rule made again has a new one.
@@ -131,8 +132,8 @@ internal static class DriftRules
         {
             return new(key, source, owner, Print: "gone", Finding: new(key, $"The reverse proxy rule for {address} is gone",
                 seen is null
-                    ? "Rigging made it, and DSM doesn't list it any more."
-                    : $"Rigging made it, sending to {seen.Scheme}://{seen.Host}:{seen.Port}, and DSM doesn't list it any more.",
+                    ? $"Rigging made it, and {proxy} doesn't list it any more."
+                    : $"Rigging made it, sending to {seen.Scheme}://{seen.Host}:{seen.Port}, and {proxy} doesn't list it any more.",
                 false, now, made.HostId, appId, seen is not null));
         }
 
@@ -145,7 +146,7 @@ internal static class DriftRules
 
         return new(key, source, owner, Print: $"changed:{rule.SourceHost}:{rule.SourcePort}>{destination}", Finding: new(key,
             $"The reverse proxy rule for {address} was changed",
-            $"It was changed in DSM, or made again by hand: {rule.SourceHost} now goes to {destination}. Rigging leaves it alone.",
+            $"It was changed in {proxy}, or made again by hand: {rule.SourceHost} now goes to {destination}. Rigging leaves it alone.",
             false, now, made.HostId, appId));
     }
 

@@ -93,6 +93,10 @@ public sealed partial class AppsService(
         return Details(row, (await ProjectsAsync([hostId], ct))[hostId]);
     }
 
+    /// <summary>Whether Arcane does the changes on this host: then every app's page already has its buttons.</summary>
+    public async Task<ArcaneProjects> ArcaneAsync(string hostId, CancellationToken ct) =>
+        (await ProjectsAsync([hostId], ct))[hostId];
+
     /// <summary>Runs the action and follows it until it succeeds or fails.</summary>
     /// <param name="discardWritable">Redeploy even though a container keeps data in its writable layer.</param>
     public async Task<JobResult> RunAsync(

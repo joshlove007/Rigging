@@ -1,9 +1,10 @@
-# The Rigging agent for one host (docs/design.md §4.1). It holds this host's Docker socket and makes only outbound
-# connections to the control plane. v0 is read-only: its Docker client can only send GET requests.
+# The Rigging agent for one host (docs/design.md §4.1), behind a Docker socket proxy. The agent never sees Docker's own
+# socket: it can only make the calls the proxy's rules name, and it makes only outbound connections to the control
+# plane. The rules below only let it look. To let Rigging start and stop apps here, run the command Rigging shows under
+# Settings > Container managers: it adds the two rules to this file.
 #
 # Hosts > Add host gives a single docker command that does all of this. This file is for running the agent with
-# Compose instead: pair first (deploy/README.md, "Prefer Compose?"), set group_add below to the Docker socket's group,
-# then: docker compose -f agent.compose.yaml up -d
+# Compose instead: pair first (deploy/README.md, "Prefer Compose?"), then: docker compose -f agent.compose.yaml up -d
 # Its own project name, so it never treats the control plane's containers as its own orphans.
 name: rigging-agent
 
@@ -13,16 +14,21 @@ services:
     container_name: rigging-agent
     command: ["run"]
     restart: unless-stopped
-    # The agent runs as the image's non-root user (uid 1654), so it gets the socket's group instead of root.
-    # "0" is right on Docker Desktop, where the socket belongs to root's group. On Linux, use the number from
-    # stat -c %g /var/run/docker.sock (often 999 or 998).
-    group_add:
-      - "0"  # the Docker socket's group, from: stat -c %g /var/run/docker.sock
+    environment:
+      DOCKER_HOST: unix:///proxy/docker.sock
+      # Azure DNS and Arcane are set up in Rigging's UI (Connections); nothing needs adding here. To set them from the
+      # environment instead, use the variables below (docs/configuration.md). A secret file must be readable by uid 1654.
+      # RIGGING_DNS_TENANT_ID: ""
+      # RIGGING_DNS_SUBSCRIPTION_ID: ""
+      # RIGGING_DNS_RESOURCE_GROUP: ""
+      # RIGGING_DNS_ZONE: "lab.example.com"
+      # RIGGING_DNS_CLIENT_ID: ""
+      # RIGGING_DNS_CLIENT_SECRET_FILE: /secrets/azure-dns/client-secret
+      # RIGGING_ARCANE_URL: http://192.168.1.10:3552
+      # RIGGING_ARCANE_API_KEY_FILE: /state/arcane-api-key
+    depends_on: [rigging-docker-proxy]
     volumes:
-      # The Docker socket. ":ro" only stops the agent replacing the socket file. It can still talk to Docker through
-      # it, and anything that can talk to Docker is root on this host. That's why the agent is small and only reads it.
-      # On Docker Desktop for Windows, write the source as //var/run/docker.sock if the plain path isn't found.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - proxy-socket:/proxy:ro
 
       # The host's root, read-only, so the agent can resolve host paths and compare folder identity (design §5.4).
       # v0 doesn't use it yet (only "disk free" looks at it), so leave it commented out.
@@ -33,15 +39,40 @@ services:
       # Later versions also mount this folder at its own host path, and the app secrets root (design §4.1).
       - /var/lib/rigging-agent:/state  # where the pair command saved the keys
 
-      # Azure DNS and Arcane are set up in Rigging's UI (Connections); nothing needs adding here. To set them from the
-      # environment instead, use the variables below (docs/configuration.md). A secret file must be readable by uid 1654.
       # - /var/lib/rigging-agent-secrets/azure-dns:/secrets/azure-dns:ro
-    # environment:
-    #   RIGGING_DNS_TENANT_ID: ""
-    #   RIGGING_DNS_SUBSCRIPTION_ID: ""
-    #   RIGGING_DNS_RESOURCE_GROUP: ""
-    #   RIGGING_DNS_ZONE: "lab.example.com"
-    #   RIGGING_DNS_CLIENT_ID: ""
-    #   RIGGING_DNS_CLIENT_SECRET_FILE: /secrets/azure-dns/client-secret
-    #   RIGGING_ARCANE_URL: http://192.168.1.10:3552
-    #   RIGGING_ARCANE_API_KEY_FILE: /state/arcane-api-key
+
+  # The only thing here that holds Docker's socket. It has no network and serves the agent on a socket of its own.
+  rigging-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    container_name: rigging-docker-proxy
+    user: "0:0"
+    command:
+      - "-proxysocketendpoint=/proxy/docker.sock"
+      - "-proxysocketendpointfilemode=0666"
+      # Only what the agent reads (each rule is anchored). Nothing here changes anything.
+      - '-allowGET=(/v[\d.]+)?/_ping'
+      - '-allowHEAD=(/v[\d.]+)?/_ping'
+      - '-allowGET=(/v[\d.]+)?/version'
+      - '-allowGET=(/v[\d.]+)?/info'
+      - '-allowGET=(/v[\d.]+)?/containers/json'
+      - '-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json'
+      - '-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes'
+      - '-allowGET=(/v[\d.]+)?/volumes/[a-zA-Z0-9][a-zA-Z0-9_.-]*'
+      - '-allowGET=(/v[\d.]+)?/images/sha256:[a-f0-9]{64}/json'
+      - '-allowGET=(/v[\d.]+)?/networks'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - proxy-socket:/proxy
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  proxy-socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1k,uid=0,gid=0,mode=0711,noexec,nosuid,nodev"

@@ -1,9 +1,13 @@
 using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
 using Rigging.Agent.Edge;
 using Rigging.Contracts;
+using Rigging.Tests.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Connections;
+using Rigging.Web.Drift;
 using Rigging.Web.ReverseProxies;
+using Rigging.Web.Wiring;
 
 namespace Rigging.Tests.Engine;
 
@@ -22,26 +26,39 @@ public sealed class EdgeTests
         h.AgentEnvironment["RIGGING_ARCANE_URL"] = "http://192.168.1.10:3552";
         h.AgentEnvironment["RIGGING_ARCANE_API_KEY_FILE"] = key;
         h.Arcane.Projects = NoProjects;
-        // Containers follow what Arcane was last told to do.
+        FollowArcane(h);
+        if (synology)
+        {
+            await AddDsmAsync(h);
+        }
+
+        return h;
+    }
+
+    // Containers follow what Arcane was last told to do.
+    private static void FollowArcane(EngineHarness h)
+    {
+        var others = h.Docker.Containers;
         h.Docker.Containers = () =>
         {
             var last = h.Arcane.Requests.LastOrDefault(r => r.Line.StartsWith("DELETE ", StringComparison.Ordinal)
                 || r.Line.Contains("/deploy?", StringComparison.Ordinal)).Line;
             return last?.Contains("/deploy?", StringComparison.Ordinal) == true
-                ? [FakeDocker.Container("rigging-edge-caddy-1", "caddy:2.11.9-alpine", EdgeNames.Project)]
-                : [];
+                ? [.. others(), FakeDocker.Container("rigging-edge-caddy-1", "caddy:2.11.9-alpine", EdgeNames.Project)]
+                : others();
         };
-        if (synology)
-        {
-            var saved = await h.Get<ConnectionsService>().SaveConnectionAsync(
-                new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
-                    new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
-                    new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId),
-                EngineHarness.Admin, h.Ct);
-            Assert.True(saved.Ok, saved.Message);
-        }
+    }
 
-        return h;
+    private static async Task<string> AddDsmAsync(EngineHarness h)
+    {
+        var saved = await h.Get<ConnectionsService>().SaveConnectionAsync(
+            new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
+                new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
+                new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId),
+            EngineHarness.Admin, h.Ct);
+        Assert.True(saved.Ok, saved.Message);
+        return (await h.Get<ConnectionsService>().ListConnectionsAsync(h.Ct)).Connections
+            .Single(c => c.Provider == ProviderCatalog.SynologyProxy).Key[(h.HostId.Length + 1)..];
     }
 
     private static Task<T> CallAsync<T>(EngineHarness h, string op, object? args = null) =>
@@ -220,8 +237,10 @@ public sealed class EdgeTests
 
         Assert.True(made.Ok, made.Message);
         Assert.Contains("DNS said no.", made.Message, StringComparison.Ordinal);
-        Assert.Contains("DNS said no.", Assert.Single(rules.Problems), StringComparison.Ordinal);
-        Assert.Null(Assert.Single(status.Routes).CertificateNotAfter);
+        // Not a proxy that couldn't be read: the name's row carries it.
+        Assert.Empty(rules.Problems);
+        Assert.Contains("DNS said no.", Assert.Single(status.Routes).CertificateProblem, StringComparison.Ordinal);
+        Assert.Null(status.Routes[0].CertificateNotAfter);
 
         h.Caddy.NoCertificate = null;
         await h.Edge.CheckAsync(h.Ct);
@@ -264,6 +283,7 @@ public sealed class EdgeTests
 
         Assert.True(status.CanFront);
         Assert.Contains("DSM sends https://photos.example.com", made.Message, StringComparison.Ordinal);
+        Assert.False(hand.Ok);
         Assert.Contains("DSM rule wasn't made", hand.Message, StringComparison.Ordinal);
         Assert.Equal(2, h.Synology.Rules.Count);
         var front = h.Caddy.Loads.Last()["apps"]!["http"]!["servers"]!["front"]!;
@@ -308,6 +328,102 @@ public sealed class EdgeTests
 
         Assert.Equal(EdgeStates.None, status.State);
         Assert.Empty(h.Synology.Rules);
+    }
+
+    [Fact]
+    public async Task The_control_plane_sets_it_up_lists_it_as_a_proxy_and_audits_that()
+    {
+        await using var h = await StartAsync(synology: true);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        var routes = h.Get<RoutesService>();
+        Assert.Equal(EdgeStates.None, Assert.Single(await routes.ListEdgesAsync(h.Ct)).Status.State);
+
+        var started = await routes.DeployEdgeAsync(h.HostId, EngineHarness.Admin, h.Ct);
+        Assert.Null(started.Problem);
+        await SettledAsync(h);
+        var made = await routes.SaveRuleAsync(h.HostId,
+            new(EdgeNames.ConnectionId, "photos.example.com", "http", "localhost", 2283, "Photos", Front: true),
+            EngineHarness.Admin, h.Ct);
+
+        Assert.True(made.Ok, made.Message);
+        var rules = (await routes.ListRulesAsync(h.Ct)).Rules;
+        Assert.Equal([(EdgeNames.ConnectionId, 8443, 2283), ("dsm", 443, 8480)],
+            rules.Select(r => (r.Rule.ConnectionId == EdgeNames.ConnectionId ? EdgeNames.ConnectionId : "dsm",
+                r.Rule.SourcePort, r.Rule.DestinationPort)).OrderByDescending(r => r.SourcePort));
+        var connections = h.Get<ConnectionsService>();
+        var caddy = Assert.Single((await connections.ListConnectionsAsync(h.Ct)).Connections,
+            c => c.Provider == ProviderCatalog.CaddyEdge);
+        Assert.True(caddy is { Configured: true, Derived: true });
+        var check = await connections.CheckAsync(caddy, h.Ct);
+        Assert.True(check.Ok, check.Message);
+        var actions = await AgentTestHost.WithDbAsync(h.App, db => db.Audit.Select(a => a.Action).ToListAsync(h.Ct));
+        Assert.Contains("proxy.caddy.deploy", actions);
+    }
+
+    [Fact]
+    public async Task A_name_no_certificate_comes_for_does_not_stop_drift_checks_of_DSM_rules()
+    {
+        await using var h = await StartAsync();
+        var dsm = await AddDsmAsync(h);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        await SetUpAsync(h);
+        var made = await h.Get<RoutesService>().SaveRuleAsync(h.HostId,
+            new(dsm, "who.example.com", "http", "localhost", 8123, "Who"), EngineHarness.Admin, h.Ct);
+        Assert.True(made.Ok, made.Message);
+        await AgentTestHost.WithDbAsync(h.App, async db =>
+        {
+            await WiringStore.SaveAsync(db, WiringStore.Key(h.HostId, "compose:who"),
+                new WiringRecord("Who", "who.example.com", "rigging-who", new PlanRef("p"), Proxy: new(h.HostId, made.ConnectionId, made.Id)),
+                isNew: true, "test", null, "wiring.wire", h.Ct);
+            return true;
+        });
+        h.Caddy.NoCertificate = "DNS said no.";
+        await SaveAsync(h, "photos.example.com", "192.168.1.10", 2283);
+        var watcher = h.Get<DriftWatcher>();
+        await watcher.CheckAsync(h.Ct);
+
+        h.Synology.Rules.Clear();
+        await watcher.CheckAsync(h.Ct);
+
+        Assert.Contains("who.example.com is gone", Assert.Single(await watcher.ListAsync(h.Ct)).Title, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Rig_fails_the_proxy_step_when_nothing_on_443_sends_the_name_to_Caddy(bool dsmRefuses)
+    {
+        const string Name = "who.lab.example.com";
+        await using var h = await WirePipelineTests.StartAsync(new FakeHomePort { DirectAllowed = true });
+        h.Arcane.Projects = NoProjects;
+        FollowArcane(h);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        if (dsmRefuses)
+        {
+            await AddDsmAsync(h);
+            h.Synology.Add(Name, 9000);
+        }
+
+        await SetUpAsync(h);
+        var pipeline = h.Get<WirePipeline>();
+        var offered = (await pipeline.OptionsAsync(h.HostId, "compose:who", null, h.Ct))!.Proxies;
+        // Without DSM nothing could bring https://name to it, so it isn't offered.
+        Assert.Equal(dsmRefuses, offered.Any(p => p.ConnectionId == EdgeNames.ConnectionId));
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", Name, "Who", Proxy: new(h.HostId, EdgeNames.ConnectionId, "http://192.168.1.10:8123")),
+            EngineHarness.Admin);
+        var run = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.False(run.Succeeded);
+        Assert.Equal(StepState.Failed, run.Step(WireSteps.Proxy).State);
+        Assert.Contains($"https://{Name} itself doesn't reach it", run.Step(WireSteps.Proxy).Message, StringComparison.Ordinal);
+        Assert.Contains(dsmRefuses ? "DSM rule wasn't made" : "no DSM connection", run.Step(WireSteps.Proxy).Message, StringComparison.Ordinal);
+        Assert.Equal(StepState.Skipped, run.Step(WireSteps.Verify).State);
+
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        Assert.Empty((await CallAsync<EdgeStatus>(h, AgentOps.EdgeStatus)).Routes);
     }
 
     [Fact]

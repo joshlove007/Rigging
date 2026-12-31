@@ -1,32 +1,32 @@
 @using System.Globalization
 @using Rigging.Contracts
+@using Rigging.Web.Agents
 @using Rigging.Web.Alerts
 @using Rigging.Web.Apps
 @using Rigging.Web.Auth
 @implements IDisposable
 @inject StacksService Stacks
+@inject AppsService Apps
+@inject AgentConnections Agents
 @inject AgentAlertsAdmin AgentAlerts
 @inject IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
-@* Settings > Containers > Rigging changes containers on this host (docs/design-host-control.md A.8): which write
-   calls the socket proxy lets through, the lines to paste when they're missing, the folders compose projects may
-   live in, and the protected images. Adding a folder or removing a protected image waits 15 minutes on the agent. *@
+@* Settings > Container managers: starting and stopping apps (docs/design-host-control.md A.8). Where Arcane runs the
+   apps there's nothing to set up, so the rest stays folded away. Elsewhere: the one command that lets the host's socket
+   proxy through when it doesn't, the switch, and, once they matter, the compose folders and protected images. Adding a
+   folder or removing a protected image waits 15 minutes on the agent. *@
 
-<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="host-control">
+<MudPaper Outlined="true" Class="pa-6 rg-settings rg-host-control mt-6" aria-labelledby="host-control">
     <header class="rg-card-head">
-        <MudText Typo="Typo.h6" HtmlTag="h2" id="host-control">Rigging changes containers on this host</MudText>
-        @if (_status is { } badge)
+        <MudText Typo="Typo.h6" HtmlTag="h2" id="host-control">Start and stop apps</MudText>
+        @if (Badge is var (tone, label))
         {
-            <StatusBadge Status="@(badge.WritesAvailable ? Tone.Good : Tone.Warn)" Label="@(badge.WritesAvailable ? "Writes possible" : "Writes not available")" />
+            <StatusBadge Status="tone" Label="@label" />
         }
     </header>
-    <MudText Typo="Typo.body2" Class="rg-muted mb-2">
-        Without Arcane, a host's own agent can start, stop and restart the apps you adopt. It only touches projects in
-        its registry, never protected images, and it reads Docker through a socket proxy whose rules you set on the host.
-    </MudText>
 
     @if (_hosts.Count == 0)
     {
@@ -41,21 +41,78 @@
             }
         </MudSelect>
 
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else if (_arcane is { Configured: true })
+        {
+            <p>Arcane runs the apps on @HostName, so start, stop, restart and redeploy already work on each app's page. There's nothing to set up.</p>
+            @if (_arcane.Problem is { } arcaneProblem)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">Arcane couldn't be asked just now: @arcaneProblem</MudAlert>
+            }
+
+            <details class="rg-notes" open="@InUse">
+                <summary>Apps Arcane doesn't manage</summary>
+                @Own
+            </details>
+        }
+        else
+        {
+            @Own
+        }
+    }
+</MudPaper>
+
+@code {
+    private RenderFragment Own => @<div class="mt-2">
         @if (_problem is { } problem)
         {
             <MudAlert Severity="Severity.Warning">@problem</MudAlert>
         }
         else if (_status is { } status)
         {
+            <p>
+                Rigging can start, stop, restart and remove the apps you adopt on @HostName, from each app's page. It never
+                touches itself, Arcane, HomePort, SHIP, Vaultwarden or anything you protect.
+            </p>
+
             @if (status.RegistryProblem is { } registry)
             {
                 <MudAlert Severity="Severity.Error" Class="mb-2">@registry</MudAlert>
             }
 
+            @if (Blocked)
+            {
+                <MudText Typo="Typo.subtitle1" HtmlTag="h3">Allow it on @HostName</MudText>
+                <p>
+                    The host's Docker proxy doesn't let Rigging do this yet. Run the command below on @HostName, once. It adds
+                    two rules to the proxy and restarts only the proxy, backing up its compose file first if it has one.
+                    Running it again does no harm.
+                </p>
+                @CommandBox
+                <p class="rg-muted rg-small">
+                    Rigging can't run this itself, on purpose: the proxy is the limit on what Rigging can do, so only someone on the
+                    host can change it.
+                </p>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="LoadAsync" Class="mb-4">Check again</MudButton>
+            }
+            else if (!status.WritesAvailable)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">Rigging couldn't check what the Docker proxy on @HostName allows.</MudAlert>
+                <details class="rg-notes mb-2">
+                    <summary>Did the command to allow this stop partway?</summary>
+                    <p class="rg-small mt-2">Run it again on @HostName: it puts the old proxy back first.</p>
+                    @CommandBox
+                </details>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="LoadAsync" Class="mb-4">Check again</MudButton>
+            }
+
             @if (!status.AlertsWorking)
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">
-                    This host's agent has no working alert target yet, and writes need it.
+                    Before you turn this on, @HostName's agent needs somewhere to send alerts.
                     <a class="rg-link" href="@Links.AgentAlerts(_hostId)">@HostAlertRefusal.LinkText</a>
                     (@AgentAlertWords.Where).
                 </MudAlert>
@@ -63,53 +120,8 @@
 
             <MudSwitch T="bool" Value="status.WritesOn" ValueChanged="SwitchAsync" Color="Color.Primary"
                        Disabled="@(_busy || status.Pending.Any(p => p.Kind == StackSettingKinds.WritesOn && p.Warning != AgentAlertWarnings.Failed))"
-                       Label="Rigging changes containers on this host" />
-            <p class="rg-muted rg-small">Turning it on may ask you to confirm it's you, and takes 15 minutes after the alert target is told. Turning it off is at once.</p>
-
-            <MudText Typo="Typo.subtitle1" HtmlTag="h3">What the socket proxy lets through</MudText>
-            <MudSimpleTable Dense="true" Class="rg-fit-table mb-2">
-                <tbody>
-                    @foreach (var call in status.WriteCalls)
-                    {
-                        <tr>
-                            <td><code>@call.Call</code></td>
-                            <td><StatusBadge Status="@(call.State == ProbeStates.Allowed ? Tone.Good : call.State == ProbeStates.Blocked ? Tone.Warn : Tone.Bad)"
-                                             Label="@(call.State == ProbeStates.Allowed ? "Allowed" : call.State == ProbeStates.Blocked ? "Blocked" : "Couldn't tell")" /></td>
-                        </tr>
-                    }
-                </tbody>
-            </MudSimpleTable>
-            @if (!status.WritesAvailable)
-            {
-                <p>Writes not available on this host. To allow them, add these lines to the socket proxy's <code>command:</code> in its compose file on the host, then restart it:</p>
-                <CopyBox Label="Socket proxy lines" Value="@string.Join("\n", status.ProxyLines)" />
-                <p class="rg-muted rg-small">They're the one Rigging setting that lives in a compose file, on purpose: the outer fence has to sit where Rigging can't change it.</p>
-                <p class="rg-muted rg-small">The proxy checks the path only, not what comes after a <code>?</code>. So with the delete line, anything that can use the proxy could force-remove any running container and its anonymous volumes. Rigging's agent never asks for that, but the proxy can't stop it.</p>
-            }
-
-            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Folders compose projects may live in</MudText>
-            <p class="rg-muted rg-small">Mount each into the agent read-only at the same path. Adding one takes 15 minutes, and the alert target is told.</p>
-            @foreach (var folder in status.AllowedFolders)
-            {
-                <div class="d-flex align-center gap-2"><code>@folder</code>
-                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveFolder, folder)">Remove</MudButton></div>
-            }
-            <div class="d-flex align-center gap-2 mt-2">
-                <MudTextField @bind-Value="_folder" Label="Folder" Placeholder="/path/to/docker" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_folder))" OnClick="() => ChangeAsync(StackSettingKinds.AddFolder, _folder!)">Add</MudButton>
-            </div>
-
-            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Protected images</MudText>
-            <p class="rg-muted rg-small">Never changed by Rigging: @string.Join(", ", status.DefaultProtected). Removing one you added takes 15 minutes.</p>
-            @foreach (var image in status.Protected)
-            {
-                <div class="d-flex align-center gap-2"><code>@image</code>
-                    <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveProtected, image)">Remove</MudButton></div>
-            }
-            <div class="d-flex align-center gap-2 mt-2">
-                <MudTextField @bind-Value="_image" Label="Image" Placeholder="ghcr.io/example/app" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_image))" OnClick="() => ChangeAsync(StackSettingKinds.AddProtected, _image!)">Protect</MudButton>
-            </div>
+                       Label="@($"Let Rigging start and stop apps on {HostName}")" />
+            <p class="rg-muted rg-small">Turning it on may ask you to confirm it's you, and takes 15 minutes after your alert target is told. Turning it off is at once.</p>
 
             @if (status.Pending.Count > 0)
             {
@@ -129,11 +141,81 @@
                     </div>
                 }
             }
-        }
-    }
-</MudPaper>
 
-@code {
+            @if (InUse || status.AllowedFolders.Count > 0 || status.Protected.Count > 0)
+            {
+                @Folders(status)
+            }
+            else
+            {
+                <details class="rg-notes">
+                    <summary>Folders and protected apps</summary>
+                    @Folders(status)
+                </details>
+            }
+
+            <details class="rg-notes">
+                <summary>Technical details</summary>
+                <MudSimpleTable Dense="true" Class="rg-fit-table my-2">
+                    <tbody>
+                        @foreach (var call in status.WriteCalls)
+                        {
+                            <tr>
+                                <td><code>@call.Call</code></td>
+                                <td><StatusBadge Status="@(call.State == ProbeStates.Allowed ? Tone.Good : call.State == ProbeStates.Blocked ? Tone.Warn : Tone.Bad)"
+                                                 Label="@(call.State == ProbeStates.Allowed ? "Allowed" : call.State == ProbeStates.Blocked ? "Blocked" : "Couldn't tell")" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+                <p class="rg-small">The two lines the Docker proxy needs, if another tool manages its compose file and you add them there:</p>
+                <CopyBox Multiline="true" Label="Docker proxy lines" Value="@string.Join("\n", status.ProxyLines)" />
+                <p class="rg-muted rg-small">
+                    The proxy checks only the path of a request. So with the second line, anything that can use the proxy could
+                    force-remove a running container and its unnamed volumes. Rigging's agent never asks for that, but the proxy
+                    can't stop it.
+                </p>
+            </details>
+        }
+    </div>;
+
+    private RenderFragment CommandBox => @<div class="mb-2">
+        @if (_desktop)
+        {
+            <MudRadioGroup T="bool" @bind-Value="_mac" aria-label="What the host runs">
+                <MudRadio T="bool" Value="false" Color="Color.Primary">Docker Desktop on Windows (PowerShell)</MudRadio>
+                <MudRadio T="bool" Value="true" Color="Color.Primary">Docker Desktop on a Mac (Terminal)</MudRadio>
+            </MudRadioGroup>
+        }
+        <CopyBox Multiline="true" Label="Command to run on the host" Value="@Command" />
+    </div>;
+
+    private RenderFragment Folders(StackStatus status) => @<div>
+        <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Folders your compose files are in</MudText>
+        <p class="rg-muted rg-small">Needed before you can adopt an app. The agent must have each folder mounted, read-only, at the same path. Adding one takes 15 minutes, and your alert target is told.</p>
+        @foreach (var folder in status.AllowedFolders)
+        {
+            <div class="d-flex align-center gap-2"><code>@folder</code>
+                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveFolder, folder)">Remove</MudButton></div>
+        }
+        <div class="d-flex align-center gap-2 mt-2">
+            <MudTextField @bind-Value="_folder" Label="Folder" Placeholder="/path/to/docker" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_folder))" OnClick="() => ChangeAsync(StackSettingKinds.AddFolder, _folder!)">Add</MudButton>
+        </div>
+
+        <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Protected apps</MudText>
+        <p class="rg-muted rg-small">Rigging never changes these images: @string.Join(", ", status.DefaultProtected). Add your own. Removing one you added takes 15 minutes.</p>
+        @foreach (var image in status.Protected)
+        {
+            <div class="d-flex align-center gap-2"><code>@image</code>
+                <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(StackSettingKinds.RemoveProtected, image)">Remove</MudButton></div>
+        }
+        <div class="d-flex align-center gap-2 mt-2">
+            <MudTextField @bind-Value="_image" Label="Image" Placeholder="ghcr.io/example/app" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_image))" OnClick="() => ChangeAsync(StackSettingKinds.AddProtected, _image!)">Protect</MudButton>
+        </div>
+    </div>;
+
     private const string Path = "/settings/containers";
 
     [CascadingParameter]
@@ -143,7 +225,27 @@
     private IReadOnlyList<AgentAlertHost> _hosts = [];
     private string? _hostId, _problem, _folder, _image;
     private StackStatus? _status;
-    private bool _busy;
+    private ArcaneProjects? _arcane;
+    private bool _busy, _loading, _mac, _desktop;
+
+    private string HostName => _hosts.FirstOrDefault(h => h.Id == _hostId)?.Name ?? "this host";
+
+    private bool Blocked => _status?.WriteCalls.Any(c => c.State == ProbeStates.Blocked) == true;
+
+    // On, or on its way on.
+    private bool InUse => _status is { } s && (s.WritesOn || s.Pending.Count > 0);
+
+    private string Command => !_desktop ? PairingCommands.AllowChanges(sudo: true)
+        : _mac ? PairingCommands.AllowChanges(sudo: false)
+        : PairingCommands.AllowChangesWindows();
+
+    private (Tone, string)? Badge => _loading || _hosts.Count == 0 ? null
+        : _arcane is { Configured: true } ? (Tone.Good, "Works through Arcane")
+        : _status is not { } status ? null
+        : Blocked ? (Tone.Warn, "Needs one command")
+        : !status.WritesAvailable ? (Tone.Warn, "Couldn't check")
+        : status.WritesOn ? (Tone.Good, "On")
+        : (Tone.Neutral, "Off");
 
     protected override async Task OnInitializedAsync()
     {
@@ -157,14 +259,27 @@
     private async Task PickAsync(string hostId)
     {
         _hostId = hostId;
+        (_status, _problem, _arcane, _desktop, _loading) = (null, null, null, false, true);
         await LoadAsync();
     }
 
     private async Task LoadAsync()
     {
+        var hostId = _hostId!;
         try
         {
-            (_status, _problem) = await Stacks.StatusAsync(_hostId!, _cts.Token);
+            var stack = Stacks.StatusAsync(hostId, _cts.Token);
+            var arcane = Apps.ArcaneAsync(hostId, _cts.Token);
+            var facts = Format.HostFactsAsync(Agents, [hostId], _cts.Token);
+            await Task.WhenAll(stack, arcane, facts);
+            // Another host may have been picked while this one was being asked.
+            if (hostId == _hostId)
+            {
+                (_status, _problem) = await stack;
+                _arcane = await arcane;
+                _desktop = (await facts).GetValueOrDefault(hostId)?.OperatingSystem?.Contains("Docker Desktop", StringComparison.OrdinalIgnoreCase) == true;
+                _loading = false;
+            }
         }
         catch (OperationCanceledException)
         {
@@ -175,7 +290,7 @@
 
     private static string Words(StackPendingChange change) => change.Kind switch
     {
-        StackSettingKinds.WritesOn => "Turn on container changes",
+        StackSettingKinds.WritesOn => "Turn on starting and stopping apps",
         StackSettingKinds.AddFolder => $"Allow {change.Value}",
         StackSettingKinds.RemoveProtected => $"Stop protecting {change.Value}",
         _ => $"{change.Kind} {change.Value}",

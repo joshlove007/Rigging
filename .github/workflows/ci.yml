@@ -134,6 +134,9 @@ jobs:
             global.json
       - name: Run Docker's calls through the proxy
         run: tests/proxy-rules/run.sh
+      # The command Settings shows for a host already added: it edits a compose file, and must be safe to run twice.
+      - name: Allow start and stop on a host already added
+        run: tests/proxy-rules/allow.sh
       # Rigging's own Caddy, from the Compose file and configuration the agent writes.
       - name: Caddy as the agent deploys it
         env:
