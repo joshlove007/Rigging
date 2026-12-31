@@ -54,7 +54,7 @@ internal static class RiggingTheme
             PrimaryContrastText = "#0f172a",
             Secondary = "#2dd4bf",
             Tertiary = "#a78bfa",
-            AppbarBackground = "#0b1220",
+            AppbarBackground = "#0f172a", // HomePort's --hp-navy
             AppbarText = "#e2e8f0",
             Background = "#0b1220",
             Surface = "#111a2e",

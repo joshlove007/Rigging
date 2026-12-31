@@ -176,6 +176,7 @@ public enum MountKind { Bind, Volume, Tmpfs, Other }
 /// with options <see cref="VolumeType"/> and <see cref="Source"/> (the device path) too. For binds, <see cref="Source"/>
 /// is the host path.
 /// </summary>
+/// <param name="VolumeCreatedAt">When a <c>local</c> volume was made, so an older volume's backups aren't taken for its own.</param>
 public sealed record MountInfo(
     MountKind Kind,
     string Destination,
@@ -183,7 +184,8 @@ public sealed record MountInfo(
     string? VolumeName,
     string? VolumeDriver,
     string? VolumeType,
-    bool ReadOnly);
+    bool ReadOnly,
+    DateTimeOffset? VolumeCreatedAt = null);
 
 public sealed record RiskFlags(
     bool Privileged,

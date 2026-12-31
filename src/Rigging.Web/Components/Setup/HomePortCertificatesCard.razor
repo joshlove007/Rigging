@@ -3,6 +3,7 @@
 @using System.Globalization
 @using Microsoft.AspNetCore.DataProtection
 @using Rigging.Web.Certificates
+@using Rigging.Web.DnsRecords
 @inject HomePortCertificates Certificates
 @inject IServiceScopeFactory Scopes
 @inject IDataProtectionProvider Protection
@@ -143,8 +144,9 @@
         _testMode = on;
     }
 
-    // A guess from HomePort's address: home.example.com suggests *.example.com and example.com.
-    private static string? Suggest(Uri? url)
+    // A guess from HomePort's address: home.example.com suggests *.example.com and example.com. DuckDNS can't prove a
+    // wildcard and its bare name in one order, so there it's the wildcard alone.
+    internal static string? Suggest(Uri? url)
     {
         if (url?.Host is not { Length: > 0 } host || Uri.CheckHostName(host) != UriHostNameType.Dns)
         {
@@ -152,6 +154,11 @@
         }
 
         var labels = host.Split('.');
+        if (host.EndsWith(DuckDnsSetup.Suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"*.{(labels.Length > 3 ? string.Join('.', labels[1..]) : host)}";
+        }
+
         return labels.Length >= 3 ? $"*.{string.Join('.', labels[1..])}, {string.Join('.', labels[1..])}" : host;
     }
 

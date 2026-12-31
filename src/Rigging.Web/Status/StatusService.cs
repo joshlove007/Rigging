@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Apps;
 using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.HomePort;
@@ -291,7 +292,8 @@ public sealed partial class StatusService(
 
         var now = time.GetUtcNow();
         var statuses = AppStatusEngine.Compute(
-            inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected });
+            inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected },
+            await BackupCoverage.ReadAllAsync(db, ct));
         // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
         // never stop the status of every host.
         var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();
@@ -309,12 +311,35 @@ public sealed partial class StatusService(
             hostNames.TryAdd(host.Id, host.Name);
         }
 
-        var rows = statuses
-            .Select(s =>
+        var quiet = await QuietApps.ListAsync(db, ct);
+        var rigged = (await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith("wiring:")).Select(s => s.Key).ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+        var listed = new List<AppRow>();
+        foreach (var status in statuses)
+        {
+            var name = hostNames.GetValueOrDefault(status.HostId, status.HostId);
+            var muted = quiet.TryGetValue((status.HostId, status.AppId), out var down);
+            // Quieted for the gate alone, which answers again, so it's listed again next time. HealthWatch sees the containers.
+            if (muted && down!.Count == 0 && homePort is not { GateApps: null }
+                && status.Health.Overall is HealthVerdict.Healthy or HealthVerdict.NoCheck)
             {
-                var name = hostNames.GetValueOrDefault(s.HostId, s.HostId);
-                return new AppRow(s with { HostName = name }, name, containers.GetValueOrDefault((s.HostId, s.AppId)) ?? []);
-            })
+                await QuietApps.ShowAsync(db, status.HostId, status.AppId, $"{status.Name} on {name} is running again",
+                    "system (status)", null, ct);
+                muted = false;
+            }
+
+            listed.Add(new AppRow(
+                status with
+                {
+                    HostName = name,
+                    Quiet = muted,
+                    // A rigged app is meant to be up.
+                    StoppedOnPurpose = status.StoppedOnPurpose && !rigged.Contains(Wiring.WiringStore.Key(status.HostId, status.AppId)),
+                },
+                name, containers.GetValueOrDefault((status.HostId, status.AppId)) ?? []));
+        }
+
+        var rows = listed
             .OrderBy(r => r.Status.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
             .ToList();

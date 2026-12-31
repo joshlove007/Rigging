@@ -440,6 +440,13 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
     }
 
     [Theory]
+    [InlineData("https://home.example.com", "*.example.com, example.com")]
+    [InlineData("https://home.example.duckdns.org:8443", "*.example.duckdns.org")]
+    [InlineData("https://example.duckdns.org", "*.example.duckdns.org")]
+    public void The_suggested_names_are_ones_that_can_be_ordered_together(string homePort, string names) =>
+        Assert.Equal(names, Rigging.Web.Components.Setup.HomePortCertificatesCard.Suggest(new Uri(homePort)));
+
+    [Theory]
     [InlineData(404, "certificates.no-previous", CertHealth.Ok)]
     [InlineData(409, "certificates.last-one", CertHealth.Problem)]
     [InlineData(428, "precondition-required", CertHealth.Problem)]
