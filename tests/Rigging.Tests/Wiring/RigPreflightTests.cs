@@ -91,9 +91,31 @@ public sealed class RigPreflightTests
         Assert.Null(RigPreflight.Check(form with { Proxy = proxy with { Target = "http://192.168.1.10:8443" } }));
         Assert.Contains("DSM sends to", RigPreflight.Check(form with { Proxy = proxy with { Target = "nas/path" } })!.Text, StringComparison.Ordinal);
         var inside = new UpstreamChoice("http://photos:8080", "Shared network.");
-        Assert.Contains("only works inside Docker",
-            RigPreflight.Check(form with { Gate = false, Suggested = inside, Upstream = inside.Upstream })!.Text, StringComparison.Ordinal);
+        var direct = form with { Gate = false, Suggested = inside, Upstream = inside.Upstream };
+        Assert.Contains("only works inside Docker", RigPreflight.Check(direct)!.Text, StringComparison.Ordinal);
+        // Cleared, Rigging picks the same one again.
+        Assert.NotNull(RigPreflight.Check(direct with { Upstream = "" }));
     }
+
+    // DSM's proxy runs on the host, so localhost and a plain LAN name are ordinary destinations when typed.
+    [Theory]
+    [InlineData("http://localhost:8080")]
+    [InlineData("http://nas:5000")]
+    public void A_typed_destination_is_sent_as_it_is(string typed)
+    {
+        var form = Form() with { Gate = false, Proxies = 1, Proxy = new WireProxy("h1", "dsm"), Upstream = typed };
+
+        Assert.Null(RigPreflight.Check(form));
+    }
+
+    [Theory]
+    [InlineData(true, WireAccess.SignIn, "Who gets in after signing in")]
+    [InlineData(true, WireAccess.LanOpen, "Who gets in after signing in")]
+    [InlineData(true, WireAccess.LanOnly, "Who sees the tab")]
+    [InlineData(true, WireAccess.Public, "Who sees the tab")]
+    [InlineData(false, WireAccess.SignIn, "Who sees the tab")]
+    public void The_group_is_about_getting_in_only_when_people_sign_in(bool gate, string access, string label) =>
+        Assert.Equal(label, WirePanel.GroupLabel(gate, access));
 
     [Fact]
     public void A_rule_from_before_isnt_silently_dropped()

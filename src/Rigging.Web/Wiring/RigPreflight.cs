@@ -147,7 +147,9 @@ internal static class RigPreflight
             };
         }
 
-        if (proxyNeedsIt && !gate && !WirePipeline.IsLanName(typed))
+        // Only Rigging's own pick is held to this, as in the pipeline: a typed address is sent as it is, and
+        // http://localhost:8080 is the usual rule on a DSM.
+        if (proxyNeedsIt && !gate && typed == form.Suggested.Upstream && !WirePipeline.IsLanName(typed))
         {
             return new($"{typed} only works inside Docker, so the reverse proxy can't reach it. Publish a port, or type "
                 + "\"DSM sends to\" under Advanced.", true);

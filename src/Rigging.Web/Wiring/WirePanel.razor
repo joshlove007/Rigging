@@ -264,7 +264,7 @@ else if (_options is { } options)
                 }
                 @if (UsesGroup)
                 {
-                    <MudSelect T="int" @bind-Value="_group" Label="@(_gate ? "Who gets in after signing in" : "Who sees the tab")" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelect T="int" @bind-Value="_group" Label="@GroupLabel(_gate, _access)" Variant="Variant.Outlined" Margin="Margin.Dense">
                         @foreach (var group in suggestion.Groups)
                         {
                             <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
@@ -625,6 +625,10 @@ else if (_options is { } options)
     private string AccessText() =>
         WhoGetsIn(_access, _group, _options?.Suggestion.Groups.FirstOrDefault(g => g.Id == _group)?.Name);
 
+    /// <summary>The group only decides who gets in when the gate asks people to sign in; otherwise it's the tab's.</summary>
+    internal static string GroupLabel(bool gate, string access) =>
+        gate && access is WireAccess.SignIn or WireAccess.LanOpen ? "Who gets in after signing in" : "Who sees the tab";
+
     /// <summary>What the two access choices mean together, in one sentence.</summary>
     internal static string WhoGetsIn(string access, int group, string? groupName)
     {
@@ -801,6 +805,12 @@ else if (_options is { } options)
         _proxy = _record is null && (_proxy == beforeProxy || (_proxy.Length > 0 && options.Proxies.All(p => ProxyKey(p) != _proxy)))
             ? proxy : _proxy;
         _category = !listed && _category.Length == 0 ? category : _category;
+        // A group HomePort no longer lists would be sent while the page says "admins".
+        if (options.Suggestion.Groups.All(g => g.Id != _group))
+        {
+            _group = 0;
+        }
+
         // Without a token there was no gate or tab to choose.
         if (wasReady != _homePort)
         {
