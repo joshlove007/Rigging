@@ -28,6 +28,8 @@ public static class EngineSetup
         services.AddSingleton<AppsService>();
         services.AddSingleton<StacksService>();
         services.AddSingleton<WirePipeline>();
+        services.AddSingleton<Drift.DriftWatcher>();
+        services.AddHostedService(sp => sp.GetRequiredService<Drift.DriftWatcher>());
         services.AddHttpClient(WirePipeline.VerifyClient, client => client.Timeout = TimeSpan.FromSeconds(10))
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
         return services;

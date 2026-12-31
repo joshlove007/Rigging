@@ -37,6 +37,9 @@ public sealed class RoutesService(
 {
     private static readonly TimeSpan ProxyTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>A rule an admin removed on the Reverse proxy page: its host id and the name it was for.</summary>
+    public event Action<string, string>? RuleDeleted;
+
     public async Task<ProxyRulesView> ListRulesAsync(CancellationToken ct)
     {
         var (rules, problems, _) = await ReadRulesAsync(ct);
@@ -49,6 +52,19 @@ public sealed class RoutesService(
         ArgumentNullException.ThrowIfNull(rule);
         return ChangeAsync(hostId, AgentOps.ProxySave, rule, "proxy.rule.saved",
             $"{rule.SourceHost} to {rule.DestinationScheme}://{rule.DestinationHost}:{rule.DestinationPort}", actor, ct);
+    }
+
+    /// <summary>Removes a listed rule Rigging made, as asked for on the Reverse proxy page.</summary>
+    public async Task<ProxyChange> DeleteRuleAsync(HostProxyRule listed, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(listed);
+        var change = await DeleteRuleAsync(listed.HostId, listed.Rule.ConnectionId, listed.Rule.Id, actor, ct);
+        if (change.Ok)
+        {
+            RuleDeleted?.Invoke(listed.HostId, listed.Rule.SourceHost);
+        }
+
+        return change;
     }
 
     /// <summary>Removes a rule Rigging made, by id or else by the name it's for.</summary>

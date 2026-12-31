@@ -17,12 +17,13 @@
 @inject Rigging.Web.Wiring.WirePipeline Pipeline
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject NavigationManager Navigation
+@inject Rigging.Web.Drift.DriftWatcher Drift
 
 <PageTitle>Overview · Rigging</PageTitle>
 
 <PageHeader Title="Overview" Subtitle="@(Report is null ? "Your hosts, apps and everything that's reachable." : $"Checked {Format.Ago(Report.ComputedAt, Time.GetUtcNow())}.")">
     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
-               Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
+               Disabled="Refreshing" OnClick="CheckAgainAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
 </PageHeader>
 
 @if (Error is not null)
@@ -105,15 +106,19 @@ else
 
     <div class="rg-grid-main">
         <section class="rg-panel" aria-labelledby="attention">
-            <h2 id="attention" class="rg-panel-title">Needs attention @if (issues.Count > 0) { <span class="rg-count">@issues.Count</span> }</h2>
-            @if (issues.Count == 0)
+            <h2 id="attention" class="rg-panel-title">Needs attention @if (issues.Count + _drift.Count > 0) { <span class="rg-count">@(issues.Count + _drift.Count)</span> }</h2>
+            @if (_drift.Count > 0)
+            {
+                <DriftList Findings="_drift" Changed="LoadDriftAsync" />
+            }
+            @if (issues.Count == 0 && _drift.Count == 0)
             {
                 <div class="rg-all-good">
                     <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" Color="Color.Success" />
                     <span>Nothing needs you. No app is down that shouldn't be, and addresses check out.</span>
                 </div>
             }
-            else
+            else if (issues.Count > 0)
             {
                 <IssueList Issues="issues" OnQuiet="QuietAsync" Busy="_quieting" />
             }
@@ -246,6 +251,7 @@ else
     private Rigging.Web.Expiry.ExpiryReport? _expiry;
     private DateTimeOffset? _extrasFor;
     private IReadOnlyList<Issue> _stores = [];
+    private IReadOnlyList<Rigging.Web.Drift.DriftFinding> _drift = [];
 
     protected override async Task OnReportAsync()
     {
@@ -254,6 +260,25 @@ else
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _hosts = await HostList.ListAsync(db, Closed);
         _stores = StoreIssues((await Rigging.Web.Expiry.StoreExpirySource.ReadStoresAsync(db, Closed)).Stores);
+        _drift = await Drift.ListAsync(Closed);
+    }
+
+    private async Task LoadDriftAsync() => _drift = await Drift.ListAsync(Closed);
+
+    // The button also looks again at what Rigging set up; the page doesn't wait for that to show the fresh status.
+    private async Task CheckAgainAsync()
+    {
+        await RefreshAsync();
+        StateHasChanged();
+        try
+        {
+            await Drift.CheckAsync(Closed);
+            await LoadDriftAsync();
+        }
+        catch (Exception)
+        {
+            // The page closed, or the check failed: it runs again on its own schedule.
+        }
     }
 
     private async Task QuietAsync(Issue issue)

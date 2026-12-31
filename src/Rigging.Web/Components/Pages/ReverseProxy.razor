@@ -245,7 +245,7 @@ else
             return;
         }
 
-        await ChangeAsync(actor => Routes.DeleteRuleAsync(item.HostId, item.Rule.ConnectionId, item.Rule.Id, actor, CancellationToken.None));
+        await ChangeAsync(actor => Routes.DeleteRuleAsync(item, actor, CancellationToken.None));
     }
 
     private async Task ChangeAsync(Func<Rigging.Web.Engine.Actor, Task<ProxyChange>> change)

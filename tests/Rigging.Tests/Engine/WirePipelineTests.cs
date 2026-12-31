@@ -461,7 +461,7 @@ public sealed class WirePipelineTests
         Assert.Null(UpstreamPicker.Pick([db], [db, homePort], HostWiring.None, [], 80).Upstream);
     }
 
-    private static async Task<EngineHarness> StartAsync(FakeHomePort homePort, Site? site = null)
+    internal static async Task<EngineHarness> StartAsync(FakeHomePort homePort, Site? site = null)
     {
         site ??= new Site();
         FakeAzure? azure = null;
@@ -518,7 +518,7 @@ public sealed class WirePipelineTests
     }
 
     /// <summary>The edge: what every name answers.</summary>
-    private sealed class Site : HttpMessageHandler
+    internal sealed class Site : HttpMessageHandler
     {
         public HttpStatusCode Status { get; set; } = HttpStatusCode.Redirect;
 

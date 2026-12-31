@@ -34,6 +34,9 @@ internal enum AlertEvent
     PublicAddressChanged,
 
     Test,
+
+    /// <summary>Something Rigging set up was changed or removed outside it (FEAT-011).</summary>
+    Drift,
 }
 
 /// <summary>
@@ -73,6 +76,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.ExpiryWarning => "expiry-warning",
         AlertEvent.ContainerProblem => "container-problem",
         AlertEvent.PublicAddressChanged => "public-address-changed",
+        AlertEvent.Drift => "drift",
         _ => "test",
     };
 
@@ -88,6 +92,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
         AlertEvent.ContainerProblem => "Containers crashing, out of memory, unhealthy or stopped",
         AlertEvent.PublicAddressChanged => "Public IP changed",
+        AlertEvent.Drift => "Something Rigging set up was changed or removed",
         _ => "Test",
     };
 }

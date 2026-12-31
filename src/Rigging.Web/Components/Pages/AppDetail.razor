@@ -17,6 +17,7 @@
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Images.ImageUpdates ImageChecks
 @inject BackupCoverage BackupChecks
+@inject Rigging.Web.Drift.DriftWatcher Drift
 
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
@@ -477,10 +478,14 @@ else
             break;
 
         default:
-            @if (problems.Count > 0)
+            @if (problems.Count + _drift.Count > 0)
             {
                 <section class="rg-panel mb-4" aria-labelledby="attention">
-                    <h2 id="attention" class="rg-panel-title">Needs attention <span class="rg-count">@problems.Count</span></h2>
+                    <h2 id="attention" class="rg-panel-title">Needs attention <span class="rg-count">@(problems.Count + _drift.Count)</span></h2>
+                    @if (_drift.Count > 0)
+                    {
+                        <DriftList Findings="_drift" Changed="LoadDriftAsync" />
+                    }
                     <IssueList Issues="problems" />
                     @* The first thing wanted when something's broken: what it last said. *@
                     @if (BrokenLogs(row) is { Count: > 0 } logs)
@@ -725,6 +730,7 @@ else
     private AppRow? _row;
     private IReadOnlyList<string> _addresses = [];
     private WiringRecord? _wiring;
+    private IReadOnlyList<Rigging.Web.Drift.DriftFinding> _drift = [];
     private AppDetails? _details;
     private string? _detailsFor;
     private AppAction? _doing;
@@ -1195,7 +1201,11 @@ else
         _addresses = (await HostWirings.GetAsync(db, HostId, Closed)).Addresses;
         _wiring = await WiringStore.GetAsync(db, WiringStore.Key(HostId, AppId), Closed);
         _backups = await BackupChecks.ForAsync(HostId, Closed);
+        await LoadDriftAsync();
     }
+
+    private async Task LoadDriftAsync() =>
+        _drift = [.. (await Drift.ListAsync(Closed)).Where(f => f.HostId == HostId && f.AppId == AppId)];
 
     private static string Subtitle(AppRow row)
     {

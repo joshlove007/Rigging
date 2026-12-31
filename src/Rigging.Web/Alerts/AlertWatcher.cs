@@ -58,6 +58,7 @@ internal sealed partial class AlertWatcher(
         [DnsRecords.DynamicDnsWatcher.HeldAction] = (AlertEvent.PublicAddressChanged, "Dynamic DNS held a change"),
         [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
         [Health.HealthWatch.ProblemAction] = (AlertEvent.ContainerProblem, "Containers need attention"),
+        [Rigging.Web.Drift.DriftWatcher.FoundAction] = (AlertEvent.Drift, "Something Rigging set up was changed"),
 
         // Its detail is Rigging's own sentence too, or HomePort's words about a certificate it holds back (one line, at most
         // 500 characters). It goes with the same switch as expiry warnings.
@@ -101,6 +102,13 @@ internal sealed partial class AlertWatcher(
             // Rigging's own sentence: host and container names, and what it saw.
             var text = AlertPayload.Short(entry.Details ?? "A container needs attention.", 300);
             return new Alert(known.Event, known.Title, text + " See Home > Attention.", entry.At, $"audit:{id}");
+        }
+
+        if (known.Event == AlertEvent.Drift)
+        {
+            // Rigging's own sentence (DriftWatcher): what changed, by the names it was set up with.
+            var text = AlertPayload.Short(entry.Details ?? "Something Rigging set up was changed.", 300);
+            return new Alert(known.Event, known.Title, text + " See Overview in Rigging.", entry.At, $"audit:{id}");
         }
 
         if (known.Event == AlertEvent.BackupFailed)
