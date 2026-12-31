@@ -40,6 +40,8 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
    - `id` is a plain lowercase name, `[a-z0-9][a-z0-9-]{0,62}`.
    - `names`: a name is allowed if it equals, or is under, HomePort's app domain, its cookie domain or the host in its
      public address. For a wildcard, the part after `*.` is tested. The public address's parent domain never counts.
+     As in C23, HomePort's additional hosts are excluded, and so is any exact name that another owner's tab or gate
+     item uses.
      DNS names only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
      first label, and IP addresses are refused.
    - HomePort creates a new key (ECDSA P-256 by default) for this request and keeps it pending. The key is stored
