@@ -111,6 +111,8 @@ else
         </section>
     </div>
 
+    <HostHealthPanel HostId="@host.Id" Facts="_facts" Connected="host.Connected" />
+
     @if (_secrets is { } store)
     {
         @* Secret names and what uses them are metadata only; connection names are untrusted text. *@
