@@ -290,9 +290,13 @@ internal sealed class FakeIssuing : ICertificateIssuing, IDisposable
     /// <summary>Answers instead of signing, when set.</summary>
     public IssueOutcome? Answer { get; set; }
 
-    public Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, CancellationToken ct)
+    /// <summary>How many of the orders were test orders.</summary>
+    public int TestOrders { get; private set; }
+
+    public Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool test, CancellationToken ct)
     {
         Orders++;
+        TestOrders += test ? 1 : 0;
         if (Answer is { } answer)
         {
             return Task.FromResult(answer);
