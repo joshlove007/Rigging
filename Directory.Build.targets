@@ -1,0 +1,7 @@
+<Project InitialTargets="CheckOwnWatersSubmodule">
+  <!-- The shared OwnWaters library is a git submodule in external/OwnWaters (OwnWaters' docs/design-common-library.md
+       §7). Without it, restore fails with a confusing missing-project message, so say what to do before anything runs. -->
+  <Target Name="CheckOwnWatersSubmodule" Condition="!Exists('$(MSBuildThisFileDirectory)external/OwnWaters/src/OwnWaters.UI/OwnWaters.UI.csproj')">
+    <Error Text="The OwnWaters library is missing (external/OwnWaters). Run: git submodule update --init" />
+  </Target>
+</Project>

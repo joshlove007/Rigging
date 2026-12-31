@@ -80,9 +80,12 @@ internal static partial class WebSetup
             sp.GetRequiredService<ILogger<HostingSettings>>()));
     }
 
-    /// <summary>The public address, frame ancestors and trusted proxies saved in Rigging (needs the database migrated).</summary>
-    public static Task LoadHostingSettingsAsync(this WebApplication app) =>
-        app.Services.GetRequiredService<HostingSettings>().LoadAsync(app.Lifetime.ApplicationStopping);
+    /// <summary>The addresses, frame ancestors, trusted proxies and agent timing saved in Rigging (needs the database migrated).</summary>
+    public static async Task LoadHostingSettingsAsync(this WebApplication app)
+    {
+        await app.Services.GetRequiredService<HostingSettings>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<Agents.AgentTiming>().LoadAsync(app.Lifetime.ApplicationStopping);
+    }
 
     /// <summary>The providers from the database, imported from the settings the first time (needs the database migrated).</summary>
     public static async Task LoadSignInProvidersAsync(this WebApplication app)
