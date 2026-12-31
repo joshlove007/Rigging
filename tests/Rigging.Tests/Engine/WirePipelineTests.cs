@@ -134,9 +134,39 @@ public sealed class WirePipelineTests
             db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)));
     }
 
+    [Fact]
+    public async Task A_host_that_doesnt_list_its_rules_in_time_doesnt_hold_up_unwire()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        var site = new Site();
+        await using var h = await StartAsync(homePort, site);
+        var pipeline = h.Get<WirePipeline>();
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+        var saved = await h.Get<ConnectionsService>().SaveConnectionAsync(new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
+            new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
+            new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId), EngineHarness.Admin, h.Ct);
+        Assert.True(saved.Ok, saved.Message);
+
+        h.Synology.HoldList = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        pipeline.RuleLookupLimit = TimeSpan.FromMilliseconds(200);
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+        h.Synology.HoldList.SetResult();
+
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        var edge = unwired.Step(WireSteps.Edge);
+        Assert.Equal(StepState.Skipped, edge.State);
+        Assert.StartsWith("Rigging's hosts didn't list their reverse proxy rules in time", edge.Message, StringComparison.Ordinal);
+        Assert.Equal(StepState.Ok, unwired.Step(WireSteps.Dns).State);
+        Assert.Empty(h.Azure.Records);
+    }
+
     [Theory]
     [InlineData("https://home.lab.example.com/", true)]
     [InlineData("https://login.unrelated.example/", false)]
+    [InlineData("http://home.lab.example.com:8080/", false)]
     public async Task Only_a_redirect_to_HomePorts_own_home_page_counts_as_HomePort_answering(string location, bool home)
     {
         var homePort = new FakeHomePort { DirectAllowed = true };
@@ -159,7 +189,7 @@ public sealed class WirePipelineTests
         else
         {
             Assert.Equal(StepState.Warning, edge.State);
-            Assert.Contains("redirects to https://login.unrelated.example/, which Rigging can't confirm is HomePort's home page",
+            Assert.Contains($"redirects to {location}, which Rigging can't confirm is HomePort's home page",
                 edge.Message, StringComparison.Ordinal);
         }
 

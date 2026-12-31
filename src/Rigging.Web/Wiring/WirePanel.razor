@@ -380,8 +380,10 @@ else if (_options is { } options)
         Pipeline.Changed += OnRunChanged;
         if (HostId is not null && AppId is not null)
         {
-            // A failed run stays shown until it's retried, so leaving the page doesn't lose what went wrong.
-            _run = Pipeline.Get(HostId, AppId) is { } last && (!last.Finished || !last.Succeeded) ? last : null;
+            // A failed run, or one with a warning, stays shown until the next one, so leaving the page doesn't lose
+            // what went wrong or what Rigging noticed.
+            _run = Pipeline.Get(HostId, AppId) is { } last
+                && (!last.Finished || !last.Succeeded || last.Steps.Any(s => s.State == StepState.Warning)) ? last : null;
             await LoadAsync();
         }
 

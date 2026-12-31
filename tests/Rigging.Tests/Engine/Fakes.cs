@@ -332,6 +332,9 @@ internal sealed class FakeSynology : HttpMessageHandler
 
     public Dictionary<string, JsonObject> Rules { get; } = [];
 
+    /// <summary>While set, listing the rules waits until it's completed, like a DSM that stopped answering.</summary>
+    public TaskCompletionSource? HoldList { get; set; }
+
     public void Add(string source, int destinationPort)
     {
         var id = Guid.NewGuid().ToString();
@@ -360,6 +363,11 @@ internal sealed class FakeSynology : HttpMessageHandler
         if (Refuse is { } code && form["method"] is "create" or "update")
         {
             return FakeAzure.Json(HttpStatusCode.OK, $$"""{ "success": false, "error": { "code": {{code}} } }""");
+        }
+
+        if (form["method"] == "list" && HoldList is { } hold)
+        {
+            await hold.Task.WaitAsync(cancellationToken);
         }
 
         switch (form["method"])

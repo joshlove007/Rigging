@@ -118,6 +118,9 @@ public sealed partial class WirePipeline(
 
     internal TimeSpan VerifyDelay { get; set; } = TimeSpan.FromSeconds(4);
 
+    /// <summary>How long Unwire's edge check waits for the hosts' reverse proxy rules before it skips the check.</summary>
+    internal TimeSpan RuleLookupLimit { get; set; } = TimeSpan.FromSeconds(10);
+
     /// <summary>Raised on every change of a run. Handlers must be quick.</summary>
     public event Action<WireRun>? Changed;
 
@@ -1119,8 +1122,35 @@ public sealed partial class WirePipeline(
         var address = new Uri($"https://{name}/");
         try
         {
-            // Only an HTTPS rule on 443 takes the name from the catch-all.
-            var view = await routes.ListRulesAsync(ct);
+            // Only an HTTPS rule on 443 takes the name from the catch-all. A host that stops answering mustn't hold up
+            // the cleanup after this, so the lookup gets a short deadline of its own.
+            ProxyRulesView? view = null;
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                deadline.CancelAfter(RuleLookupLimit);
+                try
+                {
+                    view = await routes.ListRulesAsync(deadline.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                }
+
+                // A host that timed out is only a problem in the list, which would hide a rule it has.
+                if (deadline.IsCancellationRequested)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    view = null;
+                }
+            }
+
+            if (view is null)
+            {
+                Set(run, WireSteps.Edge, StepState.Skipped,
+                    $"Rigging's hosts didn't list their reverse proxy rules in time, so it didn't check what answers for {name}. {gone}{after}");
+                return;
+            }
+
             var claims = view.Rules.Where(r => r.Rule.SourceHost.Equals(name, StringComparison.OrdinalIgnoreCase)
                 && r.Rule is { SourceScheme: "https", SourcePort: 443 }
                 && !(ownRule is not null && r.HostId == ownRule.HostId && r.Rule.ConnectionId == ownRule.ConnectionId
@@ -1137,7 +1167,7 @@ public sealed partial class WirePipeline(
             using var client = http.CreateClient(VerifyClient);
             using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, ct);
             if (response.StatusCode == HttpStatusCode.NotFound
-                || (RedirectHome(response, name) is { } home && HomePortHosts(connection).Contains(home.IdnHost)))
+                || (RedirectHome(response, name) is { } home && HomePortOrigins(connection).Contains(Origin(home))))
             {
                 Set(run, WireSteps.Edge, StepState.Ok, $"HomePort no longer routes {name}.");
                 return;
@@ -1183,24 +1213,27 @@ public sealed partial class WirePipeline(
             : null;
 
     // Rigging may know HomePort only by its LAN address; when docked, HomePort's public origin is a frame ancestor.
-    private HashSet<string> HomePortHosts(HomePortConnection connection)
+    // Whole origins are compared, so another service on HomePort's machine (DSM on another port) doesn't count.
+    private HashSet<string> HomePortOrigins(HomePortConnection connection)
     {
-        var hosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var origins = new HashSet<string>(StringComparer.Ordinal);
         if (connection.Url is { } url)
         {
-            hosts.Add(url.IdnHost);
+            origins.Add(Origin(url));
         }
 
         foreach (var origin in SecurityHeaders.FrameAncestors(config).Split(' ', StringSplitOptions.RemoveEmptyEntries))
         {
             if (Uri.TryCreate(origin, UriKind.Absolute, out var framer))
             {
-                hosts.Add(framer.IdnHost);
+                origins.Add(Origin(framer));
             }
         }
 
-        return hosts;
+        return origins;
     }
+
+    private static string Origin(Uri uri) => $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}".ToLowerInvariant();
 
     private async Task<UpstreamChoice> UpstreamAsync(
         RiggingDb db, AppRow row, HomePortConnection connection, CancellationToken ct)
