@@ -194,7 +194,7 @@ else
             <section class="rg-panel" aria-labelledby="containers">
                 <h2 id="containers" class="rg-panel-title">Containers <span class="rg-count">@row.Containers.Count</span></h2>
                 @{ var imageChecks = ImageChecks.For(app.HostId); }
-                <div class="rg-chips mb-3">
+                <div class="rg-chips align-center mb-3">
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_checkingImages" OnClick="CheckImagesAsync">
                         @(_checkingImages ? "Checking for updates…" : "Check for updates")
                     </MudButton>

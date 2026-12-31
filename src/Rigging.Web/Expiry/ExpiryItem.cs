@@ -30,6 +30,7 @@ public sealed record ExpiryAction(string Label, string Href, bool TopLevelOnly =
 /// <param name="DatedNote">What <see cref="Note"/> becomes once a date is set by hand (null: no note).</param>
 /// <param name="SoonDays">The first warning threshold, in days left (the later ones are <see cref="ExpiryRules.Thresholds"/>).</param>
 /// <param name="SoonWithin">The first threshold exactly, when it isn't whole days (a quarter of a certificate's life).</param>
+/// <param name="OnlyWithDate">Listed only once someone has set a date on it by hand (an agent's own entries).</param>
 public sealed record ExpiryItem(
     string Key,
     string Name,
@@ -48,7 +49,8 @@ public sealed record ExpiryItem(
     DateTimeOffset? CheckedAt = null,
     int SoonDays = ExpiryRules.SoonDays,
     TimeSpan? SoonWithin = null,
-    string? DatedNote = null)
+    string? DatedNote = null,
+    bool OnlyWithDate = false)
 {
     public IReadOnlyList<string> StepList => Steps ?? [];
 
