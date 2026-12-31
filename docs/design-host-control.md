@@ -75,9 +75,12 @@ How narrow this really is, said plainly:
 
 - A path filter can't read bodies. `POST /containers/create` can ask for a privileged container, and
   `POST /images/create` can also import an image from a URL. The proxy stops exec, build and copy-in even if the agent
-  has a bug, and `allowbindmountfrom` stops host mounts outside the app folders. **The agent's own checks are the real
-  guard** against privileged, host network, devices, added capabilities and the Docker socket (design §5.2 Exception
-  class), and against pulls by tag.
+  has a bug. `allowbindmountfrom` covers only binds and `local` volumes with `bind` or `rbind` options: its README says
+  other volume types (named volumes, NFS, CIFS, block devices, custom drivers) "are not treated as host bind mounts",
+  and calls the flag a request filter, not a sandbox. With `volumes/create` allowed, a `local` volume of
+  `type: ext4, device: /dev/sda1` would mount a whole disk, and the proxy wouldn't stop it. **The agent's own checks
+  (A.3) are the real guard** against those volumes, privileged, host network, devices, added capabilities and the
+  Docker socket (design §5.2 Exception class), and against pulls by tag.
 - Container IDs in a path can't be tied to a project, so the proxy can't stop the agent from stopping any container.
   The registry (A.3) does that, inside the agent.
 - **An agent with these rules is root-equivalent on its host**, as anything with `containers/create` is. Today's
@@ -93,10 +96,16 @@ not available on this host" instead of failing halfway.
 
 A compromised control plane can send any request. So the agent decides, from its own state, what it may act on:
 
-- **The project registry** (`/state/projects.json`, owner-only, with an HMAC whose key is in the encrypted secret
-  store, so a file edited by hand is noticed and refused). Each entry: project name, `source` (`created` or
-  `adopted`), `executor` (`agent` or `arcane`), compose file hashes, the rendered config hash, and per service the
-  pinned digest, the previous digest and the container IDs it last created or adopted.
+- **The project registry** (`/state/projects.json`, owner-only). Each entry: project name, `source` (`created` or
+  `adopted`), `executor` (`agent` or `arcane`), compose file hashes, the rendered config hash, the project's
+  **folders** (below), and per service the image **repository**, the pinned digest, the previous digest and the
+  container IDs it last created or adopted.
+  The file carries an HMAC whose key is a **reserved secret-store entry** (`rigging/registry-hmac`), made by the agent;
+  `connections.save` and every other op that receives sealed secrets refuse that name, so the control plane can't
+  choose the key. **What it protects, honestly:** corruption, half-written files and casual edits. Not an attacker
+  on the host: anything that can edit `/state` as the agent's user (or root) can also read `secret-store.key`, open the
+  store and recompute the HMAC. The control plane can't reach the file at all; the registry changes only through the
+  agent's ops.
 - **A container is managed** only if its `com.docker.compose.project` label names a registry entry **and** its ID is
   one of that entry's recorded IDs. Labels alone are never trusted (anyone with Docker can set them).
   Containers the agent creates also carry `io.rigging.managed=true`, `io.rigging.project`, `io.rigging.host` and
@@ -104,18 +113,38 @@ A compromised control plane can send any request. So the agent decides, from its
 - **Protected projects are refused by every write**, whatever the registry says: Rigging itself, its agent and
   socket proxy, Arcane, HomePort, SHIP and Vaultwarden (by image repository, as `AppActions.Protected` does today, plus
   a list the admin can add to in **Settings > Containers**). Removing an entry from that list is a tier-0 change (A.4).
-- **Digest pinning.** `stack.apply` refuses any image not written `repo@sha256:<digest>` in the rendered config, pulls
-  only those, checks each pulled image's `RepoDigests`, and after create checks the container's image ID against the
-  plan before starting it. Tags are for display. `build:` is refused.
+- **Digest and repository pinning.** `stack.apply` refuses any image not written `repo@sha256:<digest>` in the rendered
+  config, pulls only those, checks each pulled image's `RepoDigests`, and after create checks the container's image ID
+  against the plan before starting it. Tags are for display. `build:` is refused. Each service's **repository** is
+  recorded at create or adopt, and an update may change only the digest within it. Changing a service's repository
+  (`ghcr.io/immich-app/immich-server` to anything else) is a widening change (A.4): agent-timed cool-down, tier-0
+  alert, step-up.
+- **Each project gets only its own folders.** A Rigging-made project may bind only inside its own sub-folder,
+  `<allowed folder>/<project>/`, made and recorded when the project is created. An adopted project keeps exactly the
+  bind sources found at adoption, recorded in the registry; a later apply can't add others. And any folder that another
+  managed or protected project's containers mount, worked out from live `inspect` data at each create (not from a
+  list), is refused for every other project, at, inside or above it. So a new project can't bind
+  `/volume1/docker/vaultwarden` or HomePort's config.
+- **Volumes.** Refused, top-level or inline: any volume driver other than `local`; any `driver_opts` on a volume the
+  agent didn't create itself for this project (that's what stops NFS, CIFS and `type: ext4, device: /dev/...`); named
+  volumes that already exist and belong to another project; `volumes_from`; and `tmpfs` mounts over 1 GiB.
 - **Policy checks** on the fully rendered config before create, as design §5.4: no privileged, host network, PID or
-  IPC, devices, added capabilities, Docker socket or mounts outside the allowed folders or into the protected folders.
+  IPC, devices, added capabilities, Docker socket, or mounts into the **protected folders** (the agent's state folder,
+  the secrets root and the host plugin's folder, B.1, compared by file identity as design §5.4 does).
 - **Rate limits** in the agent: at most 30 writes per 10 minutes per host, and one `stack.remove` per 10 minutes.
   Above that the agent refuses and alerts.
 
-What a compromised control plane can still do on a host with writes on: adopt unprotected compose projects, then
-stop, restart, update (to a digest it names, which must pass the policy checks) or remove them, keeping their volumes.
-It can't touch containers that aren't in compose projects or are protected, run an unpinned or built image, mount
-outside the app folders, or delete volume data. Each of those actions alerts (A.4).
+What a compromised control plane can still do on a host with writes on:
+
+- adopt unprotected compose projects, then stop, restart, update or remove them (volumes kept);
+- **roll an app to any published digest of its own repository**, an old vulnerable one included, which then runs
+  with the app's volumes and could damage its data. The A.6 backup is the only remedy for that;
+- **create a new project** (a Library install or, later, bring-your-own compose) that runs any image passing the
+  policy checks, with only its own new folder and volumes, on the host's networks.
+
+It can't touch containers that aren't in compose projects or are protected, run an unpinned or built image, point a
+service at another repository without the 15-minute warning, mount another project's folders or volumes, mount disks
+or network shares through volumes, or delete volumes itself. Each of those actions alerts (A.4).
 
 ### A.4 Plans, audit, alerts and step-up
 
@@ -129,12 +158,16 @@ outside the app folders, or delete volume data. Each of those actions alerts (A.
   (ntfy, Pushover or email, FEAT-008), so a compromised control plane can't hide them. **Writes can't be turned on
   until an alert target works** (a test alert is sent and confirmed). Alerts go out:
   - **on change (tier 0):** writes turned on or off; the agent seeing its proxy allow more or fewer write calls than
-    last time; the protected list or allowed folders changed; the alert target changed (the old target is told first);
+    last time; the protected list, allowed folders or a service's repository changed; the alert target changed;
   - **on use:** each applied plan with writes, one alert per plan ("Rigging stopped immich on josh-NAS, plan 9c1e77ab,
     by josh"), and each refusal for rate limit, protected project or basis moved.
-- **A 15-minute cool-down for widening.** Turning writes on, removing a protected entry and adding an allowed folder
-  take effect 15 minutes after the alert. **Turn off** works at once. Daily actions (start, stop, update) have no
-  cool-down.
+- **A 15-minute cool-down for widening, timed by the agent.** Widening changes are: turning writes on, removing a
+  protected entry, adding an allowed folder, changing a service's repository, turning host full mode on (B.3), and
+  **changing or removing the alert target**. The agent records when each was asked for (in its journal), alerts at
+  once, and refuses to apply it until 15 minutes have passed on its own clock; the control plane can't shorten it.
+  For an alert target change, the **old** target gets the warning and, 15 minutes later, a final "now in effect"
+  message, and the new target must pass a test first. **Turn off** works at once. Daily actions (start, stop, an update
+  within the same repository) have no cool-down.
 - **Step-up** (a fresh second factor, the same as the secret store's, PR #102) for: turning writes on, `stack.remove`,
   an update without a recent backup, **Adopt all**, and any tier-0 change above. Step-up is the control plane's rule;
   the agent can't check it. The agent-side guards above don't depend on it.
@@ -149,7 +182,8 @@ plan does one.
   on the rendered config; the project isn't protected, and isn't an Arcane project while Arcane is connected (A.7).
   Projects that fail are listed with the reason and stay read-only.
 - **What's recorded.** A registry entry (A.3) with the file hashes (HMAC'd, as v1), the config hash, each service's
-  image ID and digest, and the current container IDs. An image without a registry digest (built locally) can be
+  image repository, ID and digest, its bind sources, and the current container IDs. Two projects that already share a
+  folder are shown as such and adopted as found; neither can add more shared folders later. An image without a registry digest (built locally) can be
   adopted for start, stop and restart, but apply and update are refused until it's pinned.
 - **The compose file is never copied in plain text into `/state`.** The user's files stay where they are and are run
   from there (the agent mounts the allowed folders read-only at their host paths, v1 §4.2). A **snapshot** of the
@@ -227,15 +261,35 @@ It isn't a privileged container, because a container with the rights for full mo
 is a root shell with extra steps, and its limits would live in a compose file Rigging could rewrite once it has
 container writes. Instead:
 
-- **The collector** (both modes): a fixed root script on a timer (every 5 minutes) that takes no input and writes JSON
-  facts to `/var/lib/rigging-host/facts/` (root-owned, world-readable).
-- **The handler** (full mode only): a small root program that reads request files from `/var/lib/rigging-host/inbox/`
-  (writable only by the agent's user, uid 1654), checks each against the **allow-list the installer wrote**
-  (`/etc/rigging-host/allow.yaml`, root-owned), runs one fixed action, and writes the result to `outbox/`. There's no
-  shell, no command field and no script field in a request: each operation is a code path in the handler with typed
-  inputs.
-- **The agent** gets two extra mounts: `facts` read-only, and in full mode `inbox` read-write and `outbox` read-only.
+Below, `<root>` is the plugin's folder: `/var/lib/rigging-host` on Debian and Ubuntu, `/volume1/@rigging-host` on DSM
+(B.5). It's root-owned, mode 0755, and is one of the agent's protected folders (A.3).
+
+- **The collector** (both modes): a fixed root program on a timer (every 5 minutes) that takes no input and writes
+  JSON facts to `<root>/facts/` (root-owned, files 0644).
+- **The handler** (full mode only): a small root program that takes request files from `<root>/inbox/`, checks each
+  against the **allow-list the installer wrote** (`/etc/rigging-host/allow.yaml` on Debian and Ubuntu,
+  `<root>/etc/allow.yaml` on DSM; root-owned, 0644), runs one fixed action, and writes the result to `<root>/outbox/`.
+  There's no shell, no command field and no script field in a request: each operation is a code path in the handler
+  with typed inputs.
+- **The agent** gets three extra mounts: `facts` read-only, and in full mode `inbox` read-write and `outbox` read-only.
   It gains no capability and no host path beyond those folders.
+
+**The inbox protocol.** A root program reading files an unprivileged user wrote, done exactly so:
+
+1. `<root>/inbox` is owned by root, group 1654 (the agent's), mode 1730: the agent can add files but can't list,
+   rename or delete others', and can't replace the folder. `<root>/processing`, `done`, `rejected` and `state` are
+   root-only (0700), on the same filesystem.
+2. For **every** entry, whatever it is, the handler first `rename(2)`s it into `processing/` under a name it chooses.
+   Nothing is ever left in the inbox, so a bad file can't re-trigger the handler (B.5).
+3. It opens the moved file with `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`, then `fstat`s the open handle and requires a regular
+   file owned by uid 1654 with `st_nlink == 1` (no hard links to root's files) and at most 64 KiB. It reads and parses
+   the JSON from that handle only, never by path again.
+4. A request carries a random 128-bit `id`, an `expires` time at most 5 minutes ahead, the operation, its typed inputs
+   and the plan hash. Expired, malformed, unknown-operation, not-allowed or already-seen ids (recorded in `state/`,
+   kept for a day after expiry) are refused, so a file left behind by a crash can't reboot the host hours later.
+5. The handler then moves the file to `done/` or `rejected/` (pruned after 7 days) and writes the result to
+   `<root>/outbox/<id>.json`: root-owned, 0644, readable by the agent and impossible for it to forge. Results and
+   errors carry a code and a short fixed message, never the request's content.
 
 **Install.** The Hosts page shows the command for this host's platform and the chosen mode, naming the plugin release
 and its SHA-256 (published with each Rigging release and signed like the images *(confirm the signing tool with the
@@ -296,7 +350,7 @@ read-only bind mount doesn't stop connecting to a Unix socket inside it, which i
 
 | Operation | Inputs | Privilege | Blast radius | Safeguards |
 | --- | --- | --- | --- | --- |
-| `host.firewall.apply` | Structured data from #108's `firewall.plan`: the Docker subnets, their bridges, the host's addresses. Never script text | Root, iptables (raw table) or nft | Wrong rules can cut the host off the LAN or open a path | The handler renders the rules itself from a fixed template that can only drop direct-routed traffic to Docker subnets; refuses subnets that overlap the LAN, a VPN or the gateway, or are outside the pool; swaps chains with no gap; **automatic undo after 2 minutes** unless the agent confirms it still reaches the control plane; re-applied at boot. 3 per day. This is the one #108 leaves as a manual root paste: with full mode it becomes one click |
+| `host.firewall.apply` | Structured data from #108's `firewall.plan`: the Docker subnets, their bridges, the host's addresses. Never script text | Root, iptables (raw table) or nft | Wrong rules can cut the host off the LAN or open a path | The handler renders the rules itself from a fixed template that can only drop direct-routed traffic to Docker subnets; refuses subnets that overlap the LAN, a VPN or the gateway, or are outside the pool; swaps chains with no gap. **Confirmed from outside, or undone:** the admin's browser shows "Keep these rules" with a 2-minute countdown, like a display-settings change; that click reaches the host through the gate, so it proves clients still get in (the agent's own outbound link proves nothing, as the rules always let replies to the host through). No click: the handler puts back the last confirmed rule set. The undo deadline is kept in the handler's root `state/` and run by its own timer (B.5), not through the inbox, so it survives the handler restarting. **The boot task re-applies only the last confirmed rule set**; a pending one is dropped. 3 per day. This is the one #108 leaves as a manual root paste: with full mode it becomes one click |
 | `host.updates.apply` | `security` or `all` (the installer decides which are allowed) | Root, apt | A bad update can break the host; a Docker update restarts every container | `apt-get upgrade` only (never `dist-upgrade` or new packages); refuses while Docker packages are in the set unless the plan lists them; once a day; plan says it can't be undone |
 | `host.reboot` | none | Root, `systemctl reboot` | The host and every app go down for minutes | Scheduled 1 minute out with a broadcast message; refused while an update runs; once per 6 hours; alert before and after |
 | `host.service.restart` | A unit from the installer's list | Root, `systemctl restart` | That service; `docker` restarts every container | Only listed units (never `ssh`, `sshd` or `rigging-host` itself); 3 per hour per unit |
@@ -308,13 +362,23 @@ read-only bind mount doesn't stop connecting to a Unix socket inside it, which i
 
 - **Debian 12 and 13, Ubuntu 22.04 and 24.04: first.** The collector and handler are systemd units: a timer for the
   collector and a `.path` unit (`DirectoryNotEmpty=` on the inbox) that starts the handler when a request arrives, so
-  nothing polls and nothing listens on a port. Everything in B.2 and B.4 is available.
+  nothing polls and nothing listens on a port. That trigger fires for as long as the inbox has anything in it, which
+  is why the handler moves **every** entry out (B.1, step 2), refused or not; a file it can't even open is moved to
+  `rejected/` too. If moving fails, the handler logs, alerts and sleeps 30 seconds before exiting, so systemd's start
+  limit isn't hit. The firewall undo deadline has its own `rigging-host-undo.timer`. Everything in B.2 and B.4 is
+  available.
 - **Synology DSM 7: read-only first, full mode limited.** The rule is not to break DSM, so the plugin never installs
   packages, edits DSM's own files or replaces its services, and prefers DSM's tools:
   - The collector and handler run from **Task Scheduler** tasks (Control Panel > Task Scheduler, user-defined script,
     user root): a boot-up task that starts the handler loop, and a scheduled task for the collector *(confirm a
     long-running boot task isn't stopped by DSM; otherwise the handler runs every minute from a scheduled task)*.
-    No Package Center package, since an unsigned one needs the trust level lowered.
+    No Package Center package, since an unsigned one needs the trust level lowered. The undo deadline is checked by
+    the same loop (or a once-a-minute task), from its root state.
+  - **Everything lives on the volume.** DSM updates rewrite the system partition, and files under `/etc`,
+    `/usr/local` or `/var/lib` aren't promised to survive one, while Task Scheduler entries and `/volume1` are. So
+    the binary, allow-list, state, audit log and folders all sit under `/volume1/@rigging-host` (root-owned), and the
+    boot task checks the allow-list's and the binary's hashes against the ones the installer recorded before starting
+    the handler. A mismatch or a missing file means no handler, and an alert: never a handler without its ceiling.
   - SMART, pool health and DSM updates come from **DSM's own API** through the existing DSM connection, where its
     rights allow *(unverified: those APIs aren't publicly documented, and may need an admin account, FEAT-013)*.
   - Full mode on DSM offers only **`host.firewall.apply`** (re-applied by the boot task, as #108 already plans) and
@@ -347,12 +411,12 @@ can't read or change that target, so a compromised Rigging can't silence it.
 
 | Who is compromised | What they get | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | With writes on: adopt, stop, restart, update and remove unprotected compose projects (volumes kept). With full mode: the enabled host operations | Touch protected or non-compose containers, run unpinned or built images, mount outside the app folders, delete volumes, raise the host plugin's ceiling, reset the handler's rate limits, silence the agent's or the handler's alerts, act without a 15-minute warning for widening |
-| **Agent** | Root on that host through `containers/create`, once writes are on (it already was through the socket in the threat model). With full mode: also the handler's operations directly | Exec, build or copy files into containers through the proxy; bind outside the allowed folders through the proxy; raise the ceiling; silence the handler's own alerts |
+| **Control plane** | With writes on: adopt, stop, restart, update and remove unprotected compose projects (volumes kept). Roll an app to any published digest of its own repository, an old vulnerable one included, which can then damage that app's data (the A.6 backup is the remedy). Create a new project with any image passing the policy checks, using only its own new folder and volumes. With full mode: the enabled host operations | Touch protected or non-compose containers, run unpinned or built images, mount another project's folders or volumes, mount disks or network shares through volume options, delete volumes itself, raise the host plugin's ceiling, reset the handler's rate limits, silence the handler's alerts, or, without a 15-minute warning to the current alert target timed by the agent: turn writes or full mode on, change a service's repository, add a folder, unprotect a project, or move the alert target |
+| **Agent** | Root on that host through `containers/create`, once writes are on (it already was through the socket in the threat model). Can rewrite its own registry and recompute its HMAC (A.3). With full mode: also the handler's operations directly | Exec, build or copy files into containers through the proxy; bind outside the allowed folders through the proxy (other volume types aren't covered by the proxy); raise the ceiling; reset the handler's rate limits or replay its requests; silence the handler's own alerts |
 | **Socket proxy config edited by someone on the host** | Whatever they allow | Nothing new: they already had host root |
 | **An admin's session** | Everything the UI does, except steps that need a fresh second factor | Turn on writes or full mode, remove a project, or update without a backup |
-| **A request file in the inbox from another local user** | Nothing: only uid 1654 can write there, and the handler refuses links and files owned by anyone else | |
-| **A malicious image (on update)** | What that app's container can do | Run privileged or with host mounts: refused at create. A digest change needs a new plan |
+| **A request file in the inbox from another local user** | Nothing: only group 1654 can add files there, and the handler refuses anything after the move that isn't a regular file owned by 1654 with one link (B.1) | Swap the file between check and read: the handler checks the open handle, not the path |
+| **A malicious image (on update)** | What that app's container can do with that app's volumes and folder, including destroying them | Come from another repository without the cool-down; run privileged or with host mounts (refused at create); reach other projects' folders |
 | **Arcane and the agent disagree** | Neither overwrites: the write refuses and alerts (A.7) | |
 
 ## Staged rollout
@@ -373,13 +437,19 @@ can't read or change that target, so a compromised Rigging can't silence it.
   need, or if the rules allow anything outside the never-allowed list (exec, build, archive and update are each tried
   and must get 403).
 - **CI, hostile control plane:** a test double sends writes for unadopted, protected and non-compose containers,
-  tag-only and built images, privileged and host-mount configs, stale bases, replayed plans and bursts over the rate
-  limit. Every one must refuse, journal and alert; nothing may change.
+  tag-only and built images, an update to another repository, privileged and host-mount configs, `local` volumes with
+  `type`/`device` options, NFS and CIFS volumes, other volume drivers, `volumes_from`, oversized `tmpfs`, a new project
+  binding another project's folder or reusing its volume, an attempt to overwrite the registry HMAC entry, a widening
+  change applied before its 15 minutes, stale bases, replayed plans and bursts over the rate limit. Every one must
+  refuse, journal and alert; nothing may change.
 - **CI, updates:** an image whose health fails rolls back to the previous digest; a `migrates` app doesn't.
 - **CI, host plugin:** the installer, collector, handler and uninstaller on the GitHub runner (Ubuntu, systemd, sudo)
   and in Debian VMs *(confirm runner support for nested VMs; otherwise containers with systemd)*: forged requests
-  (unknown op, links, wrong owner, oversize, unlisted unit or user), rate limits surviving a restart, firewall undo
-  after 2 minutes without the confirm, uninstall leaving nothing but the audit copy.
+  (unknown op, symlinks, hard links to root files, wrong owner, oversize, a FIFO, a file the handler can't open,
+  expired and replayed ids, unlisted unit or user), every refused file moved out of the inbox with the `.path` unit
+  still active afterwards, rate limits surviving a restart, firewall undo after 2 minutes without "Keep these rules"
+  (also across a handler restart), a reboot inside the window keeping only the last confirmed rules, and uninstall
+  leaving nothing but the audit copy.
 - **DSM:** only on Josh's NAS, after a backup, read-only first, and the firewall op checked against the manual rule
   #108 produces.
 - Unit tests for every guard, in the style of today's agent tests.
@@ -388,8 +458,8 @@ can't read or change that target, so a compromised Rigging can't silence it.
 
 1. **Require a working alert target before writes can be turned on?** *Recommended: yes. It's what makes "alert
    whenever that power is used" true even when the control plane is compromised.*
-2. **A 15-minute cool-down for widening** (writes on, full mode on, a protected entry removed, a folder added), with
-   **Turn off** immediate? *Recommended: yes. Daily actions stay instant.*
+2. **A 15-minute cool-down for widening**, timed by the agent (writes on, full mode on, a protected entry removed, a
+   folder added, a service's repository changed, the alert target changed), with **Turn off** immediate? *Recommended: yes. Daily actions stay instant.*
 3. **Default protected list**: Rigging, its proxy, Arcane, HomePort, SHIP, Vaultwarden. Add-only from the UI, removal
    with the cool-down? *Recommended: yes.*
 4. **On josh-NAS**, keep the proxy GET-only and Arcane as the executor, and turn on the agent's writes only when a
@@ -408,12 +478,14 @@ can't read or change that target, so a compromised Rigging can't silence it.
 | Work | Estimate |
 | --- | --- |
 | Agent alerts (FEAT-008, needed by both parts) | 4 to 6 hours |
-| A stage 1: registry, adopt and release, encrypted snapshot, write-call probe, CI proxy job | 8 to 10 hours |
-| A stage 2: start, stop, restart, remove, guards, rate limits, cool-down, UI | 8 to 10 hours |
-| A stage 3: apply with bundled Compose, digest pinning, updates with backup check, health and rollback | 10 to 13 hours |
+| A stage 1: registry (reserved HMAC entry), adopt and release, encrypted snapshot, write-call probe, CI proxy job | 9 to 11 hours |
+| A stage 2: start, stop, restart, remove, guards, rate limits, agent-timed cool-down, UI | 9 to 11 hours |
+| A stage 3: apply, per-project folders and volume rules, digest and repository pinning, updates with backup check, health and rollback | 13 to 16 hours |
+| Bundling Docker Compose in the agent image, pinned, checksum checked, kept updated | 2 to 3 hours |
 | A: Arcane coexistence checks | 2 to 3 hours |
 | B: installer, collector and read-only facts on Debian and Ubuntu, UI | 8 to 10 hours |
-| B: handler and the five full-mode operations, rate limits, host audit and alerts | 12 to 15 hours |
-| B: DSM read-only and its two operations | 5 to 7 hours |
+| B: handler, the inbox protocol and the five full-mode operations, firewall confirm and undo timer, rate limits, host audit and alerts | 15 to 18 hours |
+| B: release signing and checksums for the host binary; systemd-capable CI set-up | 3 to 5 hours |
+| B: DSM read-only and its two operations, everything on the volume with boot-time hash checks | 6 to 8 hours |
 | Review rounds and fixes | about 8 hours |
-| **Total** | **about 65 to 82 hours** (`host.ssh.keys` and `host.backup.schedule` not included) |
+| **Total** | **about 80 to 100 hours** (`host.ssh.keys` and `host.backup.schedule` not included) |
