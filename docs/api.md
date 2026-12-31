@@ -132,14 +132,29 @@ than 3 minutes, HomePort falls back to its own health result for that tab. Only 
 **The token.** A separate token with the scope `status:read`. It grants this one call and nothing else, and can't be
 combined with any other scope, and never with a write scope (a token asking for `status:read` and anything else, `read` included, is refused when it's made). Any other call with it is `403 auth.scope`.
 
-- Rigging creates it when it connects to HomePort, and hands it over with a HomePort credential call that doesn't
-  exist yet: for example `PUT /gate/integrations/rigging/credential` with `If-Match`, authenticated with Rigging's
-  existing HomePort token. *Proposed to HomePort, C7 / #276 §8.* Until HomePort has that call, Rigging doesn't make
-  the token.
-- It acts for no admin. It shows under **Settings > Portals**, by prefix, with when it was made, last used and its
-  next rotation, and a **Revoke** button.
-- Rigging rotates it every 90 days: it hands over the new token, and revokes the old one once HomePort has used the
-  new one (or after 10 minutes). It's revoked when HomePort is unpaired from Rigging.
+- **Handing it over.** Rigging creates the token when it connects to HomePort and sends it with HomePort's
+  `PUT /api/admin/v1/integrations/rigging/credential`, as settled in
+  [HomePort #276 §8, draft 3](https://github.com/joshlove007/HomePort/issues/276#issuecomment-8246187873). HomePort
+  owns that API. The body is `{ "token", "scope": "status:read", "expires" }` and carries **no address**: HomePort
+  sends the token only to the Rigging address an Admin confirmed when the two were connected. Rigging first reads
+  `GET /api/admin/v1/integrations/rigging/credential` for its `ETag` and sends the `PUT` with `If-Match`, also the
+  first time.
+- **What HomePort needs.** Rigging's own HomePort token needs the scope `integrations:credential`, which a HomePort
+  Admin grants; without it Rigging shows the handover as **Needs setup** and makes no token. HomePort tries the new
+  token once against `GET /api/v1/status/apps` before storing it: if Rigging refuses it (`422
+  integrations.token-refused`) or can't be reached (`503 integrations.unreachable`), HomePort keeps the old token and
+  Rigging tries again later. `409 integrations.no-address` means no Rigging address is confirmed yet.
+- **Expiry.** Each token expires 120 days after it's made (HomePort accepts at most 180), so the 90-day rotation always
+  has time to spare.
+- **Rotation.** Every 90 days Rigging makes the new token **live first**, sends the `PUT`, and revokes the old one
+  only after HomePort answers `200`. Until then both work. On unpair Rigging revokes its token and sends
+  `DELETE /api/admin/v1/integrations/rigging/credential`.
+- **Removed in HomePort.** If an Admin removes the token in HomePort,
+  `GET /api/admin/v1/integrations/rigging/credential` answers `"state": "none"` with `"removedByAdmin": true`. Rigging
+  then revokes its side and doesn't hand over a new one by itself until an Admin connects the two again. After a
+  restore of HomePort the state is `none` without `removedByAdmin`, and Rigging may hand over a new token by itself.
+- It acts for no admin. It shows under **Settings > Portals**, by prefix, with when it was made, last used, when it
+  expires and its next rotation, and a **Revoke** button.
 - Making, handing over, rotating, revoking and refusing it are in the audit log, by prefix only.
 
 | Code | Status | Meaning |
