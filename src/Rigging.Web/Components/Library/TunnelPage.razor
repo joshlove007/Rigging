@@ -22,7 +22,10 @@
     <ol>
         <li>Your domain's DNS has to be at Cloudflare.</li>
         <li>Under <strong>Zero Trust &gt; Networks &gt; Tunnels</strong>, make a tunnel and copy its token (or the whole command it shows).</li>
-        <li>Set up this host's own alerts (on its page under Hosts), so you're told when a way in is opened. Then paste the token below.</li>
+        <li>
+            <a class="rg-link" href="@Links.AgentAlerts(_hostId)">@HostAlertRefusal.LinkText</a> (@AgentAlertWords.Where), so you're
+            told when a way in is opened. Then paste the token below.
+        </li>
         <li>
             Back in Cloudflare, add each name as a public hostname of the tunnel. Point it at your <strong>reverse proxy</strong>
             (for example <code>https://192.168.1.10:443</code>), not at the app itself, so the proxy's sign-in still applies.
@@ -102,7 +105,13 @@ else
             }
             else
             {
-                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@(result.Message ?? "It didn't install.")</MudAlert>
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">
+                    @(HostAlertRefusal.Words(result.Message) ?? "It didn't install.")
+                    @if (HostAlertRefusal.IsAbout(result.Message))
+                    {
+                        <a class="rg-link" href="@Links.AgentAlerts(_hostId)">@HostAlertRefusal.LinkText</a>
+                    }
+                </MudAlert>
             }
         }
     </section>

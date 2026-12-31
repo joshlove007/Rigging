@@ -210,7 +210,14 @@
             }
             else
             {
-                Snackbar.Add(reply.Message, reply.Ok ? Severity.Info : Severity.Error);
+                if (reply.Ok)
+                {
+                    Snackbar.Add(reply.Message, Severity.Info);
+                }
+                else
+                {
+                    Snackbar.Refused(Navigation, reply.Message, HostId);
+                }
                 await LoadAsync();
             }
         }
@@ -253,7 +260,15 @@
                 return;
             }
 
-            Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
+            if (reply.Ok)
+            {
+                Snackbar.Add(reply.Message, Severity.Success);
+            }
+            else
+            {
+                Snackbar.Refused(Navigation, reply.Message, hostId);
+            }
+
             // A moved basis or an expired plan comes back with the new one, to look at again.
             _plan = !reply.Ok && $"{hostId}/{project}" == _loaded ? reply.Plan : null;
             await LoadAsync();

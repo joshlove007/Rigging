@@ -424,7 +424,8 @@ changes it (Azure DNS has no dynamic DNS of its own). Switch it on, and pick whe
 **Also keep these records on my address** lists the A records in Rigging's zones that Rigging didn't make and that
 point at your public IP now, such as a `*` wildcard or the domain itself. Tick one and it moves along with Rigging's
 own records. Ticking asks you to confirm it's you (a two-factor code, or signing in again), and ticking and unticking
-are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (on the host's page): the host's agent
+are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (**Settings > Alerts**, under
+*Alerts from each host's agent*): the host's agent
 alerts you through them straight away, shows the record as **Waiting** for 15 minutes (with **Cancel**), and alerts you
 again when it starts following. Unticking is immediate. A ticked record that someone points somewhere else is never overwritten: it
 shows **Problem** on the card and is audited once (`dns.public-address.kept-changed`).
@@ -1022,8 +1023,8 @@ into the compose file. A value with `$` in it needs single quotes. Rigging keeps
 
 **Install apps > Reach apps without a port forward** installs Cloudflare's connector (`cloudflared`) through Arcane,
 for a tunnel you made in Cloudflare. Your domain's DNS has to be at Cloudflare. Paste the tunnel's token (or the command
-Cloudflare shows) and confirm it's you with your second factor. The host's own alerts must be set up first (on the
-host's page), so the agent can say a way in was opened. Then, in Cloudflare, add each name as a public hostname
+Cloudflare shows) and confirm it's you with your second factor. The host's own alerts must be set up first
+(**Settings > Alerts**, under *Alerts from each host's agent*), so the agent can say a way in was opened. Then, in Cloudflare, add each name as a public hostname
 pointing at your reverse proxy, not at the app, so the proxy's sign-in still applies.
 
 The token is sent encrypted to the host, kept only in that project's `.env` in Arcane, and hidden on the app's

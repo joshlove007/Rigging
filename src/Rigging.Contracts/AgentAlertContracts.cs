@@ -5,6 +5,13 @@ namespace Rigging.Contracts;
 // once a test alert reached a person: the test carries a code that's typed back. Moving or removing a working target
 // takes 15 minutes on the agent's own clock, and the old target is told at once and again when it takes effect.
 
+/// <summary>Words the agent and Rigging share about an agent's own alerts.</summary>
+public static class AgentAlertWords
+{
+    /// <summary>Where they're set, as every message that needs them says it. There's nothing to set on the host's page.</summary>
+    public const string Where = "Settings > Alerts, under Alerts from each host's agent";
+}
+
 /// <summary>The channels an agent can send its alerts through.</summary>
 public static class AgentAlertChannels
 {

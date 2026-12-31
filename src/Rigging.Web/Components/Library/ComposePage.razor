@@ -82,7 +82,13 @@ else
             <h2 class="rg-panel-title">What Rigging found</h2>
             @if (check.Message is not null)
             {
-                <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@check.Message</MudAlert>
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">
+                    @HostAlertRefusal.Words(check.Message)
+                    @if (HostAlertRefusal.IsAbout(check.Message))
+                    {
+                        <a class="rg-link" href="@Links.AgentAlerts(_hostId)">@HostAlertRefusal.LinkText</a>
+                    }
+                </MudAlert>
             }
             @foreach (var finding in check.Findings)
             {
@@ -165,7 +171,13 @@ else
                 }
                 else
                 {
-                    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@(result.Message ?? "It didn't install.")</MudAlert>
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">
+                        @(HostAlertRefusal.Words(result.Message) ?? "It didn't install.")
+                        @if (HostAlertRefusal.IsAbout(result.Message))
+                        {
+                            <a class="rg-link" href="@Links.AgentAlerts(_hostId)">@HostAlertRefusal.LinkText</a>
+                        }
+                    </MudAlert>
                 }
             }
         </section>
