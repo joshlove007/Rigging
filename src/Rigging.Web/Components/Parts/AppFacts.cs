@@ -239,6 +239,11 @@ public static class AppFacts
             }
         }
 
+        if (app.Backups.Failed)
+        {
+            issues.Add(new Issue(Tone.Warn, $"{app.Name}'s last backup failed", app.Backups.Text, Links.App(app.HostId, app.AppId), "See backups"));
+        }
+
         var unserved = app.Route.Routes.Any(r => r is { Enabled: true, Served: false });
         if (unserved || app.Route.State is RouteState.NotServed or RouteState.Disabled or RouteState.Maintenance)
         {

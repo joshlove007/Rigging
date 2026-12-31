@@ -187,7 +187,16 @@ public static partial class StatusChips
     public static StatusChip Backups(BackupStatus backups)
     {
         ArgumentNullException.ThrowIfNull(backups);
-        return new StatusChip("unknown", ChipTone.Neutral, "Rigging v0 doesn't know about backups yet");
+        var (label, tone) = backups.State switch
+        {
+            _ when backups.Failed => ("last failed", ChipTone.Bad),
+            BackupState.BackedUp => ("backed up", ChipTone.Good),
+            BackupState.Partly => ("partly backed up", ChipTone.Warning),
+            BackupState.None => ("no backup", ChipTone.Warning),
+            BackupState.NothingToBackUp => ("no data", ChipTone.Neutral),
+            _ => ("unknown", ChipTone.Neutral),
+        };
+        return new StatusChip(label, tone, backups.Text);
     }
 
     public static IReadOnlyList<StatusChip> Exposure(AppStatus app)

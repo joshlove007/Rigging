@@ -136,6 +136,8 @@ internal static class ChannelCommands
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var backups = new AppBackupOperations(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out, TimeProvider.System);
             using var alertTransport = new AlertTransport(TimeProvider.System);
             using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
             var alertLoop = alerts.RunAsync(stop.Token);
@@ -158,6 +160,7 @@ internal static class ChannelCommands
                 Azure = azure,
                 Proxy = proxy,
                 Library = library,
+                Backups = backups,
                 Apps = apps,
                 Jobs = jobs,
                 Router = router,
