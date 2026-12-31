@@ -258,33 +258,61 @@ public sealed class TlsExpirySourceTests
         return X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), null);
     }
 
-    /// <summary>A TLS server on loopback (IPv4 and IPv6) that picks its certificate by the SNI name it's sent.</summary>
+    /// <summary>
+    /// A TLS server on loopback (IPv4 and IPv6, one port) that picks its certificate by the SNI name it's sent.
+    /// Loopback only, never "any": "localhost" may resolve to either address, and listening beyond this machine would
+    /// make Windows Firewall ask about the test host.
+    /// </summary>
     private sealed class TlsServer : IAsyncDisposable
     {
-        private readonly TcpListener _listener;
+        private readonly List<TcpListener> _listeners;
         private readonly CancellationTokenSource _stop = new();
         private readonly Task _loop;
 
         private TlsServer(Func<string?, X509Certificate2> choose)
         {
-            _listener = new TcpListener(IPAddress.IPv6Any, 0);
-            _listener.Server.DualMode = true;
-            _listener.Start();
-            _loop = Task.Run(() => LoopAsync(choose, _stop.Token));
+            _listeners = Listen();
+            _loop = Task.WhenAll(_listeners.Select(l => Task.Run(() => LoopAsync(l, choose, _stop.Token))));
         }
 
-        public int Port => ((IPEndPoint)_listener.LocalEndpoint).Port;
+        public int Port => ((IPEndPoint)_listeners[0].LocalEndpoint).Port;
 
         public static TlsServer Start(Func<string?, X509Certificate2> choose) => new(choose);
 
-        private async Task LoopAsync(Func<string?, X509Certificate2> choose, CancellationToken ct)
+        // IPv4 loopback on a free port, then IPv6 loopback on the same one (when the machine has IPv6); retried if
+        // something else took that port on IPv6 in between.
+        private static List<TcpListener> Listen()
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                var v4 = new TcpListener(IPAddress.Loopback, 0);
+                v4.Start();
+                if (!Socket.OSSupportsIPv6)
+                {
+                    return [v4];
+                }
+
+                var v6 = new TcpListener(IPAddress.IPv6Loopback, ((IPEndPoint)v4.LocalEndpoint).Port);
+                try
+                {
+                    v6.Start();
+                    return [v4, v6];
+                }
+                catch (SocketException) when (attempt < 10)
+                {
+                    v4.Stop();
+                }
+            }
+        }
+
+        private static async Task LoopAsync(TcpListener listener, Func<string?, X509Certificate2> choose, CancellationToken ct)
         {
             while (!ct.IsCancellationRequested)
             {
                 TcpClient client;
                 try
                 {
-                    client = await _listener.AcceptTcpClientAsync(ct);
+                    client = await listener.AcceptTcpClientAsync(ct);
                 }
                 catch (Exception e) when (e is OperationCanceledException or SocketException or ObjectDisposedException)
                 {
@@ -315,7 +343,11 @@ public sealed class TlsExpirySourceTests
         public async ValueTask DisposeAsync()
         {
             await _stop.CancelAsync();
-            _listener.Stop();
+            foreach (var listener in _listeners)
+            {
+                listener.Stop();
+            }
+
             await _loop;
             _stop.Dispose();
         }
