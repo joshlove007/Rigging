@@ -123,6 +123,40 @@ public sealed class ExpiryRulesTests
         Assert.Null(ExpiryRules.CertificateSoonWithin(null));
     }
 
+    [Fact]
+    public void A_stuck_short_certificate_warns_once_then_once_more_when_it_expires()
+    {
+        // Issued once and never renewed: the 40-hour warning, then "expired", and nothing in between or twice.
+        var life = TimeSpan.FromHours(160);
+        var certificate = Certificate(Now + life, life);
+        WarningState? state = null;
+        var raised = new List<(int Threshold, double HoursLeft)>();
+        for (var at = Now; at < Now + life + TimeSpan.FromDays(2); at = at.AddMinutes(30))
+        {
+            (state, var raise) = ExpiryWarnings.Decide(certificate, state, at);
+            if (raise is { } threshold)
+            {
+                raised.Add((threshold, (Now + life - at).TotalHours));
+            }
+        }
+
+        Assert.Equal([(1, 40.0), (0, 0.0)], raised);
+    }
+
+    [Theory]
+    // Between 2.5 and 3.25 days the first threshold is 2 or 3 whole days, but the exact quarter decides.
+    [InlineData(10.0, 61.0, null)]
+    [InlineData(10.0, 60.0, 2)]
+    [InlineData(13.0, 79.0, null)]
+    [InlineData(13.0, 78.0, 3)]
+    [InlineData(13.0, 77.5, 3)]
+    public void The_first_threshold_is_the_exact_quarter(double lifeDays, double hoursLeft, int? reached)
+    {
+        var life = TimeSpan.FromDays(lifeDays);
+
+        Assert.Equal(reached, ExpiryRules.Reached(Certificate(Now.AddHours(hoursLeft), life), Now));
+    }
+
     private static ExpiryItem Certificate(DateTimeOffset notAfter, TimeSpan life) =>
         new($"tls:{notAfter.Ticks}", "*.example.com", "TLS certificate", [], notAfter, Lifetime: life,
             SoonDays: ExpiryRules.CertificateSoonDaysFor(life), SoonWithin: ExpiryRules.CertificateSoonWithin(life));

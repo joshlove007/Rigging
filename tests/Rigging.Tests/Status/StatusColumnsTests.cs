@@ -83,6 +83,21 @@ public sealed class StatusColumnsTests
         Assert.Equal(state, StatusColumns.Certificate("photos.example.com", cert, Now).State);
     }
 
+    [Theory]
+    [InlineData(5.5, "The certificate for photos.example.com expires in 6 hours")]
+    [InlineData(0.5, "The certificate for photos.example.com expires within the hour")]
+    [InlineData(30.0, "The certificate for photos.example.com expires in 1 day")]
+    public void On_its_last_day_a_certificate_counts_hours(double hoursLeft, string text)
+    {
+        var notAfter = Now.AddHours(hoursLeft);
+        var cert = new CertificateStatus("photos.example.com", 443, true, "R11", ["photos.example.com"], notAfter, true, null,
+            notAfter.AddHours(-160));
+
+        var check = StatusColumns.Certificate("photos.example.com", cert, Now);
+        Assert.Equal(CertificateState.Expiring, check.State);
+        Assert.Equal(text, check.Text);
+    }
+
     [Fact]
     public void Without_a_start_date_a_certificate_is_expiring_under_14_days()
     {

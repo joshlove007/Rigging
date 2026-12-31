@@ -33,7 +33,7 @@ public static class ExpiryRules
         lifetime is { } life ? Math.Clamp((int)Math.Floor(life.TotalDays / 4), 1, CertificateSoonDays) : CertificateSoonDays;
 
     /// <summary>
-    /// That first threshold exactly: a quarter of the life (40 hours for a 6-day certificate, not a whole day rounded),
+    /// That first threshold exactly: a quarter of the life (40 hours for a 160-hour certificate, not a whole day rounded),
     /// at most 21 days. Null when the lifetime isn't known.
     /// </summary>
     public static TimeSpan? CertificateSoonWithin(TimeSpan? lifetime) =>
