@@ -1,4 +1,4 @@
-# Rigging v1 design: "Wire this app"
+# Rigging v1 design: "Rig this app"
 
 **Status: Proposed, 2026-12-23 (revision 7, after several critique rounds).** It builds on the
 agreed v0 design ([design.md](design.md)) and changes none of its rules. Section numbers like "§5.3" point into
@@ -26,7 +26,7 @@ works through HomePort's gate, has a tab and a health check, its DNS and certifi
 
 | # | Decision | Why |
 | --- | --- | --- |
-| D1 | One "Wire this app" is **one Rigging plan with three phases**: agent phase A (safe, no restart), then a HomePort plan, then agent phase B (the restart). Two approvals: on the host for the agent's steps, in HomePort for HomePort's | Nothing is exposed or broken while waiting, and phase A is safe to leave in place when an outcome is unknown |
+| D1 | One "Rig this app" is **one Rigging plan with three phases**: agent phase A (safe, no restart), then a HomePort plan, then agent phase B (the restart). Two approvals: on the host for the agent's steps, in HomePort for HomePort's | Nothing is exposed or broken while waiting, and phase A is safe to leave in place when an outcome is unknown |
 | D2 | The host approval covers the whole Rigging plan, HomePort's part included as information. Phase B starts after the agent's own **readiness check** through the edge | It's a readiness check, not evidence: HomePort or the edge path can fake it. That only changes **when** already-approved steps run, never **what** runs |
 | D3 | The control plane's word is trusted **only in the safe direction** ("hold", "roll back what this approval did"), and **only a status read from HomePort settles HomePort's part**. Unreachable is never "cancelled" | The saga survives outages without guessing (v1 §3.5) |
 | D4 | v1 approval mode is **host CLI only**. TOTP plus check code and SHIP stay designed (§5.3) but ship later | Smallest thing that meets "a compromised UI can't apply"; still well under five minutes |
@@ -836,7 +836,7 @@ The tab's group follows the gate group (User for `open` and `lan-only`). Later, 
     credentialed CORS for the host's origin only, `no-store`, and the badge's `tone` (Rigging asked for one word,
     matching `dock:badge`);
   - a `rigging.wire` surface (minimum height 160) whose `dock:context` subjects are a host name, a container **by
-    name** (Rigging recreates containers, so an id goes stale) or a project, so HomePort can offer "Wire this app" in
+    name** (Rigging recreates containers, so an id goes stale) or a project, so HomePort can offer "Rig this app" in
     its gate's "Add app" panel. It never changes anything itself: its button opens Rigging's Wire form;
   - Apps, Hosts and Plans as sections; approvals and sign-in always open top level, never in the frame. A look-alike
     approval page in the pane gains nothing, because v1 approves agent plans only on the host (v1 §3.3).
@@ -1152,4 +1152,4 @@ built-ins is built**, so it can check the handover against its code.
 | Install an app from a recipe | The "add a new app" flow (§9) | In OwnWaters, Arcane installs and Rigging wires | **Out for now**; revisit after the built-in route |
 
 Until the built-in route lands, a standalone Rigging discovers apps and shows their status, health, DNS and
-certificates; "Wire this app" needs a router, so it needs HomePort.
+certificates; "Rig this app" needs a router, so it needs HomePort.

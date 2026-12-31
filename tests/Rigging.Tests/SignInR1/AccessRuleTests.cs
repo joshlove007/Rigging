@@ -66,7 +66,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         using var fromOutside = await GetAsync(client, "/settings", Outside, session: token);
 
         Assert.Equal(HttpStatusCode.OK, fromLan.StatusCode);
-        Assert.Contains("signed in with a local break-glass account", await fromLan.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.Contains("signed in with a local account", await fromLan.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         Assert.Equal(HttpStatusCode.Redirect, fromOutside.StatusCode);
         Assert.StartsWith(SignInPaths.SignIn, fromOutside.Headers.Location?.OriginalString, StringComparison.Ordinal);
     }
@@ -85,7 +85,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         Assert.Equal(SignInResult.NeedsCode, await flow.CheckPasswordAsync(Http(scope, Lan), "glass-outside", Password, "/"));
 
         var audit = await WithDbAsync(fixture.App, db => db.Audit.Where(a => a.Action == "admin.signin.failed").Select(a => a.Details).ToListAsync(Ct));
-        Assert.Contains("admin glass-outside, break-glass sign-in from outside the local networks", audit);
+        Assert.Contains("admin glass-outside, local account sign-in from outside the local networks", audit);
     }
 
     [Fact]
@@ -191,7 +191,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.Unauthorized, api.StatusCode);
         if (allowed)
         {
-            Assert.DoesNotContain("signed in with a local break-glass account", await page.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+            Assert.DoesNotContain("signed in with a local account", await page.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         }
     }
 

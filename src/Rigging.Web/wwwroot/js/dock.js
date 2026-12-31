@@ -28,7 +28,7 @@ const SECTIONS = [
   { id: 'settings', label: 'Settings', path: '/settings', icon: '/dock/sections/settings.svg' },
 ];
 // Other addresses that are part of a section.
-const ALIASES = { '/wire': 'apps', '/library': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
+const ALIASES = { '/rig': 'apps', '/wire': 'apps', '/library': 'apps', '/connections': 'settings', '/system': 'settings', '/audit': 'settings' };
 
 const meta = document.querySelector('meta[name="rigging-dock-hosts"]');
 const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$/.test(o));

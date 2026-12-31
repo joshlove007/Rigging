@@ -220,14 +220,14 @@ else if (_options is { } options)
             </section>
 
             <section class="rg-panel mb-3" aria-labelledby="who">
-                <h2 id="who" class="rg-panel-title">Who gets in</h2>
+                <h2 id="who" class="rg-panel-title">Access</h2>
                 @if (_gate && _homePort)
                 {
                     <MudSelect T="string" @bind-Value="_access" Label="Sign-in" Variant="Variant.Outlined" Margin="Margin.Dense">
-                        <MudSelectItem T="string" Value="@WireAccess.SignIn">Everyone signs in</MudSelectItem>
-                        <MudSelectItem T="string" Value="@WireAccess.LanOpen">No sign-in at home, sign-in from outside</MudSelectItem>
-                        <MudSelectItem T="string" Value="@WireAccess.LanOnly">Only from home, no sign-in</MudSelectItem>
-                        <MudSelectItem T="string" Value="@WireAccess.Public">Anyone on the internet, no sign-in</MudSelectItem>
+                        @foreach (var access in WireAccess.All)
+                        {
+                            <MudSelectItem T="string" Value="@access">@WireAccess.Name(access)</MudSelectItem>
+                        }
                     </MudSelect>
                     @if (_access == WireAccess.Public)
                     {
@@ -236,7 +236,7 @@ else if (_options is { } options)
                 }
                 @if (UsesGroup)
                 {
-                    <MudSelect T="int" @bind-Value="_group" Label="@(_gate ? "Which group" : "Who sees the tab")" Variant="Variant.Outlined" Margin="Margin.Dense">
+                    <MudSelect T="int" @bind-Value="_group" Label="@(_gate ? "Who gets in" : "Who sees the tab")" Variant="Variant.Outlined" Margin="Margin.Dense">
                         @foreach (var group in suggestion.Groups)
                         {
                             <MudSelectItem T="int" Value="group.Id">@group.Name</MudSelectItem>
@@ -536,13 +536,7 @@ else if (_options is { } options)
     private string AccessText()
     {
         var group = _options?.Suggestion.Groups.FirstOrDefault(g => g.Id == _group)?.Name ?? "Admins only";
-        return _access switch
-        {
-            WireAccess.LanOpen => $"Open at home; {group} sign in from outside",
-            WireAccess.LanOnly => "Only from home",
-            WireAccess.Public => "Anyone, no sign-in",
-            _ => $"{group} sign in",
-        };
+        return _access is WireAccess.LanOnly or WireAccess.Public ? WireAccess.Name(_access) : $"{WireAccess.Name(_access)} ({group})";
     }
 
     private void OnRunChanged(WireRun run)
