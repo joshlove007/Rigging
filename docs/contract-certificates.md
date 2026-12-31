@@ -40,8 +40,6 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
    - `id` is a plain lowercase name, `[a-z0-9][a-z0-9-]{0,62}`.
    - `names`: a name is allowed if it equals, or is under, HomePort's app domain, its cookie domain or the host in its
      public address. For a wildcard, the part after `*.` is tested. The public address's parent domain never counts.
-     As in C23, HomePort's additional hosts are excluded, and so is any exact name that another owner's tab or gate
-     item uses.
      DNS names only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
      first label, and IP addresses are refused.
    - HomePort creates a new key (ECDSA P-256 by default) for this request and keeps it pending. The key is stored
@@ -89,9 +87,11 @@ A new certificate from Rigging never silently takes a name away from one an admi
 
 Keys aren't in backups, so HomePort comes back without the key. `GET` reports `needs-certificate` for that `id`, and
 Rigging starts a new request by itself, as its first step, within its Let's Encrypt count. Until then HomePort
-serves a self-signed certificate. HomePort sends HSTS, so browsers won't accept that certificate on the public name: it
-is for reaching HomePort on its LAN address (an IP or a local name that never got HSTS), which is the documented way in
-for an admin after a restore.
+serves a self-signed certificate. HomePort sends HSTS, so browsers won't accept that certificate on the public name.
+The way in for an admin is HomePort's local address: an admin sets it up as part of HomePort's HTTPS work, HomePort
+asks for it before HTTPS can be turned on, and sign-in there is with a local password, because single sign-on and
+passkeys are tied to the public name. HomePort doesn't answer on other addresses today; it builds this with its HTTPS
+work.
 
 ## Rules carried over from the folder draft
 
