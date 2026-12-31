@@ -74,6 +74,11 @@ internal static partial class AgentSocketEndpoint
         using (socket)
         using (peer)
         {
+            if (hostId is not null)
+            {
+                connections.NoteSource(hostId, HostAddressDetection.FromConnection(http, HostAddressDetection.OwnGateways()));
+            }
+
             if (hostId is null || !await connections.RunAsync(hostId, agentKey!, socket, peer!, stop.Token))
             {
                 if (hostId is not null)

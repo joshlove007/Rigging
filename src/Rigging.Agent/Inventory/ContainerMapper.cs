@@ -229,7 +229,8 @@ internal static class ContainerMapper
                 .Where(n => !string.IsNullOrEmpty(n?.Name))
                 .Select(n => new NetworkInfo(
                     n.Name!,
-                    [.. (n.IPAM?.Config ?? []).Select(c => ParseSubnet(c?.Subnet)).OfType<string>().Distinct(StringComparer.Ordinal)]))
+                    [.. (n.IPAM?.Config ?? []).Select(c => ParseSubnet(c?.Subnet)).OfType<string>().Distinct(StringComparer.Ordinal)],
+                    n.Driver))
                 .OrderBy(n => n.Name, StringComparer.Ordinal)];
 
     private static string? ParseSubnet(string? subnet)

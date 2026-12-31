@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Rigging.Contracts;
 using Rigging.Web.Data;
+using Rigging.Web.Status;
 
 namespace Rigging.Web.Agents;
 
@@ -179,7 +180,14 @@ public sealed partial class InventoryRefresh(
         record.SnapshotJson = JsonSerializer.Serialize(snapshot, RiggingJson.Options);
         record.HostFactsJson = JsonSerializer.Serialize(facts, RiggingJson.Options);
         host.LastSeenAt = time.GetUtcNow();
+        var found = HostAddressDetection.Pick(facts.Addresses, connections.SourceAddress(hostId), snapshot.Networks);
+        var moved = await HostWirings.SetDetectedAsync(db, host, found, ct);
         await db.SaveChangesAsync(ct);
+        if (moved)
+        {
+            changes.Notify();
+        }
+
         return true;
     }
 

@@ -44,6 +44,23 @@ public sealed partial class AgentConnections(
     private readonly System.Threading.Channels.Channel<string> _connected =
         System.Threading.Channels.Channel.CreateUnbounded<string>();
 
+    private readonly ConcurrentDictionary<string, string> _sources = new(StringComparer.Ordinal);
+
+    /// <summary>Where the host's agent last connected from, when that's the host's own LAN address.</summary>
+    internal string? SourceAddress(string hostId) => _sources.GetValueOrDefault(hostId);
+
+    internal void NoteSource(string hostId, string? address)
+    {
+        if (address is null)
+        {
+            _sources.TryRemove(hostId, out _);
+        }
+        else
+        {
+            _sources[hostId] = address;
+        }
+    }
+
     private readonly Lock _handshakeLock = new();
     private readonly Dictionary<string, int> _handshakesByAddress = new(StringComparer.Ordinal);
     private int _handshakes;

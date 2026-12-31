@@ -74,9 +74,12 @@ else
 
         <section class="rg-panel" aria-labelledby="network">
             <h2 id="network" class="rg-panel-title">Network</h2>
-            <MudTextField T="string" @bind-Value="_addresses" Label="This host's IP address" Placeholder="192.168.1.10" Variant="Variant.Outlined"
-                          Margin="Margin.Dense" autocomplete="off" HelperText="Used for links to apps and for rigging them. Separate several with commas." />
-            @if (_suggested is not null && string.IsNullOrWhiteSpace(_addresses))
+            <MudTextField T="string" @bind-Value="_addresses" Label="This host's IP address" Variant="Variant.Outlined"
+                          Placeholder="@(_detected.Count > 0 ? string.Join(", ", _detected) : "192.168.1.10")"
+                          Margin="Margin.Dense" autocomplete="off" HelperText="@(_detected.Count > 0
+                              ? $"Rigging found {string.Join(", ", _detected)} and uses it while this is empty."
+                              : "Used for links to apps and for rigging them. Separate several with commas.")" />
+            @if (_suggested is not null && string.IsNullOrWhiteSpace(_addresses) && !_detected.Contains(_suggested))
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">
                     Your HomePort routes send this host's ports to <strong>@_suggested</strong>.
@@ -296,6 +299,7 @@ else
     private KeyAction? _stepUpFor;
     private string? _stepUpCode;
     private string? _addresses;
+    private IReadOnlyList<string> _detected = [];
     private bool _edge;
     private string? _edgeContainer;
     private string? _editError;
@@ -316,6 +320,7 @@ else
 
         var id = _loadedId = HostId;
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
+        _detected = [];
         (_secrets, _recoveryKey, _unlockKey, _unlockError) = (null, null, null, null);
         (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
         _report = Status.Latest;
@@ -333,7 +338,8 @@ else
             }
 
             (_host, _report) = (host, report);
-            (_addresses, _edge, _edgeContainer) = (string.Join(", ", wiring.Addresses), wiring.RunsEdge, wiring.EdgeContainer);
+            (_addresses, _edge, _edgeContainer) = (string.Join(", ", wiring.Typed), wiring.RunsEdge, wiring.EdgeContainer);
+            _detected = InUse(wiring);
             if (json is not null && ReadSnapshot(json) is { } snapshot)
             {
                 (_networks, _containers, _secrets) = (snapshot.Networks, snapshot.Containers ?? [], snapshot.Secrets);
@@ -420,12 +426,13 @@ else
         var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == id).Select(i => i.SnapshotJson).FirstOrDefaultAsync(_cts.Token);
         var report = await Status.GetAsync(_cts.Token);
         var facts = _facts ?? (host is { Connected: true } ? (await Format.HostFactsAsync(Agents, [id], _cts.Token)).GetValueOrDefault(id) : null);
+        var wiring = await HostWirings.GetAsync(db, id, _cts.Token);
         if (id != HostId)
         {
             return;
         }
 
-        (_host, _report, _facts) = (host, report, facts);
+        (_host, _report, _facts, _detected) = (host, report, facts, InUse(wiring));
         if (json is not null && ReadSnapshot(json) is { } snapshot)
         {
             (_networks, _containers, _secrets) = (snapshot.Networks, snapshot.Containers ?? [], snapshot.Secrets);
@@ -445,6 +452,10 @@ else
             return null;
         }
     }
+
+    // What Rigging found that it would use with nothing typed (none when another host claims it too); with something
+    // typed, everything it found.
+    private static IReadOnlyList<string> InUse(HostWiring wiring) => wiring.Typed.Count == 0 ? wiring.Addresses : wiring.Detected;
 
     // The IP most HomePort gate routes use for ports this host publishes: almost always the host's own address.
     private async Task<string?> SuggestAddressAsync()
@@ -499,11 +510,13 @@ else
             }
 
             await HostWirings.SetAsync(db, id, wiring, actor, Client.Address, _cts.Token);
+            var saved = await HostWirings.GetAsync(db, id, _cts.Token);
             Status.MarkStale();
             var report = await Status.GetAsync(_cts.Token);
             if (id == HostId)
             {
                 _addresses = string.Join(", ", wiring.Addresses);
+                _detected = InUse(saved);
                 _suggested = null;
                 _report = report;
             }

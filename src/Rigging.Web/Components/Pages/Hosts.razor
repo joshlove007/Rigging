@@ -178,7 +178,8 @@ else
             var broken = apps.Count(a => AppFacts.State(a.Status).Tone == Tone.Bad);
             var containers = apps.Sum(a => a.Containers.Count);
             var facts = _facts.GetValueOrDefault(host.Id);
-            var addresses = _wirings.GetValueOrDefault(host.Id)?.Addresses ?? [];
+            var wiring = _wirings.GetValueOrDefault(host.Id) ?? HostWiring.None;
+            var addresses = wiring.Addresses;
             <a class="rg-host-card" href="@Links.Host(host.Id)" @key="host.Id">
                 <header>
                     <MudIcon Icon="@Icons.Material.Outlined.Dns" Class="rg-host-icon" />
@@ -192,7 +193,7 @@ else
                     <dt>Docker</dt>
                     <dd>@(facts?.DockerVersion ?? "unknown")@(facts?.DiskFreeBytes is { } free ? $" · {Format.Bytes(free)} free" : "")</dd>
                     <dt>Address</dt>
-                    <dd>@(addresses.Count > 0 ? string.Join(", ", addresses) : "not set yet")</dd>
+                    <dd>@(addresses.Count > 0 ? string.Join(", ", addresses) + (wiring.FromDetection ? " (found)" : "") : "not set yet")</dd>
                     <dt>Running</dt>
                     <dd class="@(broken > 0 ? "rg-text-bad" : "")">
                         @Format.Count(apps.Count, "app"), @Format.Count(containers, "container")@(broken > 0 ? $", {broken} stopped or unhealthy" : "")

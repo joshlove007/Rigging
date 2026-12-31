@@ -220,6 +220,7 @@ internal sealed class DockerNetwork
 
     /// <summary>Only Compose's project label is read, to tell which project made it. Never reported.</summary>
     public IReadOnlyDictionary<string, string>? Labels { get; init; }
+    public string? Driver { get; init; }
     public DockerIpam? IPAM { get; init; }
 }
 
