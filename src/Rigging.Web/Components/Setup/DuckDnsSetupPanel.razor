@@ -22,9 +22,13 @@
     {
         <MudAlert Severity="Severity.Info" Dense="true">A host's agent keeps the DuckDNS token. <a href="/hosts">Add a host</a> first.</MudAlert>
     }
+    else if (_receivers.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">Update this host's agent to keep secrets, then come back to add DuckDNS.</MudAlert>
+    }
     else if (_result is { Ok: true } done)
     {
-        <MudAlert Severity="@(done.AddressSet ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-2">@done.Message</MudAlert>
+        <MudAlert Severity="@(done.AddressSet && !done.Warning ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-2">@done.Message</MudAlert>
         <p class="rg-strong">What's next</p>
         <ol class="rg-steps">
             <li>On your router, forward port 443 to this host. With UniFi connected, the <a href="/network">Network page</a> can add the forward for you.</li>
@@ -40,10 +44,10 @@
             <li>Copy the <em>token</em> at the top of that page and paste it here with your name.</li>
         </ol>
         <div class="rg-field-row">
-            @if (_hosts.Count > 1)
+            @if (_receivers.Count > 1)
             {
                 <MudSelect T="string" @bind-Value="_hostId" Label="Host whose agent keeps it" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy">
-                    @foreach (var host in _hosts)
+                    @foreach (var host in _receivers)
                     {
                         <MudSelectItem T="string" Value="@host.HostId">@host.Name</MudSelectItem>
                     }
@@ -82,6 +86,7 @@
 
     private readonly CancellationTokenSource _cts = new();
     private IReadOnlyList<ConnectionHost>? _hosts;
+    private IReadOnlyList<ConnectionHost> _receivers = [];
     private string? _hostId, _name, _token;
     private DuckDnsSetupResult? _result;
     private bool _busy;
@@ -96,7 +101,9 @@
         try
         {
             _hosts = [.. (await Connections.ListConnectionsAsync(_cts.Token)).Hosts.Where(h => h.Connected)];
-            _hostId = _hosts.FirstOrDefault()?.HostId;
+            // Only agents that can keep a secret, so nobody types a token for a host that can't take it.
+            _receivers = [.. _hosts.Where(h => h.CanReceiveSecrets)];
+            _hostId = _receivers.FirstOrDefault()?.HostId;
             StateHasChanged();
         }
         catch (OperationCanceledException)
@@ -107,16 +114,22 @@
 
     private async Task ConnectAsync()
     {
-        var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
-        if (actor is null)
+        // Set before the first await, so a second click while this one runs does nothing.
+        if (_busy)
         {
-            Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
             return;
         }
 
         (_busy, _result) = (true, null);
         try
         {
+            var actor = await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None);
+            if (actor is null)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
+                return;
+            }
+
             _result = await Setup.ConnectAsync(_hostId, _name, _token, actor, CancellationToken.None);
             if (_result.Ok)
             {
