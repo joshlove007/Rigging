@@ -1,0 +1,134 @@
+@using Rigging.Contracts
+@using Rigging.Web.Alerts
+@using Rigging.Web.Apps
+@using Rigging.Web.Auth
+@implements IDisposable
+@inject StacksService Stacks
+@inject AgentAlertsAdmin AgentAlerts
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject CircuitClient Client
+@* Adopt all of a host's compose projects (docs/design-host-control.md A.5, A.8): the list of what will and won't be
+   adopted and why, then one click, which needs a fresh step-up. Nothing in Docker changes. *@
+
+<MudPaper Outlined="true" Class="pa-6 mt-6" aria-labelledby="adopt-all">
+    <MudText Typo="Typo.h6" HtmlTag="h2" id="adopt-all">Adopt all of a host's apps</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+        Adopting lets a host's own agent start, stop and restart an app later, without Arcane. It changes nothing in Docker now.
+    </MudText>
+    @if (_hosts.Count > 0)
+    {
+        <MudSelect T="string" Value="_hostId" ValueChanged="PickAsync" Label="Host" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-2">
+            @foreach (var host in _hosts)
+            {
+                <MudSelectItem Value="@host.Id">@host.Name</MudSelectItem>
+            }
+        </MudSelect>
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => _stepUp = null" />
+        }
+        @if (_problem is { } problem)
+        {
+            <p class="rg-muted rg-small">@problem</p>
+        }
+        else if (_status is { } status)
+        {
+            var ready = status.Projects.Where(p => !p.Adopted && p.Problems.Count == 0).ToList();
+            <MudSimpleTable Dense="true" Class="mb-2">
+                <tbody>
+                    @foreach (var project in status.Projects)
+                    {
+                        <tr>
+                            <td><code>@project.Project</code></td>
+                            <td>@(project.Adopted ? "Adopted already" : project.Problems.Count == 0 ? "Will be adopted" : "Won't be adopted: " + string.Join(" ", project.Problems))</td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || ready.Count == 0)" OnClick="AdoptAllAsync">Adopt @ready.Count</MudButton>
+        }
+    }
+</MudPaper>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<AgentAlertHost> _hosts = [];
+    private string? _hostId, _problem;
+    private StackStatus? _status;
+    private bool _busy;
+    private StepUpNeed? _stepUp;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _hosts = await AgentAlerts.HostsAsync(_cts.Token);
+        if (_hosts.Count > 0)
+        {
+            await PickAsync(_hosts[0].Id);
+        }
+    }
+
+    private async Task PickAsync(string hostId)
+    {
+        _hostId = hostId;
+        try
+        {
+            (_status, _problem) = await Stacks.StatusAsync(hostId, _cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    private async Task AdoptAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/hosts"), forceLoad: true);
+                return;
+            }
+
+            var session = await SessionIdAsync();
+            var (results, problem) = await Stacks.AdoptAllAsync(_hostId!, actor, session, _cts.Token);
+            if (problem == StacksService.ConfirmFirst)
+            {
+                _stepUp = await StepUp.HowAsync(session, "/hosts", _cts.Token);
+                return;
+            }
+
+            Snackbar.Add(problem ?? $"Adopted {results.Count(r => r.Ok)} of {results.Count}.", problem is null && results.All(r => r.Ok) ? Severity.Success : Severity.Warning);
+            await PickAsync(_hostId!);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ConfirmStepUpAsync(string? code)
+    {
+        if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
+        {
+            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+            return;
+        }
+
+        _stepUp = null;
+        await AdoptAllAsync();
+    }
+
+    public void Dispose() => _cts.Cancel();
+}

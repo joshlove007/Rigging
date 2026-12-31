@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
-using Rigging.Web.Mail;
+using Rigging.Contracts.Mail;
 
 namespace Rigging.Web.Auth;
 

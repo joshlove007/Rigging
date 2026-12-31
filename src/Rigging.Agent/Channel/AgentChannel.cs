@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Acme;
@@ -14,6 +15,7 @@ using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
 using Rigging.Agent.Secrets;
 using Rigging.Agent.Settings;
+using Rigging.Agent.Stacks;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -78,6 +80,12 @@ internal sealed class AgentChannel(
 
     /// <summary>The secret store's recovery key, and its metadata in the inventory.</summary>
     internal StoreOperations? Store { get; init; }
+
+    /// <summary>The agent's own alert target (FEAT-008).</summary>
+    internal AgentAlerts? Alerts { get; init; }
+
+    /// <summary>The project registry, adopt and release, and the container settings.</summary>
+    internal StackOperations? Stacks { get; init; }
 
     public Uri SocketUri
     {
@@ -420,10 +428,55 @@ internal sealed class AgentChannel(
                     ? Ok(await ChangedAsync(Task.FromResult(Store.Recovery(recovery)), r =>
                         $"store.recovery {(recovery.Saved ? "saved" : recovery.SealedRecoveryKey is not null ? "unlock" : recovery.Replace ? "replaced" : "shown")}: {(r.Ok ? "done" : r.Message)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AlertsGet when Alerts is not null:
+                return Ok(Alerts.View());
+            case AgentOps.AlertsSave when Alerts is not null:
+                return ChannelMessages.ReadBody<AgentAlertSaveArgs>(args) is
+                {
+                    Channel.Length: > 0 and <= 20, Values: not null and { Count: <= 20 },
+                } alert
+                    && alert.Values.All(v => v.Key.Length <= 40 && (v.Value?.Length ?? 0) <= 500)
+                    && (alert.SealedSecrets?.All(v => v.Key.Length <= 40 && (v.Value?.Length ?? 0) <= 4096) ?? true)
+                    && (alert.SealedSecrets?.Count ?? 0) <= 5
+                    ? Ok(await ChangedAsync(Task.FromResult(Alerts.Save(alert)),
+                        r => $"alerts.save {ReadCommands.TerminalSafe(alert.Channel)}: {(r.Ok ? "saved, pending" : r.Message)}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AlertsTest when Alerts is not null:
+                return Ok(await ChangedAsync(Alerts.TestAsync(ct), r => $"alerts.test: {r.Message}"));
+            case AgentOps.AlertsConfirm when Alerts is not null:
+                return ChannelMessages.ReadBody<AgentAlertConfirmArgs>(args) is { Code.Length: > 0 and <= 32 } confirm
+                    ? Ok(await ChangedAsync(Task.FromResult(Alerts.Confirm(confirm.Code)), r => $"alerts.confirm: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AlertsRemove when Alerts is not null:
+                return Ok(await ChangedAsync(Task.FromResult(Alerts.Remove()), r => $"alerts.remove: {r.Message}"));
+            case AgentOps.AlertsCancel when Alerts is not null:
+                return Ok(await ChangedAsync(Task.FromResult(Alerts.Cancel()), r => $"alerts.cancel: {r.Message}"));
+            case AgentOps.StackStatus when Stacks is not null:
+                return Ok(await Stacks.StatusAsync(ct));
+            case AgentOps.StackAdopt when Stacks is not null:
+                return ReadStack(args) is { } adopt
+                    ? Ok(await ChangedAsync(Stacks.AdoptAsync(adopt, ct), r => $"stack.adopt {adopt.Project}{(adopt.Plan is null ? " (plan)" : "")}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StackRelease when Stacks is not null:
+                return ReadStack(args) is { } release
+                    ? Ok(await ChangedAsync(Stacks.ReleaseAsync(release), r => $"stack.release {release.Project}{(release.Plan is null ? " (plan)" : "")}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StackSettings when Stacks is not null:
+                return ChannelMessages.ReadBody<StackSettingsArgs>(args) is { Kind.Length: > 0 and <= 40, Value: not null and { Length: <= 400 } } change
+                    ? Ok(await ChangedAsync(Stacks.SettingsAsync(change), r => $"stack.settings {ReadCommands.TerminalSafe(change.Kind)} {ReadCommands.TerminalSafe(change.Value)}{(change.Cancel ? " cancel" : "")}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);
         }
     }
+
+    // A compose project name as Docker allows it, and a plan hash when there is one.
+    private static StackArgs? ReadStack(JsonElement args) =>
+        ChannelMessages.ReadBody<StackArgs>(args) is { Project: { Length: > 0 and <= 100 } project } stack
+        && project.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_') && char.IsAsciiLetterOrDigit(project[0])
+        && (stack.Plan is null || (stack.Plan.Length == 64 && stack.Plan.All(char.IsAsciiHexDigitLower)))
+            ? stack
+            : null;
 
     private static ConnectionArgs? ReadConnection(JsonElement args) =>
         ChannelMessages.ReadBody<ConnectionArgs>(args) is

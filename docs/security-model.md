@@ -22,8 +22,9 @@ wiring plans (design §5) come in v1.
    `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
-   `proxy.delete`, `router.forward.save`, `router.forward.delete` and `store.recovery`; it reads reverse proxy rules
-   with `proxy.rules`.
+   `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
+   alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
+   with `proxy.rules`, its alert target with `alerts.get` and its project registry with `stack.status`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
@@ -115,6 +116,45 @@ What it doesn't protect against: the agent must open its store without anyone ty
 as the agent's user, or as root on the host, can read the machine key and every secret, as it could before. And by
 the machine key sits in the state folder, so a backup of the whole folder can open the store on its own. Leave
 `secret-store.key` out of backups kept elsewhere, and keep the recovery key.
+
+## The agent's own alerts
+
+Each agent can keep its own alert target (ntfy, Pushover or email) and send alerts to it itself, so a compromised
+control plane can't hide what's done on a host (FEAT-008, [design-host-control.md](design-host-control.md) A.4).
+
+- The target, its secrets included, lives in the agent's secret store under the reserved prefix `rigging/`. Only the
+  agent writes those entries: `connections.save` and every other op that takes a name or a sealed secret refuses them,
+  and the store itself refuses them from any other caller.
+- A target counts as working only once a test alert reached a person: the test carries a code the admin types back
+  (five tries, 30 minutes). Container writes (stage 2) need a working target.
+- Moving or removing a working target is a widening change: the agent records the time on its own clock, warns the
+  current target at once, and puts the change in effect only after 15 minutes, telling the old target again then. A
+  new target must also have passed its test. Cancelling a waiting change works at once.
+- Saving or removing a target from the UI needs a fresh step-up. Testing, typing the code and cancelling don't.
+- What the agent sends goes only to https addresses (ntfy, Pushover) or the mail server given, never to loopback,
+  link-local or metadata addresses, and to LAN addresses only when the target allows it. Messages hold no secrets.
+
+## The project registry (stage 1 of container writes)
+
+Stage 1 of [design-host-control.md](design-host-control.md) adds the agent's own record of which compose projects it
+may act on, with no Docker writes yet.
+
+- `/state/projects.json` is owner-only and carries an HMAC keyed by the reserved secret-store entry
+  `rigging/registry-hmac`, which the agent makes itself. It catches corruption and casual edits, not someone who can
+  already read the state folder. A file that doesn't check out is reported as damaged and never written over.
+- `stack.adopt` records a project only if its compose files are inside a folder allowed in Settings > Containers and
+  readable by the agent, no container is privileged, on the host network or PID namespace, given devices, added
+  capabilities or the Docker socket, no volume uses another driver or mount options, no image is protected, and
+  Arcane (when set up) doesn't list it. It's a plan: the agent shows the steps and a hash, and the click with that hash
+  does it only if nothing moved (`stack.basis-moved`). An encrypted copy of the compose files and `.env` (at most
+  256 KB) goes into the secret store as `compose-snapshot`; nothing is copied in plain text. `stack.release` forgets
+  both. Neither changes Docker.
+- Adding an allowed folder or removing a protected image you added waits 15 minutes on the agent's clock and alerts
+  the agent's target at once; removing a folder or adding a protected image applies at once. The built-in protected
+  images (Rigging, its agent and socket proxy, Arcane, HomePort, SHIP, Vaultwarden) can't be removed.
+- The agent probes which write calls its Docker path lets through, on a random container name that can't exist
+  (the proxy's 403 means blocked, Docker's 404 means allowed), and alerts when that changes. The NAS keeps its
+  GET-only proxy, so it shows "writes not available".
 
 ## DNS writes (optional)
 

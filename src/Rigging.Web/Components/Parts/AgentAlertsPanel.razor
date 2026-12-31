@@ -1,0 +1,347 @@
+@using System.Globalization
+@using Rigging.Contracts
+@using Rigging.Web.Alerts
+@using Rigging.Web.Auth
+@implements IDisposable
+@inject AgentAlertsAdmin Admin
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject CircuitClient Client
+@* Each host agent's own alert target (FEAT-008). The agent sends these itself, so they still come if Rigging is
+   compromised. Saving or removing a target asks for your second factor; moving a working one takes 15 minutes. *@
+
+<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="agent-alerts">
+    <header class="rg-card-head">
+        <MudText Typo="Typo.h6" HtmlTag="h2" id="agent-alerts">Alerts from each host's agent</MudText>
+        @if (_view is { } badge)
+        {
+            <StatusBadge Status="@(badge.Working ? Tone.Good : Tone.Warn)" Label="@(badge.Working ? "Working" : "Not set up")" />
+        }
+    </header>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+        Each agent keeps its own alert target and sends to it itself, so a compromised Rigging can't hide what it does on
+        a host. Rigging can't change containers on a host until its target passed a test. Moving or removing a working
+        target takes 15 minutes, and the old target is told.
+    </MudText>
+
+    @if (_hosts.Count == 0)
+    {
+        <p class="rg-muted rg-small">No hosts yet.</p>
+    }
+    else
+    {
+        <MudSelect T="string" Value="_hostId" ValueChanged="PickAsync" Label="Host" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-4">
+            @foreach (var host in _hosts)
+            {
+                <MudSelectItem Value="@host.Id">@host.Name</MudSelectItem>
+            }
+        </MudSelect>
+
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="CancelStepUp" />
+        }
+
+        @if (_problem is { } problem)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-2">@problem</MudAlert>
+        }
+        else if (_view is { } view)
+        {
+            @if (view.Active is { } active)
+            {
+                <p>Alerts go to <strong>@active.Destination</strong> as "@active.Label"@(active.ConfirmedAt is { } at ? $", confirmed {Local(at)}" : "").</p>
+            }
+            else
+            {
+                <p>No working alert target: this host's agent can't alert you itself.</p>
+            }
+
+            @if (view.Pending is { } pending)
+            {
+                <MudAlert Severity="Severity.Info" Class="mb-2">
+                    @if (pending.Target is { } next)
+                    {
+                        <p>
+                            Waiting: alerts to <strong>@next.Destination</strong>.
+                            @(pending.Tested ? "Its test passed." : "Send a test alert and type its code.")
+                            @if (view.Active is not null)
+                            {
+                                <text> It takes over at @Local(pending.EffectiveAt) at the earliest. </text>@WarningWords(pending.Warning)
+                            }
+                        </p>
+                    }
+                    else
+                    {
+                        <p>Waiting: the alert target goes at @Local(pending.EffectiveAt) at the earliest. @WarningWords(pending.Warning)</p>
+                    }
+                    <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="_busy" OnClick="CancelAsync">Cancel this change</MudButton>
+                </MudAlert>
+            }
+
+            @if (view.Active is not null || view.Pending?.Target is not null)
+            {
+                <div class="d-flex gap-2 align-center flex-wrap mb-2">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestAsync">Send test alert</MudButton>
+                    <MudTextField T="string" @bind-Value="_code" Label="Code from the test alert" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  autocomplete="off" MaxLength="32" Immediate="true" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_code))" OnClick="ConfirmCodeAsync">Confirm</MudButton>
+                </div>
+            }
+
+            <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">@(view.Active is null ? "Set the alert target" : "Move the alerts somewhere else")</MudText>
+            @if (!view.CanReceiveSecrets)
+            {
+                <p class="rg-muted rg-small">This host's agent can't receive secrets from the UI. Update it and pair it again.</p>
+            }
+            <MudSelect T="string" @bind-Value="_channel" Label="Send with" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2">
+                <MudSelectItem Value="@AgentAlertChannels.Ntfy">ntfy</MudSelectItem>
+                <MudSelectItem Value="@AgentAlertChannels.Pushover">Pushover</MudSelectItem>
+                <MudSelectItem Value="@AgentAlertChannels.Email">Email</MudSelectItem>
+            </MudSelect>
+            <MudTextField @bind-Value="_label" Label="This host's name in the alerts" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" MaxLength="40" />
+            @switch (_channel)
+            {
+                case AgentAlertChannels.Ntfy:
+                    <MudTextField @bind-Value="_server" Label="Server" Placeholder="https://ntfy.sh" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" />
+                    <MudTextField @bind-Value="_topic" Label="Topic" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" autocomplete="off"
+                                  HelperText="A different one from Rigging's own, long and random." />
+                    <MudTextField @bind-Value="_token" Label="Access token (optional)" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" autocomplete="new-password" />
+                    <MudSwitch @bind-Value="_lan" Color="Color.Primary" Label="Allow LAN addresses" />
+                    break;
+                case AgentAlertChannels.Pushover:
+                    <MudTextField @bind-Value="_userKey" Label="User key" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" autocomplete="off" />
+                    <MudTextField @bind-Value="_appToken" Label="Application API token" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" autocomplete="off" />
+                    break;
+                default:
+                    <MudTextField @bind-Value="_host" Label="Mail server" Placeholder="mail.example.com" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" />
+                    <MudSelect T="string" @bind-Value="_security" Label="Security" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2">
+                        <MudSelectItem Value="@("tls")">TLS (port 465)</MudSelectItem>
+                        <MudSelectItem Value="@("starttls")">STARTTLS (port 587)</MudSelectItem>
+                        <MudSelectItem Value="@("none")">None (port 25, no password)</MudSelectItem>
+                    </MudSelect>
+                    <MudTextField @bind-Value="_port" Label="Port (optional)" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" />
+                    <MudTextField @bind-Value="_username" Label="User name (optional)" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" autocomplete="off" />
+                    <MudTextField @bind-Value="_password" Label="Password (optional)" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" autocomplete="new-password" />
+                    <MudTextField @bind-Value="_from" Label="From address" Placeholder="rigging@example.com" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" />
+                    <MudTextField @bind-Value="_to" Label="Send to" Placeholder="you@example.com" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-2" />
+                    <MudSwitch @bind-Value="_lan" Color="Color.Primary" Label="Allow LAN addresses" />
+                    break;
+            }
+            <div class="d-flex gap-2 mt-2">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !view.CanReceiveSecrets)" OnClick="SaveAsync">Save</MudButton>
+                @if (view.Active is not null)
+                {
+                    <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy" OnClick="RemoveAsync">Remove the target</MudButton>
+                }
+            </div>
+
+            @if (view.Recent.Count > 0)
+            {
+                <MudSimpleTable Dense="true" Class="mt-4">
+                    <thead><tr><th>When</th><th>Alert</th><th>Result</th></tr></thead>
+                    <tbody>
+                        @foreach (var d in view.Recent)
+                        {
+                            <tr>
+                                <td>@Local(d.At)</td>
+                                <td>@d.Title</td>
+                                <td><StatusBadge Label="@(d.Delivered ? "Delivered" : "Failed")" Status="@(d.Delivered ? Tone.Good : Tone.Bad)" /> <span class="rg-muted rg-small">@d.Detail</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+        }
+    }
+</MudPaper>
+
+@code {
+    private const string Path = "/settings/alerts";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<AgentAlertHost> _hosts = [];
+    private string? _hostId, _problem, _code;
+    private AgentAlertsView? _view;
+    private bool _busy, _lan;
+    private string _channel = AgentAlertChannels.Ntfy, _security = "tls";
+    private string? _label, _server, _topic, _token, _userKey, _appToken, _host, _port, _username, _password, _from, _to;
+    private StepUpNeed? _stepUp;
+    private Func<Task>? _afterStepUp;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _hosts = await Admin.HostsAsync(_cts.Token);
+        if (_hosts.Count > 0)
+        {
+            await PickAsync(_hosts[0].Id);
+        }
+    }
+
+    private async Task PickAsync(string hostId)
+    {
+        _hostId = hostId;
+        _code = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_hostId is null)
+        {
+            return;
+        }
+
+        (_view, _problem) = await Admin.GetAsync(_hostId, _cts.Token);
+    }
+
+    private static string WarningWords(string? warning) => warning switch
+    {
+        AgentAlertWarnings.Sending => "The warning to the current target is still going out; the change waits for it.",
+        AgentAlertWarnings.Delivered => "The current target was warned.",
+        AgentAlertWarnings.Failed => "The warning to the current target failed 3 times. Check that target.",
+        _ => "",
+    };
+
+    private static string Local(DateTimeOffset at) => at.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
+
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    private async Task RunAsync(Func<Rigging.Web.Engine.Actor, string?, Task<AgentAlertReply>> change, Func<Task>? again = null)
+    {
+        if (_hostId is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Path), forceLoad: true);
+                return;
+            }
+
+            var session = await SessionIdAsync();
+            var reply = await change(actor, session);
+            if (!reply.Ok && reply.Message == AgentAlertsAdmin.ConfirmFirst && again is not null)
+            {
+                _stepUp = await StepUp.HowAsync(session, Path, _cts.Token);
+                _afterStepUp = again;
+                return;
+            }
+
+            Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
+            if (reply.View is { } view)
+            {
+                _view = view;
+            }
+            else
+            {
+                await LoadAsync();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task SaveAsync()
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal) { ["label"] = _label ?? "", ["allowLan"] = _lan ? "true" : "false" };
+        var secrets = new Dictionary<string, string>(StringComparer.Ordinal);
+        switch (_channel)
+        {
+            case AgentAlertChannels.Ntfy:
+                values["server"] = _server ?? "";
+                (secrets["topic"], secrets["token"]) = (_topic ?? "", _token ?? "");
+                break;
+            case AgentAlertChannels.Pushover:
+                (secrets["userKey"], secrets["appToken"]) = (_userKey ?? "", _appToken ?? "");
+                break;
+            default:
+                (values["host"], values["security"], values["port"], values["username"], values["from"], values["to"]) =
+                    (_host ?? "", _security, _port ?? "", _username ?? "", _from ?? "", _to ?? "");
+                secrets["password"] = _password ?? "";
+                break;
+        }
+
+        var (hostId, channel) = (_hostId!, _channel);
+        return RunAsync(async (actor, session) =>
+        {
+            var reply = await Admin.SaveAsync(hostId, channel, values, secrets, actor, session, _cts.Token);
+            if (reply.Ok)
+            {
+                // The secrets are with the agent now; the page doesn't keep them.
+                _topic = _token = _userKey = _appToken = _password = null;
+            }
+
+            return reply;
+        }, SaveAsync);
+    }
+
+    private Task RemoveAsync() =>
+        RunAsync((actor, session) => Admin.RemoveAsync(_hostId!, actor, session, _cts.Token), RemoveAsync);
+
+    private Task TestAsync() => RunAsync((actor, _) => Admin.TestAsync(_hostId!, actor, _cts.Token));
+
+    private Task CancelAsync() => RunAsync((actor, _) => Admin.CancelAsync(_hostId!, actor, _cts.Token));
+
+    private Task ConfirmCodeAsync()
+    {
+        var code = _code ?? "";
+        return RunAsync(async (actor, _) =>
+        {
+            var reply = await Admin.ConfirmAsync(_hostId!, code, actor, _cts.Token);
+            if (reply.Ok)
+            {
+                _code = null;
+            }
+
+            return reply;
+        });
+    }
+
+    private async Task ConfirmStepUpAsync(string? code)
+    {
+        _busy = true;
+        bool confirmed;
+        try
+        {
+            confirmed = await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token);
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        if (!confirmed)
+        {
+            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+            return;
+        }
+
+        var again = _afterStepUp;
+        (_stepUp, _afterStepUp) = (null, null);
+        if (again is not null)
+        {
+            await again();
+        }
+    }
+
+    private void CancelStepUp() => (_stepUp, _afterStepUp) = (null, null);
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

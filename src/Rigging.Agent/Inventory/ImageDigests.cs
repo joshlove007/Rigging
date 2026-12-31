@@ -32,7 +32,7 @@ internal static partial class ImageDigests
 
     // "lscr.io/linuxserver/sonarr:latest" -> "lscr.io/linuxserver/sonarr"; "nginx" and "docker.io/nginx" ->
     // "docker.io/library/nginx", which is how Docker Hub names its official images.
-    private static string Repository(string reference)
+    internal static string Repository(string reference)
     {
         var name = reference.Split('@')[0];
         var lastSlash = name.LastIndexOf('/');

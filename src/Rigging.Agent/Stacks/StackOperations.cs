@@ -1,0 +1,404 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Rigging.Agent.Alerts;
+using Rigging.Agent.Secrets;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Stacks;
+
+/// <summary>
+/// <c>stack.status</c>, <c>stack.adopt</c>, <c>stack.release</c> and <c>stack.settings</c> (docs/design-host-control.md,
+/// stage 1). Adopting records an existing compose project in the agent's registry and keeps an encrypted copy of its
+/// compose files and <c>.env</c>; releasing forgets both. Neither changes anything in Docker. Each is a plan: asked
+/// without a hash, the agent says what it would do and the hash of that; asked with the hash, it does it only if
+/// everything the plan was made from is still the same (<see cref="StackCodes.BasisMoved"/> otherwise).
+/// </summary>
+internal sealed class StackOperations(
+    IAgentOperations operations,
+    Func<CancellationToken, Task<ArcaneProjects>> arcane,
+    ProjectRegistry registry,
+    HostControlSettings settings,
+    SecretStore store,
+    AgentAlerts alerts,
+    Func<CancellationToken, Task<IReadOnlyList<WriteCall>>> probe,
+    TimeProvider time)
+{
+    public const int MaxSnapshotBytes = 256 * 1024;
+    internal const string SnapshotPrefix = SecretStore.ReservedPrefix + "snapshots/";
+    internal const string ProbeName = SecretStore.ReservedPrefix + "write-probe";
+    private static readonly SecretUse Use = new("agent", "registry", "Project registry");
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    /// <summary>Reads a compose file at its host path; null when it can't be read. Tests swap in their own.</summary>
+    internal Func<string, byte[]?> ReadFile { get; init; } = ReadRegularFile;
+
+    private sealed record Snapshot(IReadOnlyDictionary<string, string> Files);
+
+    // What an adoption would record, or why it can't happen.
+    private sealed record Candidate(RegistryEntry? Entry, Snapshot? Snapshot, IReadOnlyList<string> Problems, IReadOnlyList<string> Services);
+
+    public async Task<StackStatus> StatusAsync(CancellationToken ct)
+    {
+        var state = settings.Current();
+        var (entries, problem) = registry.Read();
+        var inventory = await operations.InventoryListAsync(ct);
+        var projects = await ArcaneNamesAsync(ct);
+        var names = inventory.Containers.Select(c => c.Compose?.Project).OfType<string>().Concat(entries.Select(e => e.Project))
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        var list = new List<StackProject>();
+        foreach (var name in names)
+        {
+            var entry = entries.FirstOrDefault(e => e.Project == name);
+            var candidate = entry is null ? Consider(name, inventory, projects, state) : null;
+            list.Add(new StackProject(name, entry is not null, entry?.Executor, entry?.Source, entry?.AdoptedAt,
+                entry?.Services.Select(s => s.Name).ToList() ?? candidate!.Services, candidate?.Problems ?? []));
+        }
+
+        var calls = await ProbeAsync(ct);
+        return new StackStatus(list, calls, calls.All(c => c.State == ProbeStates.Allowed), Docker.DockerWriteClient.ProxyLines,
+            state.Folders, ProtectedImages.Defaults, state.Protected, HostControlSettings.PendingOf(state), alerts.IsWorking,
+            time.GetUtcNow(), problem);
+    }
+
+    public Task<StackReply> SettingsAsync(StackSettingsArgs args) => Task.FromResult(settings.Apply(args));
+
+    public async Task<StackReply> AdoptAsync(StackArgs args, CancellationToken ct)
+    {
+        if (registry.Read().Problem is { } damaged)
+        {
+            return new(false, damaged, StackCodes.RegistryDamaged);
+        }
+
+        if (registry.Find(args.Project) is not null)
+        {
+            return new(true, $"{args.Project} is already adopted.");
+        }
+
+        var inventory = await operations.InventoryListAsync(ct);
+        var candidate = Consider(args.Project, inventory, await ArcaneNamesAsync(ct), settings.Current());
+        if (candidate.Entry is null)
+        {
+            var code = candidate.Problems.Any(p => p.StartsWith("Arcane", StringComparison.Ordinal)) ? StackCodes.ExecutorIsArcane
+                : candidate.Problems.Any(p => p.StartsWith("Protected", StringComparison.Ordinal)) ? StackCodes.Protected
+                : StackCodes.NotAllowed;
+            return new(false, $"{args.Project} can't be adopted: {string.Join(" ", candidate.Problems)}", code);
+        }
+
+        var entry = candidate.Entry;
+        var plan = Plan(AgentOps.StackAdopt, entry,
+        [
+            $"Records {entry.Project} ({Count(entry.Services.Count, "service")}: {string.Join(", ", entry.Services.Select(s => s.Name))}) as adopted, run by this agent.",
+            $"Keeps an encrypted copy of {Count(candidate.Snapshot!.Files.Count, "file")} ({string.Join(", ", candidate.Snapshot.Files.Keys.Select(Path.GetFileName))}) for un-adopting and spotting changes.",
+            "Nothing in Docker changes: no container is restarted, relabelled or recreated.",
+        ]);
+        if (args.Plan is null)
+        {
+            return new(true, "Here's the plan.", Plan: plan);
+        }
+
+        if (args.Plan != plan.Hash)
+        {
+            return new(false, $"{entry.Project} changed since the plan was made. Look at the new plan.", StackCodes.BasisMoved, plan);
+        }
+
+        try
+        {
+            var added = false;
+            registry.Change(entries =>
+            {
+                if (entries.Any(e => e.Project == entry.Project))
+                {
+                    return entries;
+                }
+
+                added = true;
+                return [.. entries, entry with { AdoptedAt = time.GetUtcNow() }];
+            });
+            if (added)
+            {
+                store.ChangeReserved(new Dictionary<string, SecretPut?>
+                {
+                    [SnapshotPrefix + entry.Project] = new(SecretKinds.ComposeSnapshot, JsonSerializer.Serialize(candidate.Snapshot, Json), [Use]),
+                });
+            }
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        {
+            return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
+        }
+
+        alerts.Send(new AgentAlert("project adopted", $"Rigging adopted {entry.Project} on this host, plan {plan.Hash[..8]}. Nothing in Docker changed.", Urgent: false));
+        return new(true, $"Adopted {entry.Project}. Nothing in Docker changed.", Plan: plan);
+    }
+
+    public Task<StackReply> ReleaseAsync(StackArgs args)
+    {
+        var (entries, damaged) = registry.Read();
+        if (damaged is not null)
+        {
+            return Task.FromResult(new StackReply(false, damaged, StackCodes.RegistryDamaged));
+        }
+
+        if (entries.FirstOrDefault(e => e.Project == args.Project) is not { } entry)
+        {
+            return Task.FromResult(new StackReply(true, $"{args.Project} isn't adopted."));
+        }
+
+        var plan = Plan(AgentOps.StackRelease, entry,
+        [
+            $"Forgets {entry.Project}: its registry entry and the saved copy of its compose files.",
+            "Nothing in Docker changes. Rigging can't change its containers again until it's adopted again.",
+        ]);
+        if (args.Plan is null)
+        {
+            return Task.FromResult(new StackReply(true, "Here's the plan.", Plan: plan));
+        }
+
+        if (args.Plan != plan.Hash)
+        {
+            return Task.FromResult(new StackReply(false, $"{entry.Project} changed since the plan was made. Look at the new plan.", StackCodes.BasisMoved, plan));
+        }
+
+        try
+        {
+            registry.Change(list => [.. list.Where(e => e.Project != entry.Project)]);
+            store.ChangeReserved(new Dictionary<string, SecretPut?> { [SnapshotPrefix + entry.Project] = null });
+        }
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        {
+            return Task.FromResult(new StackReply(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder."));
+        }
+
+        alerts.Send(new AgentAlert("project released", $"Rigging released {entry.Project} on this host, plan {plan.Hash[..8]}. Nothing in Docker changed.", Urgent: false));
+        return Task.FromResult(new StackReply(true, $"Released {entry.Project}. Nothing in Docker changed.", Plan: plan));
+    }
+
+    private Candidate Consider(string project, InventorySnapshot inventory, (IReadOnlySet<string>? Names, string? Problem) arcaneProjects, HostControlSettings.State state)
+    {
+        var containers = inventory.Containers.Where(c => c.Compose?.Project == project).OrderBy(c => c.Name, StringComparer.Ordinal).ToList();
+        var services = containers.Select(c => c.Compose!.Service).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var problems = new List<string>();
+        if (containers.Count == 0)
+        {
+            return new(null, null, ["There's no compose project of that name on this host."], []);
+        }
+
+        if (arcaneProjects.Problem is { } arcaneProblem)
+        {
+            problems.Add($"Arcane is set up but couldn't be asked about its projects ({arcaneProblem})");
+        }
+        else if (arcaneProjects.Names?.Contains(project) == true)
+        {
+            problems.Add("Arcane manages this project, so Arcane does its changes.");
+        }
+
+        foreach (var c in containers)
+        {
+            var name = c.Name;
+            if (!c.Inspected)
+            {
+                problems.Add($"{name} couldn't be fully inspected.");
+                continue;
+            }
+
+            if (ProtectedImages.IsProtected(c.Image.Reference, state.Protected))
+            {
+                problems.Add($"Protected: {name} runs {ProtectedImages.Repository(c.Image.Reference)}.");
+            }
+
+            var risk = c.Risk;
+            var risky = new[]
+            {
+                risk.Privileged ? "privileged" : null, risk.HostNetwork ? "host network" : null, risk.HostPid ? "host PID" : null,
+                risk.DockerSocketMounted ? "the Docker socket" : null, risk.Devices ? "host devices" : null,
+                risk.CapAdd.Count > 0 ? "added capabilities" : null,
+            }.OfType<string>().ToList();
+            if (risky.Count > 0)
+            {
+                problems.Add($"{name} uses {string.Join(", ", risky)}.");
+            }
+
+            if (c.Mounts.Any(m => m.Kind == MountKind.Volume && ((m.VolumeDriver ?? "local") != "local" || m.VolumeType is not null)))
+            {
+                problems.Add($"{name} uses a volume with another driver or mount options (a disk or network share).");
+            }
+        }
+
+        var files = containers.SelectMany(c => c.Compose!.ConfigFiles).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+        var snapshot = new Dictionary<string, string>(StringComparer.Ordinal);
+        var recorded = new List<RegistryFile>();
+        if (files.Count == 0)
+        {
+            problems.Add("Docker doesn't say which compose files made it.");
+        }
+        else if (state.Folders.Count == 0)
+        {
+            problems.Add("No folders are allowed yet: add the folder with your compose files in Settings > Containers.");
+        }
+        else
+        {
+            var workingDirs = containers.Select(c => c.Compose!.WorkingDir).OfType<string>().Distinct(StringComparer.Ordinal);
+            var envFiles = workingDirs.Select(d => d.TrimEnd('/') + "/.env").Where(e => !files.Contains(e));
+            var size = 0;
+            foreach (var (path, required) in files.Select(f => (f, true)).Concat(envFiles.Select(f => (f, false))))
+            {
+                if (!Inside(path, state.Folders))
+                {
+                    if (required)
+                    {
+                        problems.Add($"{path} isn't inside an allowed folder.");
+                    }
+
+                    continue;
+                }
+
+                if (ReadFile(path) is not { } bytes)
+                {
+                    if (required)
+                    {
+                        problems.Add($"The agent can't read {path}: mount the allowed folder into the agent at the same path, read-only.");
+                    }
+
+                    continue;
+                }
+
+                size += bytes.Length;
+                snapshot[path] = Encoding.UTF8.GetString(bytes);
+                if (required)
+                {
+                    try
+                    {
+                        recorded.Add(new RegistryFile(path, registry.FileHash(bytes)));
+                    }
+                    catch (AgentRefusal e)
+                    {
+                        problems.Add(e.Message);
+                        break;
+                    }
+                }
+            }
+
+            if (size > MaxSnapshotBytes)
+            {
+                problems.Add("Its compose files and .env are larger than 256 KB together.");
+            }
+        }
+
+        if (problems.Count > 0)
+        {
+            return new(null, null, problems, services);
+        }
+
+        var entry = new RegistryEntry(
+            project,
+            StackSources.Adopted,
+            StackExecutors.Agent,
+            DateTimeOffset.MinValue,
+            recorded,
+            [.. containers.SelectMany(c => c.Mounts).Where(m => m.Kind == MountKind.Bind && m.Source is not null).Select(m => m.Source!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            [.. containers.SelectMany(c => c.Mounts).Where(m => m.Kind == MountKind.Volume && m.VolumeName is not null).Select(m => m.VolumeName!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            [.. services.Select(s =>
+            {
+                var of = containers.Where(c => c.Compose!.Service == s).ToList();
+                var image = of[0].Image;
+                return new RegistryService(s, ProtectedImages.Repository(image.Reference), image.Digest, null,
+                    [.. of.Select(c => c.Id).Order(StringComparer.Ordinal)]);
+            })]);
+        return new(entry, new Snapshot(snapshot), [], services);
+    }
+
+    private StackPlan Plan(string op, RegistryEntry entry, IReadOnlyList<string> steps)
+    {
+        // The basis is the entry as recorded, without when: same containers, digests and file contents, same hash.
+        var canonical = JsonSerializer.Serialize(new { op, entry = entry with { AdoptedAt = DateTimeOffset.MinValue } }, Json);
+        return new StackPlan(op, entry.Project, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))), steps, time.GetUtcNow());
+    }
+
+    private async Task<(IReadOnlySet<string>? Names, string? Problem)> ArcaneNamesAsync(CancellationToken ct)
+    {
+        var projects = await arcane(ct);
+        if (!projects.Configured)
+        {
+            return (null, null);
+        }
+
+        if (projects.Problem is { } problem)
+        {
+            return (null, problem);
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in projects.Projects)
+        {
+            names.Add(p.ComposeName is { Length: > 0 } compose ? compose : p.Name);
+        }
+
+        return (names, null);
+    }
+
+    // The probe's result is remembered, and a change is a tier-0 alert: the proxy now allows more or fewer writes.
+    private async Task<IReadOnlyList<WriteCall>> ProbeAsync(CancellationToken ct)
+    {
+        var calls = await probe(ct);
+        if (calls.Any(c => c.State == ProbeStates.Unknown))
+        {
+            return calls;
+        }
+
+        var allowed = string.Join(",", calls.Where(c => c.State == ProbeStates.Allowed).Select(c => c.Call));
+        var before = store.Get(ProbeName)?.Value;
+        if (before != allowed)
+        {
+            try
+            {
+                store.ChangeReserved(new Dictionary<string, SecretPut?> { [ProbeName] = new(SecretKinds.Other, allowed, [Use]) });
+            }
+            catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+            {
+                return calls;
+            }
+
+            if (before is not null)
+            {
+                alerts.Send(new AgentAlert("socket proxy rules changed",
+                    $"The Docker socket proxy on this host now lets through: {(allowed.Length == 0 ? "no write calls" : allowed.Replace(",", ", ", StringComparison.Ordinal))}. Before: {(before.Length == 0 ? "none" : before.Replace(",", ", ", StringComparison.Ordinal))}."));
+            }
+        }
+
+        return calls;
+    }
+
+    internal static bool Inside(string path, IEnumerable<string> folders) =>
+        path.StartsWith('/') && !path.Split('/').Any(s => s is "." or "..")
+        && folders.Any(f => path.StartsWith(f.TrimEnd('/') + "/", StringComparison.Ordinal));
+
+    // A regular file, not a link (so a link inside an allowed folder can't point outside it), at most the snapshot size.
+    private static byte[]? ReadRegularFile(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.LinkTarget is not null || info.Length > MaxSnapshotBytes)
+            {
+                return null;
+            }
+
+            for (var dir = info.Directory; dir is not null; dir = dir.Parent)
+            {
+                if (dir.LinkTarget is not null)
+                {
+                    return null;
+                }
+            }
+
+            return File.ReadAllBytes(path);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string Count(int n, string what) => n == 1 ? $"1 {what}" : $"{n} {what}s";
+}
