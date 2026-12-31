@@ -32,6 +32,7 @@ tokens that belong to Rigging are in the audit log, by prefix only.
 
 A signed-in admin's browser session can read it too. JSON is camelCase, enums are strings, absent values are left
 out, times are UTC ISO 8601. The OpenAPI document is at `/openapi/v1.json` (same authorization).
+Every call needs a token or a session, except `GET /api/v1/instance` ([C18 amendment](#app-status-for-homeport-c18)).
 
 | Call | Answers |
 | --- | --- |
@@ -75,7 +76,11 @@ Reads are limited to 300 a minute per token (per address for sessions); over tha
 
 ### App status for HomePort (C18)
 
-> **Draft, needs HomePort review and Suite sign-off.** Nothing here is built yet.
+> **Agreed (Rigging #121), not built yet.**
+>
+> The parts marked *Amendment* follow
+> [HomePort #276 §8, draft 4](https://github.com/joshlove007/HomePort/issues/276#issuecomment-8246434938) and Suite's
+> sign-off condition, and each keeps its own marker: **Amendment, needs HomePort review and Suite sign-off.**
 
 HomePort's tab health dot should show **Off**, not **Problem**, when an app was stopped on purpose. Under C21 HomePort
 reads this from Rigging, never from the container manager.
@@ -85,6 +90,8 @@ reads this from Rigging, never from the container manager.
 ```json
 {
   "generatedAt": "2026-12-31T08:59:20Z",
+  "instanceId": "inst_Qm7vX2kP9sLw4TzR8bNc1A",
+  "caller": { "tokenId": "tok_7f3k", "scopes": ["status:read"], "expiresAt": "2027-04-30T00:00:00Z" },
   "items": [
     {
       "appId": "abc123/compose:photos",
@@ -93,14 +100,14 @@ reads this from Rigging, never from the container manager.
       "state": "stopped",
       "since": "2026-12-31T08:12:40Z",
       "observedAt": "2026-12-31T08:59:20Z",
-      "containers": { "running": 0, "stopped": 2, "exited": 0 },
+      "containers": { "running": 0, "stopped": 2, "exited": 0, "unknown": 0 },
       "ownerRefs": ["wire-ab12", "wire-ab12:web"],
       "upstreams": ["http://rg-photos:2283"]
     },
     {
       "appId": "abc123/compose:wiki", "name": "wiki", "host": "nas", "state": "running",
       "since": "2026-12-30T22:01:05Z", "observedAt": "2026-12-31T08:59:20Z",
-      "containers": { "running": 1, "stopped": 0, "exited": 0 }
+      "containers": { "running": 1, "stopped": 0, "exited": 0, "unknown": 0 }
     }
   ]
 }
@@ -108,13 +115,15 @@ reads this from Rigging, never from the container manager.
 
 | Field | Meaning |
 | --- | --- |
-| `generatedAt` | **How old the data is**, not the answer: the oldest inventory refresh among the hosts in the list whose data **isn't stale** (under 3 minutes old). A stale host's items already say `unknown`, so it's left out and one offline host doesn't age the whole answer. If every host is stale, it's the oldest refresh of all, and every item is `unknown`. If the cache stops updating, this stops moving |
+| `generatedAt` | **How old the data is**, not the answer: the oldest inventory refresh among the hosts in the list whose data **isn't stale** (under 3 minutes old). A stale host's items already say `unknown`, so it's left out and one offline host doesn't age the whole answer. If every host is stale, it's the oldest refresh of all, and every item is `unknown`. *Amendment:* with no hosts at all, it's the answer's own time and `items` is empty. If the cache stops updating, this stops moving |
+| `instanceId` | *Amendment.* This Rigging install's id (see **Which Rigging is this?** below) |
+| `caller` | *Amendment.* The token that made this call: `tokenId` (a random public id Rigging gives each token, not part of the token itself, shown in **Settings > Portals**), `scopes[]` (its real scopes, so `["status:read"]`) and `expiresAt`. HomePort stores these instead of believing what it was told |
 | `appId` | The app's id, as in `GET /api/v1/apps` (`<hostId>/<appId>`) |
 | `name`, `host` | The app's and its host's names. Untrusted text, as everywhere |
 | `state` | `running`, `stopped`, `exited` or `unknown` (below) |
 | `since` | When the app entered that state, as far as Rigging knows |
 | `observedAt` | When this app's host data was last refreshed |
-| `containers` | How many of the app's long-running containers are `running`, `stopped` (on purpose) and `exited`, so HomePort can show detail. One-off containers (below) aren't counted |
+| `containers` | How many of the app's long-running containers are `running`, `stopped` (on purpose), `exited` and, *Amendment*, `unknown` (not seen stopping, exited with 0, and not a one-off: the case that makes step 3 below `unknown`), so HomePort can show detail. One-off containers (below) aren't counted |
 | `ownerRefs[]` | The refs of every HomePort entry Rigging made for this app: each gate route (`<rigRef>:<route>`) and its tab (`<rigRef>`), in the format of HomePort #276. Absent where Rigging made none |
 | `upstreams[]` | The addresses HomePort proxies to for this app, listing **only what Rigging itself rigged** (with Rig). Upstreams someone set up by hand or in another tool are never listed. Absent for an app Rigging didn't rig |
 
@@ -148,12 +157,40 @@ the same as `unknown`: HomePort uses its own result.
 minute. The list isn't paged: it's the whole snapshot.
 
 - Every answer, `200` and `304`, has a `Rigging-Generated-At` header with the same value as `generatedAt`.
-- The `ETag` covers the items but **not** `generatedAt` or `observedAt`, so it changes only when something HomePort
-  shows changes.
+- The `ETag` covers the items and (*Amendment*) `instanceId`, but **not** `generatedAt`, `observedAt` or `caller`, so
+  it changes only when something HomePort shows changes, or when it's a different Rigging (a reinstall with the same
+  apps still gets a `200`).
+- *Amendment.* `caller` describes a token. A request from a signed-in admin's browser session has no token, so its
+  answer leaves `caller` out (and a `304` to it has no token headers).
+- *Amendment.* A request with a token and without `If-None-Match` always gets a full `200` with `caller`. HomePort's test call before
+  storing a token never sends `If-None-Match`, so it always sees `caller`. A `304` has no body, so it also carries
+  `Rigging-Token-Id` and `Rigging-Token-Expires` headers for the calling token.
 - Rigging answers `304 Not Modified` to a matching `If-None-Match`. A `304` means the list is still true as of
   `Rigging-Generated-At`, which counts only hosts that aren't stale. Staleness is in the items themselves: when a host
   goes stale its items turn `unknown`, and when it's fresh again they change back, and either way the `ETag` changes
   and HomePort gets a `200`. So one offline host never stops the `304`s for the others, and a `304` is never stale.
+
+**Which Rigging is this?** (*Amendment, needs HomePort review and Suite sign-off.*) Each Rigging install has an
+`instanceId`: **128 random bits from a cryptographically secure random generator**, made once on first start and
+written as `inst_` plus 22 base64url characters. It's
+never derived from anything secret or guessable: no machine id, host name, key or time goes into it. It's kept in
+Rigging's database, so it survives restarts and restores, and it isn't secret. It's in the status answer and in
+**`GET /api/v1/instance`**, the one call that needs no token:
+
+```json
+{ "instanceId": "inst_Qm7vX2kP9sLw4TzR8bNc1A" }
+```
+
+It returns `instanceId` and nothing else: no name, version, host names, host count or settings. It's rate-limited to
+30 calls a minute per address; over that is `429 status.throttled` with `Retry-After`. *Build note:* the limit keys
+on the real client address after `Rigging:TrustedProxies` (as for tokens), and the limiter's memory is bounded, so a
+flood of addresses can't grow it without limit.
+
+*Recommended for HomePort:* when an Admin changes the Rigging address, HomePort first calls `GET /api/v1/instance` at
+the new address, without a token, and compares `instanceId` with the one it stored when the two were connected. Only
+if they match does its test call send a live token there; otherwise it shows the mismatch to the Admin. This guards
+against a mistyped address. It isn't a security check against an attacker, who could copy a public id; the confirmed
+address, TLS and the token's own checks still do that.
 
 **Limits.** 12 calls a minute per token. Over that is `429` with code `status.throttled` and a `Retry-After` header
 in seconds; wait that long before calling again.
@@ -165,34 +202,67 @@ in seconds; wait that long before calling again.
 **The token.** A separate token with the scope `status:read`. It grants this one call and nothing else, and can't be
 combined with any other scope, and never with a write scope (a token asking for `status:read` and anything else, `read` included, is refused when it's made). Any other call with it is `403 auth.scope`.
 
-- **Handing it over.** Rigging creates the token when it connects to HomePort and sends it with HomePort's
-  `PUT /api/admin/v1/integrations/rigging/credential`, as settled in
-  [HomePort #276 §8, draft 3](https://github.com/joshlove007/HomePort/issues/276#issuecomment-8246187873). HomePort
-  owns that API. The body is `{ "token", "scope": "status:read", "expires" }` and carries **no address**: HomePort
-  sends the token only to the Rigging address an Admin confirmed when the two were connected. Rigging first reads
+- **Handing it over** (*Amendment*, draft 4). Rigging creates the token when it connects to HomePort and sends it with
+  HomePort's `PUT /api/admin/v1/integrations/rigging/credential`. HomePort owns that API. The body is the token and
+  nothing else, `{ "token": "..." }`: no scope, expiry or address, so nothing in it can be wrong or made up. HomePort
+  sends the token only to the Rigging address an Admin confirmed in HomePort. Rigging first reads
   `GET /api/admin/v1/integrations/rigging/credential` for its `ETag` and sends the `PUT` with `If-Match`, also the
   first time.
-- **What HomePort needs.** Rigging's own HomePort token needs the scope `integrations:credential`, which a HomePort
+- **What HomePort checks.** Rigging's own HomePort token needs the scope `integrations:credential`, which a HomePort
   Admin grants; without it Rigging shows the handover as **Needs setup** and makes no token. HomePort tries the new
-  token once against `GET /api/v1/status/apps` before storing it: if Rigging refuses it (`422
-  integrations.token-refused`) or can't be reached (`503 integrations.unreachable`), HomePort keeps the old token and
-  Rigging tries again later. `409 integrations.no-address` means no Rigging address is confirmed yet.
+  token once against `GET /api/v1/status/apps` (without `If-None-Match`) and stores the `tokenId`, scopes and expiry
+  from `caller`:
+  - scopes other than exactly `status:read`: `422 integrations.token-too-broad`;
+  - no expiry, or more than 180 days ahead: `422 integrations.token-expiry`;
+  - no `caller` in the answer: `422 integrations.token-unverified`. **So Rigging ships `caller` before its first
+    handover**, and doesn't hand over a token until its own status answer reports it;
+  - Rigging refuses the token: `422 integrations.token-refused`; Rigging can't be reached: `503
+    integrations.unreachable`; no Rigging address confirmed yet: `409 integrations.no-address`.
+  After any `422`, `503` or `409` HomePort keeps the old token, and Rigging revokes the unused new one and tries again
+  later. *Amendment:* when the `PUT` got no answer at all (a timeout or a dropped connection), Rigging reads the `GET`
+  first and revokes the new token only if `tokenId` doesn't name it.
 - **Expiry.** Each token expires 120 days after it's made (HomePort accepts at most 180), so the 90-day rotation always
   has time to spare.
-- **Rotation.** Every 90 days Rigging makes the new token **live first**, sends the `PUT`, and revokes the old one
-  only after HomePort answers `200`. Until then both work. On unpair Rigging revokes its token and sends
-  `DELETE /api/admin/v1/integrations/rigging/credential`.
-- **Removed in HomePort.** If an Admin removes the token in HomePort,
-  `GET /api/admin/v1/integrations/rigging/credential` answers `"state": "none"` with `"removedByAdmin": true`. Rigging
-  then revokes its side and doesn't hand over a new one by itself until an Admin connects the two again. After a
-  restore of HomePort the state is `none` without `removedByAdmin`, and Rigging may hand over a new token by itself.
-- It acts for no admin. It shows under **Settings > Portals**, by prefix, with when it was made, last used, when it
+- **Rotation.** Every 90 days Rigging makes the new token **live first** and sends the `PUT`. It revokes the old one
+  only once HomePort's answer, or a later `GET`, shows a `tokenId` naming the new token. Until then both work.
+- **After a `412`** (the `ETag` was stale), Rigging reads the `GET` again:
+  - `none` with `"removedByAdmin": true`: it stops and doesn't send the token again (see below);
+  - `tokenId` already names the new token: the lost answer was a `200`, so it's done (and the old one is revoked);
+  - anything else: one more try with the fresh `ETag`. If that fails too, Rigging revokes the unused new token
+    (*Amendment*) and waits for the next attempt.
+- **Unpair.** Rigging revokes its token and sends `DELETE /api/admin/v1/integrations/rigging/credential`. Rigging's
+  own `DELETE` leaves `removedByAdmin` false.
+- **Removed by an Admin** (*Amendment*, Suite's sign-off condition, with two fields HomePort adds to its `GET`:
+  `removedAt`, when an Admin removed the token, and `connectedAt`, when an Admin last connected the two in HomePort,
+  both by HomePort's clock).
+  - If the `GET` ever answers `"state": "none"` with `"removedByAdmin": true`, Rigging revokes its side and **keeps its
+    own record** of the removal, holding HomePort's `removedAt`.
+  - While that record stands, Rigging doesn't hand over a token by itself, not even after a HomePort restore.
+  - **Reconnecting in HomePort** clears it: a later `GET` whose `connectedAt` is newer than the recorded `removedAt`.
+    A restore from a backup made before the Remove brings back an older `connectedAt`, so the record stands.
+  - **Reconnect in Rigging** clears it too, and allows one handover even though HomePort still says
+    `removedByAdmin: true`, because an Admin just asked for it. HomePort sets `removedByAdmin` back to false when it
+    stores that token. The action needs a Rigging Admin and a fresh step-up (**Confirm it's you**), and it's in the
+    audit log.
+  - That one handover lasts until HomePort has stored a token. Rigging remembers the `removedAt` the Admin chose to
+    override, and keeps retrying, with backoff, while the `GET` shows that same `removedAt`, so a `503` on the first
+    try doesn't re-record the old removal and stop. A newer `removedAt` means an Admin removed it again: Rigging stops
+    and records the new removal.
+  - **Nothing else clears it.** A `GET` showing `none` without `removedByAdmin` is never enough, since a restore looks
+    exactly like that. Only `connectedAt` later than the recorded `removedAt`, or the Admin's Reconnect in Rigging.
+  - Rigging compares only HomePort's two timestamps with each other, never with its own clock, so a clock difference
+    between the two apps doesn't matter.
+  - This replaces the earlier rule that Rigging may re-send by itself after a restore.
+- **None without `removedByAdmin`**, and no record of an Admin's removal, means Rigging may hand over a new token by
+  itself: after a restore of HomePort, or (*Amendment*) when an Admin changed the Rigging address in HomePort, which
+  deletes the stored token so it never goes to a new place.
+- It acts for no admin. It shows under **Settings > Portals**, by prefix and `tokenId`, with when it was made, last used, when it
   expires and its next rotation, and a **Revoke** button.
 - Making, handing over, rotating, revoking and refusing it are in the audit log, by prefix only.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| <a id="status.throttled"></a>`status.throttled` | 429 | Over 12 calls a minute for this token; see `Retry-After` |
+| <a id="status.throttled"></a>`status.throttled` | 429 | Over 12 calls a minute for this token, or (*Amendment*) over 30 a minute from one address to `GET /api/v1/instance`; see `Retry-After` |
 
 ## MCP, `/mcp`
 
