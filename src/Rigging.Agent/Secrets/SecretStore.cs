@@ -244,13 +244,18 @@ internal sealed partial class SecretStore
             }
 
             byte[] dataKey;
+            var kek = RecoveryKek(normal, envelope.Id);
             try
             {
-                dataKey = OpenBox(RecoveryKek(normal, envelope.Id), envelope.RecoveryKey, Aad(envelope.Id, "recovery"));
+                dataKey = OpenBox(kek, envelope.RecoveryKey, Aad(envelope.Id, "recovery"));
             }
             catch (CryptographicException e)
             {
                 throw new AgentRefusal("That recovery key doesn't open this secret store.", e);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(kek);
             }
 
             try
@@ -391,7 +396,7 @@ internal sealed partial class SecretStore
                     return;
                 }
 
-                WriteEnvelope(opened.Envelope! with { Payload = SealPayload(opened.DataKey!, opened.Envelope!.Id, next) });
+                WriteEnvelope(opened.Envelope! with { Payload = SealPayload(opened.DataKey!, opened.Envelope!, next) });
             }
             finally
             {
@@ -407,7 +412,7 @@ internal sealed partial class SecretStore
     {
         try
         {
-            var plain = OpenBox(dataKey, envelope.Payload, Aad(envelope.Id, "payload"));
+            var plain = OpenBox(dataKey, envelope.Payload, PayloadAad(envelope));
             try
             {
                 return JsonSerializer.Deserialize<Contents>(plain, RiggingJson.Options)?.Items is not null;
@@ -430,6 +435,7 @@ internal sealed partial class SecretStore
         var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
         var recovery = RandomNumberGenerator.GetString(Alphabet, RecoveryLength);
         var dataKey = RandomNumberGenerator.GetBytes(KeyLength);
+        var kek = RecoveryKek(recovery, id);
         var machine = ReadKey();
         try
         {
@@ -439,15 +445,17 @@ internal sealed partial class SecretStore
                 WriteKey(machine);
             }
 
-            WriteEnvelope(new Envelope(
+            var envelope = new Envelope(
                 Version, id, _time.GetUtcNow(),
                 SealBox(machine, dataKey, Aad(id, "machine")),
-                SealBox(RecoveryKek(recovery, id), dataKey, Aad(id, "recovery")),
-                SealPayload(dataKey, id, contents with { PendingRecoveryKey = recovery })));
+                SealBox(kek, dataKey, Aad(id, "recovery")),
+                "");
+            WriteEnvelope(envelope with { Payload = SealPayload(dataKey, envelope, contents with { PendingRecoveryKey = recovery }) });
         }
         finally
         {
             CryptographicOperations.ZeroMemory(dataKey);
+            CryptographicOperations.ZeroMemory(kek);
             if (machine is not null)
             {
                 CryptographicOperations.ZeroMemory(machine);
@@ -502,7 +510,7 @@ internal sealed partial class SecretStore
         byte[]? plain = null;
         try
         {
-            plain = OpenBox(dataKey, envelope.Payload, Aad(envelope.Id, "payload"));
+            plain = OpenBox(dataKey, envelope.Payload, PayloadAad(envelope));
             var contents = JsonSerializer.Deserialize<Contents>(plain, RiggingJson.Options);
             if (contents?.Items is null)
             {
@@ -530,12 +538,12 @@ internal sealed partial class SecretStore
         }
     }
 
-    private static string SealPayload(byte[] dataKey, string id, Contents contents)
+    private static string SealPayload(byte[] dataKey, Envelope envelope, Contents contents)
     {
         var plain = JsonSerializer.SerializeToUtf8Bytes(contents, RiggingJson.Options);
         try
         {
-            return SealBox(dataKey, plain, Aad(id, "payload"));
+            return SealBox(dataKey, plain, PayloadAad(envelope));
         }
         finally
         {
@@ -543,9 +551,25 @@ internal sealed partial class SecretStore
         }
     }
 
-    private static byte[] RecoveryKek(string normalKey, string id) =>
-        HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.ASCII.GetBytes(normalKey), KeyLength, Encoding.ASCII.GetBytes(id),
-            Encoding.ASCII.GetBytes("rigging/secret-store/v1/recovery"));
+    private static byte[] RecoveryKek(string normalKey, string id)
+    {
+        var secret = Encoding.ASCII.GetBytes(normalKey);
+        try
+        {
+            return HKDF.DeriveKey(HashAlgorithmName.SHA256, secret, KeyLength, Encoding.ASCII.GetBytes(id),
+                Encoding.ASCII.GetBytes("rigging/secret-store/v1/recovery"));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    // The payload's tag also covers the rest of the envelope except the machine box (which restore rewraps), so a
+    // changed or damaged recovery box shows the store as damaged when it opens, not on the day it's needed.
+    private static byte[] PayloadAad(Envelope envelope) => Aad(envelope.Id,
+        $"payload\n{envelope.Version}\n{envelope.CreatedAt.UtcTicks}\n"
+        + Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(envelope.RecoveryKey ?? ""))));
 
     // What each box is for is part of its tag, so a box can't be moved to another place in the file or another store.
     private static byte[] Aad(string id, string purpose) => Encoding.ASCII.GetBytes($"rigging/secret-store/v1\n{id}\n{purpose}");

@@ -104,6 +104,8 @@ public sealed class SecretStoreTests : IDisposable
             (With("id", "0000"), SecretStoreStates.Locked),
             (With("machineKey", Flip(envelope["machineKey"].GetString()!)), SecretStoreStates.Locked),
             (With("payload", envelope["recoveryKey"].GetString()!), SecretStoreStates.Damaged),
+            (With("recoveryKey", Flip(envelope["recoveryKey"].GetString()!)), SecretStoreStates.Damaged),
+            (With("createdAt", "2020-01-01T00:00:00+00:00"), SecretStoreStates.Damaged),
             ("{ not json", SecretStoreStates.Damaged),
         })
         {

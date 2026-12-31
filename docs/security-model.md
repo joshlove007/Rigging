@@ -80,9 +80,11 @@ Every secret an agent keeps is in one store in its state folder, never in script
   `secret-store.key`, a separate owner-only file, and once by the recovery key. Each encrypted part is bound to the
   store's id and to its place in the file, so parts can't be swapped around or between stores.
 - **Tampering is caught.** A file that was changed, or a key that doesn't fit, makes the store fail to open: the agent
-  reports it as locked or damaged, uses none of its secrets, and never writes over it.
-- **Tight permissions.** The folder is mode 700 and the files 600, owned by the agent's user, and `run` checks them
-  (and that none is a link) before it starts.
+  reports it as locked or damaged, uses none of its secrets, and never writes over it. The payload's tag also covers
+  the wrapped recovery key, so a damaged copy of it shows up when the store opens, not on the day it's needed.
+- **Tight permissions.** The agent makes the state folder owner-only (700) and creates the store's folder and files
+  owner-only (700 and 600). Before it starts, `run` refuses any of them that's a link, owned by another user, or
+  writable by group or others.
 - **What Rigging sees.** With `inventory.list` the agent reports each secret's name, kind, when it was created and
   changed, when it expires (read from the certificate itself for certificates) and which connection uses it. There's
   no field for a value. Each secret is also bound to the address it was entered for, inside the store, so a save that

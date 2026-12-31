@@ -447,7 +447,9 @@ How to run it is in [deploy/README.md](../deploy/README.md).
 Every secret a host's agent keeps (the Azure DNS client secret, API keys, tokens and passwords of its connections, and
 later its certificates) is in one encrypted store in its state folder: `secrets/store.json`, opened by the key in
 `secret-store.key`. An agent from before the store moves its old secret files into it when it starts, and keeps a copy
-of them until it has checked that everything reads back the same. Nothing changes in the UI.
+of them until it has checked that everything reads back the same. Nothing changes in the UI. Once that's done, an
+older agent image can't read them: rolled back, it runs without its Azure DNS, Arcane and connection secrets. Nothing is
+lost, as the store stays in the state folder, so update the agent again instead of entering the secrets into the old one.
 
 The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
 you to show it: write it down or put it in your password manager, then click **I've saved it**, and the agent forgets
