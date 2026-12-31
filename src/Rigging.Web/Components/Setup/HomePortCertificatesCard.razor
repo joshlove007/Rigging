@@ -88,6 +88,10 @@
                 @if (!view.Rows.Any(r => r.Certificate.IsRiggings))
                 {
                     <p class="rg-small mt-2">Rigging has no certificate in this HomePort yet. Names it's for (each under HomePort's own domain):</p>
+                    @if (_notes.GetValueOrDefault(view.PortalId) is { } note)
+                    {
+                        <p class="rg-small rg-muted">@note</p>
+                    }
                     <div class="d-flex gap-2 align-center">
                         <MudTextField T="string" @bind-Value="_names[view.PortalId]" Label="Names, separated by commas" Variant="Variant.Outlined" Margin="Margin.Dense" />
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
@@ -107,6 +111,7 @@
 
     private List<CertificatesView>? _views;
     private readonly Dictionary<string, string?> _names = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string?> _notes = new(StringComparer.Ordinal);
     private bool _busy;
     private bool _testMode;
 
@@ -141,7 +146,9 @@
         foreach (var portal in portals.Where(p => p.TokenSet))
         {
             views.Add(await Certificates.ReadAsync(portal.Id, CancellationToken.None));
-            _names.TryAdd(portal.Id, Suggest(portal.Url));
+            var (names, note) = Suggest(portal.Url);
+            _names.TryAdd(portal.Id, names);
+            _notes[portal.Id] = note;
         }
 
         _views = views;
@@ -160,21 +167,25 @@
     }
 
     // A guess from HomePort's address: home.example.com suggests *.example.com and example.com. DuckDNS can't prove a
-    // wildcard and its bare name in one order, so there it's the wildcard alone.
-    internal static string? Suggest(Uri? url)
+    // wildcard and its bare name in one order, so there it's the one that covers HomePort's address, and what's left out.
+    internal static (string? Names, string? Note) Suggest(Uri? url)
     {
         if (url?.Host is not { Length: > 0 } host || Uri.CheckHostName(host) != UriHostNameType.Dns)
         {
-            return null;
+            return (null, null);
         }
 
         var labels = host.Split('.');
-        if (host.EndsWith(DuckDnsSetup.Suffix, StringComparison.OrdinalIgnoreCase))
+        var parent = string.Join('.', labels[1..]);
+        if (!host.EndsWith(DuckDnsSetup.Suffix, StringComparison.OrdinalIgnoreCase))
         {
-            return $"*.{(labels.Length > 3 ? string.Join('.', labels[1..]) : host)}";
+            return (labels.Length >= 3 ? $"*.{parent}, {parent}" : host, null);
         }
 
-        return labels.Length >= 3 ? $"*.{string.Join('.', labels[1..])}, {string.Join('.', labels[1..])}" : host;
+        // HomePort at name.duckdns.org itself: no wildcard covers it.
+        return labels.Length == 3
+            ? (host, $"DuckDNS can't prove {host} and *.{host} in one order. This covers HomePort's own address; for names under it, enter *.{host} instead.")
+            : ($"*.{parent}", $"DuckDNS can't prove *.{parent} and {parent} in one order, so {parent} itself isn't covered.");
     }
 
     private static List<string> Split(string? text) =>

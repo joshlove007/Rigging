@@ -55,11 +55,13 @@ public sealed class PairingCommandTests
     {
         var command = PairingCommands.Linux("agent", "http://[fd00::1]:8080", "CODE")!;
 
-        Assert.StartsWith("sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && sudo docker pull agent && composed=$(sudo "
-            + Composed + ") && if [ -n \"$composed\" ]; then echo '", command, StringComparison.Ordinal);
-        Assert.Contains("'; else sudo docker rm -f rigging-agent >/dev/null 2>&1; sudo docker run -d ", command, StringComparison.Ordinal);
+        // Under Compose nothing is changed, so the state folder is only made once that's ruled out.
+        Assert.StartsWith("sudo docker pull agent && composed=$(sudo " + Composed + ") && if [ -n \"$composed\" ]; then echo '",
+            command, StringComparison.Ordinal);
+        Assert.Contains("'; else sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && { sudo docker rm -f rigging-agent >/dev/null 2>&1; sudo docker run -d ",
+            command, StringComparison.Ordinal);
         // An IPv6 address is a glob to zsh unless it's quoted.
-        Assert.EndsWith("run --url 'http://[fd00::1]:8080' --code CODE && sudo docker logs -f rigging-agent; fi", command, StringComparison.Ordinal);
+        Assert.EndsWith("run --url 'http://[fd00::1]:8080' --code CODE && sudo docker logs -f rigging-agent; }; fi", command, StringComparison.Ordinal);
     }
 
     [Fact]

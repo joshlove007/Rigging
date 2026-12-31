@@ -440,11 +440,23 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData("https://home.example.com", "*.example.com, example.com")]
-    [InlineData("https://home.example.duckdns.org:8443", "*.example.duckdns.org")]
-    [InlineData("https://example.duckdns.org", "*.example.duckdns.org")]
-    public void The_suggested_names_are_ones_that_can_be_ordered_together(string homePort, string names) =>
-        Assert.Equal(names, Rigging.Web.Components.Setup.HomePortCertificatesCard.Suggest(new Uri(homePort)));
+    [InlineData("https://home.example.com", "*.example.com, example.com", null)]
+    [InlineData("https://home.example.duckdns.org:8443", "*.example.duckdns.org", "so example.duckdns.org itself isn't covered")]
+    [InlineData("https://example.duckdns.org", "example.duckdns.org", "enter *.example.duckdns.org instead")]
+    public void The_suggested_names_cover_HomePort_and_can_be_ordered_together(string homePort, string names, string? note)
+    {
+        var (suggested, said) = Rigging.Web.Components.Setup.HomePortCertificatesCard.Suggest(new Uri(homePort));
+
+        Assert.Equal(names, suggested);
+        if (note is null)
+        {
+            Assert.Null(said);
+        }
+        else
+        {
+            Assert.Contains(note, said, StringComparison.Ordinal);
+        }
+    }
 
     [Theory]
     [InlineData(true)]

@@ -208,6 +208,31 @@ public sealed class DynamicDnsTests
     }
 
     [Fact]
+    public async Task A_list_that_cant_be_saved_doesnt_stop_a_move()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        await AddAzureAsync(h);
+        Ready(h.Get<DynamicDnsWatcher>());
+        h.Azure.AddA("*", "203.0.113.7");
+        var dns = h.Get<DnsService>();
+        Task<DnsChange> FollowAsync(string from, string to) =>
+            dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", from, to, EngineHarness.Admin, h.Ct);
+        Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct)).State);
+        // The first move, with the keep in effect.
+        h.HomeIp = "203.0.113.8";
+        Assert.Equal(DnsStates.Applied, (await FollowAsync("203.0.113.7", "203.0.113.8")).State);
+
+        // A folder where the list's temporary file goes: every save fails from here on. The next move still happens, and so
+        // does the one after it, off an address that was never saved.
+        Directory.CreateDirectory(Path.Combine(h.StateDirectory, "dns-follow.json.tmp"));
+        h.HomeIp = "203.0.113.9";
+        Assert.Equal(DnsStates.Applied, (await FollowAsync("203.0.113.8", "203.0.113.9")).State);
+        h.HomeIp = "203.0.113.10";
+        Assert.Equal(DnsStates.Applied, (await FollowAsync("203.0.113.9", "203.0.113.10")).State);
+    }
+
+    [Fact]
     public async Task A_move_the_agent_refuses_says_why_on_the_card()
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");

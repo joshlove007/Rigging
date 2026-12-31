@@ -21,11 +21,12 @@ public sealed class PairingTests
 
         Assert.Matches("^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$", code.Code);
         Assert.StartsWith(
-            "sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && sudo docker pull joshlove007/rigging-agent && ", code.Command, StringComparison.Ordinal);
+            "sudo docker pull joshlove007/rigging-agent && ", code.Command, StringComparison.Ordinal);
+        Assert.Contains("else sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && {", code.Command, StringComparison.Ordinal);
         Assert.Contains(
             $"-v /var/lib/rigging-agent:/state -e RIGGING_HOST_ADDRESS=", code.Command, StringComparison.Ordinal);
         Assert.EndsWith(
-            $"joshlove007/rigging-agent run --url 'https://rigging.example.com' --code {code.Code} && sudo docker logs -f rigging-agent; fi",
+            $"joshlove007/rigging-agent run --url 'https://rigging.example.com' --code {code.Code} && sudo docker logs -f rigging-agent; }}; fi",
             code.Command, StringComparison.Ordinal);
         var stored = await AgentTestHost.WithDbAsync(app, db => db.PairingCodes.SingleAsync());
         var bare = code.Code.Replace("-", "", StringComparison.Ordinal);
