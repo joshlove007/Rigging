@@ -134,7 +134,11 @@ turned into spaces and other control, bidi and zero-width characters removed.
   replies once per search within 700 ms, navigation only, and leaves out pages a host may never open. Neither side
   logs or stores the query. **Settings > Portals > Let HomePort's search find apps, containers and hosts** (on by
   default) narrows it to pages (protocol §12.2: the app's admin decides how much search covers).
-- **Shortcuts.** Ctrl+K (Cmd+K on Apple systems) inside docked Rigging opens HomePort's search. There's no pairing page yet: pair by configuration (protocol §10.8) by
+- **Shortcuts.** Ctrl+K (Cmd+K on Apple systems) inside docked Rigging opens HomePort's search.
+
+Standalone, Rigging has the same Ctrl+K quick switcher as HomePort (and a Search pill in the header). It lists Rigging's
+pages and, from two letters on, asks `POST /palette/search` (the same search, same rules, always covering apps,
+containers and hosts) for the rest. There's no pairing page yet: pair by configuration (protocol §10.8) by
 putting the host's origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then
 lets that host frame it and speaks Dock only to it. Sign-in pages, sign-in settings and token management are never
 framed.
