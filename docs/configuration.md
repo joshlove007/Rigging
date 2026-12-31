@@ -443,7 +443,8 @@ it replaces: dynamic DNS follows one address.
 Before a host's agent moves a record, or takes a ticked one, it reads the address itself: it asks `api.ipify.org`,
 `checkip.amazonaws.com` and `ipv4.icanhazip.com`, and two have to agree with what Rigging asked for. So that host has to
 reach at least two of them, from the network whose address the records follow (not through a VPN). If it can't confirm
-the address, nothing moves and the card says why.
+the address, nothing moves and the card says why. A ticked record also only moves off an address the agent has itself
+seen as yours: while anything is ticked it reads the address every hour.
 
 A record that couldn't be updated (the agent was offline, say) is tried again on every check until it is
 (`dns.public-address.retried`). An address the internet can't reach (private, carrier-grade NAT like `100.64.0.1`, or a

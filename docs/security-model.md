@@ -318,7 +318,8 @@ other's keys.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
 - `dns.follow` (dynamic DNS) rewrites one A record from one IPv4 address to another. The agent refuses it unless both
   addresses are public unicast IPv4 (not local, private, CGNAT, multicast, reserved, documentation or 6to4 relay),
-  the new address is this network's own as the agent reads it itself (below),
+  the new address is this network's own as the agent reads it itself (below), a record that isn't Rigging's is on an
+  address the agent has read as this network's before (so one pointed elsewhere since isn't pulled back),
   the record holds exactly the first address (checked with the record's ETag, never a CNAME), and the record is either
   Rigging's own (its mark checks out) or on the agent's own follow list. The apex and wildcards are allowed. The TTL
   and any other metadata on the record set are kept, and a record that isn't Rigging's stays without Rigging's mark.
@@ -336,7 +337,8 @@ other's keys.
 - **This network's address**, for `dns.follow` and `dns.keep`: the agent asks `api.ipify.org`, `checkip.amazonaws.com`
   and `ipv4.icanhazip.com` itself (HTTPS, no redirects, never a local address), and two have to give the same public
   IPv4 address. Nothing Rigging sends counts, neither an address service's URL nor a router connection. When the agent
-  can't confirm the address, it refuses and says why.
+  can't confirm the address, it refuses and says why. While records are on the follow list it also reads the address
+  every hour and keeps the last 50 it saw, in `dns-follow.json`.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
   the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the

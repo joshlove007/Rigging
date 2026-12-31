@@ -178,6 +178,36 @@ public sealed class DynamicDnsTests
     }
 
     [Fact]
+    public async Task A_kept_record_only_moves_off_an_address_that_was_this_networks()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        await AddAzureAsync(h);
+        Ready(h.Get<DynamicDnsWatcher>());
+        h.Azure.AddA("*", "203.0.113.7");
+        var dns = h.Get<DnsService>();
+        Task<DnsChange> KeepWildcardAsync() => dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct);
+        Task<DnsChange> FollowAsync(string from, string to) =>
+            dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", from, to, EngineHarness.Admin, h.Ct);
+        Assert.Equal(DnsStates.Applied, (await KeepWildcardAsync()).State);
+
+        // Pointed somewhere else afterwards: it isn't pulled back, and ticking it again is refused too.
+        h.Azure.AddA("*", "198.51.100.50");
+        var pulled = await FollowAsync("198.51.100.50", "203.0.113.7");
+        Assert.Equal(DnsStates.Refused, pulled.State);
+        Assert.Contains("never read as this network's", pulled.Message, StringComparison.Ordinal);
+        Assert.Equal(DnsStates.Refused, (await KeepWildcardAsync()).State);
+        Assert.Equal("198.51.100.50", h.Azure.A("*"));
+
+        // Back on the address, it follows through one change and then the next.
+        h.Azure.AddA("*", "203.0.113.7");
+        h.HomeIp = "203.0.113.8";
+        Assert.Equal(DnsStates.Applied, (await FollowAsync("203.0.113.7", "203.0.113.8")).State);
+        h.HomeIp = "203.0.113.9";
+        Assert.Equal(DnsStates.Applied, (await FollowAsync("203.0.113.8", "203.0.113.9")).State);
+    }
+
+    [Fact]
     public async Task A_move_the_agent_refuses_says_why_on_the_card()
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");

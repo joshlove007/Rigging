@@ -17,7 +17,8 @@ internal sealed class HomeAddress(HttpMessageHandler handler, TimeProvider time)
 
     private readonly HttpClient _http = new(handler) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 256 };
     private readonly SemaphoreSlim _one = new(1, 1);
-    private (IPAddress? Address, string? Problem, DateTimeOffset At)? _last;
+    // Timed with the elapsed-time counter, so setting the clock back doesn't make a reading last.
+    private (IPAddress? Address, string? Problem, long At)? _last;
 
     /// <summary>How long one reading serves, so moving many records asks once.</summary>
     internal TimeSpan CacheFor { get; set; } = TimeSpan.FromSeconds(30);
@@ -36,7 +37,7 @@ internal sealed class HomeAddress(HttpMessageHandler handler, TimeProvider time)
         await _one.WaitAsync(ct);
         try
         {
-            if (_last is { } last && time.GetUtcNow() - last.At < CacheFor)
+            if (_last is { } last && time.GetElapsedTime(last.At) < CacheFor)
             {
                 return (last.Address, last.Problem);
             }
@@ -49,7 +50,7 @@ internal sealed class HomeAddress(HttpMessageHandler handler, TimeProvider time)
                 : $"This host's agent couldn't confirm this network's public IP address. It asks {string.Join(", ", Services.Select(s => s.Host))} "
                     + "itself, and two of them have to give the same one"
                     + (answers.Count < 2 ? $", but {(answers.Count == 0 ? "none" : "only one")} answered." : ", but they didn't agree.");
-            _last = (address, problem, time.GetUtcNow());
+            _last = (address, problem, time.GetTimestamp());
             return (address, problem);
         }
         finally
