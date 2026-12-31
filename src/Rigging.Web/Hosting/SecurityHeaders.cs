@@ -13,11 +13,12 @@ internal static class SecurityHeaders
     public const string FrameAncestorsSetting = "Rigging:FrameAncestors";
 
     /// <summary>
-    /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: the sign-in pages, where
-    /// passwords are typed, and token management and sign-in settings, where credentials are made (a framing host could
-    /// steer clicks).
+    /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: sign-in (providers won't be
+    /// framed, and <see cref="Auth.FramedSignIn"/> covers a framed request) and Address and framing, which decides who
+    /// may frame Rigging. Every other page, account, token and sign-in settings included, sends the docking list, so
+    /// only a site on it can frame them (Josh's call, 2026-12-31).
     /// </summary>
-    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/tokens", "/settings/sign-in", "/settings/users", "/account"];
+    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/address"];
 
     public static string ContentSecurityPolicy(string frameAncestors) =>
         "default-src 'self'; " +
@@ -34,7 +35,7 @@ internal static class SecurityHeaders
 
     public const string PermissionsPolicy = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()";
 
-    /// <summary>The configured frame ancestors as a CSP source list, <c>'none'</c> when unset.</summary>
+    /// <summary>The frame ancestors in the server's settings (Compose) as a CSP source list, <c>'none'</c> when unset.</summary>
     public static string FrameAncestors(IConfiguration config)
     {
         var origins = (config[FrameAncestorsSetting] ?? string.Empty)
@@ -61,18 +62,22 @@ internal static class SecurityHeaders
         return (uri.IsDefaultPort ? $"{uri.Scheme}://{host}" : $"{uri.Scheme}://{host}:{uri.Port}").ToLowerInvariant();
     }
 
-    public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app, string frameAncestors)
+    /// <summary>
+    /// <paramref name="frameAncestors"/> is read on every request (<see cref="HostingSettings.FrameAncestors"/>), so a
+    /// site added or removed on Settings › Address and framing counts from the next one.
+    /// </summary>
+    public static IApplicationBuilder UseSecurityHeaders(this IApplicationBuilder app, Func<string> frameAncestors)
     {
-        var framedPolicy = ContentSecurityPolicy(frameAncestors);
+        ArgumentNullException.ThrowIfNull(frameAncestors);
         var topLevelPolicy = ContentSecurityPolicy("'none'");
-        var framingAllowed = frameAncestors != "'none'";
-
         return app.Use((context, next) =>
         {
+            var ancestors = frameAncestors();
+            var framingAllowed = ancestors != "'none'";
             var topLevelOnly = !framingAllowed ||
                 TopLevelOnlyPaths.Any(path => context.Request.Path.StartsWithSegments(path, StringComparison.OrdinalIgnoreCase));
             var headers = context.Response.Headers;
-            headers.ContentSecurityPolicy = topLevelOnly ? topLevelPolicy : framedPolicy;
+            headers.ContentSecurityPolicy = topLevelOnly ? topLevelPolicy : ContentSecurityPolicy(ancestors);
             if (topLevelOnly)
             {
                 // For browsers that predate frame-ancestors.

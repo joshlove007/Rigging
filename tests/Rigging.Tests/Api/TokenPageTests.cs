@@ -9,93 +9,101 @@ using static Rigging.Tests.WebAuth.WebAuthSupport;
 namespace Rigging.Tests.Api;
 
 /// <summary>
-/// Token management never shows its controls inside a frame, where a host could cover the page and steer clicks: its
-/// own page is never framable, a framed request gets a notice, and Settings only links to it.
+/// Token management, sign-in settings, users, alerts and the account page work docked (Josh's call, 2026-12-31): they
+/// send the docking list as frame-ancestors like any other page, so only a site on that list can frame them. Sign-in
+/// and Address and framing stay top-level only.
 /// </summary>
 public sealed class TokenPageTests(ApiFixture fixture) : IClassFixture<ApiFixture>
 {
     private const string Host = "https://homeport.example.com";
     private const string Controls = "Create token";
 
-    [Fact]
-    public async Task The_token_page_is_top_level_only_and_shows_its_controls_there()
+    [Theory]
+    [InlineData("document")]
+    [InlineData("iframe")]
+    [InlineData(null)]
+    public async Task The_token_page_shows_its_controls_docked_or_not(string? destination)
     {
         await using var framable = Framable();
-        var session = await SignedInAsync(framable, "tokens-page-top");
+        var session = await SignedInAsync(framable, "tokens-page-" + (destination ?? "unknown"));
         using var client = Client(framable);
 
-        using var response = await GetAsync(client, ApiTokensPage.Path, session, "document");
-        var html = await response.Content.ReadAsStringAsync(Ct);
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.EndsWith("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
-        Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
-        Assert.Contains(Controls, html, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task A_framed_request_for_the_token_page_gets_a_notice_without_controls()
-    {
-        await using var framable = Framable();
-        var session = await SignedInAsync(framable, "tokens-page-framed");
-        using var client = Client(framable);
-
-        using var response = await GetAsync(client, ApiTokensPage.Path, session, "iframe");
+        using var response = await GetAsync(client, ApiTokensPage.Path, session, destination);
         var html = await response.Content.ReadAsStringAsync(Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.EndsWith($"frame-ancestors {Host}", response.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("X-Frame-Options"));
-        Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
-        Assert.Contains($"href=\"{ApiTokensPage.Path}\" target=\"_blank\" rel=\"noopener\">{ApiTokensPage.NewTabText}</a>", html, StringComparison.Ordinal);
-        Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
+        Assert.Contains(Controls, html, StringComparison.Ordinal);
+        Assert.DoesNotContain("in a new tab", html, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/settings/tokens")]
+    [InlineData("/settings/sign-in")]
+    [InlineData("/settings/sign-in/local")]
+    [InlineData("/settings/users")]
+    [InlineData("/settings/alerts")]
+    [InlineData("/account")]
+    public async Task Docked_pages_send_the_docking_list_never_a_wildcard(string path)
+    {
+        await using var framable = Framable();
+        var session = await SignedInAsync(framable, "docked" + path.Replace('/', '-'));
+        using var client = Client(framable);
+
+        using var response = await GetAsync(client, path, session, "iframe");
+        var html = await response.Content.ReadAsStringAsync(Ct);
+        var csp = response.Headers.GetValues("Content-Security-Policy").Single();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.EndsWith($"frame-ancestors {Host}", csp, StringComparison.Ordinal);
+        Assert.DoesNotContain("*", csp[csp.IndexOf("frame-ancestors", StringComparison.Ordinal)..], StringComparison.Ordinal);
+        Assert.False(response.Headers.Contains("X-Frame-Options"));
+        Assert.DoesNotContain("For your safety", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Without_a_docking_list_the_pages_are_still_never_framed()
+    {
+        var session = await SignedInAsync(fixture.App, "docked-none");
+        using var client = Client(fixture.App);
+
+        using var response = await GetAsync(client, ApiTokensPage.Path, session, "document");
+
+        Assert.EndsWith("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+        Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
+    }
+
+    [Theory]
+    [InlineData("/signin")]
+    [InlineData("/settings/address")]
+    public async Task Sign_in_and_framing_stay_top_level_only(string path)
+    {
+        await using var framable = Framable();
+        var session = await SignedInAsync(framable, "top" + path.Replace('/', '-'));
+        using var client = Client(framable);
+
+        using var response = await GetAsync(client, path, session, "document");
+
+        Assert.EndsWith("frame-ancestors 'none'", response.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+        Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
     }
 
     [Theory]
     [InlineData("iframe")]
-    [InlineData(null)]
-    public async Task Docked_or_unsure_settings_only_links_to_token_management_in_a_new_tab(string? destination)
+    [InlineData("document")]
+    public async Task Settings_links_to_token_management_in_the_same_frame(string destination)
     {
         await using var framable = Framable();
-        var session = await SignedInAsync(framable, "tokens-settings-" + (destination ?? "unknown"));
+        var session = await SignedInAsync(framable, "tokens-settings-" + destination);
         using var client = Client(framable);
 
         using var response = await GetAsync(client, "/settings", session, destination);
         var html = await response.Content.ReadAsStringAsync(Ct);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Contains($"href=\"{ApiTokensPage.Path}\" target=\"_blank\" rel=\"noopener\">{ApiTokensPage.NewTabText}</a>", html, StringComparison.Ordinal);
-        Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
-        Assert.DoesNotContain("Revoke", html, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Top_level_settings_links_to_the_token_page_without_its_controls()
-    {
-        await using var framable = Framable();
-        var session = await SignedInAsync(framable, "tokens-settings-top");
-        using var client = Client(framable);
-
-        using var response = await GetAsync(client, "/settings", session, "document");
-        var html = await response.Content.ReadAsStringAsync(Ct);
-
-        Assert.Contains($"href=\"{ApiTokensPage.Path}\"", html, StringComparison.Ordinal);
         Assert.Contains("Manage API tokens", html, StringComparison.Ordinal);
-        Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public async Task Without_a_known_top_level_the_token_page_shows_only_the_link()
-    {
-        await using var framable = Framable();
-        var session = await SignedInAsync(framable, "tokens-page-unknown");
-        using var client = Client(framable);
-
-        using var response = await GetAsync(client, ApiTokensPage.Path, session, destination: null);
-        var html = await response.Content.ReadAsStringAsync(Ct);
-
-        Assert.Equal("DENY", response.Headers.GetValues("X-Frame-Options").Single());
-        Assert.Contains(ApiTokensPage.NewTabText, html, StringComparison.Ordinal);
+        Assert.DoesNotContain($"href=\"{ApiTokensPage.Path}\" target=\"_blank\"", html, StringComparison.Ordinal);
         Assert.DoesNotContain(Controls, html, StringComparison.Ordinal);
     }
 

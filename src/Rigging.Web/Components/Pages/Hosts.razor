@@ -9,6 +9,7 @@
 @inject AgentConnections Agents
 @inject PairingCodes Pairing
 @inject IOptions<AgentOptions> AgentSettings
+@inject Rigging.Web.Hosting.PublicUrl RiggingUrl
 @inject StatusService Status
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
@@ -30,11 +31,11 @@
 {
     <MudPaper Outlined="true" Class="pa-6 mb-6 rg-add-host">
         <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Add a host</MudText>
-        @if (string.IsNullOrEmpty(AgentSettings.Value.PublicUrl))
+        @if (PairingCodes.AgentUrl(AgentSettings.Value, RiggingUrl) is null)
         {
             <MudAlert Severity="Severity.Warning" Class="mb-4">
                 Rigging doesn't know the address agents use to reach it, so it can't write the pairing command yet. Set
-                <code>Rigging__PublicUrl</code> (for example <code>https://rigging.example.com</code>) in Rigging's environment and restart it.
+                Rigging's public address on <a href="/settings/address">Address and framing</a> (for example <code>https://rigging.example.com</code>).
             </MudAlert>
         }
         else if (_code is null)
@@ -322,7 +323,7 @@ else
         }
         catch (InvalidOperationException)
         {
-            _nameError = "Set Rigging__PublicUrl to the address agents use to reach Rigging, then restart it.";
+            _nameError = "Set Rigging's public address on Settings › Address and framing first.";
         }
         finally
         {

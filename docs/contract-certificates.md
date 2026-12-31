@@ -59,6 +59,22 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
    - If all checks pass, HomePort switches to it without a restart and keeps the previous certificate as the fallback.
    - If any check fails, nothing changes, and the answer gives a code and a plain sentence.
    - Repeating a `PUT` that already succeeded, with the same chain, returns the same success.
+   - The answer carries the certificate's `ETag` header.
+   - Sending exactly the stored chain again answers `200` with no change and without running the checks again, so a
+     late retry still succeeds after the certificate expires.
+   - A request is closed after its first success. While its certificate is the current one, a `PUT` with the same
+     leaf (the same DER, so the same `fingerprint`) and a different chain is checked exactly like the first `PUT`:
+     leaf first, each certificate issued by the next, no unrelated or duplicate certificates, a trusted root, valid
+     now. If it passes, HomePort stores that chain as sent and answers `200`. The last valid chain wins, not the
+     longest. The key, the leaf and `previous` stay as they are, the certificate's `ETag` changes, and no install or
+     renew alert is sent (the change is in the audit log). If it fails, nothing changes, and the answer gives the
+     `422` code.
+   - Any other certificate, even one for the same CSR or key, answers `409 certificates.request-used`. Rigging then
+     starts a new request.
+   - Once that certificate has become `previous`, the same chain answers `200` with no change, and anything else
+     `409 certificates.request-used`.
+   - `404 certificates.request-not-found` means the request never existed, expired or was replaced, or its
+     certificate is gone. Rigging then starts a new request.
 3. `GET /api/admin/v1/certificates` returns per `id`:
    - `owner`, `names`, `issuer`, `notBefore`, `notAfter`, `fingerprint` (SHA-256 of the leaf's DER, 64 lowercase hex
      digits) and `inUse`;
@@ -68,6 +84,10 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
 4. `DELETE /api/admin/v1/certificates/{id}/previous` drops the fallback certificate and destroys its key.
 5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. It refuses for the last one
    while HTTPS is on.
+
+Both `DELETE`s need `If-Match` with the certificate's `ETag`. Without it, or with `If-Match: *`, the answer is
+`428 precondition-required`. A stale one is `412 precondition-failed` with the current `ETag`. The `ETag` covers the
+certificate, its chain, `previous` and `pending`, not `state`, `inUse`, `usedFor` or the last refusal.
 
 HomePort audits every change. Each install raises a security alert of the same kind as C23's `trusted-change`. A
 normal renewal of the same `id` and names is marked routine, so admins can quiet it; a new `id` or new names never is.
@@ -99,7 +119,9 @@ work.
 - **Last good:** HomePort keeps serving the certificate it has whenever a new one fails. After a restart, a certificate
   whose only problem is that it has expired is served with a warning when nothing better exists.
 - **Compromised key:** Rigging posts a request with `newKey: true` and installs the result, then calls
-  `DELETE /api/admin/v1/certificates/{id}/previous`, so nothing can fall back to the compromised key.
+  `DELETE /api/admin/v1/certificates/{id}/previous`, so nothing can fall back to the compromised key. It sends the
+  `DELETE` with the `ETag` from the `PUT`. On `412` it reads the certificate again and deletes only if `previous` is
+  still the compromised fingerprint.
 - **Alerts:** Rigging sends expiry alerts, in Settings > Expiring and in the Logbook once C6 events exist. HomePort
   warns only when it can't use a certificate, and keeps its own expiry warning for certificates Rigging doesn't
   supply.

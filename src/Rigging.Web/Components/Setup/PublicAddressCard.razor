@@ -79,7 +79,8 @@
 
     private async Task SaveAsync()
     {
-        if (PublicAddressSettings.TryParse(_text, out var addresses) is { } problem)
+        var typed = _text;
+        if (PublicAddressSettings.TryParse(typed, out var addresses) is { } problem)
         {
             _error = problem;
             return;
@@ -98,7 +99,9 @@
             await using var scope = Scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             await PublicAddressSettings.SetAsync(db, addresses, actor.Name, actor.Address);
-            _text = _saved = await PublicAddressSettings.GetTextAsync(db) ?? "";
+            // Copy-then-take (HomePort): the stored form replaces the field only if nothing was typed while it saved.
+            _saved = await PublicAddressSettings.GetTextAsync(db) ?? "";
+            _text = _text == typed ? _saved : _text;
             Status.MarkStale();
             Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared" : "Public addresses saved", Severity.Normal);
         }
