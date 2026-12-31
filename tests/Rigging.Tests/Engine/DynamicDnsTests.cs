@@ -47,6 +47,7 @@ public sealed class DynamicDnsTests
         Assert.Equal((true, (string?)null), await watcher.KeepAsync("*.one.example.com", true, new Actor("admin alex"), "no-session", h.Ct));
         await KeepAsync(h, watcher, "*.one.example.com");
         await KeepAsync(h, watcher, "one.example.com");
+        h.HomeIp = "203.0.113.8";
 
         // One read moves nothing.
         var first = await watcher.CheckAsync(h.Ct);
@@ -101,12 +102,99 @@ public sealed class DynamicDnsTests
         Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "192.168.1.10", EngineHarness.Admin, h.Ct)).State);
         Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "100.64.0.1", EngineHarness.Admin, h.Ct)).State);
         Assert.Equal("203.0.113.7", h.Azure.A("*"));
+        h.HomeIp = "203.0.113.8";
         Assert.Equal(DnsStates.Applied, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "203.0.113.8", EngineHarness.Admin, h.Ct)).State);
         Assert.Equal("203.0.113.8", h.Azure.A("*"));
+        h.HomeIp = "203.0.113.9";
 
         // Taken off the list, it's refused again.
         Assert.Equal(DnsStates.Applied, (await dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", false, EngineHarness.Admin, h.Ct)).State);
         Assert.Equal(DnsStates.Refused, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.8", "203.0.113.9", EngineHarness.Admin, h.Ct)).State);
+    }
+
+    [Fact]
+    public async Task The_agent_only_moves_a_record_to_the_address_it_reads_itself()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        await AddAzureAsync(h);
+        Ready(h.Get<DynamicDnsWatcher>());
+        Assert.Equal(DnsStates.Applied, (await h.Get<DnsService>().SaveAsync(null, "photos.one.example.com", "203.0.113.7", EngineHarness.Admin, h.Ct)).State);
+        var dns = h.Get<DnsService>();
+        Task<DnsChange> FollowAsync(string to) =>
+            dns.FollowAsync(h.HostId, "one.example.com", "photos.one.example.com", "203.0.113.7", to, EngineHarness.Admin, h.Ct);
+
+        h.HomeIp = "203.0.113.8";
+        var wrong = await FollowAsync("198.51.100.50");
+        Assert.Equal(DnsStates.Refused, wrong.State);
+        Assert.Contains("reads this network's public IP address as 203.0.113.8, not 198.51.100.50", wrong.Message, StringComparison.Ordinal);
+
+        // All different, then only one answering, then answers that are no public address.
+        h.HomeIpByService["api.ipify.org"] = "203.0.113.8";
+        h.HomeIpByService["checkip.amazonaws.com"] = "203.0.113.9";
+        h.HomeIpByService["ipv4.icanhazip.com"] = "203.0.113.10";
+        var disagreeing = await FollowAsync("203.0.113.8");
+        Assert.Contains("they didn't agree", disagreeing.Message, StringComparison.Ordinal);
+
+        h.HomeIpByService["checkip.amazonaws.com"] = null;
+        h.HomeIpByService["ipv4.icanhazip.com"] = null;
+        Assert.Contains("only one answered", (await FollowAsync("203.0.113.8")).Message, StringComparison.Ordinal);
+
+        h.HomeIpByService["api.ipify.org"] = "192.168.1.10";
+        Assert.Contains("none answered", (await FollowAsync("203.0.113.8")).Message, StringComparison.Ordinal);
+        Assert.Equal("203.0.113.7", h.Azure.A("photos"));
+
+        // Two agreeing are enough, whatever the third says.
+        h.HomeIpByService["api.ipify.org"] = "203.0.113.8";
+        h.HomeIpByService["checkip.amazonaws.com"] = "203.0.113.8";
+        h.HomeIpByService["ipv4.icanhazip.com"] = "203.0.113.9";
+        Assert.Equal(DnsStates.Applied, (await FollowAsync("203.0.113.8")).State);
+        Assert.Equal("203.0.113.8", h.Azure.A("photos"));
+    }
+
+    [Fact]
+    public async Task The_agent_only_keeps_a_record_on_its_own_networks_address()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        await AddAzureAsync(h);
+        Ready(h.Get<DynamicDnsWatcher>());
+        h.Azure.AddA("*", "198.51.100.50");
+        var dns = h.Get<DnsService>();
+        Task<DnsChange> KeepWildcardAsync() => dns.KeepAsync(h.HostId, "one.example.com", "*.one.example.com", true, EngineHarness.Admin, h.Ct);
+
+        var elsewhere = await KeepWildcardAsync();
+        Assert.Equal(DnsStates.Refused, elsewhere.State);
+        Assert.Contains("not 198.51.100.50", elsewhere.Message, StringComparison.Ordinal);
+
+        h.HomeIpByService["api.ipify.org"] = null;
+        h.HomeIpByService["checkip.amazonaws.com"] = null;
+        h.Azure.AddA("*", "203.0.113.7");
+        Assert.Contains("couldn't confirm", (await KeepWildcardAsync()).Message, StringComparison.Ordinal);
+        Assert.Empty(h.AgentAlerts);
+        var list = await dns.FollowListAsync(h.HostId, h.Ct);
+        Assert.Empty(list!.Names);
+        Assert.Empty(list.Pending);
+    }
+
+    [Fact]
+    public async Task A_move_the_agent_refuses_says_why_on_the_card()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var echo = new Echo { Answer = "203.0.113.8" };
+        await using var h = await EngineHarness.StartAsync(s => s.AddSingleton(new AlertNetwork(_ => echo)));
+        await AddAzureAsync(h);
+        Assert.Equal(DnsStates.Applied, (await h.Get<DnsService>().SaveAsync(null, "photos.one.example.com", "203.0.113.7", EngineHarness.Admin, h.Ct)).State);
+        await EnableAsync(h, "203.0.113.7");
+        var watcher = Ready(h.Get<DynamicDnsWatcher>());
+
+        await watcher.CheckAsync(h.Ct);
+        var check = await watcher.CheckAsync(h.Ct);
+
+        Assert.False(check!.Ok);
+        Assert.Contains("Couldn't update photos.one.example.com", check.Message, StringComparison.Ordinal);
+        Assert.Contains("reads this network's public IP address as 203.0.113.7, not 203.0.113.8", check.Message, StringComparison.Ordinal);
+        Assert.Equal("203.0.113.7", h.Azure.A("photos"));
     }
 
     [Fact]
@@ -142,6 +230,7 @@ public sealed class DynamicDnsTests
         Assert.Equal(["*.one.example.com"], (await dns.FollowListAsync(h.HostId, h.Ct))!.Names);
         Assert.Contains("now follows", h.AgentAlerts.Last().Title, StringComparison.Ordinal);
         Assert.Equal(3, h.AgentAlerts.Count);
+        h.HomeIp = "203.0.113.8";
         Assert.Equal(DnsStates.Applied, (await dns.FollowAsync(h.HostId, "one.example.com", "*.one.example.com", "203.0.113.7", "203.0.113.8", EngineHarness.Admin, h.Ct)).State);
     }
 
@@ -180,6 +269,7 @@ public sealed class DynamicDnsTests
         await EnableAsync(h, "203.0.113.7");
         var watcher = Ready(h.Get<DynamicDnsWatcher>());
         watcher.MoveEvery = TimeSpan.FromHours(1);
+        h.HomeIp = "203.0.113.8";
         await watcher.CheckAsync(h.Ct);
         await watcher.CheckAsync(h.Ct);
         Assert.Equal("203.0.113.8", h.Azure.A("photos"));
@@ -245,7 +335,7 @@ public sealed class DynamicDnsTests
         Assert.Equal("Your public IP is 203.0.113.7. Rigging's records will follow it from now on.", first!.Message);
         Assert.Empty(h.DuckDns.Queries);
 
-        h.UniFi.WanIp = "198.51.100.20";
+        h.UniFi.WanIp = h.HomeIp = "198.51.100.20";
         await watcher.CheckAsync(h.Ct);
         var moved = await watcher.CheckAsync(h.Ct);
 

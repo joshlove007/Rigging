@@ -114,10 +114,12 @@ internal static class ChannelCommands
             }
             using var duckHandler = DnsRecords.CreateHandler();
             var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
+            using var home = new HomeAddress(HomeAddress.CreateHandler(), TimeProvider.System);
             using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
             {
                 Connections = connections,
                 Duck = duck,
+                Home = home,
                 // The challenge records it sets and removes for an ACME order go to the agent's log.
                 Log = Console.Out,
             };
@@ -142,8 +144,10 @@ internal static class ChannelCommands
             dns.AlertsWorking = () => alerts.IsWorking;
             dns.Alert = alerts.Send;
             using var dockerWrites = DockerWriteClient.FromEnvironment();
+            var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
+            var hostControlLoop = hostControl.RunAsync(stop.Token);
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
-                new HostControlSettings(secrets, alerts, TimeProvider.System), secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
+                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();
@@ -167,6 +171,7 @@ internal static class ChannelCommands
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
+            await hostControlLoop;
         }
 
         return 0;
