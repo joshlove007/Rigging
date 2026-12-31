@@ -18,6 +18,9 @@ public sealed record HostProxyRule(string HostId, string HostName, ProxyRule Rul
 
 public sealed record ProxyRulesView(IReadOnlyList<HostProxyRule> Rules, IReadOnlyList<string> Problems);
 
+/// <summary>Rigging's own Caddy on a connected host.</summary>
+public sealed record HostEdge(string HostId, string HostName, EdgeStatus Status);
+
 /// <summary>One step a request takes. <see cref="Kind"/> is <c>dns</c>, <c>proxy</c> or <c>container</c>.</summary>
 /// <param name="Via">Who does it: the DNS provider, the proxy, or the host.</param>
 public sealed record RouteHop(string Kind, string Via, string Label, string? Target);
@@ -28,7 +31,8 @@ public sealed record NameRoute(string Name, IReadOnlyList<RouteHop> Hops, string
 public sealed record RouteList(IReadOnlyList<NameRoute> Routes, IReadOnlyList<string> Notes);
 
 /// <summary>
-/// The reverse proxy rules (Synology DSM, through the agents) and each name's chain: DNS record, proxies and container.
+/// The reverse proxy rules (Synology DSM and Rigging's own Caddy, through the agents) and each name's chain: DNS record,
+/// proxies and container.
 /// Rigging only changes rules it made, and every change is audited.
 /// </summary>
 public sealed class RoutesService(
@@ -73,6 +77,70 @@ public sealed class RoutesService(
         ChangeAsync(hostId, AgentOps.ProxyDelete, new ProxyDeleteArgs(connectionId, id, sourceHost), "proxy.rule.removed",
             id ?? sourceHost ?? "", actor, ct);
 
+    /// <summary>Rigging's own Caddy on each connected host whose agent knows it.</summary>
+    public async Task<IReadOnlyList<HostEdge>> ListEdgesAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var edges = await Task.WhenAll((await hosts.ListAsync(db, ct)).Where(h => h.Connected).Select(async host =>
+        {
+            try
+            {
+                return new HostEdge(host.Id, host.Name,
+                    await agents.AskAsync<EdgeStatus>(host.Id, AgentOps.EdgeStatus, null, ct, ProxyTimeout));
+            }
+            catch (AgentCallException)
+            {
+                // An older agent has no Caddy, and one that can't answer is said elsewhere.
+                return null;
+            }
+        }));
+        return [.. edges.OfType<HostEdge>()];
+    }
+
+    /// <summary>Starts setting up Rigging's Caddy on a host, or updating it.</summary>
+    public Task<EdgeStatus> DeployEdgeAsync(string hostId, Actor actor, CancellationToken ct) =>
+        ChangeEdgeAsync(hostId, AgentOps.EdgeDeploy, "proxy.caddy.deploy", actor, ct);
+
+    /// <summary>Starts removing Rigging's Caddy, with its routes and certificates.</summary>
+    public Task<EdgeStatus> RemoveEdgeAsync(string hostId, Actor actor, CancellationToken ct) =>
+        ChangeEdgeAsync(hostId, AgentOps.EdgeRemove, "proxy.caddy.remove", actor, ct);
+
+    private async Task<EdgeStatus> ChangeEdgeAsync(string hostId, string op, string action, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        static EdgeStatus Failed(string why) => new(EdgeStates.Failed, why, 443, null, null, null, [], false, []);
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        if (await hosts.GetAsync(db, hostId, ct) is not { } host)
+        {
+            return Failed("There's no such host.");
+        }
+
+        var on = AgentAudit.Agent(host.Name, host.Id);
+        // Recorded before it's sent: the agent finishes a change even if this request is cancelled.
+        AgentAudit.Add(db, time, actor.Name, action, $"asked on {on}", actor.Address);
+        await db.SaveChangesAsync(CancellationToken.None);
+        EdgeStatus result;
+        try
+        {
+            result = await agents.AskAsync<EdgeStatus>(host.Id, op, null, ct, ProxyTimeout);
+        }
+        catch (AgentCallException e)
+        {
+            result = Failed(e.Code == ChannelErrors.OpNotAllowed
+                ? "Update this host's agent to use Rigging's Caddy."
+                : AgentMessages.Describe(e.Code));
+        }
+
+        var refused = result.Problem ?? (result.State == EdgeStates.Failed ? result.Message : null);
+        AgentAudit.Add(db, time, actor.Name, refused is null ? $"{action}.result" : $"{action}.failed",
+            $"{refused ?? result.State} on {on}", actor.Address);
+        await db.SaveChangesAsync(CancellationToken.None);
+        status.MarkStale();
+        return result;
+    }
+
     /// <summary>Every name Rigging can see and what's behind it.</summary>
     public async Task<RouteList> ListRoutesAsync(CancellationToken ct)
     {
@@ -112,6 +180,7 @@ public sealed class RoutesService(
             .Select(p => p.Url).OfType<Uri>().ToList();
         var proxyApps = DestinationApps(rules, addresses, apps, index);
         bool IsPortal(HostedApp app) => app.App.Containers.Any(c => index.Match(c.Image.Reference)?.Id == "homeport");
+        static bool IsEdge(HostedApp app) => app.App.Containers.Any(c => c.Compose?.Project == EdgeNames.Project);
 
         // A rule leads to HomePort when it ends at HomePort, or goes where the portal's own name goes.
         bool ReachesPortal(int i)
@@ -186,7 +255,8 @@ public sealed class RoutesService(
                     $"{rule.DestinationScheme}://{to}:{rule.DestinationPort}"));
                 var reaches = ReachesPortal(i);
                 behindGate = reaches || behindGate == true;
-                if (!reaches && proxyApps.TryGetValue(i, out var app))
+                // A rule that leads to Rigging's Caddy isn't the end: Caddy's own rule for the name says where it goes.
+                if (!reaches && proxyApps.TryGetValue(i, out var app) && !IsEdge(app))
                 {
                     end ??= app;
                 }

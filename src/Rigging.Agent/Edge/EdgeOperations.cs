@@ -501,18 +501,18 @@ internal sealed partial class EdgeOperations(
         })
         : null;
 
-    public (IReadOnlyList<ProxyRule> Rules, IReadOnlyList<string> Problems) Rules()
+    public IReadOnlyList<ProxyRule> Rules()
     {
         if (Peek() is not { Deployed: true } record)
         {
-            return ([], []);
+            return [];
         }
 
-        return (
-            [.. record.Routes.Select(r => new ProxyRule(EdgeNames.ConnectionId, "Caddy", r.Name, $"{r.Description} (Rigging)",
-                "https", r.Name, record.HttpsPort, r.Scheme, r.Host, r.Port, true))],
-            [.. record.Routes.Where(r => r.Problem is not null)
-                .Select(r => $"Caddy: the certificate for {r.Name} didn't come through. {r.Problem}")]);
+        return
+        [
+            .. record.Routes.Select(r => new ProxyRule(EdgeNames.ConnectionId, "Caddy", r.Name, $"{r.Description} (Rigging)",
+                "https", r.Name, record.HttpsPort, r.Scheme, r.Host, r.Port, true)),
+        ];
     }
 
     public async Task<ProxyChange> SaveRouteAsync(ProxySaveArgs args, CancellationToken ct)

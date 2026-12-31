@@ -118,7 +118,11 @@ else
                             @(connection.Store == SecretStoreStates.Damaged ? "Open the host" : "Unlock it on the host page")
                         </MudButton>
                     }
-                    @if (type.Derived)
+                    @if (type.Id == ProviderCatalog.CaddyEdge)
+                    {
+                        <span class="rg-muted rg-small">Rigging set this up. <a href="/proxy">Change it on the Reverse proxy page</a></span>
+                    }
+                    else if (type.Derived)
                     {
                         <span class="rg-muted rg-small">Comes with its portal. <a href="/settings/portals">Change it there</a></span>
                     }
