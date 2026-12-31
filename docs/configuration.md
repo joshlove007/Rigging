@@ -916,6 +916,35 @@ project's compose file in Arcane, add these lines under the `vaultwarden` servic
       SIGNUPS_ALLOWED: "false"
 ```
 
+### SHIP Directory
+
+[SHIP Directory](https://github.com/joshlove007/SHIP-Directory) is a Samba Active Directory and SHIP's broker in one
+container. SHIP's setup can link to Rigging to install it (the link is OwnWaters contract C28):
+
+```text
+https://<rigging>/library/install/ship-directory?realm=home.example.com&firstUser=ann&returnUrl=<SHIP's page>
+```
+
+**It can't be installed yet:** SHIP Directory hasn't published its first image, so the button is off. A later version of
+Rigging pins that image and turns it on.
+
+The link only fills in the boxes, and nothing in it is secret. You check the directory name (**it can never be changed
+later**), the first person's user name and the two ports, click **Install** and confirm it's you with your second factor.
+Rigging installs the project `ship-directory` through Arcane, with a new volume for `/data`. It picks 389 and 636, or
+3890 and 6360 when a container already has one. It can't see a port that a program outside Docker holds; the install
+then fails and says so, and you remove the project in Arcane before trying other ports.
+
+The first person's password is made inside the container, in `/data/secrets/users`. Rigging never reads it:
+
+```sh
+docker exec ship-directory cat /data/secrets/users/<user name>.password
+```
+
+**Back to SHIP** is offered only when the link's `returnUrl` has the same scheme, host and port as the address saved for
+SHIP under **Settings > Sign-in**. With no SHIP sign-in saved, go back to SHIP yourself.
+
+This is the apps-only profile (LDAP and LDAPS). The full domain controller needs a network of its own and isn't offered.
+
 ### Your own compose file
 
 **Install apps > Use your own compose file** takes a compose file, and a `.env` if it needs one, pasted or uploaded (up
