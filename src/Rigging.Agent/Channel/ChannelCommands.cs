@@ -252,9 +252,12 @@ internal static class ChannelCommands
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
             using var arcaneHandler = ArcaneClient.CreateHandler();
+            using var registryHandler = Inventory.RegistryChecker.CreateHandler();
+            using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System, connections.RegistryLogin);
             using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images)],
+                pairing.HostId, state.SealingKeyPath);
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
@@ -276,13 +279,16 @@ internal static class ChannelCommands
                 Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, ComposeArgs.Context(pairing.HostId)),
                 Alert = alerts.Send,
             };
+            var homeLoop = dns.WatchHomeAsync(stop.Token);
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
-                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
+                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System)
+            {
+                Writes = dockerWrites,
+                Jobs = jobs,
+            };
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
-            using var registryHandler = Inventory.RegistryChecker.CreateHandler();
-            using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
@@ -304,6 +310,7 @@ internal static class ChannelCommands
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
             await hostControlLoop;
+            await homeLoop;
         }
 
         return 0;

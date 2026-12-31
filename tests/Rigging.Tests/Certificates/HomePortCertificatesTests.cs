@@ -447,6 +447,26 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         Assert.Equal(names, Rigging.Web.Components.Setup.HomePortCertificatesCard.Suggest(new Uri(homePort)));
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_page_shows_the_test_mode_switch_as_it_is_without_waiting_for_HomePort(bool on)
+    {
+        var services = await StartAsync();
+        await Service(services).SetTestModeAsync(on, Admin, Ct);
+        var (admin, _) = await Rigging.Tests.WebAuth.WebAuthSupport.CreateAdminAsync(_app!, "certificates");
+        var token = await Rigging.Tests.WebAuth.WebAuthSupport.AddSessionAsync(_app!, admin.Id);
+
+        using var client = _app!.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, HandleCookies = false, BaseAddress = new Uri("https://localhost") });
+        using var response = await Rigging.Tests.WebAuth.WebAuthSupport.GetWithSessionAsync(client, "/settings/portals", token);
+        var body = await response.Content.ReadAsStringAsync(Ct);
+
+        var toggle = System.Text.RegularExpressions.Regex.Match(body, "id=\"certificates\".*?(<input[^>]*>)", System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.True(toggle.Success, "No test mode switch on the page.");
+        Assert.True(on == toggle.Groups[1].Value.Contains(" checked", StringComparison.Ordinal), toggle.Groups[1].Value);
+        Assert.DoesNotContain(_homePort.Log, l => l.Path.Contains("certificates", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(404, "certificates.no-previous", CertHealth.Ok)]
     [InlineData(409, "certificates.last-one", CertHealth.Problem)]
     [InlineData(428, "precondition-required", CertHealth.Problem)]
