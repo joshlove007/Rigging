@@ -24,7 +24,8 @@ internal sealed record ExternalIdentity(
     string? ProviderSid = null,
     string? IdToken = null,
     Profiles.ProviderProfile? Profile = null,
-    bool? Remember = null)
+    bool? Remember = null,
+    DateTimeOffset? SecondFactorAt = null)
 {
     // The ID token is only a hint for logout and renewal; it never goes in a log line.
     public override string ToString() => $"ExternalIdentity {{ Provider = {Provider}, Issuer = {Issuer}, Subject = {Subject} }}";
@@ -227,6 +228,8 @@ internal sealed class ExternalSignIn(
             session.ProviderSid = person.ProviderSid;
             session.IdTokenProtected = ProtectIdToken(person.IdToken);
             session.CheckedAt = now;
+            // A second factor entered at the provider starts the "Confirm it's you" window, from when it was entered.
+            session.ConfirmedAt = person.SecondFactorAt;
             AuditLog.Add(db, http, $"admin {admin.UserName}", "admin.signin", $"{method}, second factor from the provider");
             await db.SaveChangesAsync(ct);
             await transaction.CommitAsync(ct);

@@ -1,7 +1,7 @@
 @using Rigging.Web.DnsRecords
 @using Rigging.Web.Auth
 @implements IDisposable
-@inject StepUp StepUp
+@inject Rigging.Web.Components.Parts.IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject DynamicDnsWatcher Watcher
 @inject StatusService Status
@@ -49,10 +49,6 @@
     @if (_saved.Enabled && !Dirty)
     {
         <h3 class="rg-subtitle mt-4">Also keep these records on my address</h3>
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt Need="need" Busy="_keeping" OnConfirm="ConfirmAsync" OnCancel="CancelStepUp" />
-        }
         @if (_candidates is null)
         {
             <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
@@ -67,7 +63,7 @@
         {
             <p class="rg-muted rg-small">
                 Records Rigging didn't make that point at your public IP now, such as a <code>*</code> wildcard or the
-                domain itself. Tick one and it moves with Rigging's own. Ticking asks you to confirm it's you, needs
+                domain itself. Tick one and it moves with Rigging's own. Ticking may ask you to confirm it's you, needs
                 <a class="rg-link" href="@Links.AgentAlerts(_candidates[0].HostId)">the host's own alerts</a>
                 (@AgentAlertWords.Where), and takes effect 15 minutes later; the host alerts you when it's asked for and
                 when it starts.
@@ -107,8 +103,6 @@
     private bool _checking;
     private DynamicDnsCheck? _check;
     private IReadOnlyList<KeepCandidate>? _candidates;
-    private StepUpNeed? _stepUp;
-    private (string Name, bool On)? _afterStepUp;
     private bool _keeping;
     private readonly CancellationTokenSource _cts = new();
 
@@ -166,16 +160,18 @@
                 return;
             }
 
+            if (on && !await Confirm.RequireAsync(ConfirmGroup.DynamicDns, _cts.Token))
+            {
+                return;
+            }
+
             var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
             var (needsStepUp, problem) = await Watcher.KeepAsync(name, on, actor, session, CancellationToken.None);
             if (needsStepUp)
             {
-                _stepUp = await StepUp.HowAsync(session, "/settings/dns", CancellationToken.None);
-                _afterStepUp = (name, on);
-                return;
+                Snackbar.Add("Confirm it's you first.", Severity.Error);
             }
-
-            if (problem is not null)
+            else if (problem is not null)
             {
                 Snackbar.Refused(Navigation, problem, _candidates?.FirstOrDefault(c => c.FullName == name)?.HostId);
             }
@@ -191,36 +187,6 @@
             _keeping = false;
         }
     }
-
-    private async Task ConfirmAsync(string? code)
-    {
-        _keeping = true;
-        bool confirmed;
-        try
-        {
-            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
-            confirmed = await StepUp.ConfirmCodeAsync(session, code, Client.Address, CancellationToken.None);
-        }
-        finally
-        {
-            _keeping = false;
-        }
-
-        if (!confirmed)
-        {
-            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-            return;
-        }
-
-        var again = _afterStepUp;
-        (_stepUp, _afterStepUp) = (null, null);
-        if (again is { } todo)
-        {
-            await KeepAsync(todo.Name, todo.On);
-        }
-    }
-
-    private void CancelStepUp() => (_stepUp, _afterStepUp) = (null, null);
 
     public void Dispose() => _cts.Cancel();
 

@@ -167,7 +167,7 @@ internal static partial class DockPairingEndpoints
         }
 
         var session = context.User.FindFirst(AdminClaims.SessionId)?.Value;
-        var confirmed = await stepUp.ConfirmCodeAsync(session, code, context.Connection.RemoteIpAddress?.ToString(), CancellationToken.None);
+        var confirmed = await stepUp.ConfirmCodeAsync(session, code, ConfirmGroup.DockPairing, context.Connection.RemoteIpAddress?.ToString(), CancellationToken.None);
         return Results.LocalRedirect(confirmed ? back : back + "&" + ConnectDockWrongCode);
     }
 

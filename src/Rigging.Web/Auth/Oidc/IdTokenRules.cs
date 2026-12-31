@@ -99,16 +99,20 @@ internal static class IdTokenRules
             return true;
         }
 
-        return claims.TryGetProperty("amr", out var amr) && amr.ValueKind == JsonValueKind.Array &&
-               amr.EnumerateArray().Any(m => m.ValueKind == JsonValueKind.String && m.GetString() == "mfa");
+        return HasMfaMethod(claims);
     }
+
+    /// <summary>Whether <c>amr</c> contains <c>mfa</c>: a second factor used in the sign-in itself (C10).</summary>
+    public static bool HasMfaMethod(JsonElement claims) =>
+        claims.TryGetProperty("amr", out var amr) && amr.ValueKind == JsonValueKind.Array &&
+        amr.EnumerateArray().Any(m => m.ValueKind == JsonValueKind.String && m.GetString() == "mfa");
 
     public static string? String(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
 
-    private static long? Number(JsonElement element, string name) =>
+    public static long? Number(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number)
             ? number
             : null;

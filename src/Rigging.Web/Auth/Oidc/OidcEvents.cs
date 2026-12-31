@@ -38,6 +38,7 @@ internal sealed partial class OidcEvents(
     public const string AttemptItem = "rigging.attempt";
     public const string LinkItem = "rigging.link";
     public const string StepUpItem = "rigging.stepup";
+    public const string WindowItem = "rigging.window";
 
     private const int MaxTokenResponseBytes = 256 * 1024;
 
@@ -107,7 +108,7 @@ internal sealed partial class OidcEvents(
         if (age < TimeSpan.Zero || age > context.Options.RemoteAuthenticationTimeout)
         {
             context.HandleResponse();
-            await FailAsync(http, provider, "sign-in attempt expired", attempt);
+            await FailAsync(http, provider, "sign-in attempt expired", context.Properties);
             return;
         }
 
@@ -116,7 +117,7 @@ internal sealed partial class OidcEvents(
         if (!consumedStates.TryConsume(attempt))
         {
             context.HandleResponse();
-            await FailAsync(http, provider, "sign-in attempt used before", attempt);
+            await FailAsync(http, provider, "sign-in attempt used before", context.Properties);
             return;
         }
 
@@ -160,7 +161,7 @@ internal sealed partial class OidcEvents(
         if (failure is not null)
         {
             context.HandleResponse();
-            await FailAsync(http, provider, failure, attempt);
+            await FailAsync(http, provider, failure, context.Properties);
         }
     }
 
@@ -181,34 +182,22 @@ internal sealed partial class OidcEvents(
         // does: an ID token without one is refused here, and one with one had it checked by the handler.
         if (!HasSignature(context.TokenEndpointResponse?.IdToken))
         {
-            await FailAsync(http, provider, "the ID token isn't signed", Attempt(context.Properties));
+            await FailAsync(http, provider, "the ID token isn't signed", context.Properties);
             return;
         }
 
         if (Decode(context.SecurityToken) is not var (header, claims))
         {
-            await FailAsync(http, provider, "the ID token couldn't be read", Attempt(context.Properties));
+            await FailAsync(http, provider, "the ID token couldn't be read", context.Properties);
             return;
         }
 
         var now = time.GetUtcNow();
         var steppingUp = items.TryGetValue(StepUpItem, out var stepUpSession) && stepUpSession is not null;
-        // For a step-up, the person must have signed in just now (auth_time within the allowed skew).
-        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now,
-            MaxAgeSeconds: steppingUp ? 0 : null);
+        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now);
         if (IdTokenRules.Refusal(header, claims, expect) is { } rule)
         {
-            if (steppingUp)
-            {
-                // Still signed in: back to the page, with the failed step-up on record rather than a failed sign-in.
-                await stepUp.RefusedAsync(db, stepUpSession!, $"{provider.Id}: ID token refused ({rule})",
-                    http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
-                await NavigationPage.WriteAsync(http, SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var away) ? away : null),
-                    "That didn't confirm it's you. Sign in again at the provider when it asks.");
-                return;
-            }
-
-            await FailAsync(http, provider, $"ID token refused ({rule})", Attempt(context.Properties));
+            await FailAsync(http, provider, $"ID token refused ({rule})", context.Properties);
             return;
         }
 
@@ -221,7 +210,7 @@ internal sealed partial class OidcEvents(
             if (!Guid.TryParse(IdTokenRules.String(claims, "tid"), out var tid) || tid.ToString("D") != provider.TenantId ||
                 !Guid.TryParse(IdTokenRules.String(claims, "oid"), out var oid))
             {
-                await FailAsync(http, provider, "ID token from another tenant, or without an object id", Attempt(context.Properties));
+                await FailAsync(http, provider, "ID token from another tenant, or without an object id", context.Properties);
                 return;
             }
 
@@ -234,6 +223,11 @@ internal sealed partial class OidcEvents(
 
         // Proof of MFA comes from the ID token only, never from claims userinfo adds (a group claim set to "amr", say).
         var mfa = IdTokenRules.ProvesMfa(claims, provider.TwoFactorAcr);
+        // Whether they signed in since this confirm was asked for, from the ID token too.
+        var authTime = IdTokenRules.Number(claims, "auth_time");
+        DateTimeOffset? secondFactorAt = authTime is { } at && IdTokenRules.HasMfaMethod(claims)
+            ? DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(at, 0, now.ToUnixTimeSeconds()))
+            : null;
 
         // Claims the ID token lacks may come from userinfo.
         claims = await WithUserInfoAsync(context, provider, claims);
@@ -241,12 +235,19 @@ internal sealed partial class OidcEvents(
         var groups = GroupMapping.FromClaims(claims.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal), provider.GroupClaim);
         if (steppingUp)
         {
-            var confirmed = await stepUp.ConfirmProviderAsync(
-                db, stepUpSession!, provider, subject, groups, mfa,
-                Ticks(items, StartedItem) is { } begun ? new DateTimeOffset(begun, TimeSpan.Zero) : now, Ticks(items, GenerationItem) ?? -1,
-                http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
-            await NavigationPage.WriteAsync(http, SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var back) ? back : null),
-                confirmed ? "Confirmed." : "That didn't confirm it's you.");
+            var window = stepUp.Window(items.TryGetValue(WindowItem, out var windowId) ? windowId : null, stepUpSession);
+            var confirmed = false;
+            if (window is not null)
+            {
+                var begun = Ticks(items, StartedItem) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : now;
+                var signedInAgain = authTime >= (begun - IdTokenRules.Skew).ToUnixTimeSeconds();
+                confirmed = await stepUp.ConfirmProviderAsync(
+                    db, stepUpSession!, provider, subject, groups, mfa, signedInAgain, begun, Ticks(items, GenerationItem) ?? -1,
+                    window.Scope, http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
+                window.Answer(confirmed);
+            }
+
+            await ConfirmDonePage.WriteAsync(http, confirmed);
             return;
         }
 
@@ -274,7 +275,8 @@ internal sealed partial class OidcEvents(
             SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var returnTo) ? returnTo : null),
             IdTokenRules.String(claims, "sid"),
             context.TokenEndpointResponse?.IdToken,
-            ProfileOf(provider, claims, context.TokenEndpointResponse?.AccessToken));
+            ProfileOf(provider, claims, context.TokenEndpointResponse?.AccessToken),
+            SecondFactorAt: secondFactorAt);
 
         ExternalOutcome outcome;
         try
@@ -284,7 +286,7 @@ internal sealed partial class OidcEvents(
         catch (DbUpdateException)
         {
             // Another sign-in of the same person got there first (two tabs creating one account, say).
-            await FailAsync(http, provider, "the sign-in couldn't be saved", Attempt(context.Properties));
+            await FailAsync(http, provider, "the sign-in couldn't be saved", context.Properties);
             return;
         }
 
@@ -310,6 +312,11 @@ internal sealed partial class OidcEvents(
         var reason = context.Request.Query["error"].ToString() is { Length: > 0 } error
             ? $"the provider answered {Code(error)}"
             : Short(context.Failure?.Message);
+        if (await RefusedConfirmAsync(context.HttpContext, provider?.Id ?? context.Scheme.Name, reason, context.Properties))
+        {
+            return;
+        }
+
         await RecordFailureAsync(context.HttpContext, provider?.Id ?? context.Scheme.Name, reason, Attempt(context.Properties));
         context.Response.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
     }
@@ -390,10 +397,37 @@ internal sealed partial class OidcEvents(
     private SignInProvider? ProviderOf(string scheme) =>
         settings.Providers.Values.FirstOrDefault(p => p.Scheme == scheme);
 
-    private async Task FailAsync(HttpContext http, SignInProvider provider, string reason, string? attempt)
+    private async Task FailAsync(HttpContext http, SignInProvider provider, string reason, AuthenticationProperties? properties)
     {
-        await RecordFailureAsync(http, provider.Id, reason, attempt);
+        if (await RefusedConfirmAsync(http, provider.Id, reason, properties))
+        {
+            return;
+        }
+
+        await RecordFailureAsync(http, provider.Id, reason, Attempt(properties));
         http.Response.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
+    }
+
+    // A failed "Confirm it's you" isn't a failed sign-in: the person is still signed in. It's recorded as a failed
+    // confirm, and its window says so.
+    private async Task<bool> RefusedConfirmAsync(HttpContext http, string provider, string reason, AuthenticationProperties? properties)
+    {
+        if (properties?.Items.TryGetValue(StepUpItem, out var session) != true || session is null)
+        {
+            return false;
+        }
+
+        LogRemoteFailure(logger, provider, reason);
+        // Audited once per attempt, as a failed sign-in is.
+        if (Attempt(properties) is { } attempt && consumedStates.TryConsume("failed:" + attempt))
+        {
+            await stepUp.RefusedAsync(db, session, $"{provider}: {reason}", http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
+        }
+
+        properties.Items.TryGetValue(WindowItem, out var windowId);
+        stepUp.Window(windowId, session)?.Answer(false);
+        await ConfirmDonePage.WriteAsync(http, confirmed: false);
+        return true;
     }
 
     /// <summary>

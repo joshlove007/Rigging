@@ -36,6 +36,7 @@ internal sealed partial class AlertWatcher(
         ["admin.unlinked"] = (AlertEvent.AdminChange, "Admin account unlinked from a sign-in provider"),
         ["admin.password.reset"] = (AlertEvent.AdminChange, "Admin password reset"),
         ["admin.totp.reset"] = (AlertEvent.AdminChange, "Admin two-factor sign-in reset"),
+        [Auth.StepUp.WeakenedAction] = (AlertEvent.SignInChange, "\"Confirm it's you\" now asks less"),
         ["signin.sso.disabled"] = (AlertEvent.SignInChange, "Single sign-on turned off"),
         ["signin.sso.enabled"] = (AlertEvent.SignInChange, "Single sign-on turned on"),
         ["host.paired"] = (AlertEvent.HostPairing, "Host paired"),

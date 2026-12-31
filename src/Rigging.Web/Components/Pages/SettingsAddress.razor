@@ -5,7 +5,7 @@
 @using Rigging.Web.Engine
 @implements IDisposable
 @inject HostingSettings Hosting
-@inject StepUp StepUp
+@inject Rigging.Web.Components.Parts.IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
@@ -17,16 +17,11 @@
 <MudText Typo="Typo.body1" Class="rg-muted mb-6">
     Where people and agents reach Rigging, which sites may show it inside them, and which proxies it believes. An address
     saved here counts over the server's settings (Compose); its sites and proxies always apply too. Adding or changing
-    something here asks you to confirm it's you.
+    something here may ask you to confirm it's you.
 </MudText>
 
 <Rigging.Web.Components.Tokens.TopLevelOnly>
     <ChildContent>
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="CancelStepUp" />
-        }
-
         <MudPaper Outlined="true" Class="pa-6 rg-settings" aria-labelledby="address-public">
             <header class="rg-card-head">
                 <MudText Typo="Typo.h6" HtmlTag="h2" id="address-public">Public address</MudText>
@@ -154,8 +149,6 @@
     private string? _proxyError;
     private string? _homePortSuggestion;
     private bool _busy;
-    private StepUpNeed? _stepUp;
-    private Func<Task>? _afterStepUp;
 
     private bool AddressChanged => _address.Trim() != SavedAddressText;
 
@@ -239,8 +232,8 @@
                 (_address, _effects) = (SavedAddressText, null);
             }
 
-            return (result, "Public address changed", SaveAddressAsync);
-        });
+            return (result, "Public address changed");
+        }, sensitive: true);
     }
 
     private Task SaveAgentsAsync()
@@ -255,8 +248,8 @@
                 _agents = SavedAgentsText;
             }
 
-            return (result, "Address for agents saved", SaveAgentsAsync);
-        });
+            return (result, "Address for agents saved");
+        }, sensitive: true);
     }
 
     private Task UndoAddressAsync()
@@ -271,8 +264,8 @@
                 (_address, _effects) = (SavedAddressText, null);
             }
 
-            return (result, $"Public address back to {previous}", UndoAddressAsync);
-        });
+            return (result, $"Public address back to {previous}");
+        }, sensitive: true);
     }
 
     private Task AddAncestorAsync(string? value)
@@ -287,17 +280,16 @@
                 _ancestor = null;
             }
 
-            return (result, "Site added", () => AddAncestorAsync(typed));
-        });
+            return (result, "Site added");
+        }, sensitive: true);
     }
 
     private Task RemoveAncestorAsync(string value) =>
-        RunAsync(async (actor, _) => (await Hosting.RemoveFrameAncestorAsync(value, actor, _cts.Token), "Site removed", null));
+        RunAsync(async (actor, _) => (await Hosting.RemoveFrameAncestorAsync(value, actor, _cts.Token), "Site removed"));
 
     private Task SetFullAppAsync(string value, bool on) =>
         RunAsync(async (actor, session) => (await Hosting.SetFullAppAsync(value, on, actor, session, _cts.Token),
-            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}",
-            () => SetFullAppAsync(value, on)));
+            on ? $"Everything works inside {value}" : $"Account and settings pages open in their own tab in {value}"), sensitive: on);
 
     private Task AddProxyAsync(string? value)
     {
@@ -311,15 +303,15 @@
                 _proxy = null;
             }
 
-            return (result, "Proxy added", () => AddProxyAsync(typed));
-        });
+            return (result, "Proxy added");
+        }, sensitive: true);
     }
 
     private Task RemoveProxyAsync(string value) =>
-        RunAsync(async (actor, _) => (await Hosting.RemoveTrustedProxyAsync(value, actor, _cts.Token), "Proxy removed", null));
+        RunAsync(async (actor, _) => (await Hosting.RemoveTrustedProxyAsync(value, actor, _cts.Token), "Proxy removed"));
 
-    // Runs a change as the signed-in admin. When it needs a fresh confirmation, asks for one and runs it again after.
-    private async Task RunAsync(Func<Actor, string?, Task<(HostingResult Result, string Saved, Func<Task>? Again)>> change)
+    // Runs a change as the signed-in admin, after "Confirm it's you" for one that widens trust.
+    private async Task RunAsync(Func<Actor, string?, Task<(HostingResult Result, string Saved)>> change, bool sensitive = false)
     {
         _busy = true;
         try
@@ -330,17 +322,19 @@
                 return;
             }
 
-            var session = await SessionIdAsync();
-            var (result, saved, again) = await change(actor, session);
+            if (sensitive && !await Confirm.RequireAsync(ConfirmGroup.Address, _cts.Token))
+            {
+                return;
+            }
+
+            var (result, saved) = await change(actor, await SessionIdAsync());
             switch (result.Outcome)
             {
                 case HostingOutcome.Saved:
-                    (_stepUp, _afterStepUp) = (null, null);
                     Snackbar.Add(saved, Severity.Normal);
                     break;
                 case HostingOutcome.NeedsStepUp:
-                    _stepUp = await StepUp.HowAsync(session, Path, _cts.Token);
-                    _afterStepUp = again;
+                    Snackbar.Add("Confirm it's you first.", Severity.Error);
                     break;
                 case HostingOutcome.Refused when result.Message is { } message:
                     Snackbar.Add(message, Severity.Error);
@@ -354,35 +348,6 @@
     }
 
     private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
-
-    private async Task ConfirmAsync(string? code)
-    {
-        _busy = true;
-        bool confirmed;
-        try
-        {
-            confirmed = await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token);
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        if (!confirmed)
-        {
-            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-            return;
-        }
-
-        var again = _afterStepUp;
-        (_stepUp, _afterStepUp) = (null, null);
-        if (again is not null)
-        {
-            await again();
-        }
-    }
-
-    private void CancelStepUp() => (_stepUp, _afterStepUp) = (null, null);
 
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose() => _cts.Cancel();

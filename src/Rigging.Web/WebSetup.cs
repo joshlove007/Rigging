@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
@@ -30,6 +31,7 @@ internal static partial class WebSetup
             mud.SnackbarConfiguration.PreventDuplicates = true;
         });
         services.AddScoped<Components.Parts.ConfirmDialogs>();
+        services.AddScoped<Components.Parts.IConfirmGate, Components.Parts.DialogConfirmGate>();
 
         services.AddAuthentication(AdminSessionHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, AdminSessionHandler>(AdminSessionHandler.SchemeName, null);
@@ -51,7 +53,14 @@ internal static partial class WebSetup
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
-        services.AddSingleton<StepUp>();
+        // "Confirm it's you": the setting is kept in the database, with a copy beside it so a restore can't weaken it.
+        services.AddSingleton(sp => new StepUp(
+            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<IDataProtectionProvider>(),
+            sp.GetRequiredService<SignInThrottle>(), sp.GetRequiredService<SignInSettings>(), sp.GetRequiredService<TimeProvider>(),
+            Path.Combine(
+                Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>()),
+                "confirm-its-you.json")));
+        services.AddSingleton<IConfirmCheck>(sp => sp.GetRequiredService<StepUp>());
         services.AddSingleton<LocalSignInStore>();
         services.AddSingleton(sp => new SignInPageStore(
             sp.GetRequiredService<IServiceScopeFactory>(),
@@ -76,7 +85,7 @@ internal static partial class WebSetup
         services.TryAddSingleton<ISecurityAlerts, NoSecurityAlerts>();
         services.AddSingleton(sp => new HostingSettings(
             sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<PublicUrl>(),
-            sp.GetRequiredService<StepUp>(), sp.GetRequiredService<ISecurityAlerts>(), sp.GetRequiredService<SignInSettings>(),
+            sp.GetRequiredService<IConfirmCheck>(), sp.GetRequiredService<ISecurityAlerts>(), sp.GetRequiredService<SignInSettings>(),
             sp.GetRequiredService<ILogger<HostingSettings>>()));
     }
 
@@ -84,6 +93,7 @@ internal static partial class WebSetup
     public static async Task LoadHostingSettingsAsync(this WebApplication app)
     {
         await app.Services.GetRequiredService<HostingSettings>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<StepUp>().KeepStrongerAsync(app.Lifetime.ApplicationStopping);
         await app.Services.GetRequiredService<Agents.AgentTiming>().LoadAsync(app.Lifetime.ApplicationStopping);
     }
 

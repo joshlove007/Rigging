@@ -4,13 +4,13 @@
 @using Rigging.Web.Auth
 @implements IDisposable
 @inject AgentAlertsAdmin Admin
-@inject StepUp StepUp
+@inject IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
 @* Each host agent's own alert target (FEAT-008). The agent sends these itself, so they still come if Rigging is
-   compromised. Saving or removing a target asks for your second factor; moving a working one takes 15 minutes. *@
+   compromised. Saving or removing a target may ask you to confirm it's you; moving a working one takes 15 minutes. *@
 
 <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="agent-alerts">
     <header class="rg-card-head" tabindex="-1" @ref="_top">
@@ -38,11 +38,6 @@
                 <MudSelectItem Value="@host.Id">@host.Name</MudSelectItem>
             }
         </MudSelect>
-
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="CancelStepUp" />
-        }
 
         @if (_problem is { } problem)
         {
@@ -175,8 +170,6 @@
     private bool _busy, _lan;
     private string _channel = AgentAlertChannels.Ntfy, _security = "tls";
     private string? _label, _server, _topic, _token, _userKey, _appToken, _host, _port, _username, _password, _from, _to;
-    private StepUpNeed? _stepUp;
-    private Func<Task>? _afterStepUp;
 
     protected override async Task OnInitializedAsync()
     {
@@ -229,7 +222,7 @@
 
     private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
 
-    private async Task RunAsync(Func<Rigging.Web.Engine.Actor, string?, Task<AgentAlertReply>> change, Func<Task>? again = null)
+    private async Task RunAsync(Func<Rigging.Web.Engine.Actor, string?, Task<AgentAlertReply>> change, bool sensitive = false)
     {
         if (_hostId is null)
         {
@@ -245,15 +238,12 @@
                 return;
             }
 
-            var session = await SessionIdAsync();
-            var reply = await change(actor, session);
-            if (!reply.Ok && reply.Message == AgentAlertsAdmin.ConfirmFirst && again is not null)
+            if (sensitive && !await Confirm.RequireAsync(ConfirmGroup.HostAlerts, _cts.Token))
             {
-                _stepUp = await StepUp.HowAsync(session, Path, _cts.Token);
-                _afterStepUp = again;
                 return;
             }
 
+            var reply = await change(actor, await SessionIdAsync());
             Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
             if (reply.View is { } view)
             {
@@ -305,11 +295,11 @@
             }
 
             return reply;
-        }, SaveAsync);
+        }, sensitive: true);
     }
 
     private Task RemoveAsync() =>
-        RunAsync((actor, session) => Admin.RemoveAsync(_hostId!, actor, session, _cts.Token), RemoveAsync);
+        RunAsync((actor, session) => Admin.RemoveAsync(_hostId!, actor, session, _cts.Token), sensitive: true);
 
     private Task TestAsync() => RunAsync((actor, _) => Admin.TestAsync(_hostId!, actor, _cts.Token));
 
@@ -329,35 +319,6 @@
             return reply;
         });
     }
-
-    private async Task ConfirmStepUpAsync(string? code)
-    {
-        _busy = true;
-        bool confirmed;
-        try
-        {
-            confirmed = await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token);
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        if (!confirmed)
-        {
-            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-            return;
-        }
-
-        var again = _afterStepUp;
-        (_stepUp, _afterStepUp) = (null, null);
-        if (again is not null)
-        {
-            await again();
-        }
-    }
-
-    private void CancelStepUp() => (_stepUp, _afterStepUp) = (null, null);
 
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose() => _cts.Cancel();

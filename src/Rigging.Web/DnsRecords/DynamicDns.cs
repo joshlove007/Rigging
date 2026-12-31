@@ -104,7 +104,7 @@ public sealed record KeepCandidate(string Zone, string FullName, string? Value, 
 /// made meanwhile wins. A move that failed is retried on every check until it's done.
 /// </summary>
 internal sealed partial class DynamicDnsWatcher(
-    IServiceScopeFactory scopes, NetworkService network, DnsService dns, IHttpClientFactory http, StepUp stepUp, TimeProvider time,
+    IServiceScopeFactory scopes, NetworkService network, DnsService dns, IHttpClientFactory http, IConfirmCheck confirm, TimeProvider time,
     ILogger<DynamicDnsWatcher> log) : BackgroundService
 {
     public const string StateKey = "dns.dynamic.state";
@@ -443,14 +443,14 @@ internal sealed partial class DynamicDnsWatcher(
 
     /// <summary>
     /// Ticks or unticks a record to keep on the public IP. Ticking one Rigging didn't make lets dynamic DNS rewrite it,
-    /// so it needs a fresh step-up (<paramref name="session"/>); both are audited.
+    /// so it asks the admin to confirm it's them (<paramref name="session"/>); both are audited.
     /// </summary>
     /// <returns>Whether a step-up is needed first, and why it was refused, if it was.</returns>
     public async Task<(bool NeedsStepUp, string? Problem)> KeepAsync(string fullName, bool keep, Actor actor, string? session, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var name = (fullName ?? "").Trim().TrimEnd('.').ToLowerInvariant();
-        if (keep && !stepUp.IsFresh(session))
+        if (keep && !await confirm.AllowsAsync(session, ConfirmGroup.DynamicDns, ct))
         {
             return (true, null);
         }

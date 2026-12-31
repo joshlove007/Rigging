@@ -83,7 +83,7 @@ public sealed partial class HostingSettingsTests
         var (stale, code) = await SessionWithCodeAsync(app);
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetFullAppAsync(Home, true, Admin, stale, Ct)).Outcome);
         Assert.False(hosting.IsFullApp(Home));
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(stale, code, Admin.Address, Ct));
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(stale, code, ConfirmGroup.Address, Admin.Address, Ct));
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(Home, true, Admin, stale, Ct)).Outcome);
         Assert.True(hosting.IsFullApp(Home));
         Assert.Equal("settings.hosting.full-app.on", Assert.Single(alerts.Raised).Kind);

@@ -18,7 +18,7 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Connections.RecoveryKeys RecoveryKeys
-@inject Rigging.Web.Auth.StepUp StepUp
+@inject Rigging.Web.Components.Parts.IConfirmGate Gate
 @inject TimeProvider Time
 
 <PageTitle>@(_host?.Name ?? "Host") · Rigging</PageTitle>
@@ -157,41 +157,6 @@ else
                 </MudAlert>
             }
 
-            @if (_stepUp is { } need)
-            {
-                <MudAlert Severity="Severity.Info" Class="mb-2">
-                    @if (need.Way == StepUpWay.Code)
-                    {
-                        <p>Confirm it's you: enter a two-factor code from your authenticator app.</p>
-                        <div class="d-flex gap-2 align-center mt-2">
-                            <MudTextField T="string" @bind-Value="_stepUpCode" Label="Two-factor code" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                          InputMode="InputMode.numeric" autocomplete="one-time-code" MaxLength="6" />
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy" OnClick="ConfirmCodeAsync">Confirm</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="CancelStepUp">Cancel</MudButton>
-                        </div>
-                    }
-                    else if (need.Way == StepUpWay.Provider)
-                    {
-                        @* Providers won't show their sign-in page inside a frame, so docked it opens in a new tab. *@
-                        <Rigging.Web.Components.Tokens.TopLevelOnly>
-                            <ChildContent>
-                                <p>Confirm it's you: sign in again with @need.ProviderName. You come back here afterwards; then click the button again.</p>
-                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Href="@need.StartUrl">Sign in again</MudButton>
-                            </ChildContent>
-                            <Otherwise>
-                                <p>Confirm it's you: sign in again with @need.ProviderName in the tab that opens, then come back here and click the button again.</p>
-                                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Href="@need.StartUrl" Target="_blank" rel="noopener">Sign in again</MudButton>
-                            </Otherwise>
-                        </Rigging.Web.Components.Tokens.TopLevelOnly>
-                        <MudButton Variant="Variant.Text" Class="mt-2" OnClick="CancelStepUp">Cancel</MudButton>
-                    }
-                    else
-                    {
-                        <p>Rigging needs a second factor to confirm it's you, and this account has none it can ask for. Set up two-factor sign-in first.</p>
-                    }
-                </MudAlert>
-            }
-
             @if (_recoveryKey is { } key)
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">
@@ -312,10 +277,6 @@ else
 
     private enum KeyAction { Show, Unlock, Replace }
 
-    // The fresh second factor asked for before an action with the recovery key, and the action it's for.
-    private StepUpNeed? _stepUp;
-    private KeyAction? _stepUpFor;
-    private string? _stepUpCode;
     private string? _addresses;
     private IReadOnlyList<string> _detected = [];
     private IReadOnlyList<AddressConflict> _conflicts = [];
@@ -341,7 +302,6 @@ else
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
         (_detected, _conflicts) = ([], []);
         (_secrets, _recoveryKey, _unlockKey, _unlockError) = (null, null, null, null);
-        (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
         _report = Status.Latest;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -593,23 +553,16 @@ else
 
     private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
 
-    // Every action with the recovery key needs the session to have confirmed it's the admin just now.
+    // Every action with the recovery key asks to confirm it's you first (the Recovery group).
     private async Task ConfirmedAsync(KeyAction action)
     {
         var id = HostId;
-        var session = await SessionIdAsync();
-        if (!StepUp.IsFresh(session))
+        // The dialog is over the page; if the page went to another host meanwhile, nothing runs.
+        if (!await Gate.RequireAsync(ConfirmGroup.Recovery, _cts.Token) || id != HostId)
         {
-            var need = await StepUp.HowAsync(session, Links.Host(id), _cts.Token);
-            if (id == HostId)
-            {
-                (_stepUp, _stepUpFor, _stepUpCode) = (need, action, null);
-            }
-
             return;
         }
 
-        (_stepUp, _stepUpFor) = (null, null);
         await (action switch
         {
             KeyAction.Show => ShowRecoveryAsync(replace: false),
@@ -617,32 +570,6 @@ else
             _ => UnlockAsync(),
         });
     }
-
-    private async Task ConfirmCodeAsync()
-    {
-        var code = _stepUpCode;
-        _stepUpCode = null;
-        _recoveryBusy = true;
-        try
-        {
-            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
-            {
-                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-                return;
-            }
-        }
-        finally
-        {
-            _recoveryBusy = false;
-        }
-
-        if (_stepUpFor is { } action)
-        {
-            await ConfirmedAsync(action);
-        }
-    }
-
-    private void CancelStepUp() => (_stepUp, _stepUpFor, _stepUpCode) = (null, null, null);
 
     private async Task ReplaceRecoveryAsync()
     {
@@ -766,7 +693,7 @@ else
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose()
     {
-        (_recoveryKey, _unlockKey, _stepUpCode) = (null, null, null);
+        (_recoveryKey, _unlockKey) = (null, null);
         _cts.Cancel();
     }
 }

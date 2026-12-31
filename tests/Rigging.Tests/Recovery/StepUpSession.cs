@@ -32,7 +32,7 @@ internal static class StepUpSession
             return await db.SaveChangesAsync(h.Ct);
         });
         var code = Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow));
-        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        Assert.True(await h.Get<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Recovery, EngineHarness.Admin.Address, h.Ct));
         return session;
     }
 }

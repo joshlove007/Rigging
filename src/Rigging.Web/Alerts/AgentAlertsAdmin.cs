@@ -15,12 +15,12 @@ public sealed record AgentAlertHost(string Id, string Name);
 /// <summary>
 /// Each host agent's own alert target (FEAT-008, docs/design-host-control.md A.4), set from the Alerts page. The agent
 /// keeps the target and sends the alerts itself; this only passes what an admin typed, with its secrets sealed to that
-/// agent's key. Saving or removing a target is a tier-0 change, so it needs a fresh step-up; testing, confirming the
+/// agent's key. Saving or removing a target is a tier-0 change, so it asks to confirm it's you; testing, confirming the
 /// test code and cancelling a waiting change don't. Every change is audited (channel only, never a secret).
 /// </summary>
-internal sealed class AgentAlertsAdmin(IServiceScopeFactory scopes, AgentConnections agents, StepUp stepUp, TimeProvider time)
+internal sealed class AgentAlertsAdmin(IServiceScopeFactory scopes, AgentConnections agents, IConfirmCheck confirm, TimeProvider time)
 {
-    public const string ConfirmFirst = "Confirm it's you first: changing where a host's alerts go needs your second factor.";
+    public const string ConfirmFirst = "Confirm it's you first.";
     private const string UpdateAgent = "Update this host's agent to give it its own alerts.";
 
     /// <summary>The hosts, by name.</summary>
@@ -51,7 +51,7 @@ internal sealed class AgentAlertsAdmin(IServiceScopeFactory scopes, AgentConnect
         Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.HostAlerts, ct))
         {
             return new(false, ConfirmFirst);
         }
@@ -104,10 +104,10 @@ internal sealed class AgentAlertsAdmin(IServiceScopeFactory scopes, AgentConnect
             : ChangeAsync(hostId, AgentOps.AlertsConfirm, new AgentAlertConfirmArgs(code.Trim()), "agent alerts confirm", actor, ct);
 
     /// <summary>Asks to remove the target: 15 minutes, with a warning to it.</summary>
-    public Task<AgentAlertReply> RemoveAsync(string hostId, Actor actor, string? sessionId, CancellationToken ct) =>
-        !stepUp.IsFresh(sessionId)
-            ? Task.FromResult(new AgentAlertReply(false, ConfirmFirst))
-            : ChangeAsync(hostId, AgentOps.AlertsRemove, null, "agent alerts remove", actor, ct);
+    public async Task<AgentAlertReply> RemoveAsync(string hostId, Actor actor, string? sessionId, CancellationToken ct) =>
+        !await confirm.AllowsAsync(sessionId, ConfirmGroup.HostAlerts, ct)
+            ? new AgentAlertReply(false, ConfirmFirst)
+            : await ChangeAsync(hostId, AgentOps.AlertsRemove, null, "agent alerts remove", actor, ct);
 
     /// <summary>Drops a waiting change at once.</summary>
     public Task<AgentAlertReply> CancelAsync(string hostId, Actor actor, CancellationToken ct) =>

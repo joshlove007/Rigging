@@ -8,7 +8,7 @@
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
-@inject Rigging.Web.Auth.StepUp StepUp
+@inject Rigging.Web.Components.Parts.IConfirmGate Confirm
 @inject ISnackbar Snackbar
 
 <PageTitle>Use your own compose file · Rigging</PageTitle>
@@ -132,15 +132,7 @@ else
                 }
                 @if (check.OpensWayIn)
                 {
-                    <p class="rg-small">It can open a way in from the internet, so installing it needs your second factor.</p>
-                }
-                @if (_stepUp is { } need)
-                {
-                    <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
-                    @if (need.Way == Rigging.Web.Auth.StepUpWay.Provider)
-                    {
-                        <p class="rg-small rg-muted">Signing in again reloads this page, so paste the file again afterwards.</p>
-                    }
+                    <p class="rg-small">It can open a way in from the internet, so installing it may ask you to confirm it's you.</p>
                 }
                 <div class="rg-actions">
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || (check.Findings.Count > 0 && !_accepted))" OnClick="DeployAsync">
@@ -198,7 +190,6 @@ else
     private string? _installed;
     private ComposeCheck? _check;
     private LibraryDeployResult? _result;
-    private Rigging.Web.Auth.StepUpNeed? _stepUp;
     private bool _accepted;
     private bool _checking;
     private bool _busy;
@@ -227,7 +218,7 @@ else
     private void Changed(Action edit)
     {
         edit();
-        (_check, _result, _accepted, _stepUp) = (null, null, false, null);
+        (_check, _result, _accepted) = (null, null, false);
     }
 
     // The agent's messages mark names with backticks, as Markdown does.
@@ -270,7 +261,7 @@ else
     private async Task CheckAsync()
     {
         _busy = _checking = true;
-        (_check, _result, _accepted, _stepUp) = (null, null, false, null);
+        (_check, _result, _accepted) = (null, null, false);
         try
         {
             _check = await Library.CheckComposeAsync(_hostId!, _project ?? "", _yaml ?? "", _env ?? "", _cts.Token);
@@ -288,25 +279,6 @@ else
     private async Task<string?> SessionIdAsync() =>
         (await AuthenticationState).User.FindFirst(Rigging.Web.Auth.AdminClaims.SessionId)?.Value;
 
-    private async Task ConfirmAsync(string? code)
-    {
-        _busy = true;
-        try
-        {
-            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
-            {
-                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-                return;
-            }
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        await DeployAsync();
-    }
-
     private async Task DeployAsync()
     {
         _busy = true;
@@ -318,19 +290,18 @@ else
                 return;
             }
 
-            var session = await SessionIdAsync();
-            if (_check!.OpensWayIn && !StepUp.IsFresh(session))
+            var check = _check!;
+            if (check.OpensWayIn && (!await Confirm.RequireAsync(Rigging.Web.Auth.ConfirmGroup.Installs, _cts.Token) || _check != check))
             {
-                _stepUp = await StepUp.HowAsync(session, "/library/compose", _cts.Token);
                 return;
             }
 
-            _stepUp = null;
+            var session = await SessionIdAsync();
             _installed = _project!;
             _result = new LibraryDeployResult(true, LibraryStates.Deploying);
             StateHasChanged();
             // Not the page's token: leaving the page mustn't stop an install being followed and audited.
-            _result = await Library.DeployComposeAsync(_hostId!, _installed, _yaml ?? "", _env ?? "", _check.Plan!, actor, session,
+            _result = await Library.DeployComposeAsync(_hostId!, _installed, _yaml ?? "", _env ?? "", check.Plan!, actor, session,
                 result => _ = InvokeAsync(() =>
                 {
                     _result = result;

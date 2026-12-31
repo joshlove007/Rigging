@@ -6,7 +6,7 @@
 @implements IDisposable
 @inject StacksService Stacks
 @inject AgentAlertsAdmin AgentAlerts
-@inject StepUp StepUp
+@inject IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
@@ -41,11 +41,6 @@
             }
         </MudSelect>
 
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => (_stepUp, _afterStepUp) = (null, null)" />
-        }
-
         @if (_problem is { } problem)
         {
             <MudAlert Severity="Severity.Warning">@problem</MudAlert>
@@ -69,7 +64,7 @@
             <MudSwitch T="bool" Value="status.WritesOn" ValueChanged="SwitchAsync" Color="Color.Primary"
                        Disabled="@(_busy || status.Pending.Any(p => p.Kind == StackSettingKinds.WritesOn && p.Warning != AgentAlertWarnings.Failed))"
                        Label="Rigging changes containers on this host" />
-            <p class="rg-muted rg-small">Turning it on takes a second factor, and 15 minutes after the alert target is told. Turning it off is at once.</p>
+            <p class="rg-muted rg-small">Turning it on may ask you to confirm it's you, and takes 15 minutes after the alert target is told. Turning it off is at once.</p>
 
             <MudText Typo="Typo.subtitle1" HtmlTag="h3">What the socket proxy lets through</MudText>
             <MudSimpleTable Dense="true" Class="mb-2">
@@ -149,8 +144,6 @@
     private string? _hostId, _problem, _folder, _image;
     private StackStatus? _status;
     private bool _busy;
-    private StepUpNeed? _stepUp;
-    private Func<Task>? _afterStepUp;
 
     protected override async Task OnInitializedAsync()
     {
@@ -199,15 +192,14 @@
                 return;
             }
 
-            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
-            var reply = await Stacks.SettingsAsync(_hostId!, new StackSettingsArgs(kind, value.Trim(), cancel), actor, session, _cts.Token);
-            if (!reply.Ok && reply.Message == StacksService.ConfirmFirst)
+            var hostId = _hostId!;
+            if (StackSettingKinds.IsWidening(kind) && !cancel && !await Confirm.RequireAsync(ConfirmGroup.HostControl, _cts.Token))
             {
-                _stepUp = await StepUp.HowAsync(session, Path, _cts.Token);
-                _afterStepUp = () => ChangeAsync(kind, value, cancel);
                 return;
             }
 
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+            var reply = await Stacks.SettingsAsync(hostId, new StackSettingsArgs(kind, value.Trim(), cancel), actor, session, _cts.Token);
             Snackbar.Add(reply.Message, reply.Ok ? Severity.Success : Severity.Error);
             if (reply.Ok)
             {
@@ -222,33 +214,6 @@
         finally
         {
             _busy = false;
-        }
-    }
-
-    private async Task ConfirmStepUpAsync(string? code)
-    {
-        _busy = true;
-        bool confirmed;
-        try
-        {
-            confirmed = await StepUp.ConfirmCodeAsync((await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value, code, Client.Address, _cts.Token);
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        if (!confirmed)
-        {
-            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-            return;
-        }
-
-        var again = _afterStepUp;
-        (_stepUp, _afterStepUp) = (null, null);
-        if (again is not null)
-        {
-            await again();
         }
     }
 

@@ -8,10 +8,9 @@
 @implements IDisposable
 @inject LibraryService Library
 @inject DirectoryRecipe DirectoryApp
-@inject DirectoryDrafts Drafts
 @inject SignInSettings SignInSettings
 @inject AgentConnections Agents
-@inject StepUp StepUp
+@inject Rigging.Web.Components.Parts.IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject CircuitClient Client
@@ -107,11 +106,6 @@ else
             </MudAlert>
         }
 
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
-        }
-
         @if (_result is { } result)
         {
             @if (result.State == LibraryStates.Deploying)
@@ -193,7 +187,6 @@ else
     private string? _back;
     private string? _madeFor;
     private bool _unusable;
-    private StepUpNeed? _stepUp;
     private LibraryDeployResult? _result;
     private bool _busy;
 
@@ -207,7 +200,7 @@ else
 
     private bool CanInstall => !_busy && !Installed && DirectoryApp.Image is not null && _hostId is not null && Valid;
 
-    // Only prefills: nothing is installed without the button and the second factor.
+    // Only prefills: nothing is installed without the button and "Confirm it's you".
     protected override void OnInitialized()
     {
         _realm = DirectoryRecipe.IsRealm(Realm) ? Realm : null;
@@ -229,14 +222,7 @@ else
             var hosts = await Library.FindHostsAsync(_cts.Token);
             if (hosts.Hosts.Count > 0)
             {
-                // What was picked here before signing in again to confirm it's you; a link can't set any of it.
-                var draft = Drafts.Take(await SessionIdAsync());
-                var host = hosts.Hosts.FirstOrDefault(h => h.HostId == draft?.HostId);
-                await SelectHostAsync((host ?? hosts.Hosts[0]).HostId);
-                if (host is not null)
-                {
-                    (_plain, _ldap, _ldaps) = (draft!.Plain, draft.Ldap, draft.Ldaps);
-                }
+                await SelectHostAsync(hosts.Hosts[0].HostId);
             }
 
             _hosts = hosts;
@@ -282,25 +268,6 @@ else
 
     private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
 
-    private async Task ConfirmAsync(string? code)
-    {
-        _busy = true;
-        try
-        {
-            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
-            {
-                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-                return;
-            }
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        await InstallAsync();
-    }
-
     private async Task InstallAsync()
     {
         if (!CanInstall)
@@ -317,15 +284,12 @@ else
                 return;
             }
 
-            var session = await SessionIdAsync();
-            if (!StepUp.IsFresh(session))
+            if (!await Confirm.RequireAsync(ConfirmGroup.Installs, _cts.Token))
             {
-                Drafts.Save(session, new(_hostId!, _plain, _ldap, _ldaps));
-                _stepUp = await StepUp.HowAsync(session, Here(), _cts.Token);
                 return;
             }
 
-            _stepUp = null;
+            var session = await SessionIdAsync();
             _madeFor = _firstUser;
             _result = new LibraryDeployResult(true, LibraryStates.Deploying);
             StateHasChanged();

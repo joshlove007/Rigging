@@ -276,7 +276,7 @@ public sealed partial class DockPairingTests
     {
         var (token, secret) = await AdminWithCodeAsync(app);
         Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(
-            AdminSessions.HashToken(token), Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow)), null, Ct));
+            AdminSessions.HashToken(token), Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow)), ConfirmGroup.DockPairing, null, Ct));
         return (token, secret);
     }
 

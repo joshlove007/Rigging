@@ -5,13 +5,13 @@
 @implements IDisposable
 @inject StacksService Stacks
 @inject AgentAlertsAdmin AgentAlerts
-@inject StepUp StepUp
+@inject IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject CircuitClient Client
 @* Adopt all of a host's compose projects (docs/design-host-control.md A.5, A.8): the list of what will and won't be
-   adopted and why, then one click, which needs a fresh step-up. Nothing in Docker changes. *@
+   adopted and why, then one click, which may ask to confirm it's you. Nothing in Docker changes. *@
 
 <MudPaper Outlined="true" Class="pa-6 mt-6" aria-labelledby="adopt-all">
     <MudText Typo="Typo.h6" HtmlTag="h2" id="adopt-all">Adopt all of a host's apps</MudText>
@@ -26,10 +26,6 @@
                 <MudSelectItem Value="@host.Id">@host.Name</MudSelectItem>
             }
         </MudSelect>
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => _stepUp = null" />
-        }
         @if (_problem is { } problem)
         {
             <p class="rg-muted rg-small">@problem</p>
@@ -62,7 +58,6 @@
     private string? _hostId, _problem;
     private StackStatus? _status;
     private bool _busy;
-    private StepUpNeed? _stepUp;
 
     protected override async Task OnInitializedAsync()
     {
@@ -98,14 +93,14 @@
                 return;
             }
 
-            var session = await SessionIdAsync();
-            var (results, problem) = await Stacks.AdoptAllAsync(_hostId!, actor, session, _cts.Token);
-            if (problem == StacksService.ConfirmFirst)
+            var hostId = _hostId!;
+            // Asked once, for the whole list.
+            if (!await Confirm.RequireAsync(ConfirmGroup.Adopt, _cts.Token))
             {
-                _stepUp = await StepUp.HowAsync(session, "/hosts", _cts.Token);
                 return;
             }
 
+            var (results, problem) = await Stacks.AdoptAllAsync(hostId, actor, await SessionIdAsync(), _cts.Token);
             Snackbar.Add(problem ?? $"Adopted {results.Count(r => r.Ok)} of {results.Count}.", problem is null && results.All(r => r.Ok) ? Severity.Success : Severity.Warning);
             await PickAsync(_hostId!);
         }
@@ -116,18 +111,6 @@
         {
             _busy = false;
         }
-    }
-
-    private async Task ConfirmStepUpAsync(string? code)
-    {
-        if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
-        {
-            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-            return;
-        }
-
-        _stepUp = null;
-        await AdoptAllAsync();
     }
 
     public void Dispose() => _cts.Cancel();

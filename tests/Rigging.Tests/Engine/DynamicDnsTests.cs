@@ -523,7 +523,7 @@ public sealed class DynamicDnsTests
             return await db.SaveChangesAsync(h.Ct);
         });
         var code = Rigging.Web.Auth.Totp.Code(secret, Rigging.Web.Auth.Totp.StepAt(DateTimeOffset.UtcNow));
-        Assert.True(await h.Get<Rigging.Web.Auth.StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        Assert.True(await h.Get<Rigging.Web.Auth.StepUp>().ConfirmCodeAsync(session, code, Rigging.Web.Auth.ConfirmGroup.DynamicDns, EngineHarness.Admin.Address, h.Ct));
         return session;
     }
 

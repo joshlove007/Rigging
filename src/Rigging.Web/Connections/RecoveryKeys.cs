@@ -18,14 +18,14 @@ public sealed record RecoveryKeyReply(bool Ok, string Message, string? Key = nul
 
 /// <summary>
 /// Shows an agent's secret-store recovery key to an admin, once, replaces it, and unlocks a locked store with it. Each
-/// of those needs the admin's session to have confirmed it's them just now (<see cref="StepUp"/>). The agent seals the
+/// of those asks the admin to confirm it's them (<see cref="IConfirmCheck"/>). The agent seals the
 /// key to a key made here for that one answer; it's opened in memory to be shown and never stored, logged or audited.
 /// Once the admin says they saved it, the agent forgets it.
 /// </summary>
 internal sealed class RecoveryKeys(
-    IServiceScopeFactory scopes, AgentConnections agents, InventoryRefresh inventory, StepUp stepUp, TimeProvider time)
+    IServiceScopeFactory scopes, AgentConnections agents, InventoryRefresh inventory, IConfirmCheck confirm, TimeProvider time)
 {
-    private const string ConfirmFirst = "Confirm it's you first: Rigging asks again before anything is done with a recovery key.";
+    private const string ConfirmFirst = "Confirm it's you first.";
 
     /// <summary>The waiting recovery key, for the admin of <paramref name="sessionId"/> to save.</summary>
     public Task<RecoveryKeyReply> ShowAsync(string hostId, Actor actor, string? sessionId, CancellationToken ct) =>
@@ -38,7 +38,7 @@ internal sealed class RecoveryKeys(
     private async Task<RecoveryKeyReply> ReceiveAsync(string hostId, Actor actor, string? sessionId, bool replace, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.Recovery, ct))
         {
             return new(false, ConfirmFirst);
         }
@@ -126,7 +126,7 @@ internal sealed class RecoveryKeys(
     public async Task<ServiceResult> UnlockAsync(string hostId, string recoveryKey, Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.Recovery, ct))
         {
             return new(false, ConfirmFirst);
         }

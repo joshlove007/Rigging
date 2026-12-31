@@ -18,7 +18,7 @@ public sealed record LibraryHosts(IReadOnlyList<LibraryHost> Hosts, IReadOnlyLis
 
 /// <summary>Installs the bundled recipes, and admins' own compose files, through a host's Arcane, audited.</summary>
 internal sealed class LibraryService(
-    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, StepUp stepUp, DirectoryRecipe directory,
+    IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, StatusService status, IConfirmCheck confirm, DirectoryRecipe directory,
     TimeProvider time)
 {
     internal TimeSpan PollEvery { get; init; } = TimeSpan.FromSeconds(2);
@@ -78,7 +78,7 @@ internal sealed class LibraryService(
 
     /// <summary>
     /// Deploys the compose file as checked (<paramref name="plan"/>) and follows it, like <see cref="InstallAsync"/>. One
-    /// that runs a tunnel or remote-access client opens a way in, so it needs a fresh step-up and is audited as a tunnel.
+    /// that runs a tunnel or remote-access client opens a way in, so it asks to confirm it's you and is audited as a tunnel.
     /// </summary>
     public async Task<LibraryDeployResult> DeployComposeAsync(
         string hostId, string project, string yaml, string env, string plan, Actor actor, string? sessionId,
@@ -115,9 +115,9 @@ internal sealed class LibraryService(
             return Refused(check.Message ?? "Something changed since you checked it. Check it again.");
         }
 
-        if (check.OpensWayIn && !stepUp.IsFresh(sessionId))
+        if (check.OpensWayIn && !await confirm.AllowsAsync(sessionId, ConfirmGroup.Installs, ct))
         {
-            return Refused("Confirm it's you first: this needs your second factor.");
+            return Refused("Confirm it's you first.");
         }
 
         var action = check.OpensWayIn ? TunnelService.Action : "library.compose";
@@ -242,7 +242,7 @@ internal sealed class LibraryService(
 
     /// <summary>
     /// Installs SHIP Directory and follows it, like <see cref="InstallAsync"/>. It makes the place every sign-in is checked
-    /// against, under a name that can't change, so it needs a fresh step-up (OwnWaters contract C28).
+    /// against, under a name that can't change, so it asks to confirm it's you (OwnWaters contract C28).
     /// </summary>
     public async Task<LibraryDeployResult> InstallDirectoryAsync(
         string hostId, string realm, string firstUser, int? ldap, int ldaps, Actor actor, string? sessionId,
@@ -250,9 +250,9 @@ internal sealed class LibraryService(
     {
         ArgumentNullException.ThrowIfNull(actor);
         LibraryDeployResult Refused(string message) => new(true, LibraryStates.Refused, Message: message);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.Installs, ct))
         {
-            return Refused("Confirm it's you first: this needs your second factor.");
+            return Refused("Confirm it's you first.");
         }
 
         if (directory.Image is null)

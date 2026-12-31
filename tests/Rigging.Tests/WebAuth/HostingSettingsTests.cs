@@ -159,7 +159,7 @@ public sealed partial class HostingSettingsTests
         // A refused value is refused before anything is asked.
         Assert.Equal(HostingOutcome.Refused, (await hosting.AddTrustedProxyAsync("0.0.0.0/0", Admin, session, Ct)).Outcome);
 
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, Admin.Address, Ct));
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
         Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct)).Outcome);
@@ -361,7 +361,7 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct)).Outcome);
         Assert.Equal("http://compose.example.com:8080/", PairingCodes.AgentUrl(options, publicUrl)?.AbsoluteUri);
 
-        Assert.True(await first.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, Admin.Address, Ct));
+        Assert.True(await first.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetAgentAddressAsync("http://192.168.1.10:8080", Admin, session, Ct)).Outcome);
         Assert.Equal("http://192.168.1.10:8080/", PairingCodes.AgentUrl(options, publicUrl)?.AbsoluteUri);
         Assert.Equal("agent-url-changed", Assert.Single(alerts.Raised).Kind);
@@ -424,7 +424,7 @@ public sealed partial class HostingSettingsTests
     private static async Task<string> FreshSessionAsync(WebApplicationFactory<Program> app)
     {
         var (session, code) = await SessionWithCodeAsync(app);
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, Admin.Address, Ct));
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
         return session;
     }
 

@@ -1,0 +1,126 @@
+@using Rigging.Web.Auth
+@* "Confirm it's you before sensitive changes" (OwnWaters docs/suite/confirm-its-you.md): the install-wide setting, on
+   every N hours or off, and each group's choice. Asking less asks to confirm right then. *@
+@implements IDisposable
+@inject StepUp StepUp
+@inject IConfirmGate Confirm
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+@inject ISnackbar Snackbar
+
+<MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" aria-labelledby="confirm-its-you">
+    <MudText Typo="Typo.h6" HtmlTag="h2" id="confirm-its-you">Confirm it's you before sensitive changes</MudText>
+    <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+        On: Rigging asks again once this many hours have passed since you last confirmed, in a box over the page, and then
+        carries on. Signing in with a second factor counts as a confirm. Off: it doesn't ask after sign-in. Shown inside
+        another site (docked in HomePort), Rigging keeps asking when your last confirm is more than 5 minutes old,
+        whatever is set here.
+    </MudText>
+
+    @if (_saved is not null)
+    {
+        @if (_restored is not null)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">@_restored</MudAlert>
+        }
+        <MudSwitch T="bool" @bind-Value="_on" Color="Color.Primary" Label="On" Disabled="_busy" />
+        @if (_on)
+        {
+            <MudNumericField T="int" @bind-Value="_hours" Min="ConfirmPolicy.MinHours" Max="ConfirmPolicy.MaxHours" Label="Every how many hours"
+                             Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy" Immediate="true" />
+        }
+
+        <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Each group of changes</MudText>
+        @foreach (var group in ConfirmPolicy.Groups)
+        {
+            <div class="mb-3">
+                <MudSelect T="ConfirmChoice" Value="_choices[group.Group]" ValueChanged="choice => _choices[group.Group] = choice"
+                           Label="@group.Label" HelperText="@group.Covers" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="_busy"
+                           ToStringFunc="ConfirmPolicy.Words">
+                    <MudSelectItem T="ConfirmChoice" Value="ConfirmChoice.Follow">@ConfirmPolicy.Words(ConfirmChoice.Follow)</MudSelectItem>
+                    <MudSelectItem T="ConfirmChoice" Value="ConfirmChoice.EveryTime">@ConfirmPolicy.Words(ConfirmChoice.EveryTime)</MudSelectItem>
+                    <MudSelectItem T="ConfirmChoice" Value="ConfirmChoice.DontAsk">@ConfirmPolicy.Words(ConfirmChoice.DontAsk)</MudSelectItem>
+                </MudSelect>
+            </div>
+        }
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || Form.Equals(_saved))" OnClick="SaveAsync">Save</MudButton>
+    }
+</MudPaper>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private readonly Dictionary<ConfirmGroup, ConfirmChoice> _choices = [];
+    private ConfirmPolicy? _saved;
+    private string? _restored;
+    private bool _on, _busy;
+    private int _hours;
+
+    private ConfirmPolicy Form => _choices.Aggregate(new ConfirmPolicy(_on, _hours), (policy, choice) => policy.With(choice.Key, choice.Value));
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var saved = await StepUp.PolicyAsync(_cts.Token);
+        _restored = await StepUp.RestoredNoteAsync(_cts.Token);
+        (_on, _hours) = (saved.On, saved.Hours);
+        foreach (var group in ConfirmPolicy.Groups)
+        {
+            _choices[group.Group] = saved.ChoiceFor(group.Group);
+        }
+
+        _saved = saved;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/sign-in"), forceLoad: true);
+                return;
+            }
+
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+            var next = Form;
+            var result = await StepUp.SetPolicyAsync(next, actor, session, _cts.Token);
+            if (result == ConfirmSaved.NeedsConfirm)
+            {
+                // It asks less than before: confirm it's you, right then.
+                if (!await Confirm.RequireForSettingAsync(_cts.Token))
+                {
+                    return;
+                }
+
+                result = await StepUp.SetPolicyAsync(next, actor, session, _cts.Token);
+            }
+
+            if (result is ConfirmSaved.Saved or ConfirmSaved.Unchanged)
+            {
+                Snackbar.Add("Saved.", Severity.Success);
+                await LoadAsync();
+            }
+            else
+            {
+                Snackbar.Add("That wasn't saved. Confirm it's you, then save again.", Severity.Error);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}
