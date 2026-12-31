@@ -85,7 +85,7 @@ public sealed class AccessRuleTests(LanFixture fixture) : IClassFixture<LanFixtu
         Assert.Equal(SignInResult.NeedsCode, await flow.CheckPasswordAsync(Http(scope, Lan), "glass-outside", Password, "/"));
 
         var audit = await WithDbAsync(fixture.App, db => db.Audit.Where(a => a.Action == "admin.signin.failed").Select(a => a.Details).ToListAsync(Ct));
-        Assert.Contains("admin glass-outside, break-glass sign-in from outside the local networks", audit);
+        Assert.Contains("admin glass-outside, local account sign-in from outside the local networks", audit);
     }
 
     [Fact]
