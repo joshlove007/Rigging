@@ -93,6 +93,7 @@ internal static class ReadCommands
         if (risk.DockerSocketMounted) flags.Add("docker-socket");
         if (risk.Devices) flags.Add("devices");
         flags.AddRange(risk.CapAdd.Select(c => $"cap:{c}"));
+        flags.AddRange(risk.Loosened().Select(l => l.Replace(' ', '-')));
         return flags.Count == 0 ? "-" : string.Join(",", flags);
     }
 
