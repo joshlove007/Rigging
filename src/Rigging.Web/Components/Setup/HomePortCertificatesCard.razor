@@ -110,6 +110,13 @@
     private bool _busy;
     private bool _testMode;
 
+    // Only the database, so the switch shows as it is from the first render.
+    protected override async Task OnInitializedAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        _testMode = await HomePortCertificates.TestModeAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>());
+    }
+
     // After the page is up: reading asks HomePort over the network, which a page mustn't wait for.
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
