@@ -121,7 +121,10 @@ internal sealed partial class ProxyOperations(
             args = args with { Front = null };
         }
 
-        var change = await edge.SaveRouteAsync(args, ct);
+        // Turned off: the route stays marked until DSM is seen to have stopped sending the name, so a request that ends
+        // here (the channel dropping) leaves a route that still asks DSM when it's turned off again or removed.
+        var off = was && args.Front == false;
+        var change = await edge.SaveRouteAsync(args, ct, stillSent: off);
         if (!change.Ok || edge.BackPort is not { } back)
         {
             return change;
@@ -138,21 +141,16 @@ internal sealed partial class ProxyOperations(
             };
         }
 
-        if (!edge.IsFront(name))
+        if (off)
         {
-            if (was)
+            var (gone, note) = await FrontOffAsync(name, back, ct);
+            if (!gone)
             {
-                var (gone, note) = await FrontOffAsync(name, back, ct);
-                if (!gone)
-                {
-                    await edge.SetFrontAsync(name, true, ct);
-                    return change with { Ok = false, Message = $"{change.Message} But DSM may still send {name} to it. {note}" };
-                }
-
-                return change with { Message = $"{change.Message} {note}".TrimEnd() };
+                return change with { Ok = false, Message = $"{change.Message} But DSM may still send {name} to it. {note}" };
             }
 
-            return change;
+            await edge.SetFrontAsync(name, false, CancellationToken.None);
+            return change with { Message = $"{change.Message} {note}".TrimEnd() };
         }
 
         if (args.Front != true)

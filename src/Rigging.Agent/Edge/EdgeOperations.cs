@@ -31,6 +31,11 @@ internal sealed partial class EdgeOperations(
 
     private const string JobKey = "edge";
 
+    // Where the image of an update is named while Arcane downloads it.
+    private const string PullProject = EdgeNames.Project + "-pull";
+
+    private static readonly TimeSpan PutBackLimit = TimeSpan.FromMinutes(5);
+
     internal static readonly TimeSpan DeployLimit = TimeSpan.FromMinutes(15);
 
     private static readonly TimeSpan CertificateLimit = TimeSpan.FromMinutes(10);
@@ -287,14 +292,35 @@ internal sealed partial class EdgeOperations(
         using var http = new HttpClient(arcaneHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
         var client = new ArcaneClient(http, new Uri(settings.Url!), settings.Environment, settings.ReadApiKey()!);
         var before = Load();
-        if (await ProjectAsync(client, ct) is { } existing)
+        if (await ProjectAsync(client, ct) is { } existing && before?.ProjectId != existing.Id)
         {
-            if (before?.ProjectId != existing.Id)
-            {
-                throw new ArcaneException(
-                    $"Arcane already has a project called {EdgeNames.Project} that Rigging didn't make. Delete or rename it in Arcane, then try again.");
-            }
+            throw new ArcaneException(
+                $"Arcane already has a project called {EdgeNames.Project} that Rigging didn't make. Delete or rename it in Arcane, then try again.");
+        }
 
+        // The Caddy that's there stays until the new image is on this computer.
+        var update = before is { Deployed: true } && before.Image != EdgeConfig.Image;
+        if (update)
+        {
+            await PullAsync(client, ct);
+        }
+
+        try
+        {
+            return $"Caddy is running on port {await ReplaceAsync(client, folder, before, EdgeConfig.Image, ct)}.";
+        }
+        catch (Exception e) when (update)
+        {
+            throw await PutBackAsync(client, folder, before!, e);
+        }
+    }
+
+    // Takes down what's there and starts one from the image, which the record names once it was seen running.
+    private async Task<int> ReplaceAsync(
+        ArcaneClient client, string folder, EdgeRecord? before, string image, CancellationToken ct)
+    {
+        if (await ProjectAsync(client, ct) is { } existing && Load()?.ProjectId == existing.Id)
+        {
             await client.DestroyProjectAsync(existing.Id, ct);
         }
 
@@ -317,9 +343,9 @@ internal sealed partial class EdgeOperations(
         {
             var record = (await ChangeRecordAsync(now => (now ?? new EdgeRecord(0, null, null, "", null, false, [])) with
             {
-                HttpsPort = ports.Https, HttpPort = ports.Http, BackPort = ports.Back, Image = EdgeConfig.Image, ProjectId = null,
+                HttpsPort = ports.Https, HttpPort = ports.Http, BackPort = ports.Back, ProjectId = null,
             }, ct, writeConfig: true))!;
-            var id = await client.CreateProjectAsync(EdgeNames.Project, EdgeConfig.Compose(record, folder, User()), ct);
+            var id = await client.CreateProjectAsync(EdgeNames.Project, EdgeConfig.Compose(record with { Image = image }, folder, User()), ct);
             await ChangeRecordAsync(now => now! with { ProjectId = id }, ct);
             try
             {
@@ -336,8 +362,108 @@ internal sealed partial class EdgeOperations(
         }
 
         await StartedAsync(ct);
-        await ChangeRecordAsync(now => now! with { Deployed = true }, ct);
-        return $"Caddy is running on port {ports.Https}.";
+        await ChangeRecordAsync(now => now! with { Deployed = true, Image = image }, ct);
+        return ports.Https;
+    }
+
+    // An update that didn't work: the version from before runs again. Returns what to say about both.
+    private async Task<ArcaneException> PutBackAsync(ArcaneClient client, string folder, EdgeRecord before, Exception failed)
+    {
+        var why = Why(failed);
+        var detail = (failed as ArcaneException)?.Detail ?? failed.Message;
+        // Its own time: what failed may have been the job running out of it.
+        using var limit = new CancellationTokenSource(PutBackLimit);
+        try
+        {
+            // The record keeps its project until that's been taken down.
+            var own = (await docker().InventoryListAsync(limit.Token)).Containers.Where(Ours).ToList();
+            if (Load()?.ProjectId == before.ProjectId && own.Count > 0 && own.All(c => c.State == ContainerState.Running))
+            {
+                return new ArcaneException($"Caddy wasn't updated. The one from before is still running. {why}", detail);
+            }
+
+            if (await ProjectAsync(client, limit.Token) is { } existing && existing.Id == before.ProjectId)
+            {
+                // It was never taken away, or only partly: starting it again is enough.
+                await client.UpAsync(existing.Id, log, limit.Token);
+                await StartedAsync(limit.Token);
+            }
+            else
+            {
+                await ReplaceAsync(client, folder, before, before.Image, limit.Token);
+            }
+        }
+        catch (Exception e)
+        {
+            return new ArcaneException(
+                $"Caddy wasn't updated, and the version from before didn't start again either. {why} {Why(e)}",
+                $"{detail} {(e as ArcaneException)?.Detail ?? e.Message}");
+        }
+
+        return new ArcaneException($"Caddy wasn't updated. The version from before is running again. {why}", detail);
+
+        static string Why(Exception e) => e switch
+        {
+            ArcaneException or ArcaneUnreachableException or AgentRefusal => e.Message,
+            OperationCanceledException => "It took too long.",
+            _ => "Something went wrong on the agent. Its log says why.",
+        };
+    }
+
+    // Arcane only pulls the images a project names, so the new one is named in a project of its own that's never started.
+    private async Task PullAsync(ArcaneClient client, CancellationToken ct)
+    {
+        try
+        {
+            await DropPullProjectAsync(client, ct);
+            if ((await client.ListProjectsAsync(ct)).Any(p => p.Is(PullProject)))
+            {
+                throw new ArcaneException(
+                    $"Arcane already has a project called {PullProject} that Rigging didn't make. Delete or rename it in Arcane, then try again.");
+            }
+
+            var id = await client.CreateProjectAsync(PullProject, EdgeConfig.PullCompose(), ct);
+            await ChangeRecordAsync(now => now is null ? null : now with { PullProjectId = id }, ct);
+            await client.PullAsync(id, ct);
+        }
+        catch (Exception e) when (e is ArcaneException or ArcaneUnreachableException)
+        {
+            throw new ArcaneException($"Caddy wasn't updated, and nothing was changed. {e.Message}", (e as ArcaneException)?.Detail);
+        }
+        finally
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+            await TryDropPullProjectAsync(client, limit.Token);
+        }
+    }
+
+    private async Task DropPullProjectAsync(ArcaneClient client, CancellationToken ct)
+    {
+        if (Load()?.PullProjectId is not { } id)
+        {
+            return;
+        }
+
+        if ((await client.ListProjectsAsync(ct)).Any(p => p.Id == id))
+        {
+            await client.DestroyProjectAsync(id, ct);
+        }
+
+        await ChangeRecordAsync(now => now is null ? null : now with { PullProjectId = null }, ct);
+    }
+
+    // It was never started, so one left behind only takes a line in Arcane, and the next update tries again.
+    private async Task TryDropPullProjectAsync(ArcaneClient client, CancellationToken ct)
+    {
+        try
+        {
+            await DropPullProjectAsync(client, ct);
+        }
+        catch (Exception e) when (e is ArcaneException or HttpRequestException or IOException or AgentRefusal
+            or OperationCanceledException)
+        {
+            log.WriteLine($"Arcane still has the {PullProject} project: {ReadCommands.TerminalSafe(e.Message)}");
+        }
     }
 
     private static (int, int?, int?)? Fallback((int Https, int? Http, int? Back) ports) =>
@@ -450,6 +576,7 @@ internal sealed partial class EdgeOperations(
                 await client.DestroyProjectAsync(existing.Id, limit);
             }
 
+            await TryDropPullProjectAsync(client, limit);
             await GoneAsync(limit);
             await _lock.WaitAsync(limit);
             try
@@ -515,7 +642,8 @@ internal sealed partial class EdgeOperations(
         ];
     }
 
-    public async Task<ProxyChange> SaveRouteAsync(ProxySaveArgs args, CancellationToken ct)
+    /// <param name="stillSent">Keep the route marked as sent by the proxy in front until that's seen to have stopped.</param>
+    public async Task<ProxyChange> SaveRouteAsync(ProxySaveArgs args, CancellationToken ct, bool stillSent = false)
     {
         var name = args.SourceHost.Trim().TrimEnd('.').ToLowerInvariant();
         var destination = args.DestinationHost.Trim().Trim('[', ']').ToLowerInvariant();
@@ -563,7 +691,7 @@ internal sealed partial class EdgeOperations(
             var route = (held ?? new EdgeRouteRecord(name, "", "", 0, "", false)) with
             {
                 Scheme = args.DestinationScheme, Host = destination, Port = args.DestinationPort, Description = description,
-                Front = front,
+                Front = front || stillSent,
             };
             record = now with { Routes = [.. now.Routes.Where(r => r.Name != name), route] };
             await ApplyAsync(record, CancellationToken.None);
