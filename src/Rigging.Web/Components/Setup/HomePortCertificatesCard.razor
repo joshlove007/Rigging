@@ -103,7 +103,15 @@
     private readonly Dictionary<string, string?> _names = new(StringComparer.Ordinal);
     private bool _busy;
 
-    protected override async Task OnInitializedAsync() => await LoadAsync();
+    // After the page is up: reading asks HomePort over the network, which a page mustn't wait for.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }
+    }
 
     private async Task LoadAsync()
     {

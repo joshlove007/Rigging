@@ -27,7 +27,7 @@ We drew three candidates (not kept in the repo) and rendered each at 16, 32 and 
 
 Shrouds won because it stays clear at 16 px: the fan of lines and the three white dots still read as "one thing connected to many". The porthole mast got crowded once the yard was added, and the circle felt close to SHIP's wheel. Ratlines turned into a blur at 16 px and looked a bit like a shopping cart. The rounded square also gives Rigging a container that is clearly different from the shield and the house.
 
-Colors, type and shapes for the apps themselves are in the suite's shared design tokens: HomePort's [docs/branding/tokens.md](https://github.com/joshlove007/HomePort/blob/main/docs/branding/tokens.md).
+Colors, type and shapes for the apps themselves are in the suite's shared design tokens: OwnWaters' [docs/branding/tokens.md](https://github.com/joshlove007/OwnWaters/blob/main/docs/branding/tokens.md).
 
 ## Fonts
 
