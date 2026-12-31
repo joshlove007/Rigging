@@ -73,6 +73,79 @@ sent is echoed back.
 
 Reads are limited to 300 a minute per token (per address for sessions); over that is a plain `429`.
 
+### App status for HomePort (C18)
+
+> **Draft, needs HomePort review and Suite sign-off.** Nothing here is built yet.
+
+HomePort's tab health dot should show **Off**, not **Problem**, when an app was stopped on purpose. Under C21 HomePort
+reads this from Rigging, never from the container manager.
+
+**`GET /api/v1/status/apps`**, read-only.
+
+```json
+{
+  "generatedAt": "2026-12-31T09:00:00Z",
+  "items": [
+    {
+      "appId": "abc123/compose:photos",
+      "name": "photos",
+      "host": "nas",
+      "state": "stopped",
+      "since": "2026-12-31T08:12:40Z",
+      "ownerRef": "abc123/compose:photos",
+      "upstreams": ["http://rg-photos:2283"]
+    },
+    { "appId": "abc123/compose:wiki", "name": "wiki", "host": "nas", "state": "running", "since": "2026-12-30T22:01:05Z" }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `generatedAt` | When Rigging built this answer from its inventory cache |
+| `appId` | The app's id, as in `GET /api/v1/apps` (`<hostId>/<appId>`) |
+| `name`, `host` | The app's and its host's names. Untrusted text, as everywhere |
+| `state` | `running`, `stopped`, `exited` or `unknown` (below) |
+| `since` | When the app entered that state, as far as Rigging knows |
+| `ownerRef` | Only where Rigging made the HomePort entry (gate app or tab `ownerRef`) |
+| `upstreams[]` | The addresses HomePort proxies to for this app, and only those Rigging wired. Absent otherwise |
+
+**What the states mean.** An app's state is its containers' state together: `running` only if all are running.
+
+- `stopped`: stopped **on purpose**. Either a stop through Rigging (it's in the audit log), or a `stop` or `kill`
+  event in that host's Docker event stream before the container's `die`. That covers stops from Arcane or the
+  Docker CLI.
+- `exited`: it died with no stop first, or it's restart-looping.
+- `unknown`: the host's agent is offline, or Rigging's data for that host is older than about 3 minutes.
+
+**Caching.** The answer comes from the inventory cache, never from a live Docker call, so it's cheap to call once a
+minute. It carries an `ETag`; send it back as `If-None-Match` and an unchanged answer is `304 Not Modified` with no
+body. The list isn't paged: it's the whole snapshot.
+
+**Limits.** 12 calls a minute per token. Over that is `429` with code `status.throttled` and a `Retry-After` header
+in seconds; wait that long before calling again.
+
+**HomePort's side.** If Rigging doesn't answer (a timeout, an error, a 429), says `unknown`, or `generatedAt` is older
+than 3 minutes, HomePort falls back to its own health result for that tab. Only a fresh `stopped` turns the dot to
+**Off**.
+
+**The token.** A separate token with the scope `status:read`. It grants this one call and nothing else, and can't be
+combined with any other scope (a token with `status:read` and `read` is refused when it's made). Any other call with it is `403 auth.scope`.
+
+- Rigging creates it when it connects to HomePort, and hands it over with a HomePort credential call that doesn't
+  exist yet: for example `PUT /gate/integrations/rigging/credential` with `If-Match`, authenticated with Rigging's
+  existing HomePort token. *Proposed to HomePort, C7 / #276 §8.* Until HomePort has that call, Rigging doesn't make
+  the token.
+- It acts for no admin. It shows under **Settings > Portals**, by prefix, with when it was made, last used and its
+  next rotation, and a **Revoke** button.
+- Rigging rotates it every 90 days: it hands over the new token, and revokes the old one once HomePort has used the
+  new one (or after 10 minutes). It's revoked when HomePort is unpaired from Rigging.
+- Making, handing over, rotating, revoking and refusing it are in the audit log, by prefix only.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| <a id="status.throttled"></a>`status.throttled` | 429 | Over 12 calls a minute for this token; see `Retry-After` |
+
 ## MCP, `/mcp`
 
 Streamable HTTP, stateless, with the official C# SDK. It needs a token (a browser session isn't enough) and refuses
