@@ -67,23 +67,46 @@
             </MudText>
 
             <MudText Typo="Typo.subtitle2" HtmlTag="h3">1. On the host, run</MudText>
-            <div class="rg-command">
-                <pre><code>@_code.Command</code></pre>
-                <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the pairing command" title="Copy"
-                               OnClick="() => CopyAsync(_code.Command)" />
-            </div>
-            <MudText Typo="Typo.body2" Class="rg-muted mt-2">
-                On Docker Desktop there's no <code>sudo</code>: run only the part after <code>&amp;&amp;</code>, after creating
-                the folder with a throwaway container:
-                <code>docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654 /state &amp;&amp; chmod 700 /state"</code>
-                (deploy/README.md, "Docker Desktop").
-            </MudText>
+            <MudRadioGroup T="bool" @bind-Value="_desktop" aria-label="What the host runs">
+                <MudRadio T="bool" Value="false" Color="Color.Primary">Linux or a NAS</MudRadio>
+                <MudRadio T="bool" Value="true" Color="Color.Primary">Docker Desktop (Windows or Mac)</MudRadio>
+            </MudRadioGroup>
+            @if (NeedsAddress)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                    Rigging's address for agents is <code>@_code.Url</code>. Inside the agent's container that means the
+                    container itself, not Rigging. Enter the address this host reaches Rigging at.
+                </MudAlert>
+                <MudTextField T="string" @bind-Value="_agentAddress" Label="Rigging's address from the host" Immediate="true"
+                              Placeholder="http://192.168.1.10:8080" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off"
+                              Error="@(AddressProblem is not null)" ErrorText="@AddressProblem" />
+            }
+            @if (Command is { } command)
+            {
+                <div class="rg-command">
+                    <pre><code>@command</code></pre>
+                    <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the command" title="Copy"
+                                   OnClick="() => CopyAsync(command)" />
+                </div>
+                <MudText Typo="Typo.body2" Class="rg-muted mt-2">
+                    It starts the agent for good and shows its log (Ctrl+C leaves it running). A <code>rigging-agent</code>
+                    container already there is replaced; what it saved stays.
+                    @if (_desktop)
+                    {
+                        <span>Run it in PowerShell or a terminal.</span>
+                    }
+                    else
+                    {
+                        <span>Signed in as root without <code>sudo</code>? Leave <code>sudo</code> out.</span>
+                    }
+                </MudText>
+            }
 
             <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">2. Compare the words</MudText>
             @if (_paired is null)
             {
                 <MudText Typo="Typo.body2" Class="mb-2">
-                    The agent prints 6 words when it pairs. They appear here too; check that they're the same.
+                    The agent prints 6 words in its log when it pairs. They appear here too; check that they're the same.
                 </MudText>
                 @if (_waiting)
                 {
@@ -103,25 +126,10 @@
                     @_paired.Name paired. Its words: <code class="rg-code">@_paired.Fingerprint</code>
                 </MudAlert>
                 <MudText Typo="Typo.body2" Class="mb-2">
-                    These must be exactly the words in the agent's terminal. If they differ, someone else may have used the
+                    These must be exactly the words in the agent's log. If they differ, someone else may have used the
                     code: remove the host and pair it again.
                 </MudText>
             }
-
-            <MudText Typo="Typo.subtitle2" HtmlTag="h3" Class="mt-4">3. Run the agent for good</MudText>
-            <MudText Typo="Typo.body2" Class="mb-2">
-                For example as a compose service, using the same state folder the pairing command wrote to:
-            </MudText>
-            <div class="rg-command">
-                <pre><code>@ComposeSnippet</code></pre>
-                <MudIconButton Icon="@Icons.Material.Outlined.ContentCopy" aria-label="Copy the compose service" title="Copy"
-                               OnClick="() => CopyAsync(ComposeSnippet)" />
-            </div>
-            <MudText Typo="Typo.body2" Class="rg-muted mt-2">
-                Replace the <code>"0"</code> under <code>group_add</code> with the Docker socket's group id, which
-                <code>@AgentSetupText.SocketGroupCommand</code> prints on the host. Without it the agent pairs, but can't
-                read the containers. <code>0</code> is right on Docker Desktop.
-            </MudText>
 
             <div class="mt-4">
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="StopAdding">Done</MudButton>
@@ -256,7 +264,32 @@ else
     private HostSummary? _paired;
     private CancellationTokenSource? _watch;
 
-    private string ComposeSnippet => AgentSetupText.Compose(AgentSettings.Value.AgentImage);
+    private bool _desktop;
+    private string? _agentAddress;
+
+    // A loopback address only works from Docker Desktop on this computer, and there only over http.
+    private bool NeedsAddress => _code is not null && PairingCommands.IsLoopback(new Uri(_code.Url))
+        && (!_desktop || PairingCommands.DockerDesktop("image", _code.Url, "code") is null);
+
+    private string? AddressProblem => string.IsNullOrWhiteSpace(_agentAddress) || TypedAddress is not null ? null
+        : "Enter an http or https address other computers can reach, not localhost or 127.0.0.1.";
+
+    private string? TypedAddress => Uri.TryCreate(_agentAddress?.Trim(), UriKind.Absolute, out var url)
+        && PairingCodes.TryCommandUrl(url) is { } text && !PairingCommands.IsLoopback(url) ? text : null;
+
+    private string? Command
+    {
+        get
+        {
+            if (_code is null || (NeedsAddress ? TypedAddress : _code.Url) is not { } url)
+            {
+                return null;
+            }
+
+            var image = AgentSettings.Value.AgentImage;
+            return _desktop ? PairingCommands.DockerDesktop(image, url, _code.Code) : PairingCommands.Linux(image, url, _code.Code);
+        }
+    }
 
     protected override Task OnInitializedAsync()
     {
@@ -376,6 +409,7 @@ else
     {
         _adding = true;
         _code = null;
+        _agentAddress = null;
         _paired = null;
         _newName = null;
         _nameError = null;

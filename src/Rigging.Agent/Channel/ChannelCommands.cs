@@ -1,5 +1,7 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Rigging.Agent.Acme;
 using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
@@ -51,7 +53,58 @@ internal static class ChannelCommands
             http, controlPlane, code, AgentState.Resolve(Option(args, "--state")), TimeProvider.System, Console.Out, ct);
     }
 
-    /// <summary><c>run [--state &lt;folder&gt;]</c></summary>
+    /// <summary>
+    /// The one command's first start: pairs with a code it hasn't settled yet, then <c>run</c> goes on. A code Rigging
+    /// accepted or refused is remembered (its hash), so a restart never sends it again; one that didn't get through is
+    /// tried again when Docker restarts the agent. A refused code leaves an earlier pairing in use. 0 to go on.
+    /// </summary>
+    internal static async Task<int> PairOnStartAsync(
+        HttpClient http, string? url, string code, AgentState state, TimeProvider time, TextWriter output, CancellationToken ct)
+    {
+        if (url is null || !Uri.TryCreate(url, UriKind.Absolute, out var controlPlane))
+        {
+            output.WriteLine("Usage: rigging-agent run --url <Rigging address> --code <code> [--state <folder>]");
+            return 2;
+        }
+
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(code.Trim().ToUpperInvariant())));
+        try
+        {
+            if (File.Exists(state.CodePath) && (await File.ReadAllTextAsync(state.CodePath, ct)).Trim() == hash)
+            {
+                return 0;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Pairing checks the folder and says what's wrong with it.
+        }
+
+        var refused = false;
+        var result = await AgentPairing.PairAsync(http, controlPlane, code, state, time, output, ct, () => refused = true);
+        if (result != 0 && !refused)
+        {
+            return result;
+        }
+
+        try
+        {
+            AgentState.ReplaceAll([(state.CodePath, hash)], ct);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            output.WriteLine($"Couldn't remember the code in {state.Directory}: {e.Message}");
+        }
+
+        if (refused)
+        {
+            output.WriteLine("Make a new command in Rigging (Hosts > Add host, with this host's name) and run it here.");
+        }
+
+        return 0;
+    }
+
+    /// <summary><c>run [--url &lt;url&gt; --code &lt;code&gt;] [--state &lt;folder&gt;]</c></summary>
     public static async Task<int> RunAsync(string[] args)
     {
         var state = AgentState.Resolve(Option(args, "--state"));
@@ -59,6 +112,17 @@ internal static class ChannelCommands
         {
             await Console.Error.WriteLineAsync(problem + "\nThe agent won't run until then.");
             return 1;
+        }
+
+        if (Option(args, "--code") is { } code)
+        {
+            using var http = AgentPairing.CreateHttpClient();
+            var paired = await PairOnStartAsync(
+                http, Option(args, "--url"), code, state, TimeProvider.System, Console.Out, CancellationToken.None);
+            if (paired != 0)
+            {
+                return paired;
+            }
         }
 
         var pairing = state.ReadPairing();

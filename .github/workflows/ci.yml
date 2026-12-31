@@ -181,6 +181,11 @@ jobs:
           case "$user" in
             "" | 0 | 0:* | root | root:*) echo "::error::The agent image must not run as root (User is '$user')"; exit 1 ;;
           esac
+          # A new named volume at /state (the Docker Desktop command) must be writable by the agent. Nothing listens on
+          # the address, so a writable folder gets as far as failing to reach it.
+          paired=$(docker run --rm -v agent-smoke-state:/state rigging-agent:smoke pair --url http://127.0.0.1:1 --code 0000-0000-0000 || true)
+          echo "$paired"
+          case "$paired" in *"Couldn't reach"*) ;; *) echo "::error::The agent can't write to a new volume at /state"; exit 1 ;; esac
 
   publish:
     name: Publish images

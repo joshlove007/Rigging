@@ -44,31 +44,30 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
 3. **Sign in and set up two-factor sign-in.** Open the public URL and sign in. The first time, Rigging asks for the
    enrollment code from step 2, then shows a QR code: scan it with an authenticator app and enter the 6-digit code.
 
-4. **Add a host.** Go to **Hosts > Add host** and give the host a name. Rigging shows a pair command with a one-time
-   code like `7KQ2-K7QX-M2PD`: a public id, then the secret. The code works once, for 10 minutes.
+4. **Add a host.** Go to **Hosts > Add host**, give the host a name, and pick **Linux or a NAS** or **Docker
+   Desktop**. Rigging shows one command with a one-time code like `7KQ2-K7QX-M2PD`: a public id, then the secret. The
+   code works once, for 10 minutes.
 
-5. **Pair the host.** Run the command from step 4 on the host. It has two parts:
-
-   ```sh
-   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code 7KQ2-K7QX-M2PD
-   ```
-
-   The first part creates the agent's state folder, owned by uid 1654 and private to it. The agent runs as that user,
-   not root, and Docker would otherwise create a missing folder owned by root. (`pair` checks the folder is writable
-   before it sends the code, so a wrong owner never uses the code up.)
-
-   The command prints 6 words. **Check they're the same 6 words Rigging shows for the host.** They cover both sides'
-   keys, so if they differ, something swapped a key: remove the host in Rigging and don't start the agent.
-
-6. **Start the agent.** In `agent.compose.yaml` (or the same snippet the Hosts page shows), set `group_add` to the
-   Docker socket's group, so the agent can read the socket without being root. `"0"` is right on Docker Desktop; on
-   Linux, use the number from `stat -c %g /var/run/docker.sock` (see below). Then:
+5. **Run it on the host.** On Linux it looks like this:
 
    ```sh
-   docker compose -f agent.compose.yaml up -d
+   sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && sudo docker pull joshlove007/rigging-agent && { sudo docker rm -f rigging-agent >/dev/null 2>&1; sudo docker run -d --name rigging-agent --restart unless-stopped --group-add "$(stat -c %g /var/run/docker.sock)" -v /var/run/docker.sock:/var/run/docker.sock:ro -v /var/lib/rigging-agent:/state -e RIGGING_HOST_ADDRESS="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')" joshlove007/rigging-agent run --url https://rigging.example.com --code 7KQ2-K7QX-M2PD; } && sudo docker logs -f rigging-agent
    ```
 
-   The host shows as connected in Rigging, and its apps appear under **Apps** within a minute.
+   It creates the agent's state folder, private to the agent's user (uid 1654), starts the agent for good with the
+   Docker socket's group (so it reads the socket without being root) and the host's LAN address, and shows its log.
+   Running it again replaces the container and keeps the state folder. Signed in as root without `sudo`, leave `sudo`
+   out. If you built the image yourself, leave out the `docker pull`.
+
+6. **Compare the words.** The log shows 6 words. **Check they're the same 6 words Rigging shows for the host.** They
+   cover both sides' keys, so if they differ, something swapped a key: remove the host in Rigging and remove the
+   container. Press Ctrl+C to stop following the log; the agent keeps running, and its apps appear under **Apps**
+   within a minute.
+
+   Prefer Compose? [`agent.compose.yaml`](agent.compose.yaml) runs the same agent. Pair first with
+   `docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url … --code …` (after creating
+   the folder as above), set `group_add` to the number `stat -c %g /var/run/docker.sock` prints (`"0"` on Docker
+   Desktop), then `docker compose -f agent.compose.yaml up -d`.
 
 7. **Optional: connect HomePort.** Under **Connections**, enter HomePort's address and a service token with only the `read`
    and `gate:read` scopes ([how to make one](../docs/configuration.md#homeport-connection)), then **Test**. Rigging then
@@ -124,17 +123,14 @@ Docker Desktop runs Docker in a small Linux VM, which changes a few things:
   ```sh
   docker run --rm -v "$PWD/data:/data" alpine sh -c "chown -R 1654 /data && chmod 700 /data"
   ```
-- **Socket group:** the socket belongs to root's group, so `group_add: ["0"]` (as `agent.compose.yaml` already has).
-  With `docker run`, that's `--group-add 0`.
+- **Adding this PC as a host:** pick **Docker Desktop** on *Hosts > Add host* and paste the command into PowerShell
+  or a terminal. It needs no `sudo`, keeps the agent's state in the `rigging-agent-state` volume, gives the agent
+  root's group (the socket belongs to it) and, when Rigging's address is `localhost`, points the agent at
+  `host.docker.internal`.
 - **Socket path:** from PowerShell or Git Bash, write the socket as `//var/run/docker.sock`, for example
   `-v //var/run/docker.sock:/var/run/docker.sock:ro`. Compose usually accepts the plain path too.
-- **State folder:** `/var/lib/rigging-agent` in the pair command is a folder inside the VM, not on Windows, and there's
-  no `sudo` there. So skip the `sudo install ...` part of the command, create the folder with a throwaway container,
-  then run the `docker run ... pair` part as shown:
-
-  ```sh
-  docker run --rm -v /var/lib/rigging-agent:/state alpine sh -c "chown 1654 /state && chmod 700 /state"
-  ```
+- **Paired before this:** an agent whose state is in the VM's `/var/lib/rigging-agent` keeps working. Running the new
+  command for it starts a fresh volume, so enter its connections again afterwards.
 
 ## Building the images yourself
 

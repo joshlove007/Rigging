@@ -76,11 +76,13 @@ Pairing works like SHIP pairing its broker: a one-time code, no shared long-term
    its id and compares the secret in constant time. A wrong secret counts only against the code its id names, which
    is burned after five; a submission with an unknown id burns nothing, so junk sent to the pair endpoint can't use up
    live codes (the endpoint is also rate-limited per address).
-2. On the host the admin runs the agent once with that code. The command first creates the state folder owned by the
-   agent image's user (uid 1654), because Docker would otherwise create a missing folder owned by root and the agent
-   couldn't write its keys:
-   `sudo install -d -o 1654 -m 700 /var/lib/rigging-agent && docker run --rm -v /var/lib/rigging-agent:/state joshlove007/rigging-agent pair --url https://rigging.example.com --code 7KQ2-K7QX-M2PD`
-   `pair` checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
+2. On the host the admin runs one command, which starts the agent for good with `run --url … --code …`; it pairs
+   on its first start and remembers the code's hash, so a restart never sends it again. On Linux the command first
+   creates the state folder owned by the agent image's user (uid 1654), because Docker would otherwise create a
+   missing folder owned by root and the agent couldn't write its keys, and gives the agent the Docker socket's group.
+   On Docker Desktop it uses a named volume. It never points an agent's container at a loopback address: Docker
+   Desktop gets `host.docker.internal`, and elsewhere Rigging asks for an address. `pair` alone still works, and
+   checks the folder is writable before it sends the code, so a wrong owner never uses the code up.
 3. The agent creates its keys and sends its public keys and the code. The control plane answers with its public key and
    the host id.
 4. Both sides show the same **6-word fingerprint** of the keys: the control plane's signing key, the agent's signing
