@@ -255,7 +255,7 @@ public sealed class AuditEntry
 {
     public long Id { get; set; }
     public DateTimeOffset At { get; set; }
-    /// <summary>"admin josh", "agent nas (host id)", "system".</summary>
+    /// <summary>"admin alex", "agent nas (host id)", "system".</summary>
     public required string Actor { get; set; }
     /// <summary>A stable action name, for example "host.paired", "admin.signin", "pairing.refused".</summary>
     public required string Action { get; set; }

@@ -13,7 +13,27 @@ public sealed record HostFacts(
     string DockerVersion,
     string? ComposeVersion,
     long? DiskFreeBytes,
-    DateTimeOffset At);
+    DateTimeOffset At,
+    HostHealth? Health = null);
+
+/// <summary>
+/// What the agent can read about the host's health without any new rights: the free space of each folder it has
+/// mounted, the host's memory from its own <c>/proc</c>, and Docker's <c>/info</c>. Null from an older agent.
+/// </summary>
+/// <param name="Disks">One per filesystem; the first is Docker's own data folder (the agent's container root).</param>
+/// <param name="DockerTime">The Docker daemon's clock, as <c>/info</c> reports it.</param>
+public sealed record HostHealth(
+    IReadOnlyList<DiskSpace> Disks,
+    long? MemoryTotalBytes,
+    long? MemoryAvailableBytes,
+    string? DockerRootDir,
+    DateTimeOffset? DockerTime);
+
+/// <summary>A filesystem the agent can see.</summary>
+/// <param name="Path">Where it's mounted in the agent's container.</param>
+/// <param name="HostPath">The folder on the host, when Docker says.</param>
+/// <param name="DockerData">It holds Docker's images and containers.</param>
+public sealed record DiskSpace(string Path, string? HostPath, long FreeBytes, long TotalBytes, bool DockerData);
 
 /// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
 /// <param name="Networks">

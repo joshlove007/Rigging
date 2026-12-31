@@ -6,7 +6,7 @@ no token can approve.
 ## Tokens
 
 Make a token in **Settings → Manage API tokens** (`/settings/tokens`, a page that never opens inside a frame, so a
-host showing Rigging can't cover it): a name ("Claude Code on josh-laptop"), a lifetime (7 days by default, at most
+host showing Rigging can't cover it): a name ("Claude Code on laptop"), a lifetime (7 days by default, at most
 90) and, optionally, the addresses it may be used from. The token, `rg_` plus 43 characters, is shown once. Rigging
 keeps only its SHA-256 and its first 8 characters, which the token page shows so you can tell tokens apart. A token:
 
@@ -122,9 +122,19 @@ and sends an empty list. Every section `requires` `admin`, so a host shows none 
 list arrives. Each section declares an icon (the side menu's, at `/dock/sections/<id>.svg`, public like the manifest,
 revision 1.3), and the live list repeats the same path. Sign-out is on the Settings page.
 
-Rigging implements the capabilities `theme`, `navigate` and `sections` in `wwwroot/js/dock.js`, written for Rigging and
-served from its own origin. Text it sends (the page title) has tab, LF and CR turned into spaces and other control,
-bidi and zero-width characters removed. There's no pairing page yet: pair by configuration (protocol §10.8) by
+Rigging implements the capabilities `theme`, `navigate`, `sections`, `search` and `shortcuts` in `wwwroot/js/dock.js`,
+written for Rigging and served from its own origin. Text it sends (the page title, search results) has tab, LF and CR
+turned into spaces and other control, bidi and zero-width characters removed.
+
+- **Search.** HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, under the kinds `page` (the protocol's
+  registered kind), `app`, `container` and `host`, which HomePort shows as "Rigging · Page", "Rigging · App" and so on. dock.js asks `POST /dock/search` with the query in a
+  JSON body, as the admin signed in to that browser, same-origin only (`Sec-Fetch-Site` other than `same-origin` is
+  refused). It reads only what Rigging stored (the menus, paired hosts and the containers they reported last), so it
+  never waits on a host. The manifest's `search` is `{ maxResults: 15, timeoutMs: 800, minQueryLength: 2 }`; dock.js
+  replies once per search within 700 ms, navigation only, and leaves out pages a host may never open. Neither side
+  logs or stores the query. **Settings > Portals > Let HomePort's search find apps, containers and hosts** (on by
+  default) narrows it to pages (protocol §12.2: the app's admin decides how much search covers).
+- **Shortcuts.** Ctrl+K (Cmd+K on Apple systems) inside docked Rigging opens HomePort's search. There's no pairing page yet: pair by configuration (protocol §10.8) by
 putting the host's origin in `Rigging:FrameAncestors` (env `Rigging__FrameAncestors`, space-separated). Rigging then
 lets that host frame it and speaks Dock only to it. Sign-in pages, sign-in settings and token management are never
 framed.

@@ -14,13 +14,13 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
     [Fact]
     public async Task Password_then_code_signs_in_with_a_host_only_session_cookie()
     {
-        var (_, secret) = await CreateAdminAsync(factory, "josh");
+        var (_, secret) = await CreateAdminAsync(factory, "alex");
         using var client = Client(factory);
         using var start = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct);
         Assert.Equal("/signin?returnUrl=%2Fsettings", start.Headers.Location?.OriginalString);
 
         using var password = await PostFormAsync(client, "/signin?returnUrl=%2Fsettings", "signin",
-            new() { ["UserName"] = "Josh", ["Password"] = Password });
+            new() { ["UserName"] = "Alex", ["Password"] = Password });
         Assert.Equal(SignInPaths.Code, password.Headers.Location?.OriginalString);
         using var code = await PostFormAsync(client, SignInPaths.Code, "signin-code", new() { ["Code"] = CodeNow(secret) });
 
@@ -39,7 +39,7 @@ public sealed partial class SignInTests(RiggingFactory factory) : IClassFixture<
         Assert.NotEqual(token, session.Id);
         using var page = await client.GetAsync(new Uri("/settings", UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
-        Assert.True(await WithDbAsync(factory, db => db.Audit.AnyAsync(a => a.Action == "admin.signin" && a.Actor == "admin josh", Ct)));
+        Assert.True(await WithDbAsync(factory, db => db.Audit.AnyAsync(a => a.Action == "admin.signin" && a.Actor == "admin alex", Ct)));
     }
 
     [Fact]

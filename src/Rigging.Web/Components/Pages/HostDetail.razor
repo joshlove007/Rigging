@@ -111,6 +111,8 @@ else
         </section>
     </div>
 
+    <HostHealthPanel HostId="@host.Id" Facts="_facts" Connected="host.Connected" />
+
     @if (_secrets is { } store)
     {
         @* Secret names and what uses them are metadata only; connection names are untrusted text. *@
@@ -250,9 +252,9 @@ else
                             var access = AppFacts.Access(row);
                             <tr>
                                 <td data-label="App"><div class="rg-app-name"><AppIcon App="row.Status" /><a class="rg-strong rg-app-link rg-row-link" href="@Links.App(host.Id, row.Status.AppId)">@row.Status.Name</a></div></td>
-                                <td data-label="Status"><Pill Text="@state" Tone="tone" Title="@row.Status.Health.Text" /></td>
+                                <td data-label="Status"><StatusBadge Label="@state" Status="tone" Title="@row.Status.Health.Text" /></td>
                                 <td data-label="Ports" class="rg-small">@(AppFacts.OpenPorts(row.Containers) is { Count: > 0 } ports ? string.Join(", ", ports) : "none")</td>
-                                <td data-label="Who can reach it"><Pill Text="@access.Label" Tone="access.Tone" Title="@access.Detail" /></td>
+                                <td data-label="Who can reach it"><StatusBadge Label="@access.Label" Status="access.Tone" Title="@access.Detail" /></td>
                             </tr>
                         }
                     </tbody>

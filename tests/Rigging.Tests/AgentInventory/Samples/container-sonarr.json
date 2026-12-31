@@ -39,7 +39,7 @@
   "Platform": "linux",
   "HostConfig": {
     "Binds": [
-      "/volume1/docker/sonarr:/config:rw",
+      "/path/to/docker/sonarr:/config:rw",
       "media:/data:rw"
     ],
     "NetworkMode": "arr_default",
@@ -69,7 +69,7 @@
   "Mounts": [
     {
       "Type": "bind",
-      "Source": "/volume1/docker/sonarr",
+      "Source": "/path/to/docker/sonarr",
       "Destination": "/config",
       "Mode": "rw",
       "RW": true,
@@ -145,8 +145,8 @@
       "com.docker.compose.image": "sha256:a3b1c5d7e9f00112233445566778899aabbccddeeff001122334455667788990",
       "com.docker.compose.oneoff": "False",
       "com.docker.compose.project": "arr",
-      "com.docker.compose.project.config_files": "/volume1/docker/arr/compose.yaml,/volume1/docker/arr/compose.override.yaml",
-      "com.docker.compose.project.working_dir": "/volume1/docker/arr",
+      "com.docker.compose.project.config_files": "/path/to/docker/arr/compose.yaml,/path/to/docker/arr/compose.override.yaml",
+      "com.docker.compose.project.working_dir": "/path/to/docker/arr",
       "com.docker.compose.service": "sonarr",
       "com.docker.compose.version": "2.32.1",
       "io.rigging.app": "sonarr",
