@@ -49,7 +49,9 @@ public sealed record AppExtras(
 
 /// <param name="Report">Null when the agent couldn't be asked; <see cref="Problem"/> says why.</param>
 /// <param name="Unsupported">The agent is older than the check, so it won't check before a redeploy either.</param>
-public sealed record WritableCheck(WritableReport? Report, string? Problem = null, bool Unsupported = false);
+/// <param name="TimedOut">The agent didn't finish the check in time, so its own check before a redeploy wouldn't help.</param>
+public sealed record WritableCheck(
+    WritableReport? Report, string? Problem = null, bool Unsupported = false, bool TimedOut = false);
 
 public sealed record AppList(IReadOnlyList<AppDetails> Apps, IReadOnlyList<string> Notes);
 
@@ -167,9 +169,13 @@ public sealed partial class AppsService(
         }
         catch (AgentCallException e)
         {
-            return e.Code == ChannelErrors.OpNotAllowed
-                ? new(null, "this host's agent is too old to check", Unsupported: true)
-                : new(null, AgentMessages.Describe(e.Code));
+            return e.Code switch
+            {
+                ChannelErrors.OpNotAllowed => new(null, "this host's agent is too old to check", Unsupported: true),
+                // The agent's own check takes as long, so a plain Redeploy would only be refused: only going ahead works.
+                ChannelErrors.Timeout => new(null, "the check took too long", TimedOut: true),
+                _ => new(null, AgentMessages.Describe(e.Code)),
+            };
         }
 #pragma warning disable CA1031 // The confirmation must still open; the agent checks again before it redeploys.
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -193,6 +199,12 @@ public sealed partial class AppsService(
         if (check.Unsupported)
         {
             return (UnsupportedText, "Redeploy anyway", true);
+        }
+
+        if (check.TimedOut)
+        {
+            return ("Rigging holds this back: checking what the containers keep outside their volumes took too long, so "
+                + $"it can't tell. {Loses} Redeploy anyway only if nothing there matters.", "Redeploy anyway", true);
         }
 
         if (check.Report is not { } layers)

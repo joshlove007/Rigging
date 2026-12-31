@@ -116,7 +116,8 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         if (container is null)
             return null;
         var changes = await docker.GetJsonAsync($"/containers/{escaped}/changes", DockerJson.Default.IReadOnlyListDockerChange, ct) ?? [];
-        return WritableLayers.Summarize(container.Name.TrimStart('/'), changes.Select(c => (c.Path, c.Kind)));
+        return WritableLayers.Summarize(container.Name.TrimStart('/'), changes.Select(c => (c.Path, c.Kind)),
+            container.Mounts?.Select(m => m.Destination) ?? []);
     }
 
     public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>

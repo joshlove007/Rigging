@@ -76,7 +76,7 @@ internal sealed class FakeDocker(string apiVersion) : HttpMessageHandler
         "/volumes/media..old" => "volume-media..old.json",
         "/volumes/flaky" => "500",
         "/containers/sonarr/changes" => """
-            [{"Path":"/config","Kind":0},{"Path":"/config/sonarr.db","Kind":1},{"Path":"/tmp","Kind":0},
+            [{"Path":"/data","Kind":1},{"Path":"/opt","Kind":0},{"Path":"/opt/sonarr.db","Kind":1},{"Path":"/tmp","Kind":0},
              {"Path":"/tmp/upload.part","Kind":1},{"Path":"/usr/share/doc","Kind":2}]
             """,
         $"/containers/{Samples.UsesFlakyId}/json" or "/containers/uses-flaky/json" => "container-uses-flaky.json",

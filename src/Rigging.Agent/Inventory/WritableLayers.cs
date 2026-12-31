@@ -7,7 +7,9 @@ namespace Rigging.Agent.Inventory;
 /// <c>inventory.writable</c>: what an app's containers keep in their writable layers, which a recreate or remove
 /// loses. Run before any of those. Noise that a fresh container makes again by itself is left out (docs/design.md §4.3):
 /// deletions (the image brings the file back), the folders <see cref="NoisyFolders"/>, any <c>.cache</c> or
-/// <c>__pycache__</c> folder, Docker's own <c>/etc</c> files, and <c>.pid</c> and <c>.sock</c> files.
+/// <c>__pycache__</c> folder, Docker's own <c>/etc</c> files, the user and group files that images such as
+/// linuxserver's rewrite on every start for PUID and PGID (and their <c>-</c> backups), <c>.pid</c> and <c>.sock</c>
+/// files, and the mount points of the container's volumes and bind mounts, which Docker adds when the image lacks them.
 /// </summary>
 internal static class WritableLayers
 {
@@ -16,7 +18,12 @@ internal static class WritableLayers
 
     private static readonly string[] NoisyFolderNames = [".cache", "__pycache__"];
 
-    private static readonly string[] NoisyFiles = ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/mtab"];
+    private static readonly string[] NoisyFiles =
+    [
+        "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/etc/mtab",
+        "/etc/passwd", "/etc/passwd-", "/etc/group", "/etc/group-", "/etc/shadow", "/etc/shadow-", "/etc/gshadow",
+        "/etc/gshadow-",
+    ];
 
     private static readonly string[] NoisySuffixes = [".pid", ".sock"];
 
@@ -63,8 +70,11 @@ internal static class WritableLayers
     }
 
     /// <param name="changes">Docker's <c>/changes</c>: each path, and 0 changed, 1 added or 2 deleted.</param>
-    internal static WritableLayer Summarize(string container, IEnumerable<(string Path, int Kind)> changes)
+    /// <param name="mounts">Where the container's volumes and bind mounts are. What's in them isn't in the layer.</param>
+    internal static WritableLayer Summarize(
+        string container, IEnumerable<(string Path, int Kind)> changes, IEnumerable<string>? mounts = null)
     {
+        var points = (mounts ?? []).Select(m => m.TrimEnd('/')).Where(m => m.Length > 0).ToHashSet(StringComparer.Ordinal);
         var all = changes.ToList();
         // A folder is listed as changed whenever anything under it is; the entries under it say what.
         var parents = new HashSet<string>(StringComparer.Ordinal);
@@ -83,7 +93,8 @@ internal static class WritableLayers
         var ignored = 0;
         foreach (var (path, kind) in all)
         {
-            if (parents.Contains(path))
+            // An empty mount point Docker made counts as a parent's child, so folders made only for it are skipped too.
+            if (parents.Contains(path) || points.Contains(path))
             {
                 continue;
             }

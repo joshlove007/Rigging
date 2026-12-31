@@ -191,6 +191,8 @@ public sealed class WirePipelineTests
         Assert.Equal(("Redeploy", false), Prompt(new WritableCheck(null, "the agent didn't answer in time")));
         // An agent older than the check wouldn't check either, so only an explicit go-ahead redeploys there.
         Assert.Equal(("Redeploy anyway", true), Prompt(new WritableCheck(null, "too old", Unsupported: true)));
+        // The agent's own check would take as long, so a timed-out one offers only going ahead.
+        Assert.Equal(("Redeploy anyway", true), Prompt(new WritableCheck(null, "too slow", TimedOut: true)));
 
         static (string Yes, bool Discard) Prompt(WritableCheck layers) =>
             AppsService.RedeployPrompt(layers) is var (_, yes, discard) ? (yes, discard) : default;

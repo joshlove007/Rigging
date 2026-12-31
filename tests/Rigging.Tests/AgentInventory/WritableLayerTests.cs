@@ -15,6 +15,10 @@ public sealed class WritableLayerTests
     [InlineData("/root/.cache/pip/http/a")]
     [InlineData("/app/__pycache__/main.cpython-312.pyc")]
     [InlineData("/etc/resolv.conf")]
+    [InlineData("/etc/passwd")]
+    [InlineData("/etc/group-")]
+    [InlineData("/etc/shadow")]
+    [InlineData("/etc/gshadow-")]
     [InlineData("/srv/app/server.pid")]
     [InlineData("/srv/app/agent.sock")]
     public void Expected_noise_is_left_out(string path) => Assert.True(WritableLayers.IsNoise(path));
@@ -45,6 +49,20 @@ public sealed class WritableLayerTests
     }
 
     [Fact]
+    public void Mount_points_Docker_made_for_volumes_and_bind_mounts_arent_data()
+    {
+        // Sonarr with /tv and /downloads/complete as volumes and /app/config.yml as a file bind mount, none in the image.
+        var layer = WritableLayers.Summarize("sonarr",
+        [
+            ("/tv", 1), ("/downloads", 1), ("/downloads/complete", 1), ("/app", 0), ("/app/config.yml", 1),
+            ("/app/state.db", 1),
+        ], ["/tv", "/downloads/complete/", "/app/config.yml"]);
+
+        Assert.Equal(1, layer.Changed);
+        Assert.Equal(["/app/state.db"], layer.Sample);
+    }
+
+    [Fact]
     public void Paths_are_shown_without_control_characters()
     {
         var layer = WritableLayers.Summarize("photos", [("/weird\u001b[2Jname", 1)]);
@@ -61,11 +79,11 @@ public sealed class WritableLayerTests
         var layer = (await operations.WritableLayerAsync("sonarr", TestContext.Current.CancellationToken))!;
 
         Assert.Equal(("sonarr", 1, 2), (layer.Container, layer.Changed, layer.Ignored));
-        Assert.Equal(["/config/sonarr.db"], layer.Sample);
+        Assert.Equal(["/opt/sonarr.db"], layer.Sample);
         Assert.All(docker.Requests, r => Assert.Equal((HttpMethod.Get, false), (r.Method, r.HasContent)));
         Assert.Contains(docker.Requests, r => r.PathAndQuery.EndsWith("/containers/sonarr/changes", StringComparison.Ordinal));
         Assert.Null(await operations.WritableLayerAsync("nothing-here", TestContext.Current.CancellationToken));
-        Assert.Equal("sonarr keeps 1 file in its writable layer, such as /config/sonarr.db",
+        Assert.Equal("sonarr keeps 1 file in its writable layer, such as /opt/sonarr.db",
             new WritableReport([layer]).Describe());
     }
 }
