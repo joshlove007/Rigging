@@ -39,6 +39,9 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
     /// <summary>The audit entry it's about, for the watcher's checkpoint (<see cref="AlertWatcher"/>).</summary>
     public long? AuditId { get; init; }
 
+    /// <summary>The user name of the admin a tier-0 admin change is about: they're emailed even if it disabled them.</summary>
+    public string? SubjectAdmin { get; init; }
+
     /// <summary>
     /// The A and B lists of the Logbook design (docs/design-events.md): changes to Rigging's own trust. Always sent by
     /// Rigging directly, whatever the event switches say, and ahead of anything else.

@@ -138,7 +138,13 @@ internal sealed class AlertSettingsStore(IServiceScopeFactory scopes, IDataProte
     /// <summary>
     /// Checks and saves. Returns why nothing was saved, or null. The audit entry names the channels and hosts only.
     /// </summary>
-    public async Task<string?> SaveAsync(AlertSettings draft, AlertSecretsInput input, string actor, string? address, CancellationToken ct)
+    /// <param name="inTransaction">
+    /// Runs inside the save's transaction with the settings before and after, so what it adds (the warning to the old
+    /// channels) is stored with the change or not at all.
+    /// </param>
+    public async Task<string?> SaveAsync(
+        AlertSettings draft, AlertSecretsInput input, string actor, string? address, CancellationToken ct,
+        Func<RiggingDb, AlertConfig, AlertConfig, Task>? inTransaction = null)
     {
         ArgumentNullException.ThrowIfNull(draft);
         ArgumentNullException.ThrowIfNull(input);
@@ -194,6 +200,15 @@ internal sealed class AlertSettingsStore(IServiceScopeFactory scopes, IDataProte
         await PutSecretAsync(db, NtfyTopicKey, input.NtfyTopic, ct);
         await PutSecretAsync(db, NtfyTokenKey, input.NtfyToken, ct);
         Audit.AuditLog.Add(db, actor, SavedAction, Describe(saved), address);
+        if (inTransaction is not null)
+        {
+            static string? Kept(string? value) => string.IsNullOrEmpty(value) ? null : value;
+            var after = new AlertConfig(saved, new AlertSecrets(
+                Kept(webhookUrl), Kept(secret), Kept(topic),
+                input.NtfyToken is null ? current.Secrets.NtfyToken : Kept(input.NtfyToken.Trim())));
+            await inTransaction(db, current, after);
+        }
+
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
         return null;

@@ -191,7 +191,7 @@ public sealed class AlertsTests
         var sender = app.Services.GetRequiredService<AlertSender>();
         var alert = new Alert(AlertEvent.HostPairing, "Host paired", "Host paired by admin example.", DateTimeOffset.UtcNow, "k1");
 
-        Assert.True(sender.TryQueue(alert));
+        await sender.QueueTier0Async(alert, Ct);
         await WaitUntilAsync(() => sender.Recent().Count(d => d.AlertId == alert.Id) == 2);
 
         var webhook = hooks.Requests.Single(r => r.Uri.Host == "hooks.example.com");
@@ -214,7 +214,7 @@ public sealed class AlertsTests
         hooks.Status.Enqueue(HttpStatusCode.BadGateway);
         var retried = new Alert(AlertEvent.Credential, "Connection saved", "x", DateTimeOffset.UtcNow, "k2");
 
-        sender.TryQueue(retried);
+        await sender.QueueTier0Async(retried, Ct);
         await WaitUntilAsync(() => sender.Recent().Any(d => d.AlertId == retried.Id));
 
         Assert.Equal(2, hooks.Requests.Count);
@@ -222,7 +222,7 @@ public sealed class AlertsTests
 
         hooks.Always = HttpStatusCode.ServiceUnavailable;
         var failed = new Alert(AlertEvent.Credential, "Connection saved", "x", DateTimeOffset.UtcNow, "k3");
-        sender.TryQueue(failed);
+        await sender.QueueTier0Async(failed, Ct);
         await WaitUntilAsync(() => sender.Recent().Any(d => d.AlertId == failed.Id));
 
         // The first try and both retries.
@@ -245,8 +245,8 @@ public sealed class AlertsTests
 
         Assert.True(sender.TryQueue(new Alert(AlertEvent.ExpiryWarning, "Expiring", "x", now, "same")));
         Assert.False(sender.TryQueue(new Alert(AlertEvent.ExpiryWarning, "Expiring", "x", now.AddMinutes(1), "same")));
-        Assert.True(sender.TryQueue(new Alert(AlertEvent.HostPairing, "Paired", "x", now, "same")));
-        Assert.True(sender.TryQueue(new Alert(AlertEvent.HostPairing, "Paired", "x", now, "same")));
+        await sender.QueueTier0Async(new Alert(AlertEvent.HostPairing, "Paired", "x", now, "same"), Ct);
+        await sender.QueueTier0Async(new Alert(AlertEvent.HostPairing, "Paired", "x", now, "same"), Ct);
         await WaitUntilAsync(() => hooks.Requests.Count == 3);
 
         var current = (await store.ReadAsync(Ct)).Settings;
@@ -254,7 +254,7 @@ public sealed class AlertsTests
         var off = new Alert(AlertEvent.ExpiryWarning, "Expiring", "x", now, "other");
         var on = new Alert(AlertEvent.AdminChange, "Admin", "x", now, "other");
         sender.TryQueue(off);
-        sender.TryQueue(on);
+        await sender.QueueTier0Async(on, Ct);
         await WaitUntilAsync(() => sender.Recent().Any(d => d.AlertId == on.Id));
         await Task.Delay(200, Ct);
 
@@ -408,6 +408,164 @@ public sealed class AlertsTests
     }
 
     [Fact]
+    public async Task Disabling_the_only_recipient_still_emails_them_the_alert()
+    {
+        await using var factory = new RiggingFactory();
+        // Only the one host, so only one watcher and sender read the database.
+        await using var app = WithFakeHooks(factory, out _);
+        var (admin, _) = await CreateAdminAsync(app, "solo");
+        var store = app.Services.GetRequiredService<AlertSettingsStore>();
+        var watcher = await ReadyWatcherAsync(app);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            await db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(u => u.SetProperty(a => a.Email, "solo@example.com"), Ct);
+        }
+
+        Assert.Null(await store.SaveAsync(new AlertSettings { Email = new() { Enabled = true, AdminIds = [admin.Id] } }, new AlertSecretsInput(), "admin example", null, Ct));
+        await watcher.ScanAsync(Ct);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            await db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(u => u.SetProperty(a => a.Disabled, true), Ct);
+            AuditLog.Add(db, "admin other", "admin.disabled", "admin solo");
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await watcher.ScanAsync(Ct);
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        await WaitUntilAsync(() => sender.Recent().Any(d => d.Title == "Admin account disabled"));
+
+        // The test host has no mail server, so the email can't go, but it was addressed to the disabled admin rather
+        // than to nobody.
+        var email = sender.Recent().Single(d => d.Title == "Admin account disabled");
+        Assert.Equal(AlertChannel.Email, email.Channel);
+        Assert.StartsWith("No mail server", email.Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Queued_tier_0_alerts_keep_the_channels_they_were_queued_with()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        var store = app.Services.GetRequiredService<AlertSettingsStore>();
+        hooks.Gate = new TaskCompletionSource();
+
+        // More than run at once, so some are still waiting in the queue.
+        for (var i = 0; i < AlertSender.Parallel + 3; i++)
+        {
+            await sender.QueueTier0Async(new Alert(AlertEvent.HostPairing, "Host paired", "x", DateTimeOffset.UtcNow, "k"), Ct);
+        }
+
+        await WaitUntilAsync(() => hooks.Waiting == AlertSender.Parallel);
+        Assert.Null(await app.Services.GetRequiredService<AlertsAdmin>().SaveAsync(new AlertSettings(), new AlertSecretsInput(), "admin example", null, Ct));
+        Assert.False((await store.ReadAsync(Ct)).Settings.AnyChannel);
+        hooks.Gate.SetResult();
+
+        // All of them, and the warning that alerts went elsewhere, through the webhook that was on when they were queued.
+        await WaitUntilAsync(() => hooks.Requests.Count == AlertSender.Parallel + 4);
+        await WaitUntilAsync(async () => await app.Services.GetRequiredService<AlertOutbox>().CountAsync(Ct) == 0);
+        Assert.Single(hooks.Requests, r => Encoding.UTF8.GetString(r.Body).Contains("now go elsewhere", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_stored_tier_0_alert_goes_out_after_a_restart_with_its_own_channels()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var store = app.Services.GetRequiredService<AlertSettingsStore>();
+        var outbox = app.Services.GetRequiredService<AlertOutbox>();
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        var config = await store.ReadAsync(Ct);
+        var alert = new Alert(AlertEvent.Credential, "Connection saved", "x", DateTimeOffset.UtcNow, "k");
+
+        // Stored before a stop, and the channels switched off since: what the next start finds.
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            await outbox.AddAsync(await AlertSender.SnapshotAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), alert, config, Ct), Ct);
+        }
+
+        await store.SaveAsync(new AlertSettings(), new AlertSecretsInput(), "admin example", null, Ct);
+        await sender.SweepAsync(Ct);
+        await WaitUntilAsync(() => sender.Recent().Any(d => d.AlertId == alert.Id));
+
+        var sent = hooks.Requests.Single(r => Encoding.UTF8.GetString(r.Body).Contains(alert.Id.ToString(), StringComparison.Ordinal));
+        Assert.Equal(WebhookUrl, sent.Uri.AbsoluteUri);
+        await WaitUntilAsync(async () => await outbox.CountAsync(Ct) == 0);
+    }
+
+    [Fact]
+    public async Task The_old_channel_warning_is_stored_with_the_change_and_survives_a_full_queue()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        var sender = app.Services.GetRequiredService<AlertSender>();
+        var outbox = app.Services.GetRequiredService<AlertOutbox>();
+        hooks.Gate = new TaskCompletionSource();
+        for (var i = 0; i < AlertSender.Capacity + AlertSender.Parallel + 5; i++)
+        {
+            await sender.QueueTier0Async(new Alert(AlertEvent.HostPairing, "Host paired", "x", DateTimeOffset.UtcNow, "k"), Ct);
+        }
+
+        var before = await outbox.CountAsync(Ct);
+        var current = (await app.Services.GetRequiredService<AlertSettingsStore>().ReadAsync(Ct)).Settings;
+        Assert.Null(await app.Services.GetRequiredService<AlertsAdmin>().SaveAsync(current,
+            new AlertSecretsInput { WebhookUrl = "https://other.example.com/hook" }, "admin example", null, Ct));
+
+        Assert.Equal(before + 1, await outbox.CountAsync(Ct));
+        hooks.Gate.SetResult();
+        await WaitUntilAsync(() => hooks.Requests.Any(r => r.Uri.Host == "hooks.example.com"
+            && Encoding.UTF8.GetString(r.Body).Contains("now go elsewhere", StringComparison.Ordinal)), seconds: 60);
+    }
+
+    [Fact]
+    public async Task Switched_off_expiry_warnings_are_not_counted_as_missed()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        var store = app.Services.GetRequiredService<AlertSettingsStore>();
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        await store.SaveAsync((await store.ReadAsync(Ct)).Settings with { ExpiryWarning = false }, new AlertSecretsInput(), "admin example", null, Ct);
+        var start = LastAuditId(app);
+        await AuditAsync(app, "expiry.warning", DateTimeOffset.UtcNow.AddDays(-2));
+        await AuditAsync(app, "expiry.warning", DateTimeOffset.UtcNow.AddDays(-2));
+        await AuditAsync(app, "connections.save", DateTimeOffset.UtcNow.AddDays(-2));
+        await SetStateAsync(app, new AlertWatcher.CheckpointState(start, []));
+        await watcher.RestartAsync(Ct);
+        await watcher.ScanAsync(Ct);
+        await WaitUntilAsync(() => hooks.Requests.Any(r => r.Headers[AlertPayload.EventHeader] == "missed"));
+
+        var missed = hooks.Requests.Single(r => r.Headers[AlertPayload.EventHeader] == "missed");
+        Assert.Contains("Rigging missed 1 alert while it was stopped", Encoding.UTF8.GetString(missed.Body), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_corrupt_checkpoint_raises_a_tier_0_reset_alert()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = WithFakeHooks(factory, out var hooks);
+        var watcher = await ReadyWatcherAsync(app);
+        await SaveWebhookAndNtfyAsync(app, ntfy: false);
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<RiggingDb>().Settings.Where(s => s.Key == AlertWatcher.CheckpointKey)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.Value, "not json"), Ct);
+        }
+
+        await watcher.RestartAsync(Ct);
+        Assert.Equal(1, await watcher.ScanAsync(Ct));
+        await WaitUntilAsync(() => hooks.Requests.Count == 1);
+
+        Assert.Contains("Alert checkpoint reset", Encoding.UTF8.GetString(hooks.Requests[0].Body), StringComparison.Ordinal);
+        Assert.Equal(LastAuditId(app), State(app).After);
+    }
+
+    [Fact]
     public async Task Moving_alerts_elsewhere_tells_the_old_channel()
     {
         await using var factory = new RiggingFactory();
@@ -531,11 +689,13 @@ public sealed class AlertsTests
             .FirstOrDefault(s => s.Key == AlertWatcher.CheckpointKey)?.Value;
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition)
+    private static Task WaitUntilAsync(Func<bool> condition, int seconds = 20) => WaitUntilAsync(() => Task.FromResult(condition()), seconds);
+
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition, int seconds = 20)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-        limit.CancelAfter(TimeSpan.FromSeconds(20));
-        while (!condition())
+        limit.CancelAfter(TimeSpan.FromSeconds(seconds));
+        while (!await condition())
         {
             await Task.Delay(20, limit.Token);
         }
@@ -549,6 +709,23 @@ public sealed class AlertsTests
 
         public HttpStatusCode Always { get; set; } = HttpStatusCode.OK;
 
+        /// <summary>When set, requests wait for it (counted in <see cref="Waiting"/>).</summary>
+        public TaskCompletionSource? Gate { get; set; }
+
+        private int _waiting;
+
+        public int Waiting => Volatile.Read(ref _waiting);
+
+        public async Task PassAsync(CancellationToken ct)
+        {
+            if (Gate is { } gate)
+            {
+                Interlocked.Increment(ref _waiting);
+                await gate.Task.WaitAsync(ct);
+                Interlocked.Decrement(ref _waiting);
+            }
+        }
+
         private readonly ConcurrentQueue<Sent> _requests = new();
 
         public IReadOnlyList<Sent> Requests => [.. _requests];
@@ -560,6 +737,7 @@ public sealed class AlertsTests
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            await hooks.PassAsync(cancellationToken);
             var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(cancellationToken);
             var headers = request.Headers.ToDictionary(h => h.Key, h => string.Join(",", h.Value), StringComparer.OrdinalIgnoreCase);
             hooks.Add(new Sent(request.RequestUri!, body, headers));

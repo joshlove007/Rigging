@@ -22,6 +22,7 @@ public static class AlertsSetup
 
         services.AddSingleton<AlertSettingsStore>();
         services.AddSingleton<AlertChannels>();
+        services.AddSingleton<AlertOutbox>();
         services.AddSingleton<AlertSender>();
         services.AddHostedService(sp => sp.GetRequiredService<AlertSender>());
         services.AddSingleton<AlertWatcher>();

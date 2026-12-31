@@ -15,7 +15,7 @@ namespace Rigging.Web.Alerts;
 /// and never one it already delivered (HomePort's checkpoint, adapted); on its very first run it starts from the end of
 /// the log rather than alerting on history.
 /// </summary>
-internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSender sender, TimeProvider time, ILogger<AlertWatcher> logger)
+internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSender sender, AlertSettingsStore store, TimeProvider time, ILogger<AlertWatcher> logger)
     : BackgroundService
 {
     public const string CheckpointKey = "alerts.checkpoint";
@@ -75,10 +75,15 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
             return new Alert(known.Event, known.Title, text + " See Settings > Expiring.", entry.At, "expiry:" + text);
         }
 
+        // Rigging writes admin changes as "admin <name>..." (AdminCli, ExternalSignIn, PasswordRecovery): the name is only
+        // used to find their address, never put in the alert.
+        var subject = known.Event == AlertEvent.AdminChange && entry.Details is { } details && details.StartsWith("admin ", StringComparison.Ordinal)
+            ? details[6..].Split([' ', ','], 2)[0] : null;
         var by = AlertPayload.Short(entry.Actor);
         var where = string.IsNullOrEmpty(entry.Address) ? "" : $" from {AlertPayload.Short(entry.Address, 45)}";
         return new Alert(known.Event, known.Title,
-            $"{known.Title} by {by}{where}. If that wasn't expected, check the audit log (entry {id}).", entry.At, $"audit:{id}");
+            $"{known.Title} by {by}{where}. If that wasn't expected, check the audit log (entry {id}).", entry.At, $"audit:{id}")
+        { SubjectAdmin = string.IsNullOrEmpty(subject) ? null : subject };
     }
 
     /// <summary>On a start, entries older than this aren't alerted one by one but counted in one "missed" alert.</summary>
@@ -169,11 +174,19 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         var catchUp = false;
         if (!_loaded)
         {
-            var saved = await ReadStateAsync(db, ct);
+            var (saved, corrupt) = await ReadStateAsync(db, ct);
             if (saved is null)
             {
-                // The very first run: start at the end, history doesn't alert.
+                // The very first run: start at the end, history doesn't alert. A checkpoint that can't be read starts there
+                // too, but says so, since alerts for the changes just before may never go out.
                 var last = await db.Audit.MaxAsync(a => (long?)a.Id, ct) ?? 0;
+                if (corrupt)
+                {
+                    await sender.QueueTier0Async(new Alert(AlertEvent.Missed, "Alert checkpoint reset",
+                        "Rigging couldn't read how far its alerts had got, so it started again from the newest audit log entry. "
+                        + "Alerts for changes made just before may be missing: check the audit log.", time.GetUtcNow(), "checkpoint-reset"), ct);
+                }
+
                 lock (_lock)
                 {
                     (_after, _scanned) = (last, last);
@@ -181,7 +194,7 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
 
                 await SaveStateAsync(ct);
                 _loaded = true;
-                return 0;
+                return corrupt ? 1 : 0;
             }
 
             lock (_lock)
@@ -191,11 +204,12 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
                 _scanned = saved.After;
             }
 
-            _loaded = true;
             catchUp = true;
         }
 
         var queued = catchUp ? await MissedAsync(db, ct) : 0;
+        // Only once the catch-up is stored: if it failed, the next scan starts it again from the saved checkpoint.
+        _loaded = true;
         while (true)
         {
             var from = Volatile.Read(ref _scanned);
@@ -217,27 +231,35 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
                 if (!skip && Classify(entry) is { } found)
                 {
                     var alert = found with { AuditId = entry.Id };
-                    lock (_lock)
+                    if (alert.Tier0)
                     {
-                        _pending.Add(entry.Id);
-                    }
+                        // Stored (with today's channels and recipients) before the checkpoint moves past it: from here the
+                        // outbox owns it, across restarts.
+                        await sender.QueueTier0Async(alert, ct);
+                        lock (_lock)
+                        {
+                            _done.Add(entry.Id);
+                        }
 
-                    if (sender.TryQueue(alert))
-                    {
                         queued++;
                     }
                     else
                     {
                         lock (_lock)
                         {
-                            _pending.Remove(entry.Id);
+                            _pending.Add(entry.Id);
                         }
 
-                        if (alert.Tier0)
+                        if (sender.TryQueue(alert))
                         {
-                            // No room: stop here and try this one again on the next scan, never drop it.
-                            await SaveStateAsync(ct);
-                            return queued;
+                            queued++;
+                        }
+                        else
+                        {
+                            lock (_lock)
+                            {
+                                _pending.Remove(entry.Id);
+                            }
                         }
                     }
                 }
@@ -260,6 +282,7 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
     {
         var after = _after;
         var cutoff = time.GetUtcNow() - CatchUpAge;
+        var settings = (await store.ReadAsync(ct)).Settings;
         var candidates = new List<AuditEntry>();
         await foreach (var entry in db.Audit.AsNoTracking().Where(a => a.Id > after).OrderBy(a => a.Id).AsAsyncEnumerable().WithCancellation(ct))
         {
@@ -269,7 +292,8 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
                 done = _done.Contains(entry.Id);
             }
 
-            if (!done && Classify(entry) is not null)
+            // Only what would have gone out: a switched-off expiry warning was never missed.
+            if (!done && Classify(entry) is { } alert && settings.IsOn(alert.Event))
             {
                 candidates.Add(entry);
             }
@@ -287,17 +311,18 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
             return 0;
         }
 
+        var first = missed.Min(e => e.Id).ToString(CultureInfo.InvariantCulture);
+        var last = missed.Max(e => e.Id).ToString(CultureInfo.InvariantCulture);
+        var count = missed.Count.ToString(CultureInfo.InvariantCulture);
+        // Stored before the entries are marked done: if storing fails, the next scan tries the whole catch-up again.
+        await sender.QueueTier0Async(new Alert(AlertEvent.Missed, "Missed alerts",
+            $"Rigging missed {count} alert{(missed.Count == 1 ? "" : "s")} while it was stopped (audit log entries {first} to {last}). See the audit log.",
+            time.GetUtcNow(), "missed:" + first), ct);
         lock (_lock)
         {
             _done.UnionWith(missed.Select(e => e.Id));
         }
 
-        var first = missed.Min(e => e.Id).ToString(CultureInfo.InvariantCulture);
-        var last = missed.Max(e => e.Id).ToString(CultureInfo.InvariantCulture);
-        var count = missed.Count.ToString(CultureInfo.InvariantCulture);
-        sender.TryQueue(new Alert(AlertEvent.Missed, "Missed alerts",
-            $"Rigging missed {count} alert{(missed.Count == 1 ? "" : "s")} while it was stopped (audit log entries {first} to {last}). See the audit log.",
-            time.GetUtcNow(), "missed:" + first));
         await SaveStateAsync(ct);
         return 1;
     }
@@ -358,21 +383,22 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         }
     }
 
-    internal static async Task<CheckpointState?> ReadStateAsync(RiggingDb db, CancellationToken ct)
+    /// <summary>The saved checkpoint; null and <c>Corrupt</c> when there's one that can't be read.</summary>
+    internal static async Task<(CheckpointState? State, bool Corrupt)> ReadStateAsync(RiggingDb db, CancellationToken ct)
     {
-        var value = (await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == CheckpointKey, ct))?.Value;
-        if (string.IsNullOrEmpty(value))
+        var row = await db.Settings.AsNoTracking().FirstOrDefaultAsync(s => s.Key == CheckpointKey, ct);
+        if (row is null)
         {
-            return null;
+            return (null, false);
         }
 
         try
         {
-            return JsonSerializer.Deserialize<CheckpointState>(value);
+            return JsonSerializer.Deserialize<CheckpointState>(row.Value ?? "") is { Done: not null } state ? (state, false) : (null, true);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, true);
         }
     }
 

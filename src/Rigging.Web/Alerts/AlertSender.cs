@@ -1,6 +1,8 @@
 using System.Threading.Channels;
+using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
+using Rigging.Web.Mail;
 
 namespace Rigging.Web.Alerts;
 
@@ -8,6 +10,9 @@ namespace Rigging.Web.Alerts;
 internal sealed record AlertRetry(IReadOnlyList<TimeSpan> Delays)
 {
     public static AlertRetry Default { get; } = new([TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1)]);
+
+    /// <summary>How often the outbox is read for tier-0 alerts that didn't fit the queue.</summary>
+    public TimeSpan Sweep { get; init; } = TimeSpan.FromSeconds(15);
 }
 
 /// <summary>One delivery, for the Alerts page. No payload, no secret: the channel, when and how it went.</summary>
@@ -15,16 +20,16 @@ internal sealed record AlertDelivery(Guid AlertId, string Title, AlertEvent Even
 
 /// <summary>
 /// Delivers alerts in the background through every channel that's on (ported from HomePort's
-/// <c>SecurityAlertSender</c>, without its restart checkpoint). Tier-0 alerts have a queue of their own that is always
-/// read first, aren't throttled and can't be switched off, so a flood of anything else never holds them up. Other
-/// alerts go out at most once per throttle key per <see cref="ThrottleWindow"/>; one that doesn't fit the queue is
-/// counted, never anyone held up. Each delivery reads the settings once and its retries reuse them; email goes to each
-/// chosen admin separately, so only the addresses that failed are retried. A retry waits without holding up other
-/// deliveries. A delivery that failed for good is audited (channel and reason only).
+/// <c>SecurityAlertSender</c>). Tier-0 alerts go through the <see cref="AlertOutbox"/>: each is stored with the channels,
+/// secrets and email recipients in effect when it was queued, read first, never throttled or switched off, and removed
+/// only once every channel is done with it, so a full queue, a restart, a settings change or disabling the only
+/// recipient can't silence one. Other alerts go out at most once per throttle key per <see cref="ThrottleWindow"/>,
+/// with the settings at delivery. A retry waits without holding up other deliveries; one that failed for good is
+/// audited (channel and reason only).
 /// </summary>
 internal sealed partial class AlertSender(
-    AlertSettingsStore store, AlertChannels channels, IServiceScopeFactory scopes, TimeProvider time, AlertRetry retry,
-    ILogger<AlertSender> logger) : BackgroundService
+    AlertSettingsStore store, AlertChannels channels, AlertOutbox outbox, IServiceScopeFactory scopes, TimeProvider time,
+    AlertRetry retry, ILogger<AlertSender> logger) : BackgroundService
 {
     public const string FailedAction = "alerts.delivery-failed";
     public const int Capacity = 100;
@@ -36,15 +41,17 @@ internal sealed partial class AlertSender(
     private readonly Channel<Queued> _urgent = Channel.CreateBounded<Queued>(Capacity);
     private readonly Channel<Queued> _normal = Channel.CreateBounded<Queued>(Capacity);
     private readonly SemaphoreSlim _running = new(Parallel, Parallel);
+    private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly Dictionary<string, DateTimeOffset> _throttle = new(StringComparer.Ordinal);
+    private readonly HashSet<Guid> _loaded = [];
     private readonly LinkedList<AlertDelivery> _recent = new();
     private readonly Lock _lock = new();
     private int _heldBack;
 
-    /// <summary>Told when an audit entry's alert is finished with, so the watcher can move its checkpoint.</summary>
+    /// <summary>Told when an audit entry's (non-tier-0) alert is finished with, so the watcher can move its checkpoint.</summary>
     public Func<long, CancellationToken, Task>? OnDone { get; set; }
 
-    /// <summary>Alerts not queued since the start because they were throttled or the queue was full.</summary>
+    /// <summary>Alerts not queued since the start because they were throttled or the queue was full (never tier 0).</summary>
     public int HeldBack => Volatile.Read(ref _heldBack);
 
     /// <summary>The latest deliveries, newest first.</summary>
@@ -57,20 +64,24 @@ internal sealed partial class AlertSender(
     }
 
     /// <summary>
-    /// Queues <paramref name="alert"/>, to go out with the settings at the time it's delivered, or with
-    /// <paramref name="config"/> when given (the old channels, when where alerts go changes). False when it's throttled
-    /// or there's no room.
+    /// Queues a routine (not tier-0) alert, to go out with the settings at delivery. False when it's throttled or
+    /// there's no room. Tier-0 alerts go through <see cref="QueueTier0Async"/>.
     /// </summary>
-    public bool TryQueue(Alert alert, AlertConfig? config = null)
+    public bool TryQueue(Alert alert)
     {
         ArgumentNullException.ThrowIfNull(alert);
-        if (!alert.Tier0 && !PassThrottle(alert))
+        if (alert.Tier0)
+        {
+            throw new InvalidOperationException("Tier-0 alerts go through the outbox (QueueTier0Async).");
+        }
+
+        if (!PassThrottle(alert))
         {
             Interlocked.Increment(ref _heldBack);
             return false;
         }
 
-        if ((alert.Tier0 ? _urgent : _normal).Writer.TryWrite(new Queued(alert, config)))
+        if (_normal.Writer.TryWrite(new Queued(alert, null, null)))
         {
             return true;
         }
@@ -78,6 +89,55 @@ internal sealed partial class AlertSender(
         Interlocked.Increment(ref _heldBack);
         LogQueueFull(Alert.Key(alert.Event));
         return false;
+    }
+
+    /// <summary>
+    /// Stores a tier-0 alert in the outbox with the settings now (or <paramref name="config"/>, the old channels when
+    /// alerts move) and its recipients now, then delivers it. Throws when it can't be stored.
+    /// </summary>
+    public async Task QueueTier0Async(Alert alert, CancellationToken ct, AlertConfig? config = null)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        outbox.Add(db, await SnapshotAsync(db, alert, config ?? await store.ReadAsync(ct), ct));
+        await db.SaveChangesAsync(ct);
+        Wake();
+    }
+
+    /// <summary>
+    /// What a tier-0 alert keeps: the settings and secrets of <paramref name="config"/>, and for email the chosen
+    /// admins now, plus the admin the alert is about whatever their state, so disabling them doesn't silence it.
+    /// </summary>
+    public static async Task<OutboxItem> SnapshotAsync(RiggingDb db, Alert alert, AlertConfig config, CancellationToken ct)
+    {
+        var recipients = new List<string>();
+        if (config.Settings.Email.Enabled)
+        {
+            recipients.AddRange((await AlertChannels.RecipientsAsync(db, config.Settings.Email.AdminIds, ct)).Select(r => r.Address));
+            if (alert.SubjectAdmin is { } subject)
+            {
+                var email = await db.Admins.AsNoTracking().Where(a => a.UserName == subject).Select(a => a.Email).FirstOrDefaultAsync(ct);
+                if (MailAddresses.IsUsable(email) && !recipients.Contains(email, StringComparer.OrdinalIgnoreCase))
+                {
+                    recipients.Add(email);
+                }
+            }
+        }
+
+        return new OutboxItem(alert, config.Settings, OutboxSecrets.From(config.Secrets), recipients);
+    }
+
+    /// <summary>Reads the outbox again now (a tier-0 alert was stored in another transaction).</summary>
+    public void Wake()
+    {
+        try
+        {
+            _wake.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+            // Already woken.
+        }
     }
 
     /// <summary>
@@ -90,7 +150,7 @@ internal sealed partial class AlertSender(
         var alert = new Alert(AlertEvent.Test, "Test alert", "This is a test alert from Rigging. If you can read it, this channel works.",
             time.GetUtcNow(), "test");
         var results = new List<ChannelResult>();
-        foreach (var to in await TargetsAsync(channel, config, ct))
+        foreach (var to in await TargetsAsync(channel, config, null, ct))
         {
             var result = await channels.SendAsync(channel, alert, config, to, ct);
             Record(new AlertDelivery(alert.Id, alert.Title, alert.Event, channel, time.GetUtcNow(), result.Delivered, result.Detail));
@@ -102,6 +162,7 @@ internal sealed partial class AlertSender(
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var sweeping = SweepLoopAsync(stoppingToken);
         var deliveries = new List<Task>();
         try
         {
@@ -137,7 +198,67 @@ internal sealed partial class AlertSender(
         {
         }
 
-        await Task.WhenAll(deliveries);
+        await Task.WhenAll([.. deliveries, sweeping]);
+    }
+
+    // Moves stored tier-0 alerts into the queue: at the start, when woken, and every so often for ones that didn't fit.
+    private async Task SweepLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                await SweepAsync(ct);
+                await _wake.WaitAsync(retry.Sweep, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                LogFailed("outbox", exception.GetType().Name);
+                try
+                {
+                    await Task.Delay(retry.Sweep, time, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+            }
+        }
+    }
+
+    internal async Task SweepAsync(CancellationToken ct)
+    {
+        HashSet<Guid> loaded;
+        lock (_lock)
+        {
+            loaded = [.. _loaded];
+        }
+
+        foreach (var item in await outbox.ReadAsync(loaded, Capacity, ct))
+        {
+            lock (_lock)
+            {
+                if (!_loaded.Add(item.Alert.Id))
+                {
+                    continue;
+                }
+            }
+
+            if (!_urgent.Writer.TryWrite(new Queued(item.Alert, item.Config, item)))
+            {
+                // Full: it stays stored and the next sweep tries again.
+                lock (_lock)
+                {
+                    _loaded.Remove(item.Alert.Id);
+                }
+
+                return;
+            }
+        }
     }
 
     /// <summary>The next alert, tier 0 first.</summary>
@@ -168,7 +289,7 @@ internal sealed partial class AlertSender(
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Stopping: not finished, so the watcher sends it again after the restart.
+            // Stopping: not finished. A tier-0 one stays in the outbox; a routine one is read again from the audit log.
             return;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -176,50 +297,57 @@ internal sealed partial class AlertSender(
             LogFailed(Alert.Key(alert.Event), exception.GetType().Name);
         }
 
-        if (alert.AuditId is { } id && OnDone is { } done)
+        try
         {
-            try
+            if (queued.Stored is not null)
+            {
+                await outbox.RemoveAsync(alert.Id, CancellationToken.None);
+                lock (_lock)
+                {
+                    _loaded.Remove(alert.Id);
+                }
+            }
+            else if (alert.AuditId is { } id && OnDone is { } done)
             {
                 await done(id, CancellationToken.None);
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException)
-            {
-                LogFailed(Alert.Key(alert.Event), exception.GetType().Name);
-            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            LogFailed(Alert.Key(alert.Event), exception.GetType().Name);
         }
     }
 
     private async Task SendAsync(Queued queued, CancellationToken ct)
     {
         var alert = queued.Alert;
+        var config = queued.Config ?? await store.ReadAsync(ct);
+        if (!config.Settings.IsOn(alert.Event))
         {
-            var config = queued.Config ?? await store.ReadAsync(ct);
-            if (!config.Settings.IsOn(alert.Event))
-            {
-                return;
-            }
-
-            var tries = new List<Task>();
-            foreach (var channel in AlertChannels.Enabled(config.Settings))
-            {
-                foreach (var to in await TargetsAsync(channel, config, ct))
-                {
-                    tries.Add(DeliverOneAsync(alert, channel, config, to, ct));
-                }
-            }
-
-            await Task.WhenAll(tries);
+            return;
         }
+
+        var tries = new List<Task>();
+        foreach (var channel in AlertChannels.Enabled(config.Settings))
+        {
+            foreach (var to in await TargetsAsync(channel, config, queued.Stored, ct))
+            {
+                tries.Add(DeliverOneAsync(alert, channel, config, to, recheck: queued.Stored is null, ct));
+            }
+        }
+
+        await Task.WhenAll(tries);
     }
 
-    private async Task DeliverOneAsync(Alert alert, AlertChannel channel, AlertConfig config, string? to, CancellationToken ct)
+    private async Task DeliverOneAsync(Alert alert, AlertChannel channel, AlertConfig config, string? to, bool recheck, CancellationToken ct)
     {
         ChannelResult result;
         var attempt = 0;
         while (true)
         {
-            // An admin disabled, or whose address changed, since the alert was queued gets no more of it.
-            if (to is not null && attempt > 0 && !await StillRecipientAsync(config, to, ct))
+            // A routine alert stops for an admin disabled (or whose address changed) since it was queued. A tier-0 one
+            // keeps the recipients it was queued with: disabling someone mustn't hide that they were disabled.
+            if (recheck && to is not null && attempt > 0 && !await StillRecipientAsync(config, to, ct))
             {
                 return;
             }
@@ -246,12 +374,17 @@ internal sealed partial class AlertSender(
         Record(new AlertDelivery(alert.Id, alert.Title, alert.Event, channel, time.GetUtcNow(), result.Delivered, result.Detail));
     }
 
-    /// <summary>Who a channel sends to: for email, each chosen admin's address (none: one try that says so); else once.</summary>
-    private async Task<IReadOnlyList<string?>> TargetsAsync(AlertChannel channel, AlertConfig config, CancellationToken ct)
+    /// <summary>Who a channel sends to: for email, the stored or chosen admins' addresses (none: one try that says so); else once.</summary>
+    private async Task<IReadOnlyList<string?>> TargetsAsync(AlertChannel channel, AlertConfig config, OutboxItem? stored, CancellationToken ct)
     {
         if (channel != AlertChannel.Email)
         {
             return [null];
+        }
+
+        if (stored is not null)
+        {
+            return stored.Recipients.Count == 0 ? [null] : [.. stored.Recipients];
         }
 
         await using var scope = scopes.CreateAsyncScope();
@@ -310,10 +443,11 @@ internal sealed partial class AlertSender(
     public override void Dispose()
     {
         _running.Dispose();
+        _wake.Dispose();
         base.Dispose();
     }
 
-    private sealed record Queued(Alert Alert, AlertConfig? Config);
+    private sealed record Queued(Alert Alert, AlertConfig? Config, OutboxItem? Stored);
 
     [LoggerMessage(LogLevel.Warning, "The alert queue is full; a {Event} alert wasn't queued")]
     private partial void LogQueueFull(string @event);
