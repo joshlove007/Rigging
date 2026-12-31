@@ -60,6 +60,8 @@ internal sealed partial class AlertWatcher(
         ["settings.hosting.full-app.on"] = (AlertEvent.AccessChange, "What a framing site may open changed"),
         ["dock.paired"] = (AlertEvent.AccessChange, "A Dock host was paired"),
         [Library.TunnelService.Action] = (AlertEvent.Credential, "A tunnel install started (a way in from the internet)"),
+        // A map of the whole setup left Rigging: someone who didn't make it should hear.
+        [Recovery.RecoveryExportService.AuditAction] = (AlertEvent.Credential, "Disaster recovery export downloaded"),
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
         [DnsRecords.DynamicDnsWatcher.ChangedAction] = (AlertEvent.PublicAddressChanged, "Your public IP changed"),

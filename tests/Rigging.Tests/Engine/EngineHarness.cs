@@ -21,6 +21,14 @@ namespace Rigging.Tests.Engine;
 /// <summary>A control plane with one paired, connected agent whose Azure, Arcane and Docker are fakes.</summary>
 internal sealed class EngineHarness : IAsyncDisposable
 {
+    // The agent's alerts go nowhere here; a test that reads them uses AgentAlerts.
+    private sealed class NoMail : Rigging.Agent.Alerts.IAlertTransport
+    {
+        public Task<Rigging.Agent.Alerts.AlertResult> SendAsync(
+            Rigging.Agent.Alerts.AlertTarget target, Rigging.Agent.Alerts.AgentAlert alert, CancellationToken ct) =>
+            throw new NotSupportedException();
+    }
+
     private readonly RiggingFactory _factory = new();
     private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(60));
     private readonly List<IDisposable> _owned = [];
@@ -37,6 +45,9 @@ internal sealed class EngineHarness : IAsyncDisposable
     public FakeDuckDns DuckDns { get; } = new();
 
     public FakeDocker Docker { get; } = new();
+
+    /// <summary>The agent's project registry, when started with stacks.</summary>
+    internal Rigging.Agent.Stacks.ProjectRegistry? Projects { get; private set; }
 
     public FakeUniFi UniFi { get; } = new();
 
@@ -86,7 +97,7 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public T Get<T>() where T : notnull => App.Services.GetRequiredService<T>();
 
-    public static async Task<EngineHarness> StartAsync(Action<IServiceCollection>? services = null)
+    public static async Task<EngineHarness> StartAsync(Action<IServiceCollection>? services = null, bool stacks = false)
     {
         var h = new EngineHarness();
         h.App = AgentTestHost.Create(h._factory).WithWebHostBuilder(b =>
@@ -141,6 +152,21 @@ internal sealed class EngineHarness : IAsyncDisposable
         {
             RetryDelay = TimeSpan.Zero,
         };
+        Rigging.Agent.Stacks.StackOperations? stackOps = null;
+        if (stacks)
+        {
+            var alerts = new Rigging.Agent.Alerts.AgentAlerts(settings.Secrets, new NoMail(), pairing.HostId,
+                Path.Combine(state.Directory, "none"), TimeProvider.System, log);
+            h._owned.Add(alerts);
+            h.Projects = new(state.Directory, settings.Secrets);
+            stackOps = new(h.Docker, ct => apps.ProjectsAsync(ct), h.Projects,
+                new Rigging.Agent.Stacks.HostControlSettings(settings.Secrets, alerts, TimeProvider.System), settings.Secrets, alerts,
+                _ => Task.FromResult<IReadOnlyList<Rigging.Contracts.WriteCall>>([]), TimeProvider.System)
+            {
+                ArcaneCompose = apps.RawComposeAsync,
+            };
+        }
+
         var key = state.LoadSigningKey();
         var router = h.UniFi.Operations(store, state.Directory);
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
@@ -156,6 +182,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Jobs = jobs,
             Router = router,
             Images = images,
+            Stacks = stackOps,
             Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId, state.SealingKeyPath),
         };
         h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router, images]);

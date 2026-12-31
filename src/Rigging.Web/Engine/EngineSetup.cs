@@ -29,6 +29,7 @@ public static class EngineSetup
         services.AddHostedService(sp => sp.GetRequiredService<BackupCoverage>());
         services.AddSingleton<AppsService>();
         services.AddSingleton<StacksService>();
+        services.AddSingleton<Recovery.RecoveryExportService>();
         services.AddSingleton<WirePipeline>();
         services.AddSingleton<Drift.DriftWatcher>();
         services.AddHostedService(sp => sp.GetRequiredService<Drift.DriftWatcher>());

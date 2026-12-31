@@ -121,6 +121,41 @@ internal sealed class AppActions(
         }
     }
 
+    /// <summary>
+    /// The project's compose file and <c>.env</c> as Arcane holds them, unmasked, for work that stays on the host
+    /// (<c>stack.export</c> blanks them itself). Null when Arcane isn't set up or has no project of that name.
+    /// </summary>
+    internal async Task<(string? FileName, string? Compose, string? Env, string? Problem)?> RawComposeAsync(string name, CancellationToken ct)
+    {
+        var settings = arcane();
+        if (settings.Problem() is not null)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(20) };
+            var client = Client(http, settings);
+            if ((await client.ListProjectsAsync(ct)).FirstOrDefault(p => p.Is(name)) is not { } project)
+            {
+                return null;
+            }
+
+            var (file, compose, env) = await client.ComposeAsync(project.Id, ct);
+            return (file, compose, env, null);
+        }
+        catch (ArcaneException e)
+        {
+            return (null, null, null, e.Message);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException
+            || (e is OperationCanceledException && !ct.IsCancellationRequested))
+        {
+            return (null, null, null, "The agent couldn't reach Arcane.");
+        }
+    }
+
     /// <summary>Starts the action as a job. Null when the arguments don't name exactly one app.</summary>
     public JobResult? Request(AppActionArgs args)
     {
