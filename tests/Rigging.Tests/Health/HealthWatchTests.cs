@@ -205,7 +205,7 @@ public sealed class HealthWatchTests
         // With the app known, the item opens it; another host's app of the same name doesn't count.
         var web = Inv.Container("web");
         var rows = Inv.Compute(null, Inv.Host("h1", Inv.Snapshot(web))).Select(s => new AppRow(s, "nas", [web])).ToList();
-        Assert.Contains(watch.Issues("h1", "nas", apps: rows), i => i.Href == "/apps/h1/container%3Aweb?tab=containers" && i.Action == "Open app");
+        Assert.Contains(watch.Issues("h1", "nas", apps: rows), i => i.Href == "/apps/h1/container%3Aweb" && i.Action == "Open app");
         var elsewhere = rows.Select(r => r with { Status = r.Status with { HostId = "h2" } }).ToList();
         Assert.Contains(watch.Issues("h1", "nas", apps: elsewhere), i => i.Href == "/hosts/h1");
         var audit = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().OrderBy(a => a.Id).ToListAsync(Ct));

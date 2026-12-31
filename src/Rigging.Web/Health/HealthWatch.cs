@@ -90,7 +90,7 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             return new Issue(
                 p.Kind is HealthProblemKind.CrashLoop or HealthProblemKind.OutOfMemory ? Tone.Bad : Tone.Warn,
                 $"{hostName}: {p.Container} {Words(p.Kind)}", p.Detail,
-                app is null ? Links.Host(hostId) : Links.App(hostId, app.Status.AppId, "containers"),
+                app is null ? Links.Host(hostId) : Links.App(hostId, app.Status.AppId),
                 app is null ? "Open host" : "Open app");
         });
 

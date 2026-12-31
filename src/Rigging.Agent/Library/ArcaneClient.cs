@@ -334,7 +334,17 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
 
         using (response)
         {
-            var detail = await response.Content.ReadAsStringAsync(ct);
+            string detail;
+            try
+            {
+                detail = await response.Content.ReadAsStringAsync(ct);
+            }
+            catch (Exception e) when (e is HttpRequestException or IOException)
+            {
+                // The status says what went wrong; a body that's cut off only adds to the log.
+                detail = e.Message;
+            }
+
             throw new ArcaneException(response.StatusCode switch
             {
                 HttpStatusCode.Unauthorized => "Arcane didn't accept the API key.",

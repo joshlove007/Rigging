@@ -133,6 +133,11 @@ public sealed class UxQuickWinsTests
     [InlineData("app.restart.result", "web on nas: failed. No. [wiring:h1:container:web]", "Restart failed")]
     [InlineData("app.restart.result", "web on nas: succeeded. Restarted 1 container.", "Restart finished")]
     [InlineData("library.install.result", "who: failed. No.", "Install failed")]
+    [InlineData("library.install.result", "who: refused. Nothing was started.", "Install failed")]
+    [InlineData("library.install.result", "who: running. who is running.", "Install finished")]
+    [InlineData("library.install.result", "who: deploying. ", "Install not confirmed")]
+    [InlineData("app.redeploy.result", "web on nas: unknown. The agent doesn't know that job.", "Redeploy not confirmed")]
+    [InlineData("app.redeploy.result", "web on nas: running. ", "Redeploy not confirmed")]
     [InlineData("app.stop", "web on nas", "App stop asked")]
     public void A_failed_action_doesnt_read_as_finished(string action, string details, string words) =>
         Assert.Equal(words, Audit.Describe(action, details));
