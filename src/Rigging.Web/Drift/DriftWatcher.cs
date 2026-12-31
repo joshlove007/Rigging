@@ -56,6 +56,7 @@ public sealed partial class DriftWatcher : BackgroundService
     private readonly SemaphoreSlim _acting = new(1, 1);
     private readonly HashSet<string> _gone = new(StringComparer.Ordinal);
     private readonly HashSet<string> _relearn = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _deleted = new(StringComparer.Ordinal);
     private DateTimeOffset? _proxiesReadAt;
 
     public DriftWatcher(
@@ -69,6 +70,8 @@ public sealed partial class DriftWatcher : BackgroundService
         (_pipeline, _protection, _time, _lifetime, _log) = (pipeline, protection, time, lifetime, log);
         pipeline.Changed += OnRun;
         network.ForwardDeleted += OnForwardDeleted;
+        dns.RecordDeleted += OnRecordDeleted;
+        routes.RuleDeleted += OnRuleDeleted;
     }
 
     internal TimeSpan FirstDelay { get; init; } = TimeSpan.FromMinutes(1);
@@ -117,6 +120,12 @@ public sealed partial class DriftWatcher : BackgroundService
                 gone = new(_gone, StringComparer.Ordinal);
             }
 
+            HashSet<string> deleted;
+            lock (_deleted)
+            {
+                deleted = new(_deleted, StringComparer.Ordinal);
+            }
+
             await using var scope = _scopes.CreateAsyncScope();
             var services = scope.ServiceProvider;
             var db = services.GetRequiredService<RiggingDb>();
@@ -148,7 +157,7 @@ public sealed partial class DriftWatcher : BackgroundService
 
             await ReadHomePortAsync(services, db, wired, before, observed, read, now, ct);
             await ReadForwardsAsync(db, before, observed, read, now, ct);
-            await StoreAsync(db, wired, observed, read, relearn, now, ct);
+            await StoreAsync(db, wired, observed, read, relearn, deleted, now, ct);
             lock (_relearn)
             {
                 _relearn.ExceptWith(relearn);
@@ -172,6 +181,20 @@ public sealed partial class DriftWatcher : BackgroundService
     public async Task<bool> KeepAsync(string key, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
+        // Never while something is being put back, so a kept change can't be undone by a press already on its way.
+        await _acting.WaitAsync(ct);
+        try
+        {
+            return await KeepListedAsync(key, actor, ct);
+        }
+        finally
+        {
+            _acting.Release();
+        }
+    }
+
+    private async Task<bool> KeepListedAsync(string key, Actor actor, CancellationToken ct)
+    {
         await _state.WaitAsync(ct);
         try
         {
@@ -196,7 +219,8 @@ public sealed partial class DriftWatcher : BackgroundService
 
     /// <summary>
     /// "Put it back": makes a missing DNS record, reverse proxy rule or port forward again, as it was when Rigging last saw
-    /// it. It looks again first, so nothing is made over something that came back or took its place.
+    /// it. It looks again first, so nothing is made over something that came back or took its place, and only what's still
+    /// listed is made: a page opened before "Keep the change" can't undo it.
     /// </summary>
     public async Task<(bool Ok, string Message)> PutBackAsync(string key, Actor actor, CancellationToken ct)
     {
@@ -208,7 +232,8 @@ public sealed partial class DriftWatcher : BackgroundService
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var state = await ReadAsync(db, ct);
-            if (state.Items.GetValueOrDefault(key) is not { Print: "gone", Seen: { } seen, Finding: { CanPutBack: true } finding } item)
+            if (state.Items.GetValueOrDefault(key) is not
+                { Listed: true, Print: "gone", Seen: { } seen, Finding: { CanPutBack: true } finding } item)
             {
                 return (false, "It isn't missing any more, or Rigging can't make it again. Look at the list again.");
             }
@@ -499,7 +524,7 @@ public sealed partial class DriftWatcher : BackgroundService
 
     private async Task StoreAsync(
         RiggingDb db, List<Wired> wired, List<Observation> observed, HashSet<string> read, HashSet<string> relearn,
-        DateTimeOffset now, CancellationToken ct)
+        HashSet<string> deleted, DateTimeOffset now, CancellationToken ct)
     {
         await _state.WaitAsync(ct);
         try
@@ -524,6 +549,7 @@ public sealed partial class DriftWatcher : BackgroundService
 
             observed.RemoveAll(o => o.Owner is { } owner && (busy.Contains(owner) || !owners.Contains(owner)));
             var (items, started, ended) = DriftRules.Merge(state.Items, observed, read, owners, busy, now);
+            KeepDeleted(items, observed, deleted);
             if (started.Count > 0)
             {
                 AgentAudit.Add(db, _time, Actor, FoundAction, Sentence(started), null);
@@ -539,6 +565,24 @@ public sealed partial class DriftWatcher : BackgroundService
         finally
         {
             _state.Release();
+        }
+    }
+
+    // Missing because it was deleted on Rigging's own pages: kept like that, so it isn't listed. One deleted before
+    // this check started, and looked at by it, is done with either way.
+    private void KeepDeleted(Dictionary<string, Tracked> items, List<Observation> observed, HashSet<string> deleted)
+    {
+        lock (_deleted)
+        {
+            foreach (var key in _deleted)
+            {
+                if (items.GetValueOrDefault(key) is { Print: "gone" } item)
+                {
+                    items[key] = item with { Kept = item.Print, Announced = null };
+                }
+            }
+
+            _deleted.ExceptWith(observed.Select(o => o.Key).Where(deleted.Contains));
         }
     }
 
@@ -682,10 +726,24 @@ public sealed partial class DriftWatcher : BackgroundService
         }, CancellationToken.None);
     }
 
+    private void OnRecordDeleted(string name, string type) => Deleted(DriftRules.DnsKey(name, type));
+
+    private void OnRuleDeleted(string hostId, string address) => Deleted(DriftRules.ProxyKey(hostId, address));
+
+    private void Deleted(string key)
+    {
+        lock (_deleted)
+        {
+            _deleted.Add(key);
+        }
+    }
+
     public override void Dispose()
     {
         _pipeline.Changed -= OnRun;
         _network.ForwardDeleted -= OnForwardDeleted;
+        _dns.RecordDeleted -= OnRecordDeleted;
+        _routes.RuleDeleted -= OnRuleDeleted;
         _checking.Dispose();
         _state.Dispose();
         _acting.Dispose();

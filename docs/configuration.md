@@ -796,9 +796,13 @@ hourly instead (and on **Check again**), since reading them signs in to DSM, whi
 | A rigged app's DNS record | it's gone, changed or replaced | A missing record |
 | Other DNS records Rigging made | someone changed them | No |
 | A rigged app's DSM reverse proxy rule | it's gone, changed in DSM or made again by hand | A missing rule |
-| A rigged app's HomePort gate route | it's gone, turned off, renamed, or sends people elsewhere or lets in someone else (red when that's more people) | No: unrig and rig again |
+| A rigged app's HomePort gate route | it's gone, turned off, renamed, sends people elsewhere, or who gets in changed (red unless it's surely fewer people) | No: unrig and rig again |
 | A rigged app's HomePort tab | it's gone or points elsewhere | No: unrig and rig again |
 | Router port forwards Rigging made | someone changed or removed them | A removed forward |
+
+Who gets in is what HomePort says about the route: its mode, minimum group, allowed users and groups, home networks and
+path rules. Renaming a group or user it names counts as a change too. Deleting a record or rule on Rigging's own **DNS**
+or **Reverse proxy** page isn't listed (unless Rigging restarts before the next check).
 
 Checking only reads. **Put it back** asks first, looks again, and then makes the missing thing as Rigging last saw it,
 with the same guarded change that made it, so it never writes over what someone else put there. **Keep the change** stops

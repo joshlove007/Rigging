@@ -14,9 +14,10 @@ public sealed record DriftFinding(
 
 /// <summary>What something looked like the last time it was as Rigging made it.</summary>
 /// <param name="Target">A DNS record's value, a reverse proxy rule's or gate route's destination, or a tab's address.</param>
+/// <param name="Access">Who gets in to a gate route, in HomePort's words (<c>whoGetsIn</c>): group, lists and path rules.</param>
 internal sealed record Seen(
     string? Target = null, string? Mode = null, string? Name = null, string? Scheme = null, string? Host = null, int Port = 0,
-    string? Connection = null, string? ConnectionName = null, PortForwardSpec? Forward = null);
+    string? Connection = null, string? ConnectionName = null, PortForwardSpec? Forward = null, string? Access = null);
 
 /// <summary>
 /// What one check found about one object. A null <see cref="Print"/> means it's as Rigging made it, and
@@ -171,44 +172,59 @@ internal static class DriftRules
             }
 
             return gateApps.FirstOrDefault(g => g.Host.Equals(address, StringComparison.OrdinalIgnoreCase)) is { } another
-                ? Changed($"replaced:{another.Upstream}:{another.Mode}", $"The HomePort gate route for {address} was replaced",
+                ? Changed($"replaced:{another.Upstream}:{another.Mode}:{another.Summary}",
+                    $"The HomePort gate route for {address} was replaced",
                     $"The route Rigging made is gone, and another one sends it to {another.Upstream} ({ModeWords(another.Mode)}).",
-                    another.Mode is WireAccess.Public)
+                    another.Mode is WireAccess.Public || (seen?.Access is { } asked && another.Summary != asked))
                 : Changed("gone", $"The HomePort gate route for {address} is gone",
                     "It was removed in HomePort. Unrig the app and rig it again to put it back.");
         }
 
-        var current = new Seen(route.Upstream, route.Mode, route.Host);
-        var moved = !route.Host.Equals(address, StringComparison.OrdinalIgnoreCase);
-        if (moved && seen?.Name != route.Host)
+        // A HomePort that stops saying who gets in doesn't forget what it last said.
+        var current = new Seen(route.Upstream, route.Mode, route.Host, Access: route.Summary ?? seen?.Access);
+        var moved = !route.Host.Equals(address, StringComparison.OrdinalIgnoreCase) && seen?.Name != route.Host;
+        // Every change at once: keeping one that's listed remembers them all.
+        var changes = new List<string>();
+        if (moved)
         {
-            return Changed($"moved:{route.Host}", $"The HomePort gate route for {address} was renamed",
-                $"It now answers at {route.Host}.", current: current);
+            changes.Add($"It now answers at {route.Host}.");
         }
 
         if (!route.Enabled)
         {
-            return Changed("off", $"The HomePort gate route for {address} is turned off",
-                "It was turned off in HomePort, so the address no longer reaches the app through the gate.", current: current);
+            changes.Add("It's turned off in HomePort, so the address no longer reaches the app through the gate.");
         }
 
-        var changes = new List<string>();
         if (seen?.Target is { } before && before != route.Upstream)
         {
             changes.Add($"It now sends people to {route.Upstream} instead of {before}.");
         }
 
-        var access = seen is not null && seen.Mode != route.Mode;
-        if (access)
+        // The mode alone misses a lower minimum group, more users or groups, and a new public path.
+        var mode = seen is not null && seen.Mode != route.Mode;
+        var who = seen?.Access is { } said && route.Summary is { } says && said != says;
+        if (mode)
         {
             changes.Add($"Who gets in changed from \"{ModeWords(seen!.Mode)}\" to \"{ModeWords(route.Mode)}\".");
         }
 
+        if (who)
+        {
+            changes.Add($"HomePort said who gets in was \"{seen!.Access}\", and now says \"{route.Summary}\".");
+        }
+
         // What's remembered stays what it was until an admin keeps the change.
-        return changes.Count == 0
-            ? new(key, source, owner, current)
-            : Changed($"changed:{route.Upstream}:{route.Mode}", $"The HomePort gate route for {address} was changed",
-                string.Join(' ', changes), access && Looser(seen!.Mode, route.Mode), current);
+        if (changes.Count == 0)
+        {
+            return new(key, source, owner, current);
+        }
+
+        var what = moved ? "was renamed" : !route.Enabled ? "is turned off" : "was changed";
+        // Words can't be ranked, so a change in them is red unless the mode says it's fewer people.
+        var serious = (mode || who) && !(mode && Tighter(seen!.Mode, route.Mode));
+        return Changed($"changed:{route.Host}:{route.Enabled}:{route.Upstream}:{route.Mode}:{route.Summary}",
+            $"The HomePort gate route for {address} {what}",
+            string.Join(' ', changes), serious, current);
     }
 
     /// <summary>A wiring's tab. Rigging only knows it made one once it has seen it.</summary>
@@ -283,9 +299,11 @@ internal static class DriftRules
     public static string ModeWords(string? mode) =>
         mode is null ? "unknown" : WireAccess.All.Contains(mode) ? WireAccess.Name(mode) : mode;
 
-    // Whether the change lets more people in, or with less asked of them.
-    private static bool Looser(string? before, string? after) =>
-        after == WireAccess.Public || (before == WireAccess.SignIn && after is WireAccess.LanOpen or WireAccess.LanOnly);
+    // Whether the new mode surely lets in fewer people, or asks more of them; any other change of mode is red.
+    // "paths" is HomePort's sign-in on some paths only.
+    private static bool Tighter(string? before, string? after) =>
+        before == WireAccess.Public || (before == WireAccess.LanOpen && after is WireAccess.SignIn or WireAccess.LanOnly)
+        || (before == "paths" && after == WireAccess.SignIn);
 
     /// <summary>
     /// What's tracked after a check. An object whose source couldn't be read is carried over as it was; one that wasn't

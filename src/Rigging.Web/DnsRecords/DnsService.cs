@@ -24,6 +24,9 @@ public sealed class DnsService(
 {
     public const string NotSetUp = "DNS isn't set up on a connected host. Set it up under Connections.";
 
+    /// <summary>A record Rigging deleted: its full name and type.</summary>
+    public event Action<string, string>? RecordDeleted;
+
     /// <summary>Every zone a connected host's agent manages, hosts by name; a zone on two hosts is listed once.</summary>
     public async Task<IReadOnlyList<ManagedZone>> ZonesAsync(CancellationToken ct)
     {
@@ -131,8 +134,17 @@ public sealed class DnsService(
         DeleteAsync(hostId, null, name, type, actor, ct);
 
     /// <param name="zone">The zone it's listed in; null picks the one the name ends in.</param>
-    public Task<DnsChange> DeleteAsync(string? hostId, string? zone, string name, string type, Actor actor, CancellationToken ct) =>
-        ChangeAsync(hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type, zone), name, type, "dns.record.deleted", actor, ct);
+    public async Task<DnsChange> DeleteAsync(string? hostId, string? zone, string name, string type, Actor actor, CancellationToken ct)
+    {
+        var change = await ChangeAsync(
+            hostId, AgentOps.DnsDelete, new DnsDeleteArgs(name, type, zone), name, type, "dns.record.deleted", actor, ct);
+        if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+        {
+            RecordDeleted?.Invoke(name, type);
+        }
+
+        return change;
+    }
 
     private async Task<HostSummary?> HostAsync(string? hostId, string? name, CancellationToken ct)
     {

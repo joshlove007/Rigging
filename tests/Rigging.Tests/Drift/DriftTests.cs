@@ -8,9 +8,11 @@ using Rigging.Tests.Engine;
 using Rigging.Tests.WebAuth;
 using Rigging.Web.Components.Parts;
 using Rigging.Web.Connections;
+using Rigging.Web.DnsRecords;
 using Rigging.Web.Drift;
 using Rigging.Web.HomePort;
 using Rigging.Web.Network;
+using Rigging.Web.ReverseProxies;
 using Rigging.Web.Wiring;
 
 namespace Rigging.Tests.Drift;
@@ -66,6 +68,32 @@ public sealed class DriftTests
         Assert.Null(DriftRules.Gate(record, [route with { Mode = WireAccess.Public }], new(first.Source, Owner, open.Now), Owner, "h1", App, Now)!.Print);
 
         Assert.Contains("is gone", DriftRules.Gate(record, [], was, Owner, "h1", App, Now)!.Finding!.Title, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Who_gets_in_widening_with_the_mode_unchanged_is_listed_and_serious()
+    {
+        const string Admins = "Everywhere: Admins only, signed in";
+        const string Everyone = "Everywhere: any signed-in user except the Guest group · /api: anyone, no sign-in";
+        var record = new WiringRecord("Who", Name, "rigging-who", new PlanRef("p"), Gated: true);
+        var route = new GateApp(Name, "http://192.168.1.10:8123", WireAccess.SignIn, Admins, GateHealth.Healthy, OwnerRef: "rigging-who");
+        var first = DriftRules.Gate(record, [route], null, Owner, "h1", App, Now)!;
+        var was = new Tracked(first.Source, Owner, first.Now);
+
+        var wider = DriftRules.Gate(record, [route with { Summary = Everyone }], was, Owner, "h1", App, Now)!;
+        Assert.True(wider.Finding!.Serious);
+        Assert.Contains(Everyone, wider.Finding.Detail, StringComparison.Ordinal);
+        // Turned off and widened at once: both are said, and a later widening changes the print.
+        var off = DriftRules.Gate(record, [route with { Enabled = false, Summary = Everyone }], was, Owner, "h1", App, Now)!;
+        Assert.True(off.Finding!.Serious);
+        Assert.Contains("turned off", off.Finding.Title, StringComparison.Ordinal);
+        Assert.Contains(Everyone, off.Finding.Detail, StringComparison.Ordinal);
+        Assert.NotEqual(off.Print, DriftRules.Gate(record, [route with { Enabled = false }], was, Owner, "h1", App, Now)!.Print);
+
+        // Sign-in on some paths only is more people; only a surely tighter mode isn't red.
+        Assert.True(DriftRules.Gate(record, [route with { Mode = "paths", Summary = Everyone }], was, Owner, "h1", App, Now)!.Finding!.Serious);
+        var lan = new Tracked(first.Source, Owner, first.Now! with { Mode = WireAccess.LanOpen });
+        Assert.False(DriftRules.Gate(record, [route with { Summary = "Everywhere: Admins only" }], lan, Owner, "h1", App, Now)!.Finding!.Serious);
     }
 
     [Fact]
@@ -161,6 +189,20 @@ public sealed class DriftTests
         Assert.True(await watcher.KeepAsync(gate.Key, EngineHarness.Admin, h.Ct));
         await watcher.CheckAsync(h.Ct);
         Assert.Equal(tab.Key, Assert.Single(await watcher.ListAsync(h.Ct)).Key);
+
+        // Deleted on Rigging's own pages isn't drift.
+        var rule = Assert.Single((await h.Get<RoutesService>().ListRulesAsync(h.Ct)).Rules);
+        var removed = await h.Get<RoutesService>().DeleteRuleAsync(rule, EngineHarness.Admin, h.Ct);
+        Assert.True(removed.Ok, removed.Message);
+        var deleted = await h.Get<DnsService>().DeleteAsync(h.HostId, Name, "CNAME", EngineHarness.Admin, h.Ct);
+        Assert.Equal(DnsStates.Applied, deleted.State);
+        await watcher.CheckAsync(h.Ct);
+        Assert.Equal(tab.Key, Assert.Single(await watcher.ListAsync(h.Ct)).Key);
+        // Nor can a page opened before make them again.
+        Assert.False((await watcher.PutBackAsync(proxy.Key, EngineHarness.Admin, h.Ct)).Ok);
+        Assert.False((await watcher.PutBackAsync(dns.Key, EngineHarness.Admin, h.Ct)).Ok);
+        Assert.Empty(h.Synology.Rules);
+
         // There's nothing to put back where Rigging has no way to.
         Assert.False((await watcher.PutBackAsync(tab.Key, EngineHarness.Admin, h.Ct)).Ok);
 
@@ -202,6 +244,15 @@ public sealed class DriftTests
         Assert.True(ok, message);
         Assert.Single(h.UniFi.Forwards);
         Assert.Empty(await watcher.ListAsync(h.Ct));
+
+        // Kept removed: a page that was open before can't open the port again.
+        h.UniFi.Forwards.Clear();
+        await watcher.CheckAsync(h.Ct);
+        var again = Assert.Single(await watcher.ListAsync(h.Ct));
+        Assert.True(await watcher.KeepAsync(again.Key, EngineHarness.Admin, h.Ct));
+        Assert.False((await watcher.PutBackAsync(again.Key, EngineHarness.Admin, h.Ct)).Ok);
+        Assert.Empty(h.UniFi.Forwards);
+        await network.SaveAsync(view.Selected!, null, new("HTTPS", "443", "192.168.1.10", "443"), false, EngineHarness.Admin, h.Ct);
 
         var made = (await network.GetAsync(null, h.Ct)).Overview!.Forwards.Single();
         Assert.Equal(RouterStates.Applied, (await network.DeleteAsync(view.Selected!, made, false, EngineHarness.Admin, h.Ct)).State);
