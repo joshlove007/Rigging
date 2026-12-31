@@ -240,7 +240,7 @@ other's keys.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
-  the registry names, HTTPS only). It sends no credentials, and the control plane can't name a registry or image: the
+  the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the
   agent takes them from its own inventory. A registry learns that the host looked at the tag, as it does on a pull.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
   what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web

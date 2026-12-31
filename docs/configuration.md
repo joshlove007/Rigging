@@ -559,6 +559,7 @@ Containers tab (an image checked in the last 10 minutes isn't asked again). It o
 containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, without signing in, which
 doesn't count against Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
 again until the registry says it may (an hour if it doesn't say, a day at most).
+One check stops after 2 minutes; images it didn't reach say so and are checked next time. A registry can be on your LAN, but the token address it names can't be a local or private one on another host.
 
 What the Updates line on a container means:
 

@@ -136,7 +136,94 @@ public sealed class RegistryCheckerTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private sealed record Seen(string Method, Uri Url, string? Authorization, string Accept);
+    private sealed record Seen(string Method, Uri Url, string? Authorization, string Accept)
+    {
+        public bool AllowLocal { get; init; }
+    }
+
+    [Fact]
+    public async Task A_token_realm_on_another_host_may_not_be_local_but_one_on_the_registrys_own_host_may()
+    {
+        var registry = new FakeRegistry { Digest = New };
+        using var checker = new RegistryChecker(registry, new Clock());
+        await checker.CheckAsync([new ImageInfo("example.com/team/app:1", Old)], force: false, Ct);
+        Assert.Equal([true, false, true], registry.Requests.Select(r => r.AllowLocal));
+
+        var lan = new FakeRegistry { Digest = New, Realm = "https://registry.example.com:5001/token" };
+        using var lanChecker = new RegistryChecker(lan, new Clock());
+        await lanChecker.CheckAsync([new ImageInfo("registry.example.com:5000/team/app:1", Old)], force: false, Ct);
+        Assert.Equal([true, true, true], lan.Requests.Select(r => r.AllowLocal));
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("10.0.0.1")]
+    [InlineData("192.168.1.10")]
+    [InlineData("169.254.169.254")]
+    [InlineData("100.64.0.1")]
+    [InlineData("[::1]")]
+    [InlineData("[fd00::1]")]
+    [InlineData("[fe80::1]")]
+    [InlineData("[::ffff:127.0.0.1]")]
+    public async Task The_address_dialled_is_refused_when_local_unless_it_is_the_registry(string host)
+    {
+        using var handler = RegistryHttp.CreateHandler();
+        using var http = new HttpClient(handler, disposeHandler: false);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{host}:9/token").AllowLocal(false);
+        var refused = await Assert.ThrowsAnyAsync<HttpRequestException>(() => http.SendAsync(request, Ct));
+        Assert.True(RegistryHttp.IsRefused(refused));
+        Assert.False(handler.UseCookies);
+        Assert.False(handler.AllowAutoRedirect);
+    }
+
+    [Fact]
+    public async Task The_registry_itself_may_be_on_this_host()
+    {
+        using var handler = RegistryHttp.CreateHandler();
+        using var http = new HttpClient(handler, disposeHandler: false);
+        using var request = new HttpRequestMessage(HttpMethod.Head, "https://127.0.0.1:9/v2/").AllowLocal(true);
+        // Nothing listens on port 9: it's dialled and fails to connect, rather than being refused before.
+        var failed = await Assert.ThrowsAnyAsync<HttpRequestException>(() => http.SendAsync(request, Ct));
+        Assert.False(RegistryHttp.IsRefused(failed));
+        Assert.True(RegistryHttp.IsLocal(IPAddress.Parse("::ffff:10.1.2.3")));
+        Assert.False(RegistryHttp.IsLocal(IPAddress.Parse("203.0.113.7")));
+    }
+
+    [Fact]
+    public async Task A_bare_image_id_asks_no_registry()
+    {
+        var registry = new FakeRegistry { Digest = New };
+        using var checker = new RegistryChecker(registry, new Clock());
+        var report = await checker.CheckAsync([new ImageInfo("sha256:" + new string('c', 64), Old)], force: false, Ct);
+        Assert.Equal(ImageUpdateStates.Unknown, Assert.Single(report.Images).State);
+        Assert.Empty(registry.Requests);
+        Assert.Null(RegistryImage.Parse("sha256:" + new string('c', 64)));
+    }
+
+    [Fact]
+    public async Task A_registry_that_cant_be_reached_is_asked_once_a_run()
+    {
+        var registry = new FakeRegistry { Down = true };
+        using var checker = new RegistryChecker(registry, new Clock());
+        var report = await checker.CheckAsync(
+            [new ImageInfo("example.com/team/app:1", Old), new ImageInfo("example.com/team/other:1", Old)], force: false, Ct);
+        Assert.All(report.Images, i => Assert.Equal(ImageUpdateStates.Unreachable, i.State));
+        Assert.Single(registry.Requests);
+    }
+
+    [Fact]
+    public async Task A_run_stops_at_its_time_limit()
+    {
+        var registry = new FakeRegistry { Delay = TimeSpan.FromSeconds(30) };
+        using var checker = new RegistryChecker(registry, new Clock()) { Limit = TimeSpan.FromMilliseconds(200) };
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var report = await checker.CheckAsync(
+            [new ImageInfo("example.com/team/app:1", Old), new ImageInfo("other.example.com/team/app:1", Old)], force: false, Ct);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10));
+        Assert.Equal(2, report.Images.Count);
+        Assert.Contains("ran out of time", report.Images[1].Message, StringComparison.Ordinal);
+        Assert.Single(registry.Requests);
+    }
 
     private sealed class FakeRegistry : HttpMessageHandler
     {
@@ -145,12 +232,26 @@ public sealed class RegistryCheckerTests
         public string Realm { get; set; } = "https://auth.example.com/token";
         public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         public TimeSpan? RetryAfter { get; set; }
+        public bool Down { get; set; }
+        public TimeSpan? Delay { get; set; }
         public List<Seen> Requests { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Requests.Add(new Seen(request.Method.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), request.Headers.Accept.ToString()));
-            if (request.RequestUri!.Host == "auth.example.com")
+            Requests.Add(new Seen(request.Method.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), request.Headers.Accept.ToString())
+            {
+                AllowLocal = RegistryHttp.AllowsLocal(request),
+            });
+            if (Down)
+            {
+                throw new HttpRequestException("down");
+            }
+
+            if (Delay is { } delay)
+            {
+                return Task.Delay(delay, cancellationToken).ContinueWith<HttpResponseMessage>(_ => throw new OperationCanceledException(), TaskScheduler.Default);
+            }
+            if (request.RequestUri!.AbsolutePath.EndsWith("/token", StringComparison.Ordinal))
             {
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"token":"pull-token","expires_in":300}""", Encoding.UTF8, "application/json") });
             }

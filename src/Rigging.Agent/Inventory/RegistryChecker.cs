@@ -13,7 +13,7 @@ internal sealed partial record RegistryImage(string Host, string Repository, str
     /// <summary>The parts of <paramref name="reference"/>, or null when it's pinned to a digest or isn't a valid name.</summary>
     public static RegistryImage? Parse(string reference)
     {
-        if (reference.Contains('@', StringComparison.Ordinal) || reference.Length > 512)
+        if (reference.Contains('@', StringComparison.Ordinal) || reference.Length > 512 || RegistryChecker.IsImageId(reference))
         {
             return null;
         }
@@ -79,20 +79,33 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
 
     private const int MaxTokenBytes = 64 * 1024;
 
+    /// <summary>One run stops asking after this long; what's left says it wasn't checked this time.</summary>
+    public static readonly TimeSpan RunLimit = TimeSpan.FromMinutes(2);
+
+    internal TimeSpan Limit { get; init; } = RunLimit;
+
     private readonly HttpClient _http = new(handler, disposeHandler: false) { Timeout = TimeSpan.FromSeconds(15) };
     private readonly Dictionary<string, ImageUpdate> _cache = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _waitUntil = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _one = new(1, 1);
 
-    public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false };
+    public static HttpMessageHandler CreateHandler() => RegistryHttp.CreateHandler();
+
+    /// <summary>A bare image id (<c>sha256:...</c>): made from no name, so no registry to ask.</summary>
+    internal static bool IsImageId(string reference) =>
+        reference.StartsWith("sha256:", StringComparison.Ordinal) && !reference.Contains('/', StringComparison.Ordinal);
 
     /// <summary>Checks <paramref name="images"/> (the host's own), each once, at most <see cref="MaxImages"/>.</summary>
     public async Task<ImageUpdateReport> CheckAsync(IEnumerable<ImageInfo> images, bool force, CancellationToken ct)
     {
         await _one.WaitAsync(ct);
+        using var limit = new CancellationTokenSource(Limit);
+        using var run = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
         try
         {
             var now = time.GetUtcNow();
+            // Registries that couldn't be reached this run aren't asked again until the next one.
+            var unreachable = new HashSet<string>(StringComparer.Ordinal);
             var results = new List<ImageUpdate>();
             var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var image in images.DistinctBy(i => (i.Reference, i.Digest)).Take(MaxImages))
@@ -105,7 +118,18 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
                     continue;
                 }
 
-                var result = await CheckOneAsync(image, ct);
+                ImageUpdate result;
+                if (run.IsCancellationRequested)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    result = new(image.Reference, image.Digest, null, ImageUpdateStates.Unreachable,
+                        "Not checked this time: the check ran out of time. It's tried again on the next one.", now);
+                }
+                else
+                {
+                    result = await CheckOneAsync(image, unreachable, run.Token, ct);
+                }
+
                 if (result.State is not (ImageUpdateStates.Limited or ImageUpdateStates.Unreachable))
                 {
                     _cache[key] = result;
@@ -127,7 +151,7 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
         }
     }
 
-    private async Task<ImageUpdate> CheckOneAsync(ImageInfo image, CancellationToken ct)
+    private async Task<ImageUpdate> CheckOneAsync(ImageInfo image, HashSet<string> unreachable, CancellationToken ct, CancellationToken caller)
     {
         var now = time.GetUtcNow();
         ImageUpdate Result(string state, string message, string? remote = null) =>
@@ -136,6 +160,11 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
         if (ImageDigests.FromReference(image.Reference) is not null)
         {
             return Result(ImageUpdateStates.Pinned, "Pinned to a digest, so it only changes when you change it.");
+        }
+
+        if (IsImageId(image.Reference))
+        {
+            return Result(ImageUpdateStates.Unknown, "Made from an image id, not a name, so there's no registry to ask.");
         }
 
         if (RegistryImage.Parse(image.Reference) is not { } target)
@@ -152,6 +181,11 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
         {
             return Result(ImageUpdateStates.Limited, $"{target.Host} asked Rigging to slow down, so it isn't asked again until "
                 + $"{until.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} UTC.");
+        }
+
+        if (unreachable.Contains(target.Host))
+        {
+            return Result(ImageUpdateStates.Unreachable, $"Rigging couldn't reach {target.Host}.");
         }
 
         try
@@ -183,9 +217,15 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
                     return Result(ImageUpdateStates.Unreachable, $"The registry answered {(int)answer.StatusCode}.");
             }
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException
-            || (exception is OperationCanceledException && !ct.IsCancellationRequested))
+        catch (Exception exception) when (RegistryHttp.IsRefused(exception))
         {
+            return Result(ImageUpdateStates.SignIn,
+                "The registry sent Rigging to a local or private address for its token, so Rigging didn't go there.");
+        }
+        catch (Exception exception) when (exception is HttpRequestException or JsonException
+            || (exception is OperationCanceledException && !caller.IsCancellationRequested))
+        {
+            unreachable.Add(target.Host);
             return Result(ImageUpdateStates.Unreachable, $"Rigging couldn't reach {target.Host}.");
         }
     }
@@ -215,7 +255,8 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
 
     private async Task<HttpResponseMessage> HeadAsync(Uri url, string? token, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Head, url);
+        // To the registry the image names: the user's own choice, so it may be on the LAN.
+        using var request = new HttpRequestMessage(HttpMethod.Head, url).AllowLocal(true);
         foreach (var type in Accepts)
         {
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue(type));
@@ -250,7 +291,10 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
         var query = $"scope={Uri.EscapeDataString($"repository:{target.Repository}:pull")}"
             + (challenge.Service is { Length: > 0 } service ? $"&service={Uri.EscapeDataString(service)}" : "");
         var url = new UriBuilder(challenge.Realm) { Query = string.IsNullOrEmpty(challenge.Realm.Query) ? query : challenge.Realm.Query.TrimStart('?') + "&" + query }.Uri;
-        using var response = await _http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+        // A realm on another host must not be local or private (RegistryHttp): the registry chose it, not the user.
+        var sameHost = string.Equals(url.IdnHost, new Uri("https://" + target.Host).IdnHost, StringComparison.OrdinalIgnoreCase);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url).AllowLocal(sameHost);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxTokenBytes)
         {
             return null;
