@@ -639,6 +639,11 @@ internal sealed partial class ComposePolicy
             Warn($"`{Short(image.Raw)}` has no fixed version, so what you get can change.");
         }
 
+        if (TunnelImage().IsMatch(image.Resolved))
+        {
+            Warn($"`{Short(image.Raw)}` can open a way into your network from the internet, without your router.");
+        }
+
         return image.Value;
     }
 
@@ -1381,6 +1386,9 @@ internal sealed partial class ComposePolicy
 
     [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}\z")]
     private static partial Regex LabelName();
+
+    [GeneratedRegex(@"(^|/)(cloudflare/cloudflared|tailscale/tailscale|ngrok/ngrok|fatedier/frpc|snowdreamtech/frpc|fosrl/newt|jpillora/chisel)([:@]|$)")]
+    private static partial Regex TunnelImage();
 
     [GeneratedRegex(@"^[a-z0-9][a-zA-Z0-9._/:@-]{0,254}\z")]
     private static partial Regex ImageReference();

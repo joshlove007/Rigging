@@ -146,6 +146,12 @@ internal static class ChannelCommands
                 Folders = () => hostControl.Current().Folders,
                 Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, ComposeArgs.Context(pairing.HostId)),
                 Alert = alerts.Send,
+                UnsealTunnel = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, TunnelArgs.Context(pairing.HostId)),
+                KeepToken = (project, token) => secrets.ChangeReserved(new Dictionary<string, SecretPut?>
+                {
+                    [$"{SecretStore.ReservedPrefix}tunnel/{project}"] =
+                        new(SecretKinds.Token, token, [new(SecretUses.Connection, $"tunnel-{project}", "Cloudflare Tunnel")]),
+                }),
             };
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),

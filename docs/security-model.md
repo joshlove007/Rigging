@@ -21,7 +21,7 @@ wiring plans (design §5) come in v1.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
-   `compose.deploy`, `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
+   `compose.deploy`, `tunnel.deploy`, `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
    with `proxy.rules`, its alert target with `alerts.get` and its project registry with `stack.status`.
@@ -226,6 +226,15 @@ What a compromised control plane gains: it can run any published image on the ho
 own new volumes, on a network of its own and with published ports, as the host control design accepts. It can't reach
 the host, other apps' folders, volumes or networks this way. These checks trust Arcane to run the file it was given.
 Arcane adds its own global variables to every project's containers, these included, so don't keep secrets there.
+
+### Cloudflare Tunnel
+
+A tunnel is a way in that the router never sees, so installing one needs a fresh step-up, is audited, alerts as a
+tier-0 credential change, and sends the agent's own alert. The agent writes the compose file itself (Cloudflare's image,
+pinned by digest, no ports); the control plane sends only the name and the token, sealed to the agent's key. The token
+is never logged, audited or shown back. Whoever controls the tunnel's Cloudflare account can publish anything this host
+can reach, on its network too. The step-up is the control plane's check: a compromised control plane could skip it (and
+could run a tunnel from a compose file, as above), and the agent's alert is what says so.
 
 ## Router (optional)
 

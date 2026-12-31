@@ -51,6 +51,7 @@ internal sealed partial class AlertWatcher(
         ["store.recovery.replace"] = (AlertEvent.Credential, "Secret store recovery key replaced"),
         ["store.recovery.saved"] = (AlertEvent.Credential, "Secret store recovery key saved"),
         ["apitoken.create"] = (AlertEvent.Credential, "API token created"),
+        [Library.TunnelService.Action] = (AlertEvent.Credential, "Cloudflare Tunnel install started (a way in from the internet)"),
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
         [DnsRecords.DynamicDnsWatcher.ChangedAction] = (AlertEvent.PublicAddressChanged, "Your public IP changed"),

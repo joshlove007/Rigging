@@ -155,7 +155,7 @@ public sealed class LibraryService(
         }
     }
 
-    private async Task<LibraryDeployResult> FollowAsync(
+    internal async Task<LibraryDeployResult> FollowAsync(
         string hostId, LibraryDeployResult result, Action<LibraryDeployResult>? progress, CancellationToken ct)
     {
         progress?.Invoke(result);

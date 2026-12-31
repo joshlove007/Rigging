@@ -829,6 +829,17 @@ The `.env` is sent encrypted to the host. Every variable in the file must be in 
 starting `RIGGING_ENV_`, and Rigging hides them on the app's page; others (an image tag, a port, a folder) are written
 into the compose file. A value with `$` in it needs single quotes. Rigging keeps neither file.
 
+### Reach apps without a port forward
+
+**Install apps > Reach apps without a port forward** installs Cloudflare's connector (`cloudflared`) through Arcane,
+for a tunnel you made in Cloudflare. Your domain's DNS has to be at Cloudflare. Paste the tunnel's token (or the command
+Cloudflare shows) and confirm it's you with your second factor. Then, in Cloudflare, add each name as a public hostname
+pointing at your reverse proxy, not at the app, so the proxy's sign-in still applies.
+
+The token is sent encrypted to the host, kept in the agent's secret store and in that project's `.env` in Arcane, and
+hidden on the app's page. Cloudflare handles https for these names, so it can see the traffic. Rigging doesn't write the
+hostnames, and its router checks don't see them.
+
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
 Arcane.

@@ -1,0 +1,207 @@
+@page "/library/tunnel"
+@attribute [Authorize]
+@using Rigging.Contracts
+@using Rigging.Web.Agents
+@using Rigging.Web.Auth
+@using Rigging.Web.Library
+@implements IDisposable
+@inject LibraryService Library
+@inject TunnelService Tunnels
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+@inject ISnackbar Snackbar
+
+<PageTitle>Reach apps without a port forward · Rigging</PageTitle>
+
+<PageHeader Title="Reach apps without a port forward" Subtitle="A Cloudflare Tunnel connects out from your computer, so your router stays closed. It also works when your provider gives you no public address." />
+
+<section class="rg-panel mb-3" aria-label="Before you start">
+    <h2 class="rg-panel-title">In Cloudflare first</h2>
+    <ol>
+        <li>Your domain's DNS has to be at Cloudflare.</li>
+        <li>Under <strong>Zero Trust &gt; Networks &gt; Tunnels</strong>, make a tunnel and copy its token (or the whole command it shows).</li>
+        <li>Paste it below.</li>
+        <li>
+            Back in Cloudflare, add each name as a public hostname of the tunnel. Point it at your <strong>reverse proxy</strong>
+            (for example <code>https://192.168.1.10:443</code>), not at the app itself, so the proxy's sign-in still applies.
+        </li>
+    </ol>
+    <p class="rg-small rg-muted">
+        Cloudflare handles the https for these names, so it can see the traffic. Rigging can't see which names the tunnel
+        publishes, and its router checks don't cover them.
+    </p>
+</section>
+
+@if (_hosts is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Asking your hosts about Arcane…</MudText>
+}
+else if (_hosts.Hosts.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.CloudQueue" Text="Connect Arcane to install the tunnel: enter its address and an API key under Settings, Container managers.">
+        <Action><MudButton Href="/settings/containers" Variant="Variant.Filled" Color="Color.Primary">Connect Arcane</MudButton></Action>
+    </EmptyState>
+}
+else
+{
+    <section class="rg-panel" aria-label="Install the tunnel">
+        <div class="rg-form-grid">
+            @if (_hosts.Hosts.Count > 1)
+            {
+                <MudSelect T="string" @bind-Value="_hostId" Label="Install on" Variant="Variant.Outlined" Disabled="_busy">
+                    @foreach (var host in _hosts.Hosts)
+                    {
+                        <MudSelectItem T="string" Value="@host.HostId">@host.HostName</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            <MudTextField T="string" @bind-Value="_project" Immediate="true" Label="Name" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Disabled="_busy" autocomplete="off" />
+            <MudTextField T="string" @bind-Value="_token" Immediate="true" Label="Tunnel token" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          InputType="InputType.Password" MaxLength="TunnelRules.MaxPasted" Disabled="_busy" autocomplete="off"
+                          HelperText="Sent encrypted to the host and kept in its secret store" />
+        </div>
+
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
+        }
+
+        <div class="rg-actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                       Disabled="@(_busy || string.IsNullOrWhiteSpace(_token) || !LibraryRules.IsProjectName(_project))" OnClick="InstallAsync">
+                Install the tunnel
+            </MudButton>
+        </div>
+
+        @if (LibraryRules.IsProjectName(_project))
+        {
+            <details class="rg-notes">
+                <summary>Show the compose file it installs</summary>
+                <pre class="rg-code-block"><code>@TunnelRules.Compose(_project!)</code></pre>
+            </details>
+        }
+
+        @if (_result is { } result)
+        {
+            @if (result.State == LibraryStates.Deploying)
+            {
+                <div class="rg-waiting mt-2">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <span>Installing: Arcane is pulling Cloudflare's connector and starting it…</span>
+                </div>
+            }
+            else if (result.State == LibraryStates.Running)
+            {
+                <MudAlert Severity="Severity.Success" Dense="true" Class="mt-2">
+                    The connector is running. Check that Cloudflare shows the tunnel as healthy, then add your public hostnames there.
+                </MudAlert>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@(result.Message ?? "It didn't install.")</MudAlert>
+            }
+        }
+    </section>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private LibraryHosts? _hosts;
+    private string? _hostId;
+    private string? _project = "tunnel";
+    private string? _token;
+    private StepUpNeed? _stepUp;
+    private LibraryDeployResult? _result;
+    private bool _busy;
+
+    // Only once the page is live: asking the agents would hold up prerendering.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _hosts = await Library.FindHostsAsync(_cts.Token);
+            _hostId = _hosts.Hosts.Count > 0 ? _hosts.Hosts[0].HostId : null;
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    private async Task ConfirmAsync(string? code)
+    {
+        _busy = true;
+        try
+        {
+            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
+            {
+                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+                return;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await InstallAsync();
+    }
+
+    private async Task InstallAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/library/tunnel"), forceLoad: true);
+                return;
+            }
+
+            var session = await SessionIdAsync();
+            if (!StepUp.IsFresh(session))
+            {
+                _stepUp = await StepUp.HowAsync(session, "/library/tunnel", _cts.Token);
+                return;
+            }
+
+            _stepUp = null;
+            _result = new LibraryDeployResult(true, LibraryStates.Deploying);
+            StateHasChanged();
+            // Not the page's token: leaving the page mustn't stop an install being followed and audited.
+            _result = await Tunnels.InstallAsync(_hostId!, _project!, _token ?? "", actor, session,
+                result => _ = InvokeAsync(() =>
+                {
+                    _result = result;
+                    StateHasChanged();
+                }),
+                CancellationToken.None);
+            if (_result.State == LibraryStates.Running)
+            {
+                _token = null;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}
