@@ -531,6 +531,7 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_ACME_DIRECTORY` | production | Which Let's Encrypt the agent's `cert.issue` orders from. `staging` uses Let's Encrypt's staging directory, to try certificates out without using up the real limits (HomePort refuses staging certificates, so nothing gets installed). Anything else, or unset, is production |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |

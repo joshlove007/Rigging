@@ -139,6 +139,70 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
         }
     }
 
+    /// <summary>
+    /// The TXT values at a DNS-01 challenge name (<see cref="DnsNames.AcmeChallenge"/>) with its ETag, or null when
+    /// there's none. Only that name: any other is refused here.
+    /// </summary>
+    public async Task<(string ETag, IReadOnlyList<string> Values, string? Tag)?> GetChallengeAsync(string name, CancellationToken ct)
+    {
+        Challenge(name);
+        using var response = await SendAsync(HttpMethod.Get, Record("TXT", name), null, null, null, ct);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            var code = await ErrorCodeAsync(response, ct);
+            return code is "NotFound" ? null : throw Refused(response.StatusCode, code);
+        }
+
+        var body = await ReadAsync(response, ct);
+        var properties = body["properties"] ?? throw new AgentRefusal("Azure's answer couldn't be read.");
+        return ((string?)body["etag"] ?? throw new AgentRefusal("Azure's answer had no ETag."), Values("TXT", properties),
+            (string?)properties["metadata"]?[Metadata]);
+    }
+
+    /// <summary>
+    /// Writes a DNS-01 challenge name's TXT values (an empty list deletes the set). The only TXT write there is, and
+    /// only to <c>_acme-challenge</c> names: <see cref="PutAsync"/> still writes A and CNAME only.
+    /// </summary>
+    public async Task PutChallengeAsync(string name, IReadOnlyList<string> values, string tag, string? etag, CancellationToken ct)
+    {
+        Challenge(name);
+        if (values.Count == 0)
+        {
+            await DeleteAsync("TXT", name, etag ?? "*", ct);
+            return;
+        }
+
+        var properties = new JsonObject
+        {
+            ["TTL"] = 60,
+            ["metadata"] = new JsonObject { [Metadata] = tag },
+            ["TXTRecords"] = new JsonArray([.. values.Select(v => (JsonNode)new JsonObject { ["value"] = new JsonArray(v) })]),
+        };
+        using var content = JsonContent.Create(new JsonObject { ["properties"] = properties });
+        var (header, value) = etag is null ? ("If-None-Match", "*") : ("If-Match", etag);
+        using var response = await SendAsync(HttpMethod.Put, Record("TXT", name), content, header, value, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw await WriteFailedAsync(response, ct);
+        }
+    }
+
+    /// <summary><c>_acme-challenge</c>, or it before a name with no other underscore: the only TXT names written.</summary>
+    internal static bool IsChallengeName(string name) =>
+        name == DnsNames.AcmeLabel || (name.StartsWith(DnsNames.AcmeLabel + ".", StringComparison.Ordinal)
+            && name.Length > DnsNames.AcmeLabel.Length + 1
+            && !name[(DnsNames.AcmeLabel.Length + 1)..].Contains('_', StringComparison.Ordinal)
+            && !name.Contains('*', StringComparison.Ordinal) && !name.Contains('/', StringComparison.Ordinal)
+            && !name.Contains('?', StringComparison.Ordinal) && !name.Contains('%', StringComparison.Ordinal));
+
+    private static void Challenge(string name)
+    {
+        if (!IsChallengeName(name))
+        {
+            throw new AgentRefusal("Rigging only writes TXT records for certificate challenges.");
+        }
+    }
+
     public async Task DeleteAsync(string type, string name, string etag, CancellationToken ct)
     {
         using var response = await SendAsync(HttpMethod.Delete, Record(type, name), null, "If-Match", etag, ct);

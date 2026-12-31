@@ -12,6 +12,9 @@ namespace Rigging.Agent.Acme;
 internal sealed partial class CertIssueOperation(
     IAcmeIssuer issuer, Func<IReadOnlyList<string>, string?, IDnsChallengeSolver?> solverFor, Uri directory)
 {
+    /// <summary>The ACME directory it orders from.</summary>
+    internal Uri Directory => directory;
+
     public static readonly Uri LetsEncrypt = new("https://acme-v02.api.letsencrypt.org/directory");
 
     /// <summary>Whether the arguments are worth reading at all (shapes and sizes only).</summary>
