@@ -82,7 +82,8 @@ public sealed record ContainerInfo(
     RiskFlags Risk,
     long? ExitCode = null,
     bool Inspected = true,
-    IReadOnlyList<ExposedPort>? ExposedPorts = null)
+    IReadOnlyList<ExposedPort>? ExposedPorts = null,
+    ContainerRuntime? Runtime = null)
 {
     /// <summary>Never null: an older agent's snapshot, without the field, reads as exposing nothing.</summary>
     public IReadOnlyList<ExposedPort> ExposedPorts { get; } = ExposedPorts ?? [];
@@ -105,6 +106,14 @@ public sealed record ContainerInfo(
     /// <summary>Compose metadata, or null when its project or service name fails the label checks.</summary>
     public ComposeInfo? Compose { get; } = Compose is not null && Compose.IsValid ? Compose : null;
 }
+
+/// <summary>
+/// What Docker says about a container's runs (FEAT-009): restarts under its policy, whether the last stop was the
+/// kernel's out-of-memory killer, when it last started and stopped, and whether Docker's last try to start it failed
+/// (only that it did: Docker's message can hold host paths). Null from agents older than this.
+/// </summary>
+public sealed record ContainerRuntime(
+    int RestartCount, bool OomKilled, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, bool StartFailed = false);
 
 public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
 
@@ -182,7 +191,34 @@ public sealed record RiskFlags(
     bool HostPid,
     bool DockerSocketMounted,
     bool Devices,
-    IReadOnlyList<string> CapAdd);
+    IReadOnlyList<string> CapAdd,
+    bool HostIpc = false,
+    bool HostUserns = false,
+    bool HostCgroup = false,
+    bool ContainerPid = false,
+    IReadOnlyList<string>? Unconfined = null,
+    string? NetworkContainer = null,
+    string? IpcContainer = null)
+{
+    /// <summary>
+    /// The other ways a container steps out of Docker's isolation, in words: the host's IPC, user or cgroup namespace,
+    /// another container's processes, network or IPC, or a security profile turned off. Empty from an agent that didn't
+    /// report them. <see cref="NetworkContainer"/> and <see cref="IpcContainer"/> name the container joined.
+    /// </summary>
+    public IReadOnlyList<string> Loosened() =>
+    [
+        .. new[]
+        {
+            HostIpc ? "host IPC" : null,
+            HostUserns ? "host user namespace" : null,
+            HostCgroup ? "host cgroups" : null,
+            ContainerPid ? "another container's processes" : null,
+            NetworkContainer is null ? null : "another container's network",
+            IpcContainer is null ? null : "another container's IPC",
+        }.OfType<string>(),
+        .. Unconfined ?? [],
+    ];
+}
 
 /// <summary>What <c>cert.status</c> found when it opened a TLS connection to an address.</summary>
 /// <param name="NotBefore">When the certificate started to be valid; null from agents older than this field.</param>

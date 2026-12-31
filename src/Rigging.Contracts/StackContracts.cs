@@ -79,7 +79,12 @@ public static class ProbeStates
 
 /// <summary>A widening change to the container settings that waits its 15 minutes on the agent's clock.</summary>
 /// <param name="Kind">One of <see cref="StackSettingKinds"/>.</param>
-public sealed record StackPendingChange(string Kind, string Value, DateTimeOffset RequestedAt, DateTimeOffset EffectiveAt);
+/// <param name="Warning">
+/// How its warning to the alert target went, one of <see cref="AgentAlertWarnings"/>. It takes effect only once that's
+/// delivered; after a failed one, cancel it or ask again.
+/// </param>
+public sealed record StackPendingChange(
+    string Kind, string Value, DateTimeOffset RequestedAt, DateTimeOffset EffectiveAt, string? Warning = null);
 
 public static class StackSettingKinds
 {

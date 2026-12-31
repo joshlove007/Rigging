@@ -563,7 +563,7 @@ internal static class StatusColumns
     {
         if (index.Match(container.Image.Reference)?.Id != RiggingAgentId
             || container.Risk is { Privileged: true } or { HostNetwork: true } or { HostPid: true } or { Devices: true }
-            || container.Risk.CapAdd.Count > 0)
+            || container.Risk.CapAdd.Count > 0 || container.Risk.Loosened().Count > 0)
         {
             return false;
         }

@@ -178,7 +178,9 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             ? await lookups.ImageAsync(imageId, ct)
             : null;
         var digest = needsDigest ? ImageDigests.FromRepoDigests(reference, image?.RepoDigests) : null;
-        return ContainerMapper.Map(container, volumes, digest, daemonSockets, image?.Config?.ExposedPorts);
+        // With cgroup 1 every container shares the host's cgroup namespace by default, so it says nothing there.
+        var cgroupDefault = container.HostConfig?.CgroupnsMode == "host" && await lookups.CgroupVersionAsync(ct) == "1";
+        return ContainerMapper.Map(container, volumes, digest, daemonSockets, image?.Config?.ExposedPorts, cgroupDefault);
     }
 
     // Docker answered, but not usefully for this one item (an error status, a hang, an oversized or malformed body).
@@ -209,6 +211,23 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         private readonly Dictionary<string, DockerImage?> images = new(StringComparer.Ordinal);
 
         public DockerClient Docker => docker;
+
+        private Task<string?>? cgroupVersion;
+
+        // Asked once per inventory, and only when a container shares the host's cgroup namespace.
+        public Task<string?> CgroupVersionAsync(CancellationToken ct) => cgroupVersion ??= ReadCgroupVersionAsync(ct);
+
+        private async Task<string?> ReadCgroupVersionAsync(CancellationToken ct)
+        {
+            try
+            {
+                return (await docker.GetJsonAsync("/info", DockerJson.Default.DockerSystemInfo, ct))?.CgroupVersion;
+            }
+            catch (Exception e) when (IsItemFailure(e))
+            {
+                return null; // then sharing the host's cgroups is flagged
+            }
+        }
 
         public async Task<DockerVolume?> VolumeAsync(string name, CancellationToken ct)
         {

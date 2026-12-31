@@ -27,6 +27,9 @@ internal enum AlertEvent
     /// <summary>A certificate or secret is close to expiring.</summary>
     ExpiryWarning,
 
+    /// <summary>A container keeps restarting, ran out of memory, is unhealthy or stopped though it should run (FEAT-009).</summary>
+    ContainerProblem,
+
     /// <summary>The public IP changed and dynamic DNS moved records, or held a move (tier 0: it changes where names point).</summary>
     PublicAddressChanged,
 
@@ -68,6 +71,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.Missed => "missed",
         AlertEvent.BackupFailed => "backup-failed",
         AlertEvent.ExpiryWarning => "expiry-warning",
+        AlertEvent.ContainerProblem => "container-problem",
         AlertEvent.PublicAddressChanged => "public-address-changed",
         _ => "test",
     };
@@ -82,6 +86,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.Missed => "Alerts missed while Rigging was stopped",
         AlertEvent.BackupFailed => "Backups failing",
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
+        AlertEvent.ContainerProblem => "Containers crashing, out of memory, unhealthy or stopped",
         AlertEvent.PublicAddressChanged => "Public IP changed",
         _ => "Test",
     };
