@@ -6,7 +6,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
-namespace Rigging.Web.Mail;
+namespace Rigging.Contracts.Mail;
 
 /// <summary>One plain-text email to one recipient.</summary>
 internal sealed record OutgoingMail(string To, string Subject, string Body);

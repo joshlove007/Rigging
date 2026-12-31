@@ -8,4 +8,12 @@
     <EmbeddedResource Include="Library\Recipes\*.yaml" LogicalName="Rigging.Contracts.Library.Recipes.%(Filename).yaml" />
   </ItemGroup>
 
+  <!-- The SMTP client in Mail/ is shared by Rigging's own alerts and the agent's (FEAT-008), not a contract. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rigging.Web" />
+    <InternalsVisibleTo Include="rigging-agent" />
+    <InternalsVisibleTo Include="Rigging.Tests" />
+    <InternalsVisibleTo Include="Rigging.GateTests" />
+  </ItemGroup>
+
 </Project>

@@ -1,4 +1,4 @@
-namespace Rigging.Web.Mail;
+namespace Rigging.Contracts.Mail;
 
 /// <summary>The SMTP security choices (HomePort's names).</summary>
 internal static class MailSettings

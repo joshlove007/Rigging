@@ -40,6 +40,15 @@ internal sealed partial class SecretStore
     public const string Folder = "secrets";
     public const string KeyFileName = "secret-store.key";
 
+    /// <summary>
+    /// Names under this prefix are the agent's own (its alert target, the project registry's HMAC key), made by the
+    /// agent itself: only <see cref="ChangeReserved"/> writes them, so no operation that takes a name or a sealed
+    /// secret from the control plane can choose or overwrite one.
+    /// </summary>
+    public const string ReservedPrefix = "rigging/";
+
+    public static bool IsReserved(string name) => name.StartsWith(ReservedPrefix, StringComparison.Ordinal);
+
     private const int Version = 1;
     private const int KeyLength = 32;
     private const int NonceLength = 12;
@@ -125,11 +134,28 @@ internal sealed partial class SecretStore
 
     /// <summary>Adds or replaces secrets and removes others (a null value), all in one write.</summary>
     /// <exception cref="AgentRefusal">The store is locked or damaged, so it's left as it is.</exception>
+    /// <exception cref="AgentRefusal">A name is reserved (<see cref="ReservedPrefix"/>).</exception>
     public void Change(IReadOnlyDictionary<string, SecretPut?> changes) => Edit(items =>
     {
         foreach (var (name, put) in changes)
         {
-            Set(items, name, put);
+            Set(items, name, put, reserved: false);
+        }
+    });
+
+    /// <summary>
+    /// <see cref="Change"/> for the agent's own reserved entries. Never called with a name from the control plane.
+    /// </summary>
+    internal void ChangeReserved(IReadOnlyDictionary<string, SecretPut?> changes) => Edit(items =>
+    {
+        foreach (var (name, put) in changes)
+        {
+            if (!IsReserved(name))
+            {
+                throw new ArgumentException("Only reserved names go through ChangeReserved.", nameof(changes));
+            }
+
+            Set(items, name, put, reserved: true);
         }
     });
 
@@ -148,14 +174,15 @@ internal sealed partial class SecretStore
     {
         var under = items.Values.Where(i => i.Name.StartsWith(prefix, StringComparison.Ordinal)).ToList();
         var puts = next(under);
-        foreach (var item in under.Where(i => !puts.ContainsKey(i.Name[prefix.Length..])))
+        // A short prefix ("" or "rig") never reaches the agent's own entries.
+        foreach (var item in under.Where(i => !IsReserved(i.Name) && !puts.ContainsKey(i.Name[prefix.Length..])))
         {
             items.Remove(item.Name);
         }
 
         foreach (var (name, put) in puts)
         {
-            Set(items, prefix + name, put);
+            Set(items, prefix + name, put, reserved: false);
         }
     });
 
@@ -399,11 +426,16 @@ internal sealed partial class SecretStore
         return null;
     }
 
-    private void Set(Dictionary<string, StoredSecret> items, string name, SecretPut? put)
+    private void Set(Dictionary<string, StoredSecret> items, string name, SecretPut? put, bool reserved)
     {
         if (!NameShape().IsMatch(name) || name.Contains("..", StringComparison.Ordinal))
         {
             throw new ArgumentException("Not a secret name the store keeps.", nameof(name));
+        }
+
+        if (IsReserved(name) && !reserved)
+        {
+            throw new AgentRefusal($"Secret names starting with {ReservedPrefix} are kept for the agent itself.");
         }
 
         if (put is null)

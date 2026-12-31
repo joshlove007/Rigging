@@ -1,4 +1,4 @@
-namespace Rigging.Web.Mail;
+namespace Rigging.Contracts.Mail;
 
 /// <summary>What went wrong sending an email, in words safe to log and to show admins.</summary>
 internal enum MailFailure

@@ -320,7 +320,7 @@
     private async Task SaveEmailAsync()
     {
         var email = _email?.Trim() is { Length: > 0 } given ? given : null;
-        if (email is not null && !Rigging.Web.Mail.MailAddresses.IsUsable(email))
+        if (email is not null && !Rigging.Contracts.Mail.MailAddresses.IsUsable(email))
         {
             Snackbar.Add("That isn't an email address.", Severity.Error);
             return;

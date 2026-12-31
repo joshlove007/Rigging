@@ -1,7 +1,7 @@
 using System.Globalization;
 using System.Text;
 
-namespace Rigging.Web.Mail;
+namespace Rigging.Contracts.Mail;
 
 /// <summary>
 /// The email itself (RFC 5322): headers, then the text as UTF-8 in base64, which never has a line starting with a dot

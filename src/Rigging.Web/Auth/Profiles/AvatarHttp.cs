@@ -23,29 +23,6 @@ internal sealed partial class AvatarHttp(HttpClient http, ILogger<AvatarHttp> lo
 
     private static readonly HttpRequestOptionsKey<bool> AllowPrivateKey = new("Rigging.Avatars.AllowPrivate");
 
-    private static readonly IPNetwork[] AlwaysBlocked =
-    [
-        IPNetwork.Parse("0.0.0.0/8"),
-        IPNetwork.Parse("127.0.0.0/8"),
-        IPNetwork.Parse("169.254.0.0/16"),
-        IPNetwork.Parse("192.0.0.0/24"),
-        IPNetwork.Parse("224.0.0.0/3"),
-        IPNetwork.Parse("::/127"),
-        IPNetwork.Parse("fe80::/10"),
-        IPNetwork.Parse("ff00::/8"),
-    ];
-
-    private static readonly IPNetwork[] Private =
-    [
-        IPNetwork.Parse("10.0.0.0/8"),
-        IPNetwork.Parse("100.64.0.0/10"),
-        IPNetwork.Parse("172.16.0.0/12"),
-        IPNetwork.Parse("192.168.0.0/16"),
-        IPNetwork.Parse("198.18.0.0/15"),
-        IPNetwork.Parse("fc00::/7"),
-        IPNetwork.Parse("fec0::/10"),
-    ];
-
     /// <summary>The signed-in user's Graph photo (needs <c>User.Read</c>), or null when they have none or Graph can't be read.</summary>
     public async Task<byte[]?> GetGraphPhotoAsync(string accessToken, CancellationToken cancellationToken)
     {
@@ -145,20 +122,8 @@ internal sealed partial class AvatarHttp(HttpClient http, ILogger<AvatarHttp> lo
     }
 
     /// <summary>Whether HomePort may connect to <paramref name="address"/> for a picture.</summary>
-    internal static bool IsAllowedAddress(IPAddress address, bool allowPrivate)
-    {
-        if (address.IsIPv4MappedToIPv6)
-        {
-            address = address.MapToIPv4();
-        }
-
-        if (IPAddress.IsLoopback(address) || AlwaysBlocked.Any(network => network.Contains(address)))
-        {
-            return false;
-        }
-
-        return allowPrivate || !Private.Any(network => network.Contains(address));
-    }
+    internal static bool IsAllowedAddress(IPAddress address, bool allowPrivate) =>
+        Rigging.Contracts.Mail.OutboundAddresses.IsAllowed(address, allowPrivate);
 
     /// <summary>
     /// The <see cref="SocketsHttpHandler.ConnectCallback"/>: resolves the host and connects only to allowed addresses.
