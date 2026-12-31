@@ -806,6 +806,29 @@ The *Library* installs Uptime Kuma or whoami as a new project as soon as you ask
 installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying
 the same name again.
 
+### Your own compose file
+
+**Install apps > Use your own compose file** takes a compose file, and a `.env` if it needs one, pasted or uploaded (up
+to 24,000 characters each). **Check it** shows in plain words what Rigging won't allow (red) and what you should know
+before installing (yellow); **Install** deploys it through Arcane as a new project, then you can rig it.
+
+Rigging deploys one complete file of ready-made images. It refuses anything that reaches the host or another app:
+`privileged`, host networking, devices, added capabilities, the Docker socket, `build`, `include`, `extends`,
+`secrets`, other apps' volumes and networks, and any setting it doesn't know. For folders on the host:
+
+- A **named volume** needs nothing. It's always new: its real name gets a random ending, so it never picks up what
+  another app left behind.
+- A **folder** must be the app's own, `<allowed folder>/<project name>/...`, with no files in it yet and no other
+  container using it. The allowed folder is added under **Settings > Containers** (it takes 15 minutes), and the agent
+  must be able to see it: mount it read-only into the agent at the same path. Folders must sit side by side, not one
+  inside another that the app can write.
+- `./data` is kept in Arcane's own folder for the project.
+
+The `.env` is sent encrypted to the host. Every variable in the file must be in it or have a default. Values used in
+`environment`, `command`, `entrypoint`, `healthcheck` and `labels` stay in the project's `.env` in Arcane, under names
+starting `RIGGING_ENV_`, and Rigging hides them on the app's page; others (an image tag, a port, a folder) are written
+into the compose file. A value with `$` in it needs single quotes. Rigging keeps neither file.
+
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
 Arcane.

@@ -132,8 +132,6 @@ internal static class ChannelCommands
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
-            using var library = new LibraryInstaller(
-                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var alertTransport = new AlertTransport(TimeProvider.System);
@@ -141,9 +139,17 @@ internal static class ChannelCommands
             var alertLoop = alerts.RunAsync(stop.Token);
             dns.AlertsWorking = () => alerts.IsWorking;
             dns.Alert = alerts.Send;
+            var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
+            using var library = new LibraryInstaller(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out)
+            {
+                Folders = () => hostControl.Current().Folders,
+                Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, ComposeArgs.Context(pairing.HostId)),
+                Alert = alerts.Send,
+            };
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
-                new HostControlSettings(secrets, alerts, TimeProvider.System), secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
+                hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();

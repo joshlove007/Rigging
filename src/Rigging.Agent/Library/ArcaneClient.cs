@@ -128,10 +128,12 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
             $"{_containers}/{Uri.EscapeDataString(containerId)}/redeploy", null, "containers:redeploy", ct);
     }
 
-    /// <summary>Creates a stopped project from exactly this compose text and returns its id.</summary>
-    public async Task<string> CreateProjectAsync(string name, string compose, CancellationToken ct)
+    /// <summary>Creates a stopped project from exactly this compose text (and <c>.env</c>) and returns its id.</summary>
+    public async Task<string> CreateProjectAsync(string name, string compose, CancellationToken ct, string? env = null)
     {
-        var project = JsonSerializer.Serialize(new { name, composeContent = compose });
+        var project = env is null
+            ? JsonSerializer.Serialize(new { name, composeContent = compose })
+            : JsonSerializer.Serialize(new { name, composeContent = compose, envContent = env });
         using var form = new MultipartFormDataContent
         {
             { new StringContent(project, Encoding.UTF8), "project" },

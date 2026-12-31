@@ -1,0 +1,292 @@
+@page "/library/compose"
+@attribute [Authorize]
+@using Rigging.Contracts
+@using Rigging.Web.Agents
+@using Rigging.Web.Library
+@implements IDisposable
+@inject LibraryService Library
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Use your own compose file · Rigging</PageTitle>
+
+<PageHeader Title="Use your own compose file" Subtitle="Paste or upload it, see what Rigging thinks of it, then install it through your Arcane and rig it to the web." />
+
+@if (_hosts is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Asking your hosts about Arcane…</MudText>
+}
+else if (_hosts.Hosts.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.LibraryAdd" Text="Connect Arcane to install apps: enter its address and an API key under Settings, Container managers.">
+        <Action><MudButton Href="/settings/containers" Variant="Variant.Filled" Color="Color.Primary">Connect Arcane</MudButton></Action>
+    </EmptyState>
+    @foreach (var note in _hosts.Notes)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">@note</MudAlert>
+    }
+}
+else
+{
+    <section class="rg-panel mb-3" aria-label="Your compose file">
+        <div class="rg-form-grid">
+            @if (_hosts.Hosts.Count > 1)
+            {
+                <MudSelect T="string" Value="_hostId" ValueChanged="v => Changed(() => _hostId = v)" Label="Install on" Variant="Variant.Outlined" Disabled="_busy">
+                    @foreach (var host in _hosts.Hosts)
+                    {
+                        <MudSelectItem T="string" Value="@host.HostId">@host.HostName</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            <MudTextField T="string" Value="_project" ValueChanged="v => Changed(() => _project = v)" Label="Name" Variant="Variant.Outlined"
+                          Margin="Margin.Dense" Disabled="_busy" autocomplete="off" HelperText="The app's project name, lowercase" />
+        </div>
+
+        <MudTextField T="string" Value="_yaml" ValueChanged="v => Changed(() => _yaml = v)" Label="Compose file" Variant="Variant.Outlined"
+                      Lines="14" MaxLength="ComposeArgs.MaxText" Disabled="_busy" Class="rg-code-input mt-3" spellcheck="false" autocomplete="off" />
+        <label class="rg-small rg-muted">Or upload it: <InputFile OnChange="UploadComposeAsync" accept=".yml,.yaml" disabled="@_busy" /></label>
+
+        <MudTextField T="string" Value="_env" ValueChanged="v => Changed(() => _env = v)" Label=".env (optional)" Variant="Variant.Outlined"
+                      Lines="4" MaxLength="ComposeArgs.MaxText" Disabled="_busy" Class="rg-code-input mt-4" spellcheck="false" autocomplete="off"
+                      HelperText="Sent encrypted to the host. Rigging doesn't keep it, log it or show it again." />
+        <label class="rg-small rg-muted">Or upload it: <InputFile OnChange="UploadEnvAsync" disabled="@_busy" /></label>
+
+        @if (_uploadProblem is not null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_uploadProblem</MudAlert>
+        }
+
+        <div class="rg-actions mt-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_yaml) || string.IsNullOrWhiteSpace(_project))" OnClick="CheckAsync">
+                Check it
+            </MudButton>
+            @if (_checking)
+            {
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+            }
+        </div>
+    </section>
+
+    @if (_check is { } check)
+    {
+        <section class="rg-panel" aria-label="What Rigging found" aria-live="polite">
+            <h2 class="rg-panel-title">What Rigging found</h2>
+            @if (check.Message is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@check.Message</MudAlert>
+            }
+            @foreach (var finding in check.Findings)
+            {
+                <MudAlert Severity="@(finding.Refused ? Severity.Error : Severity.Warning)" Dense="true" Class="mb-2">
+                    @if (finding.Service is not null)
+                    {
+                        <strong>@finding.Service: </strong>
+                    }
+                    @Words(finding.Text)
+                </MudAlert>
+            }
+            @if (check.Services.Count > 0)
+            {
+                <ul class="rg-plain-list mb-3">
+                    @foreach (var service in check.Services)
+                    {
+                        <li class="rg-wrap">
+                            <strong>@service.Name</strong>: <code>@service.Image</code>
+                            @if (service.Ports.Count > 0)
+                            {
+                                <span>, ports @string.Join(", ", service.Ports)</span>
+                            }
+                            @if (service.Volumes.Count > 0)
+                            {
+                                <span>, keeps data in @string.Join(", ", service.Volumes)</span>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+
+            @if (check.Plan is not null && check.Message is null && _result?.State != LibraryStates.Running)
+            {
+                @if (check.Findings.Count > 0)
+                {
+                    <MudCheckBox @bind-Value="_accepted" Label="I understand these warnings. Install it anyway." Disabled="_busy" />
+                }
+                else
+                {
+                    <MudAlert Severity="Severity.Success" Dense="true" Class="mb-2">Nothing here gives the app access to this computer.</MudAlert>
+                }
+                <div class="rg-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || (check.Findings.Count > 0 && !_accepted))" OnClick="DeployAsync">
+                        Install
+                    </MudButton>
+                </div>
+            }
+            @if (check.Plan is null && check.Message is null)
+            {
+                <p class="rg-small rg-muted">Rigging won't install this file until the red items are changed. Rigging's limits don't apply to a project you make in Arcane yourself.</p>
+            }
+
+            @if (_result is { } result)
+            {
+                @if (result.State == LibraryStates.Deploying)
+                {
+                    <div class="rg-waiting mt-2">
+                        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                        <span>Installing: Arcane is pulling the images and starting them…</span>
+                    </div>
+                }
+                else if (result.State == LibraryStates.Running)
+                {
+                    <MudAlert Severity="Severity.Success" Dense="true" Class="mt-2">
+                        Running. <a href="@Links.App(_hostId!, $"compose:{_installed}")">Open its page</a> to rig it to the web
+                        (it can take a minute to appear).
+                    </MudAlert>
+                }
+                else
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@(result.Message ?? "It didn't install.")</MudAlert>
+                }
+            }
+        </section>
+    }
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private LibraryHosts? _hosts;
+    private string? _hostId;
+    private string? _project;
+    private string? _yaml;
+    private string? _env;
+    private string? _uploadProblem;
+    private string? _installed;
+    private ComposeCheck? _check;
+    private LibraryDeployResult? _result;
+    private bool _accepted;
+    private bool _checking;
+    private bool _busy;
+
+    // Only once the page is live: asking the agents would hold up prerendering.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _hosts = await Library.FindHostsAsync(_cts.Token);
+            _hostId = _hosts.Hosts.Count > 0 ? _hosts.Hosts[0].HostId : null;
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // What was checked is only what's on the page: any edit needs a new check.
+    private void Changed(Action edit)
+    {
+        edit();
+        (_check, _result, _accepted) = (null, null, false);
+    }
+
+    // The agent's messages mark names with backticks, as Markdown does.
+    private static MarkupString Words(string text)
+    {
+        var parts = text.Split('`');
+        return new(string.Concat(parts.Select((part, i) =>
+            i % 2 == 1 ? $"<code>{System.Net.WebUtility.HtmlEncode(part)}</code>" : System.Net.WebUtility.HtmlEncode(part))));
+    }
+
+    private Task UploadComposeAsync(InputFileChangeEventArgs args) => UploadAsync(args, text => _yaml = text);
+
+    private Task UploadEnvAsync(InputFileChangeEventArgs args) => UploadAsync(args, text => _env = text);
+
+    private async Task UploadAsync(InputFileChangeEventArgs args, Action<string> keep)
+    {
+        _uploadProblem = null;
+        try
+        {
+            using var reader = new StreamReader(args.File.OpenReadStream(ComposeArgs.MaxText * 4, _cts.Token));
+            var text = await reader.ReadToEndAsync(_cts.Token);
+            if (text.Length > ComposeArgs.MaxText)
+            {
+                _uploadProblem = $"That file is longer than {ComposeArgs.MaxText:N0} characters.";
+                return;
+            }
+
+            Changed(() => keep(text));
+        }
+        catch (IOException)
+        {
+            _uploadProblem = "That file couldn't be read, or is too large.";
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task CheckAsync()
+    {
+        _busy = _checking = true;
+        (_check, _result, _accepted) = (null, null, false);
+        try
+        {
+            _check = await Library.CheckComposeAsync(_hostId!, _project ?? "", _yaml ?? "", _env ?? "", _cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = _checking = false;
+        }
+    }
+
+    private async Task DeployAsync()
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/library/compose"), forceLoad: true);
+                return;
+            }
+
+            _installed = _project!;
+            _result = new LibraryDeployResult(true, LibraryStates.Deploying);
+            StateHasChanged();
+            // Not the page's token: leaving the page mustn't stop an install being followed and audited.
+            _result = await Library.DeployComposeAsync(_hostId!, _installed, _yaml ?? "", _env ?? "", _check!.Plan!, actor,
+                result => _ = InvokeAsync(() =>
+                {
+                    _result = result;
+                    StateHasChanged();
+                }),
+                CancellationToken.None);
+            if (_result.State == LibraryStates.Running)
+            {
+                _env = null;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

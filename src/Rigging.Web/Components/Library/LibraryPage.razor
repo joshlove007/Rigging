@@ -16,6 +16,12 @@
 
 <PageHeader Title="Install apps" Subtitle="One click installs an app as a new Compose project through your Arcane, then you can rig it to the web." />
 
+<div class="rg-actions mb-3">
+    <MudButton Href="/library/compose" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.UploadFile">
+        Use your own compose file
+    </MudButton>
+</div>
+
 @if (_hosts is null)
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" />

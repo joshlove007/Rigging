@@ -115,7 +115,8 @@ internal sealed class AppActions(
                 text = text[..(text.LastIndexOf('\n', MaxInput) + 1)];
             }
 
-            var masked = SecretMask.Apply(text);
+            // Values of a pasted .env are never shown again, whatever they're called.
+            var masked = SecretMask.Apply(ComposePolicy.HideVariables(text));
             return masked.Length <= MaxText ? masked : masked[..MaxText];
         }
     }
