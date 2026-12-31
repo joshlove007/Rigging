@@ -22,14 +22,28 @@ internal static class ChannelCommands
 {
     /// <summary>
     /// The agent's <c>cert.issue</c>, as <c>run</c> builds it: the ACME client with its account key in the secret store,
-    /// the agent's own DNS for the challenges, and Let's Encrypt (staging when a request asks for it). Dispose the handler
-    /// with the agent.
+    /// the agent's own DNS for the challenges, and Let's Encrypt (its staging service for <c>cert.issue.test</c>). Dispose
+    /// the handler with the agent. An agent still set to the old <c>RIGGING_ACME_DIRECTORY=staging</c> orders nothing real,
+    /// rather than start doing what it was set not to.
     /// </summary>
     internal static (CertIssueOperation Operation, HttpMessageHandler Handler) CertIssueFor(
-        SecretStore secrets, DnsRecords dns, TextWriter log)
+        SecretStore secrets, DnsRecords dns, Func<string, string?> environment, TextWriter log)
     {
         var (acme, handler) = AcmeClient.Live(secrets, log);
-        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.LetsEncrypt), handler);
+        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.LetsEncrypt, noRealOrders: OldStagingSetting(environment, log)), handler);
+    }
+
+    // Why cert.issue orders nothing, when the old staging setting is still there.
+    private static string? OldStagingSetting(Func<string, string?> environment, TextWriter log)
+    {
+        if (!string.Equals(environment("RIGGING_ACME_DIRECTORY")?.Trim(), "staging", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        const string why = "This agent still has RIGGING_ACME_DIRECTORY=staging, which Rigging no longer uses, so it orders no real certificate. Remove it from the agent's settings, and use Test mode under Settings > Portals to try certificates out.";
+        log.WriteLine(why);
+        return why;
     }
 
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
@@ -120,7 +134,7 @@ internal static class ChannelCommands
                 // The challenge records it sets and removes for an ACME order go to the agent's log.
                 Log = Console.Out,
             };
-            var (certs, acmeHandler) = CertIssueFor(secrets, dns, Console.Out);
+            var (certs, acmeHandler) = CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable, Console.Out);
             using var acmeHttp = acmeHandler;
             using var settingsOps = new SettingsOperations(
                 settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);

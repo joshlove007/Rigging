@@ -9,10 +9,12 @@ namespace Rigging.Agent.Acme;
 /// for, so the control plane can't get a certificate for names it didn't say. No DNS credential ever leaves the agent.
 /// </summary>
 /// <param name="solverFor">The solver for these names and zone hint, or null when this agent manages none of them.</param>
-/// <param name="directory">The directory for a real certificate.</param>
-/// <param name="staging">The one for a test order (<see cref="CertIssueArgs.Staging"/>).</param>
+/// <param name="directory">The directory for a real certificate (<c>cert.issue</c>).</param>
+/// <param name="staging">The one for a test order (<c>cert.issue.test</c>).</param>
+/// <param name="noRealOrders">Why this agent orders no real certificate, or null. Test orders still go.</param>
 internal sealed partial class CertIssueOperation(
-    IAcmeIssuer issuer, Func<IReadOnlyList<string>, string?, IDnsChallengeSolver?> solverFor, Uri directory, Uri? staging = null)
+    IAcmeIssuer issuer, Func<IReadOnlyList<string>, string?, IDnsChallengeSolver?> solverFor, Uri directory, Uri? staging = null,
+    string? noRealOrders = null)
 {
     /// <summary>The ACME directory it orders real certificates from.</summary>
     internal Uri Directory => directory;
@@ -28,15 +30,17 @@ internal sealed partial class CertIssueOperation(
         && (args.ZoneHint?.Length ?? 0) <= 253
         && names.All(n => n is { Length: > 0 and <= 253 } && NameShape().IsMatch(SigningRequests.Normalize(n)));
 
-    public async Task<CertIssueResult> IssueAsync(CertIssueArgs args, CancellationToken ct)
+    public Task<CertIssueResult> IssueAsync(CertIssueArgs args, CancellationToken ct) =>
+        noRealOrders is { } why
+            ? Task.FromResult(new CertIssueResult(false, null, null, CertIssueCodes.OldStagingSetting, why))
+            : OrderAsync(args, directory, ct);
+
+    /// <summary>The same order at the staging service, whose certificates nothing trusts.</summary>
+    public Task<CertIssueResult> IssueTestAsync(CertIssueArgs args, CancellationToken ct) => OrderAsync(args, StagingDirectory, ct);
+
+    private async Task<CertIssueResult> OrderAsync(CertIssueArgs args, Uri from, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(args);
-        // Every answer says which service it was, a refusal too.
-        return await OrderAsync(args, ct) with { Staging = args.Staging };
-    }
-
-    private async Task<CertIssueResult> OrderAsync(CertIssueArgs args, CancellationToken ct)
-    {
         if (args.Challenge != CertIssueArgs.Dns01)
         {
             return Refused(CertIssueCodes.ChallengeNotSupported, "Only the dns-01 challenge is offered.");
@@ -73,7 +77,7 @@ internal sealed partial class CertIssueOperation(
             return Refused(CertIssueCodes.DnsNotSetUp, "This agent doesn't manage DNS for all of these names.");
         }
 
-        var result = await issuer.IssueAsync(new AcmeOrder(der, names, args.Staging ? StagingDirectory : directory), solver, ct);
+        var result = await issuer.IssueAsync(new AcmeOrder(der, names, from), solver, ct);
         if (result.Ok)
         {
             return result.ChainPem is { Length: > 0 } chain

@@ -344,7 +344,7 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
             Assert.Contains("Test passed", result.Message, StringComparison.Ordinal);
         }
 
-        Assert.Equal(HomePortCertificates.WeeklyLimit + 1, _issuing.StagingOrders);
+        Assert.Equal(HomePortCertificates.WeeklyLimit + 1, _issuing.TestOrders);
         Assert.Equal(fingerprint, _homePort.Certs["wildcard"].Fingerprint);
         Assert.Single(_homePort.Log, l => l.Method == "PUT");
         // Test orders don't count against Let's Encrypt's weekly limit.
@@ -353,7 +353,7 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
 
         // A new key is for a key someone else may have, so it's never a test.
         Assert.Equal(CertHealth.Ok, (await Service(services).RenewAsync("homeport", "wildcard", null, true, Admin, Ct)).Health);
-        Assert.Equal(HomePortCertificates.WeeklyLimit + 1, _issuing.StagingOrders);
+        Assert.Equal(HomePortCertificates.WeeklyLimit + 1, _issuing.TestOrders);
         Assert.NotEqual(fingerprint, _homePort.Certs["wildcard"].Fingerprint);
     }
 
@@ -393,7 +393,7 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
     {
         var services = await StartAsync();
         await Service(services).SetTestModeAsync(true, Admin, Ct);
-        _issuing.Answer = new IssueOutcome(false, null, "acme.challenge-invalid", "The record wasn't seen.", Staging: true);
+        _issuing.Answer = new IssueOutcome(false, null, "acme.challenge-invalid", "The record wasn't seen.");
 
         var result = await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
 
@@ -402,6 +402,41 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         var state = await StateAsync(services);
         Assert.Null(state.Entries["homeport/wildcard"].NextTry);
         Assert.Empty(state.Issued);
+    }
+
+    [Fact]
+    public async Task A_test_still_runs_at_the_weekly_limit()
+    {
+        var services = await StartAsync();
+        for (var i = 0; i < HomePortCertificates.WeeklyLimit; i++)
+        {
+            Assert.Equal(CertHealth.Ok, (await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct)).Health);
+        }
+
+        await Service(services).SetTestModeAsync(true, Admin, Ct);
+        var result = await Service(services).RenewAsync("homeport", "wildcard", null, false, Admin, Ct);
+
+        Assert.True(result.Health == CertHealth.Ok, result.Message);
+        Assert.Equal(1, _issuing.TestOrders);
+        Assert.Equal(HomePortCertificates.WeeklyLimit, (await StateAsync(services)).Issued.Count);
+    }
+
+    [Fact]
+    public async Task A_test_HomePort_refuses_leaves_the_real_renewal_and_alerts_alone()
+    {
+        var services = await StartAsync();
+        await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+        var before = (await StateAsync(services)).Entries["homeport/wildcard"];
+        await Service(services).SetTestModeAsync(true, Admin, Ct);
+        _homePort.Override = (request, _) => request.Method == HttpMethod.Post ? FakeHomePort.Problem(422, "certificates.name-not-allowed") : null;
+
+        var result = await Service(services).RenewAsync("homeport", "wildcard", [Names[0]], false, Admin, Ct);
+
+        Assert.Equal(CertHealth.Problem, result.Health);
+        Assert.StartsWith("Test failed:", result.Message, StringComparison.Ordinal);
+        var after = (await StateAsync(services)).Entries["homeport/wildcard"];
+        Assert.Equal((before.Health, before.Message, before.At, before.NextTry, before.Post), (after.Health, after.Message, after.At, after.NextTry, after.Post));
+        Assert.DoesNotContain(HomePortCertificates.FailedAction, await AuditAsync(services));
     }
 
     [Theory]

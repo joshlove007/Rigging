@@ -672,8 +672,12 @@ doesn't answer on HTTPS with them yet.
 
 **Test mode** (a switch on the same card) is for trying DNS out without using up Let's Encrypt's real limits: **Renew
 now** and **Get a certificate** then order from Let's Encrypt's staging service and check the answer. HomePort is asked
-for the signing request but sent no certificate (HomePort refuses staging certificates). The automatic renewals and **Replace key** are always real. The host's
-agent needs to be up to date for it; an older one orders a real certificate.
+for the signing request but sent no certificate (HomePort refuses staging certificates). The automatic renewals and **Replace key** are always real. A test
+doesn't count towards the weekly limit, and a failed one raises no alert and holds nothing back. The host's agent needs
+to be up to date for it; with an older one, Rigging says to update it and orders nothing.
+
+Test mode replaces the agent's old `RIGGING_ACME_DIRECTORY` setting. An agent that still has
+`RIGGING_ACME_DIRECTORY=staging` orders no real certificate until you remove it, and says so.
 
 ## Certificates and secrets that expire
 

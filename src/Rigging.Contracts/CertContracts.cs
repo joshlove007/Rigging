@@ -13,9 +13,7 @@ namespace Rigging.Contracts;
 /// <param name="Names">Exactly the DNS names the request lists.</param>
 /// <param name="Challenge">Only <see cref="Dns01"/>.</param>
 /// <param name="ZoneHint">The zone the control plane expects the names in, or null to let the agent pick.</param>
-/// <param name="Staging">Order from Let's Encrypt's staging service, whose certificates nothing trusts, to test.</param>
-public sealed record CertIssueArgs(
-    string CsrDer, IReadOnlyList<string> Names, string Challenge = CertIssueArgs.Dns01, string? ZoneHint = null, bool Staging = false)
+public sealed record CertIssueArgs(string CsrDer, IReadOnlyList<string> Names, string Challenge = CertIssueArgs.Dns01, string? ZoneHint = null)
 {
     public const string Dns01 = "dns-01";
     public const int MaxNames = 100;
@@ -23,9 +21,7 @@ public sealed record CertIssueArgs(
 }
 
 /// <summary>What <c>cert.issue</c> answers: the chain, leaf first, or a refusal code and a plain sentence.</summary>
-/// <param name="Staging">The agent used the staging service. An agent too old to know about it answers false.</param>
-public sealed record CertIssueResult(
-    bool Ok, string? ChainPem, DateTimeOffset? NotAfter, string? Code = null, string? Message = null, bool Staging = false);
+public sealed record CertIssueResult(bool Ok, string? ChainPem, DateTimeOffset? NotAfter, string? Code = null, string? Message = null);
 
 /// <summary>The agent's own refusal codes for <c>cert.issue</c>. The ACME client may answer others (<c>acme.*</c>).</summary>
 public static class CertIssueCodes
@@ -35,6 +31,9 @@ public static class CertIssueCodes
     public const string NamesMismatch = "acme.names-mismatch";
     public const string DnsNotSetUp = "acme.dns-not-set-up";
     public const string Failed = "acme.failed";
+
+    /// <summary>The agent still has the old staging setting, so it orders nothing real until that's removed.</summary>
+    public const string OldStagingSetting = "acme.old-staging-setting";
 }
 
 /// <summary>Reading the names out of a signing request, the same way on both sides of the channel.</summary>

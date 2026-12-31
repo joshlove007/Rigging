@@ -70,9 +70,9 @@ public sealed class EndToEndTests : IAsyncDisposable
     /// <summary>The control plane's side of the channel, minus the socket: the same args and the same mapping.</summary>
     private sealed class ThroughAgent(CertIssueOperation agent) : ICertificateIssuing
     {
-        public async Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool staging, CancellationToken ct)
+        public async Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool test, CancellationToken ct)
         {
-            var result = await agent.IssueAsync(new CertIssueArgs(Convert.ToBase64String(csrDer), names, CertIssueArgs.Dns01, "example.com", staging), ct);
+            var result = await agent.IssueAsync(new CertIssueArgs(Convert.ToBase64String(csrDer), names, CertIssueArgs.Dns01, "example.com"), ct);
             return result.Ok
                 ? new IssueOutcome(true, result.ChainPem, null, "Issued.", Host: "nas")
                 : new IssueOutcome(false, null, result.Code, AgentCertificateIssuing.Describe(result.Code, result.Message));

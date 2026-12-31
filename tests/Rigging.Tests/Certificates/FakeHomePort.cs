@@ -290,19 +290,19 @@ internal sealed class FakeIssuing : ICertificateIssuing, IDisposable
     /// <summary>Answers instead of signing, when set.</summary>
     public IssueOutcome? Answer { get; set; }
 
-    /// <summary>How many of the orders asked for the staging service.</summary>
-    public int StagingOrders { get; private set; }
+    /// <summary>How many of the orders were test orders.</summary>
+    public int TestOrders { get; private set; }
 
-    public Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool staging, CancellationToken ct)
+    public Task<IssueOutcome> IssueAsync(byte[] csrDer, IReadOnlyList<string> names, bool test, CancellationToken ct)
     {
         Orders++;
-        StagingOrders += staging ? 1 : 0;
+        TestOrders += test ? 1 : 0;
         if (Answer is { } answer)
         {
             return Task.FromResult(answer);
         }
 
-        return Task.FromResult(new IssueOutcome(true, Sign(csrDer), null, "Issued.", Host: "nas", Staging: staging));
+        return Task.FromResult(new IssueOutcome(true, Sign(csrDer), null, "Issued.", Host: "nas"));
     }
 
     /// <summary>The chain for <paramref name="csrDer"/>, leaf first, signed by the test authority.</summary>

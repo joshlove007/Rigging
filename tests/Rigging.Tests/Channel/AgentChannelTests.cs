@@ -170,18 +170,22 @@ public sealed class AgentChannelTests
         }
     }
 
-    [Fact]
-    public async Task The_run_command_wires_cert_issue_into_the_agent()
+    [Theory]
+    [InlineData(null, AgentOps.CertIssue, CertIssueCodes.NamesMismatch)]
+    [InlineData(null, AgentOps.CertIssueTest, CertIssueCodes.NamesMismatch)]
+    [InlineData("staging", AgentOps.CertIssueTest, CertIssueCodes.NamesMismatch)]
+    [InlineData("staging", AgentOps.CertIssue, CertIssueCodes.OldStagingSetting)]
+    public async Task The_run_command_wires_cert_issue_into_the_agent(string? oldSetting, string op, string code)
     {
         // Built the way `run` builds it (ChannelCommands.CertIssueFor), not by hand.
         var state = Directory.CreateTempSubdirectory("rigging-agent-").FullName;
         try
         {
-            static string? Environment(string name) => null;
+            string? Environment(string name) => name == "RIGGING_ACME_DIRECTORY" ? oldSetting : null;
             var secrets = new Rigging.Agent.Secrets.SecretStore(state, TimeProvider.System);
             var settings = new Rigging.Agent.Settings.AgentSettings(state, Environment, secrets);
             using var dns = new Rigging.Agent.Dns.DnsRecords(settings, state, Rigging.Agent.Dns.DnsRecords.CreateHandler(), TimeProvider.System);
-            var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, TextWriter.Null);
+            var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, Environment, TextWriter.Null);
             using var acmeHttp = handler;
             Assert.Equal(new Uri("https://acme-v02.api.letsencrypt.org/directory"), certs.Directory);
             Assert.Equal(new Uri("https://acme-staging-v02.api.letsencrypt.org/directory"), certs.StagingDirectory);
@@ -202,11 +206,11 @@ public sealed class AgentChannelTests
                     new CertIssueArgs(Convert.ToBase64String(csr.CreateSigningRequest()), ["other.example.com"]), RiggingJson.Options);
                 var channel = new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null) { Certs = certs };
                 var response = ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(
-                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.CertIssue, args, DateTimeOffset.UtcNow),
+                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", op, args, DateTimeOffset.UtcNow),
                     CancellationToken.None)).Body)!;
 
                 Assert.True(response.Ok, response.Error);
-                Assert.Equal(CertIssueCodes.NamesMismatch, ChannelMessages.ReadBody<CertIssueResult>(response.Result!.Value)!.Code);
+                Assert.Equal(code, ChannelMessages.ReadBody<CertIssueResult>(response.Result!.Value)!.Code);
             }
         }
         finally
@@ -222,7 +226,7 @@ public sealed class AgentChannelTests
         }
 
         var source = await File.ReadAllTextAsync(Path.Combine(root!.FullName, "src", "Rigging.Agent", "Channel", "ChannelCommands.cs"), CancellationToken.None);
-        Assert.Contains("CertIssueFor(secrets, dns, Console.Out)", source, StringComparison.Ordinal);
+        Assert.Contains("CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable, Console.Out)", source, StringComparison.Ordinal);
         Assert.Contains("Certs = certs,", source, StringComparison.Ordinal);
     }
 
