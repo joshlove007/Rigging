@@ -405,6 +405,46 @@ Also on *Connections*, under **Your public IP**, list the public IP addresses yo
 an address that isn't listed. Each address family is compared on its own: with only an IPv4 address listed, a
 name's AAAA records are never "wrong". Leave it empty and DNS is only checked for resolving. Changes are audited
 (`settings.dns.expected`).
+
+### Dynamic DNS
+
+Also on *Settings > DNS providers*, **Dynamic DNS** keeps your records on your public IP when your internet provider
+changes it (Azure DNS has no dynamic DNS of its own). Switch it on, and pick where Rigging reads the address:
+
+- **Ask my router**: the connected UniFi console's WAN address.
+- **Ask an address service**: an `https` address you choose that answers with your IP as plain text, such as
+  `https://api.ipify.org`. Rigging calls it from the control plane, without cookies, not following redirects and never
+  to a local or private address.
+
+**Also keep these records on my address** lists the A records in Rigging's zones that Rigging didn't make and that
+point at your public IP now, such as a `*` wildcard or the domain itself. Tick one and it moves along with Rigging's
+own records. Ticking asks you to confirm it's you (a two-factor code, or signing in again), and ticking and unticking
+are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (on the host's page): the host's agent
+alerts you through them straight away, shows the record as **Waiting** for 15 minutes (with **Cancel**), and alerts you
+again when it starts following. Unticking is immediate. A ticked record that someone points somewhere else is never overwritten: it
+shows **Problem** on the card and is audited once (`dns.public-address.kept-changed`).
+
+Rigging checks every 5 minutes, and at once when you save or press **Check now**. A new address has to be read twice in
+a row, at least 4 minutes apart, before anything happens, so one wrong answer can't move your records. Then Rigging:
+
+1. replaces the IPv4 address in **Your public IP** with the new one (IPv6 addresses stay as they are). The first
+   time, when Your public IP is empty, that's all it does;
+2. moves every A record Rigging made, every ticked record, and each DuckDNS name, that held exactly the old address, to
+   the new one. The host's agent checks each record still holds the old address as it writes it, so an edit made
+   meanwhile wins. CNAMEs, records with several addresses and records pointing anywhere else are never touched;
+3. audits it (`dns.public-address.changed`, as "system (dynamic DNS)") and sends a tier-0 alert, which can't be
+   switched off, naming what moved and what didn't.
+
+Records move at most once an hour. A change sooner than that is held, audited (`dns.public-address.held`) and sent as a
+tier-0 alert, and applied after the hour if the address still reads the same. If **Your public IP** lists more than one
+IPv4 address, an address on the list counts as no change, and a new one moves nothing, since Rigging can't tell which
+it replaces: dynamic DNS follows one address.
+
+A record that couldn't be updated (the agent was offline, say) is tried again on every check until it is
+(`dns.public-address.retried`). An address the internet can't reach (private, carrier-grade NAT like `100.64.0.1`, or a
+documentation range such as `203.0.113.0/24`) or that can't be read leaves everything alone; that's audited once
+(`dns.public-address.unreadable`) and shown on the card. Only IPv4 is followed for now. Changes to the setting are
+audited (`settings.dns.dynamic`). Moving a record needs an agent from this release (`dns.follow`).
 ## Hosts: HomePort's edge and each host's addresses
 
 Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
@@ -657,7 +697,8 @@ HomePort. Changes to Rigging's own trust always go out, ahead of anything else, 
 back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
 paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
 tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
-warnings (see above) can be switched off. Anything else alerts at most once per thing every 10 minutes.
+warnings (see above) can be switched off. A public IP change or a held one (see Dynamic DNS) is tier 0 too. Anything
+else alerts at most once per thing every 10 minutes.
 
 | Channel | What it needs |
 | --- | --- |

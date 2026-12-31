@@ -114,6 +114,33 @@ internal static partial class DnsNames
             : throw new AgentRefusal("A name uses letters, digits and hyphens only (no wildcard or underscore names).");
     }
 
+    /// <summary>
+    /// The relative name for <c>dns.follow</c>: like <see cref="Relative"/>, but the zone itself is <c>@</c> and a
+    /// wildcard (<c>*</c> or <c>*.label</c>) is allowed, since following only ever rewrites an existing A record.
+    /// </summary>
+    /// <exception cref="AgentRefusal">Outside the zone, or not a valid name.</exception>
+    public static string FollowName(string? name, string zone)
+    {
+        var value = (name ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        if (value == zone || value == "@")
+        {
+            return "@";
+        }
+
+        if (value == "*." + zone || value == "*")
+        {
+            return "*";
+        }
+
+        if (value.StartsWith("*.", StringComparison.Ordinal))
+        {
+            var under = Relative(value[2..], zone);
+            return "*." + under;
+        }
+
+        return Relative(value, zone);
+    }
+
     /// <summary>The one underscore label Rigging writes: DNS-01's, only while issuing a certificate (C26).</summary>
     public const string AcmeLabel = "_acme-challenge";
 

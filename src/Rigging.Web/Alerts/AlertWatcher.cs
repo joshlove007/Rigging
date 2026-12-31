@@ -53,6 +53,8 @@ internal sealed partial class AlertWatcher(
         ["apitoken.create"] = (AlertEvent.Credential, "API token created"),
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
+        [DnsRecords.DynamicDnsWatcher.ChangedAction] = (AlertEvent.PublicAddressChanged, "Your public IP changed"),
+        [DnsRecords.DynamicDnsWatcher.HeldAction] = (AlertEvent.PublicAddressChanged, "Dynamic DNS held a change"),
         [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
 
         // Its detail is Rigging's own sentence too, and it goes with the same switch as expiry warnings.
@@ -78,6 +80,13 @@ internal sealed partial class AlertWatcher(
         {
             var text = AlertPayload.Short(entry.Details ?? "Something Rigging tracks is about to expire.", 300);
             return new Alert(known.Event, known.Title, text + " See Settings > Expiring.", entry.At, "expiry:" + text);
+        }
+
+        if (known.Event == AlertEvent.PublicAddressChanged)
+        {
+            // Rigging's own words (DynamicDnsWatcher): addresses and record names, nothing secret.
+            var text = AlertPayload.Short(entry.Details ?? "Your public IP changed.", 400);
+            return new Alert(known.Event, known.Title, text + " See Settings > DNS providers.", entry.At, "public-address:" + text);
         }
 
         // Rigging writes admin changes as "admin <name>..." (AdminCli, ExternalSignIn, PasswordRecovery): the name is only

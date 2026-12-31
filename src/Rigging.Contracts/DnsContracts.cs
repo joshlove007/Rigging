@@ -40,6 +40,22 @@ public sealed record DnsDeleteArgs(string Name, string Type, string? Zone = null
 /// <param name="Zone">Such as <c>myhome.duckdns.org</c>.</param>
 public sealed record DnsTxtArgs(string Zone, string? Value = null);
 
+/// <summary>
+/// <c>dns.follow</c>: points the A record <see cref="Name"/> (a full name, <c>@</c>-free: the zone itself for the apex,
+/// <c>*.zone</c> for the wildcard) in <see cref="Zone"/> at <see cref="To"/>, only if it holds exactly one address and
+/// that is <see cref="From"/>. A record Rigging didn't make keeps having no Rigging mark.
+/// </summary>
+public sealed record DnsFollowArgs(string Zone, string Name, string From, string To);
+
+/// <summary>Puts a record Rigging didn't make on the agent's dynamic DNS list (<paramref name="Keep"/>), or takes it off.</summary>
+public sealed record DnsKeepArgs(string Zone, string Name, bool Keep);
+
+/// <summary>A record asked to follow the public IP, waiting until <paramref name="At"/> (the agent's clock).</summary>
+public sealed record DnsKeepPending(string Name, DateTimeOffset RequestedAt, DateTimeOffset? At = null);
+
+/// <summary>The records on an agent's dynamic DNS list, and the ones still waiting.</summary>
+public sealed record DnsFollowList(IReadOnlyList<string> Names, IReadOnlyList<DnsKeepPending> Pending);
+
 public static class DnsStates
 {
     public const string Applied = "applied";

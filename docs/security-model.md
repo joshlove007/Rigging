@@ -19,8 +19,8 @@ wiring plans (design §5) come in v1.
 1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
-   `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `library.deploy`,
+   `cert.status`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
+   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
@@ -301,6 +301,22 @@ other's keys.
 
 - Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
+- `dns.follow` (dynamic DNS) rewrites one A record from one IPv4 address to another. The agent refuses it unless both
+  addresses are public unicast IPv4 (not local, private, CGNAT, multicast, reserved, documentation or 6to4 relay),
+  the record holds exactly the first address (checked with the record's ETag, never a CNAME), and the record is either
+  Rigging's own (its mark checks out) or on the agent's own follow list. The apex and wildcards are allowed. The TTL
+  and any other metadata on the record set are kept, and a record that isn't Rigging's stays without Rigging's mark.
+  DuckDNS names move only when they are names the agent manages.
+- `dns.keep` asks for a record Rigging didn't make to go on that follow list, or takes it off. The agent stores the
+  list in its state directory (`dns-follow.json`) and only takes a single-address A record on a public IPv4 address in
+  one of its Azure zones. The web side asks for a step-up and audits the tick, but that is not what stops a compromised
+  control plane, which could send `dns.keep` itself. What stops it is on the agent: a new keep is refused unless the
+  host's own alerts (`AgentAlerts`) have a working target, it is alerted there at once, and it only takes effect 15
+  minutes later on the agent's clock (the time asked is stored, so restarting the agent doesn't shorten the wait), with
+  a second alert when it does. Until then, unticking it (or pressing Cancel on the card) drops it at once. Removing a
+  name is always immediate. So adding a name is never silent, and the admin has 15 minutes to stop it before
+  `dns.follow` may touch the record. Reading the list (`dns.follow.list`) is read-only. The control plane asks for moves
+  only after reading the same new address twice, at most once an hour, and every move is a tier-0 alert.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
   the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the

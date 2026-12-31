@@ -139,6 +139,8 @@ internal static class ChannelCommands
             using var alertTransport = new AlertTransport(TimeProvider.System);
             using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
             var alertLoop = alerts.RunAsync(stop.Token);
+            dns.AlertsWorking = () => alerts.IsWorking;
+            dns.Alert = alerts.Send;
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
                 new HostControlSettings(secrets, alerts, TimeProvider.System), secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);

@@ -27,6 +27,9 @@ internal enum AlertEvent
     /// <summary>A certificate or secret is close to expiring.</summary>
     ExpiryWarning,
 
+    /// <summary>The public IP changed and dynamic DNS moved records, or held a move (tier 0: it changes where names point).</summary>
+    PublicAddressChanged,
+
     Test,
 }
 
@@ -52,7 +55,8 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
     public bool Tier0 => IsTier0(Event);
 
     public static bool IsTier0(AlertEvent kind) => kind is AlertEvent.AdminChange or AlertEvent.SignInChange
-        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged or AlertEvent.Missed;
+        or AlertEvent.HostPairing or AlertEvent.Credential or AlertEvent.AlertsChanged or AlertEvent.Missed
+        or AlertEvent.PublicAddressChanged;
 
     public static string Key(AlertEvent kind) => kind switch
     {
@@ -64,6 +68,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.Missed => "missed",
         AlertEvent.BackupFailed => "backup-failed",
         AlertEvent.ExpiryWarning => "expiry-warning",
+        AlertEvent.PublicAddressChanged => "public-address-changed",
         _ => "test",
     };
 
@@ -77,6 +82,7 @@ internal sealed record Alert(AlertEvent Event, string Title, string Text, DateTi
         AlertEvent.Missed => "Alerts missed while Rigging was stopped",
         AlertEvent.BackupFailed => "Backups failing",
         AlertEvent.ExpiryWarning => "Certificates and secrets expiring",
+        AlertEvent.PublicAddressChanged => "Public IP changed",
         _ => "Test",
     };
 }
