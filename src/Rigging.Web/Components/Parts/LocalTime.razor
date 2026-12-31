@@ -1,11 +1,21 @@
 @* A time in words ("3 hours ago"), with the full local date and time on hover and focus (screen readers get it either
-   way). Inside a BrowserZone (every page has one) the words follow its once-a-minute tick. Taken from HomePort. *@
+   way). With Exact the local date and time is the text itself, for lists where it must be visible (audit, sessions),
+   and the words go in the hover. Inside a BrowserZone (every page has one) the words follow its once-a-minute tick. Taken from HomePort. *@
 @implements IDisposable
 @inject TimeProvider Time
 
-<MudTooltip Text="@Full" Inline="true">
-    <time datetime="@Value.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture)" tabindex="@(Focusable ? "0" : null)" class="rg-time">@Words</time><span class="rg-visually-hidden"> (@Full)</span>
-</MudTooltip>
+@if (Exact)
+{
+    <MudTooltip Text="@($"{Words} ({Zone.Label})")" Inline="true">
+        <time datetime="@Iso" class="rg-time">@Zone.Exact(Value)</time>
+    </MudTooltip>
+}
+else
+{
+    <MudTooltip Text="@Full" Inline="true">
+        <time datetime="@Iso" tabindex="@(Focusable ? "0" : null)" class="rg-time">@Words</time><span class="rg-visually-hidden"> (@Full)</span>
+    </MudTooltip>
+}
 
 @code {
     [CascadingParameter]
@@ -21,6 +31,12 @@
     /// <summary>False leaves it out of the Tab order (the full time is still on hover and read out), for long lists.</summary>
     [Parameter]
     public bool Focusable { get; set; } = true;
+
+    /// <summary>Show the exact local date and time as the text, not words.</summary>
+    [Parameter]
+    public bool Exact { get; set; }
+
+    private string Iso => Value.ToString("yyyy-MM-ddTHH:mm:ssZ", System.Globalization.CultureInfo.InvariantCulture);
 
     private string Words => RelativeTime.Describe(Value, Time.GetUtcNow().UtcDateTime, Zone.Zone);
 

@@ -37,6 +37,15 @@ public sealed class UxQuickWinsTests
         Assert.False(await third);
     }
 
+    // A one-time code (a new enrollment code) mustn't go with a stray Escape or click outside.
+    [Fact]
+    public void One_time_secret_dialogs_close_only_with_their_own_button()
+    {
+        Assert.False(Rigging.Web.Components.SignInAdmin.UsersPage.OneTimeSecret.CloseOnEscapeKey);
+        Assert.False(Rigging.Web.Components.SignInAdmin.UsersPage.OneTimeSecret.BackdropClick);
+        Assert.True(ConfirmDialogs.Options.CloseOnEscapeKey);
+    }
+
     // UX-004
     [Fact]
     public void The_break_glass_banner_needs_a_sign_in_provider_that_is_switched_on()
@@ -93,7 +102,7 @@ public sealed class UxQuickWinsTests
         Assert.Equal(warned, warning is not null);
         if (warned)
         {
-            Assert.Equal("This address is plain http, so the HomePort service token crosses the network unencrypted. Use https if HomePort offers it.", warning);
+            Assert.Equal("This address is plain http, so the HomePort service token may cross the network unencrypted. Use https if HomePort offers it.", warning);
         }
     }
 
@@ -105,7 +114,7 @@ public sealed class UxQuickWinsTests
 
         Assert.Equal("Shown in Rigging, for example \"HomePort\".", ConnectionsPanel.NameHelp(homePort, fixedName: false));
         Assert.Equal("Shown in Rigging. The first one keeps this name.", ConnectionsPanel.NameHelp(homePort, fixedName: true));
-        Assert.Contains("so the password crosses", ConnectionsPanel.PlainHttpWarning(synology, "http://192.168.1.10:5000"), StringComparison.Ordinal);
+        Assert.Contains("so the password may cross", ConnectionsPanel.PlainHttpWarning(synology, "http://192.168.1.10:5000"), StringComparison.Ordinal);
     }
 
     // UX-041
@@ -115,6 +124,7 @@ public sealed class UxQuickWinsTests
     [InlineData("store.recovery.show", "Recovery key shown")]
     [InlineData("store.recovery.unlock", "Secret store unlock tried")]
     [InlineData("proxy.rule.saved.result", "Proxy rule saved")]
+    [InlineData("admin.authorization.expired", "Access ended: the sign-in provider's check didn't renew it")]
     [InlineData("something.new", "something.new")]
     public void Audit_actions_read_as_sentences(string action, string words) => Assert.Equal(words, Audit.Describe(action));
 
@@ -124,6 +134,10 @@ public sealed class UxQuickWinsTests
         Assert.Equal(("uxlab: Ok. Restarted.", "[wiring:h1:compose:uxlab]"), Audit.SplitDetails("uxlab: Ok. Restarted. [wiring:h1:compose:uxlab]"));
         Assert.Equal(("admin josh, wrong code", null), Audit.SplitDetails("admin josh, wrong code"));
         Assert.Equal(("[only an id]", null), Audit.SplitDetails("[only an id]"));
+        // Other brackets are part of what happened and stay visible.
+        Assert.Equal(("asked: AAAA uxlab on agent nas (h1): points at [fd00::5]", null),
+            Audit.SplitDetails("asked: AAAA uxlab on agent nas (h1): points at [fd00::5]"));
+        Assert.Equal(("[wiring:h1:a] then [fd00::5]", null), Audit.SplitDetails("[wiring:h1:a] then [fd00::5]"));
         Assert.Equal((null, null), Audit.SplitDetails(null));
         Assert.Equal("Not signed in", Audit.Who("anonymous"));
         Assert.Equal("admin josh", Audit.Who("admin josh"));
@@ -137,6 +151,9 @@ public sealed class UxQuickWinsTests
         var chicago = BrowserTimeZone.From(null, -360);
 
         Assert.Equal("02:12 UTC", BrowserTimeZone.Utc.Clock(at));
+        // The audit log and sessions show the exact time as text, not only on hover.
+        Assert.Equal("30 Dec 2026, 02:12:00 UTC", BrowserTimeZone.Utc.Exact(at));
+        Assert.Equal("29 Dec 2026, 20:12:00", chicago.Exact(at));
         Assert.Equal("20:12", chicago.Clock(at));
         Assert.Equal("Tue 29 Dec 2026, 20:12:00 (UTC-06:00)", chicago.Full(at));
         // 05:00 UTC on the 30th is the 29th in Chicago; 23:00 UTC on the 31st is still the 31st there.

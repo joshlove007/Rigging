@@ -5,9 +5,10 @@
 @using Rigging.Web.Engine
 @implements IDisposable
 @inject ConnectionsService Connections
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
-@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
+@inject IDialogService Dialogs
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 
@@ -283,7 +284,8 @@ else
 
     /// <summary>
     /// A warning when a connection with a secret is set to a plain http address on another machine: the secret would
-    /// cross the network unencrypted. Null for https, for this machine, and while the address isn't a full URL yet.
+    /// cross the network unencrypted ("may": a container name on the same Docker network stays on the host). Null for
+    /// https, for this machine, and while the address isn't a full URL yet.
     /// </summary>
     internal static string? PlainHttpWarning(ProviderType type, string? url)
     {
@@ -293,7 +295,7 @@ else
             return null;
         }
 
-        return $"This address is plain http, so the {MidSentence(Label(type, secret))} crosses the network unencrypted. Use https if {type.Name} offers it.";
+        return $"This address is plain http, so the {MidSentence(Label(type, secret))} may cross the network unencrypted. Use https if {type.Name} offers it.";
     }
 
     // "Password" becomes "password"; "API key" and "HomePort service token" stay as they are.

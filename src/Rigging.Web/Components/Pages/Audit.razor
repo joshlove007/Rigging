@@ -18,7 +18,7 @@
         <MudTh>From</MudTh>
     </HeaderContent>
     <RowTemplate>
-        <MudTd DataLabel="When" Class="rg-nowrap"><LocalTime Value="@context.At.UtcDateTime" Focusable="false" /></MudTd>
+        <MudTd DataLabel="When" Class="rg-nowrap"><LocalTime Value="@context.At.UtcDateTime" Exact="true" /></MudTd>
         <MudTd DataLabel="Who">@Who(context.Actor)</MudTd>
         <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action)</span></MudTd>
         @{ var (details, id) = SplitDetails(context.Details); }
@@ -99,7 +99,7 @@
         ["admin.stepup"] = "Identity confirmed",
         ["admin.stepup.failed"] = "Identity not confirmed",
         ["admin.signout.provider"] = "Signed out by the sign-in provider",
-        ["admin.authorization.expired"] = "Access ended by the sign-in provider",
+        ["admin.authorization.expired"] = "Access ended: the sign-in provider's check didn't renew it",
         ["admin.authorization.grace"] = "Access kept while the sign-in provider is down",
         ["admin.recheck.ended"] = "Access ended after a check",
         ["apitoken.create"] = "API token made",
@@ -150,13 +150,11 @@
     /// </summary>
     internal static (string? Details, string? Id) SplitDetails(string? details)
     {
-        if (details is null || !details.EndsWith(']'))
-        {
-            return (details, null);
-        }
-
-        var open = details.LastIndexOf(" [", StringComparison.Ordinal);
-        return open < 0 ? (details, null) : (details[..open].TrimEnd(), details[(open + 1)..]);
+        // Only the rig's own key: other text can end in brackets too, such as an IPv6 address, and must stay visible.
+        var open = details?.LastIndexOf(" [wiring:", StringComparison.Ordinal) ?? -1;
+        return open < 0 || !details!.EndsWith(']') || details.IndexOf(']', open) != details.Length - 1
+            ? (details, null)
+            : (details[..open].TrimEnd(), details[(open + 1)..]);
     }
 
     internal static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;

@@ -185,8 +185,8 @@
         var message = (code == 0 ? output : error).ToString().Trim();
         if (message.Contains("enrollment code", StringComparison.Ordinal))
         {
-            // Shown once, so in a dialog that stays until it's read.
-            await Dialogs.ShowMessageBoxAsync("Done", message, yesText: "I've noted it");
+            // Shown once, so in a dialog that stays until it's read: no Escape, no click outside.
+            await Dialogs.ShowMessageBoxAsync("Done", message, yesText: "I've noted it", options: OneTimeSecret);
         }
         else
         {
@@ -196,6 +196,9 @@
         await LoadAsync();
         return code == 0;
     }
+
+    /// <summary>A dialog with something shown only once in it: only its own button closes it.</summary>
+    internal static readonly DialogOptions OneTimeSecret = new() { CloseOnEscapeKey = false, BackdropClick = false };
 
     private async Task<bool> ConfirmAsync(string title, string text, string yes) =>
         await Confirm.AskAsync(title, text, yes);

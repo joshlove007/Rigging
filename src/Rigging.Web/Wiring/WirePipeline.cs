@@ -826,7 +826,7 @@ public sealed partial class WirePipeline(
     {
         if (!wired)
         {
-            Set(run, WireSteps.Verify, StepState.Skipped, "Rigging didn't finish.");
+            Set(run, WireSteps.Verify, StepState.Skipped, "The wiring didn't finish.");
             return;
         }
 

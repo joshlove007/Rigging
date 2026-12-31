@@ -112,8 +112,8 @@
                 @foreach (var session in _sessions)
                 {
                     <tr>
-                        <td class="rg-nowrap"><LocalTime Value="@session.CreatedAt.UtcDateTime" Focusable="false" /></td>
-                        <td class="rg-nowrap"><LocalTime Value="@session.LastSeenAt.UtcDateTime" Focusable="false" /></td>
+                        <td class="rg-nowrap"><LocalTime Value="@session.CreatedAt.UtcDateTime" Exact="true" /></td>
+                        <td class="rg-nowrap"><LocalTime Value="@session.LastSeenAt.UtcDateTime" Exact="true" /></td>
                         <td>@session.Method</td>
                         <td>@(session.Address ?? "unknown") <div class="rg-muted">@session.UserAgent</div></td>
                         <td>

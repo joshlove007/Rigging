@@ -52,6 +52,14 @@ internal sealed record BrowserTimeZone(TimeZoneInfo Zone, string Label)
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone).ToString("HH:mm", CultureInfo.InvariantCulture)
         + (ReferenceEquals(this, Utc) ? " UTC" : string.Empty);
 
+    /// <summary>
+    /// The exact date and time, like <c>30 Dec 2026, 14:05:32</c>, for lists where it matters (the audit log, sessions);
+    /// with " UTC" while the browser hasn't said its zone.
+    /// </summary>
+    public string Exact(DateTime utc) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone).ToString("d MMM yyyy, HH:mm:ss", CultureInfo.InvariantCulture)
+        + (ReferenceEquals(this, Utc) ? " UTC" : string.Empty);
+
     /// <summary>For example <c>Fri 18 Dec 2026, 14:05:32 (Europe/London)</c>.</summary>
     public string Full(DateTime utc) =>
         $"{TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), Zone).ToString("ddd d MMM yyyy, HH:mm:ss", CultureInfo.InvariantCulture)} ({Label})";
