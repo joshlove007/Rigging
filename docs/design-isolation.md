@@ -29,7 +29,7 @@ gate**, and nothing else.
 | Stops LAN side door | Yes (plus §4 on old engines) | Yes (plus §4) | Yes |
 | Stops app to app | Yes | **No**: every rigged app reaches every other | No |
 | Recreates the app | Once, to drop published ports | Once | No |
-| Undo | Exact (§2.2) | Exact | Rigging never writes the host firewall (§4), so a person undoes it |
+| Undo | Exact (§2.4) | Exact | Rigging never writes the host firewall (§4), so a person undoes it |
 | One click | Yes | Yes | **No**: a manual root step per app |
 
 **Recommendation: A.** It's the only option that also keeps a compromised app away from the others, and it's what the
@@ -46,21 +46,47 @@ The order keeps the app reachable through the gate the whole time, apart from th
    service, with the alias `rg-<app>`. No restart.
 2. **Route.** Change the gate route's upstream from the host port (`http://192.168.0.113:2283`) to the alias and the
    container port (`http://rg-immich:2283`), through HomePort as Rig does today. Check the public name answers.
-3. **Recreate (the one restart).** Change the app's compose project in Arcane: remove its `ports:`, replace networks it
-   shares with other stacks by `rg-<app>` (external, with the alias), keep its own stack networks. Then `up` with
-   pulling off. Arcane recreates only the services whose config changed.
+3. **Recreate (the one restart).** Add a Rigging-owned override to the app's compose project (2.2). For each changed
+   service it sets `ports: !reset []` and `networks: !override` with the service's own stack networks plus
+   `rg-<app>` (external, with the alias), so networks shared with other stacks drop out. Then `up` with
+   `pullPolicy: "never"` and `forceRecreate: false`, so only the changed services restart.
 4. **Verify.** From the agent's own reads: no published ports, networks exactly as planned, the same image ID as
    before, the public name works, and nothing outside the gate and the app's own stack can reach it (§4.3).
 
-Putting the app's side into its compose file means a later redeploy in Arcane keeps it isolated. The gate's side is a
-live connect, so it's lost if HomePort's container is recreated (an update, say). Rigging notices on the next
-inventory scan and reconnects it (`isolation.repair`, §3), audited, touching only the recorded gate and the recorded
-`rg-*` networks.
+### 2.2 The compose change, and keeping the gate connected
 
-**The compose change is visible, not hidden.** It's shown as a diff in the plan, carries a `# rigging: isolated (Unrig
-removes this)` comment, and is what Josh sees in Arcane. Whether it goes into a separate `compose.override.yaml` (if
-Arcane loads one) or into the main file is settled by the stage 1 check (§6); either way Rigging keeps the original
-text in the agent's state folder, never sent to the control plane (it can hold secrets), with its hash.
+**Additive override (chosen).** Rigging never edits the user's own compose file. All of its change lives in one
+override it owns, so Unrig just removes that override and the user's file, with any edits Josh made since, is used as
+it is. The plan shows the override in full, it carries a `# rigging: isolated (Unrig removes this)` comment, and it's
+visible in Arcane. Rigging keeps no copy of the user's compose text anywhere (it can hold secrets): the isolation
+record holds only the hash of the user's file at isolation time and the override's hash.
+
+Stage 1 must confirm three things before this route is used (§6): Arcane loads the project's override content
+(`ReadComposeOverrideContent`) for this project, which it skips when the project sets `COMPOSE_FILE`; Arcane's
+compose-go accepts `!reset` and `!override` (only `!reset` can take `ports:` away in an override); and `pullPolicy:
+"never"` with `forceRecreate: false` recreates only the changed services.
+
+**Fallback, only where the override can't be used** (a project that sets `COMPOSE_FILE`, say): Rigging edits the main
+file, recording only the hash and **Arcane's project revision id** from before the edit, never a copy. Unrig is then a
+three-way merge of that revision (original), Rigging's edited text and the current file: Josh's later edits are kept,
+Rigging's additions are removed **and** its deletions (`ports:`, shared networks) are put back. Any conflict stops
+Unrig with the difference shown; it never writes a half-restored file. On the agent's own path (§3), which has no
+revisions, the original text goes into the agent's encrypted secret store, never a plain file.
+
+**The gate after a HomePort recreate.** The app's side is in its compose project, so a later redeploy keeps it
+isolated. The gate's side is a live connect, so **every recreate of HomePort's container (each HomePort update, and
+the mount step of #107) drops all its `rg-*` connections, and every isolated app fails through the gate until they're
+back**; HomePort's once-a-minute health check marks them down in that window. To keep the window to seconds:
+
+- The agent watches Docker's event stream (a GET, so the read-only proxy allows it) and runs `isolation.repair` as
+  soon as the recorded gate container's ID changes, instead of waiting for the 60 s inventory scan
+  (`Rigging:Agents:InventoryInterval`), which stays as the backstop.
+- Every Rigging operation that recreates HomePort runs repair as its last step.
+- Repair is audited and touches only the recorded gate and the recorded `rg-*` networks.
+
+The cleaner fix is to put the `rg-*` networks into HomePort's own compose file, as #107's mount step edits it, so a
+recreate keeps them. That changes HomePort's deployment, so it needs the HomePort chat's agreement (§6) and isn't
+assumed here. The Rig page and §2.3 say plainly that a HomePort update can drop isolated apps for a few seconds.
 
 **The writable-layer guard applies.** Before step 3 the agent runs `inventory.writable` on every container the plan
 will recreate. If one keeps data in its writable layer, the plan stops there, as Redeploy does since #96, and offers
@@ -69,9 +95,11 @@ either **Isolate partly** (steps 1 and 2 only: the gate path moves, the port sta
 
 **Pulling never happens.** The plan records the image ID each service runs. Before the recreate the agent checks the
 tag still resolves locally to that image ID; if someone pulled a newer one, the plan refuses ("redeploy first") so
-isolation never quietly upgrades an app. Arcane's `redeploy` action always pulls, so isolation never uses it.
+isolation never quietly upgrades an app. The `up` uses `pullPolicy: "never"`, not today's `missing`, so a tag removed
+between that check and the `up` fails instead of pulling. Arcane's `redeploy` action always pulls, so isolation never
+uses it.
 
-### 2.2 What breaks, and what happens
+### 2.3 What breaks, and what happens
 
 The plan names each of these before the click, using the inventory Rigging already has.
 
@@ -82,48 +110,58 @@ The plan names each of these before the click, using the inventory Rigging alrea
 | LAN clients using `192.168.0.113:2283` (a phone app, a script) | They need the public name. The plan says so |
 | Something that reaches the app's container IP | Breaks; container IPs change on recreate anyway |
 | Host-network, macvlan or ipvlan apps (Home Assistant) | Can't be isolated: they sit on the LAN directly. Shown as "can't isolate: host network", no button |
-| Containers made with `docker run`, or stacks Arcane doesn't manage | Steps 1 and 2 only ("partly isolated"), since there's no compose project to change. The UI says what would make full isolation possible |
+| Containers made with `docker run`, or stacks neither Arcane nor the agent's own operations manage (§3) | Steps 1 and 2 only ("partly isolated"), since there's no compose project to change. The UI says what would make full isolation possible |
+| Rigging's control plane, Arcane, the socket proxy, HomePort, or anything the agent's or control plane's configured addresses point at (`Rigging:PublicUrl`, `RIGGING_ARCANE_URL`, the HomePort URL) | Can't isolate, no button, with the reason: agents reach the control plane and Arcane on their published ports, so isolating either cuts off the agent that would Unrig it, and HomePort is the gate itself. The plan builder checks this against the live configuration and the containers that serve those addresses, not a list of names |
+| HomePort's container is recreated (an update, #107's mount step) | Isolated apps fail through the gate for a few seconds until repair reconnects it (2.2). Said on the Rig page |
 | An edge that isn't a container (DSM's reverse proxy) | Can't use a Docker network. Later option: publish on `127.0.0.1` only, which is safe only on Engine 28 or later (older engines let LAN neighbours reach loopback-published ports) |
 | A port Docker picks (`"2283"`, a range) | Unrig can't restore it exactly, so it's refused (same rule as v1) |
 
-### 2.3 Unrig undoes it exactly
+### 2.4 Unrig undoes it exactly
 
 Unrig runs the steps backwards from the isolation record, never from guesses:
 
-1. Restore the compose text byte for byte (checked by hash) and `up` with pulling off. The ports and original networks
-   come back. Right after, the agent connects the app to `rg-<app>` again live, so the gate path still works.
+1. Remove Rigging's override (or, on the fallback, write the three-way merge of 2.2) and `up` with
+   `pullPolicy: "never"`. The user's own file, with any edits Josh made since, brings the ports and original networks
+   back. Right after, the agent connects the app to `rg-<app>` again live, so the gate path still works.
 2. Point the gate route back at the original upstream.
 3. Disconnect the gate and the app from `rg-<app>`, delete the network, release its /24.
 
-If Josh edited the compose file since isolating, Rigging doesn't overwrite his edit: it removes only its own marked
-lines when they're untouched, and otherwise stops and shows the difference. Afterwards the agent compares the inspect
-output with the record taken before isolation (ports, networks, aliases, image ID) and reports any difference.
+Because the change is additive, Josh's later edits to his own file are never touched, and nothing Rigging took away
+stays taken away. Afterwards the agent compares the inspect output with the record taken before isolation (ports,
+networks, aliases, image ID). If Josh's file changed since, the expected result is his current file without the
+override, and the plan says so before the click; any other difference is reported.
 
 ## 3. Who does the Docker writes
 
-**Recommended: the agent, through Arcane's API.** The agent's Docker client stays GET-only and the socket proxy
-stays as it is. The Arcane key is already "root on the host" (configuration.md), so this adds no new power, only new
-permissions on that key, named when missing as today.
+Isolation uses one of two write paths, behind one small adapter, and the steps are the same on both:
 
-| Arcane call (to confirm against Arcane 3 in stage 1) | Permission | Used for |
+- **Arcane, when it's set up on the host** (the NAS). The agent's Docker client stays GET-only and the socket proxy
+  stays as it is. The Arcane key is already "root on the host" (configuration.md), so this adds no new power, only new
+  permissions on that key, named when missing as today.
+- **The agent's own container write operations otherwise.** Josh decided today that the agent gets its own narrow,
+  named write operations for projects Rigging made or adopted; that has its own design, coming separately. Isolation
+  uses those operations and adds nothing raw. Without Arcane and for a project that isn't Rigging-made or adopted,
+  only steps 1 and 2 are possible (2.3).
+
+On the Arcane path (paths confirmed in Arcane's source; agent paths are `/api/agents/{env}/...`, as today):
+
+| Arcane call | Permission | Used for |
 | --- | --- | --- |
-| `POST .../networks` (with IPAM subnet, `internal`, labels, the bridge-name option) | `networks:create` | Step 1 |
-| `POST .../networks/{id}/connect`, `.../disconnect` | `networks:update` (name to confirm) | Steps 1 and 3 of Unrig, repair |
-| `DELETE .../networks/{id}` | `networks:delete` | Unrig |
-| `GET .../projects/{id}/compose` (built) and the project update call | `projects:read`, `projects:update` | Step 3 |
-| `POST .../projects/{id}/deploy?action=up` with pulling off (built, with `missing` today) | `projects:deploy` | Step 3 |
+| `GET .../networks` | `networks:list`, `networks:read` | Plan and repair: find `rg-*` networks by label |
+| `POST .../networks` (IPAM subnet, `internal`, labels, the bridge-name driver option) | `networks:create` | Step 1 |
+| `POST .../networks/{networkId}?action=connect` and `?action=disconnect`, with `aliases` in the body | `networks:connect`, `networks:disconnect` | Step 1, Unrig, repair |
+| `DELETE .../networks/{networkId}` | `networks:delete` | Unrig |
+| `GET .../projects/{id}/compose` (built), the project update call, project revisions (fallback only) | `projects:read`, `projects:update` | Step 3, Unrig |
+| `POST .../projects/{id}/deploy?action=up` with `pullPolicy: "never"`, `forceRecreate: false` (built, with `missing` today) | `projects:deploy` | Step 3, Unrig |
 
-**Fallback, only if Arcane can't do the network calls:** allow exactly these POSTs through the wollomatic proxy, and
-nothing else: `POST /v1.NN/networks/create`, `POST /v1.NN/networks/<id>/connect`,
-`POST /v1.NN/networks/<id>/disconnect`, `DELETE /v1.NN/networks/<id>`. No container create, ever, on that path:
-recreates always go through Arcane. The agent still refuses any network not named `rg-*` with its label, and any
-container other than the recorded gate and the plan's app.
+`networks:prune` is never needed and shouldn't be granted. On both paths the agent refuses any network not named
+`rg-*` with its label, and any container other than the recorded gate and the plan's app.
 
 **New named agent operations** (no pass-through):
 
 | Operation | Kind | Does |
 | --- | --- | --- |
-| `isolation.plan` | Read | Builds the plan from live state: steps, compose diff, what breaks, writable-layer result, firewall status, and a basis (container, image, network IDs, compose hash) |
+| `isolation.plan` | Read | Builds the plan from live state: steps, the override, what breaks, writable-layer result, firewall status, and a basis (container, image, network IDs, compose hash) |
 | `isolation.apply`, `isolation.undo` | Change | Runs the plan or its undo. Refuses if the basis moved since the plan was shown (`isolation.basis-moved`) |
 | `isolation.repair` | Change | Reconnects the recorded gate to recorded `rg-*` networks. Nothing else |
 | `firewall.plan`, `firewall.check` | Read | §4 |
@@ -133,7 +171,7 @@ The admin's click is the approval, bound to the plan's hash, as for every change
 with Redeploy, and security-model.md says so once built.
 
 **Residual, said plainly:** v1 created containers without starting them, inspected, then started. Arcane's `up`
-starts straight away, so the agent's check of the new container comes after it starts. With pulling off and the image
+starts straight away (the agent's own operations may do better), so the agent's check of the new container comes after it starts. With `pullPolicy: "never"` and the image
 ID checked first, what starts is the approved image with the approved compose; a mismatch found after start is undone
 at once.
 
@@ -148,7 +186,7 @@ and talk to a container's address directly, on any port, unless the host drops i
 | --- | --- |
 | Docker Engine 28 or later, defaults | No: Docker drops direct routes itself (raw `PREROUTING`). Rigging checks each network it relies on uses the default `nat` gateway mode and no `trusted_host_interfaces`. The daemon-wide `allow-direct-routing` setting isn't visible through Docker's API, so the status says "Docker's own protection, assumed" unless the optional evidence task (4.3) runs |
 | Engine 28+ with `iptables: false`, `allow-direct-routing`, or a network in `nat-unprotected` or `routed` mode | Yes |
-| Engine before 28, **including the NAS** (Synology Container Manager, Engine 24.0.2, permanently) | Yes |
+| Engine before 28, **including the NAS today** (Synology Container Manager ships Engine 24.0.2) | Yes. The generator goes by the version in `host.facts`, so a newer Container Manager moves the NAS to the rows above by itself |
 
 On Synology there's a second reason: DSM's `DEFAULT_FORWARD` chain runs before Docker's own rules that keep bridges
 apart, so without the rule a container on one network can reach another network's containers. Only the rule stops one
@@ -197,13 +235,15 @@ OwnWaters chat.
 
 - **Rig page.** A switch, **Close the side door**, on by default where isolation is possible. Under it, in a few
   lines: "Removes port 2283 from the LAN; only HomePort's gate reaches Immich. Restarts Immich once (about 10 s).
-  LAN apps using `192.168.0.113:2283` need `photos.josh-nas.com`." Already-rigged apps get an **Isolate** button on
+  LAN apps using `192.168.0.113:2283` need `photos.josh-nas.com`. When HomePort updates, Immich may not answer
+  through the gate for a few seconds." Already-rigged apps get an **Isolate** button on
   their page.
-- **The plan** uses the existing step list: each step, the compose diff (expandable), the containers that restart,
-  the writable-layer result, what breaks (§2.2, with the Keep connected switches), the firewall status, and "Unrig
+- **The plan** uses the existing step list: each step, Rigging's override in full (expandable), the containers that restart,
+  the writable-layer result, what breaks (§2.3, with the Keep connected switches), the firewall status, and "Unrig
   puts it all back". One click runs it; progress shows live, as Rig does now.
 - **Unsupported setups** show the button disabled with the reason and the fix: "host network: can't isolate",
-  "not an Arcane project: partly only", "Arcane key lacks `networks:create`: add it in Arcane", "this host needs the
+  "not an Arcane or Rigging-managed project: partly only", "this is Rigging's own control plane: can't isolate",
+  "Arcane key lacks `networks:create`: add it in Arcane", "this host needs the
   one-time firewall step" (with a link to it).
 - **Status**, on Apps and the app page:
 
@@ -224,8 +264,11 @@ OwnWaters chat.
 ### Testing
 
 - **Unit:** the plan builder on inventory fixtures (database in the stack, a shared `proxy` network, host network,
-  macvlan, default bridge, a `docker run` container, Docker-picked ports); compose edits round-trip byte for byte;
-  every agent refusal (wrong network name, wrong container, basis moved, image moved, writable layer); the firewall
+  macvlan, default bridge, a `docker run` container, Docker-picked ports, and the control plane, Arcane, the socket
+  proxy and HomePort found from live configuration); the override's content; Unrig after Josh edits his own file (an
+  environment variable, say): the ports and shared networks come back and his edit stays; the fallback three-way
+  merge, including a conflict that stops it; every agent refusal (wrong network name, wrong container, basis moved,
+  image moved, writable layer); repair firing on a gate container ID change; the firewall
   generator on Synology-style and `br-*` interfaces, legacy iptables, iptables-nft and nftables, and its refusals.
 - **CI integration** (Linux runner, never Josh's PC): Docker Engine 28 and an older engine, Arcane in a container, a
   `whoami` app with a database, a stand-in gate. Isolate, then check: the port is closed, the gate reaches the alias,
@@ -233,15 +276,15 @@ OwnWaters chat.
   record: identical.
 - **NAS pilot, after a backup:** Josh applies the firewall step and Rigging shows it verified; then `whoami`, then
   Uptime Kuma, then Immich. Each time: probe from a LAN PC with a static route to the subnet (must fail), redeploy
-  HomePort (gate must be repaired within a scan), Unrig (back as before).
+  HomePort (gate repaired within seconds, measured), Unrig (back as before).
 
 ### Staged rollout
 
 | Stage | What you get |
 | --- | --- |
-| 1 | Read only: the status badges from live inventory, the subnet pool setting (Settings > Containers, stored in Rigging's database), `firewall.plan` and `firewall.check` on the Host page. Confirms the Arcane calls in §3 and whether Arcane loads an override file |
-| 2 | **Isolate** and **Unrig** for Arcane projects behind HomePort's gate, with the writable-layer guard |
-| 3 | Repair, drift and Re-isolate; Keep connected switches; partly isolated for non-Arcane apps; Library installs born isolated with the same code |
+| 1 | Read only: the status badges from live inventory, the subnet pool setting (Settings > Containers, stored in Rigging's database), `firewall.plan` and `firewall.check` on the Host page. Confirms the Arcane calls in §3 and the override checks of 2.2: override loading (and that a set `COMPOSE_FILE` skips it), `!reset` and `!override` in Arcane's compose-go, `pullPolicy: "never"` with `forceRecreate: false` |
+| 2 | **Isolate** and **Unrig** for Arcane projects behind HomePort's gate, with the writable-layer guard, the refusals of 2.3 and event-driven repair (it can't wait: every HomePort update would break isolated apps) |
+| 3 | Drift and Re-isolate; Keep connected switches; the agent's own write path once its design is built; partly isolated for other apps; Library installs born isolated with the same code |
 | 4 | Standalone edge (Rigging's own proxy, when built) as the "gate" |
 
 ### Open questions for Josh
@@ -249,23 +292,27 @@ OwnWaters chat.
 1. **The NAS firewall step.** It's a one-time root paste in DSM after a backup, and Rigging can't avoid it without
    holding root on the NAS. OK? *Recommended: yes. The alternative is apps that are "isolated, except from devices
    that route to them directly".*
-2. **Writes through Arcane** (recommended), adding `networks:*` and `projects:update` to Rigging's Arcane key, rather
-   than opening network POSTs on the socket proxy?
-3. **Rigging edits the app's compose project in Arcane** (shown as a diff, marked, restored exactly on Unrig). OK?
+2. **Writes through Arcane on the NAS**, adding exactly `networks:list`, `networks:read`, `networks:create`,
+   `networks:delete`, `networks:connect`, `networks:disconnect` and `projects:update` to Rigging's Arcane key (not
+   `networks:prune`)? Hosts without Arcane use the agent's own write operations (separate design).
+   *Recommended: yes.*
+3. **Rigging adds an override to the app's compose project** (shown in full, marked, visible in Arcane, removed on
+   Unrig; your own file is never edited, except the fallback in 2.2). OK? *Recommended: yes.*
 4. **Close the side door on by default** in Rig when it's possible? *Recommended: yes.*
 5. **Shared networks between stacks:** detach by default, with a Keep connected switch per network? *Recommended: yes.*
 6. **Subnet pool:** use the Library's pilot range `10.251.0.0/18` for both, so one firewall rule covers everything?
    *Recommended: yes.*
 
-**For the HomePort chat, not Josh:** the gate's container gets connected to `rg-*` networks by Rigging, and Rig needs
-to change a route's upstream (an update op, or delete and add in one HomePort plan).
+**For the HomePort chat, not Josh:** the gate's container gets connected to `rg-*` networks by Rigging; Rig needs
+to change a route's upstream (an update op, or delete and add in one HomePort plan); and whether Rigging may add the
+`rg-*` networks to HomePort's own compose file, as #107's mount step does, so a HomePort recreate keeps them (2.2).
 
 ### Cost, in agent build time
 
 | Stage | Estimate |
 | --- | --- |
 | 1 | 4 to 5 hours |
-| 2 | 9 to 11 hours, with the CI integration job |
+| 2 | 11 to 13 hours, with the CI integration job and repair |
 | 3 | 5 to 7 hours |
 | Review rounds and fixes | about 4 hours |
-| **Total** | **about 22 to 27 hours** (stage 4 not included, it waits for the built-in proxy) |
+| **Total** | **about 24 to 29 hours** (stage 4 not included, it waits for the built-in proxy) |
