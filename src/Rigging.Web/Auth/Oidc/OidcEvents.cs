@@ -29,6 +29,7 @@ internal sealed partial class OidcEvents(
     Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection,
     Profiles.AvatarHttp avatars,
     AccountLinker linker,
+    StepUp stepUp,
     ILogger<OidcEvents> logger) : OpenIdConnectEvents
 {
     public const string ReturnUrlItem = "rigging.returnUrl";
@@ -36,6 +37,7 @@ internal sealed partial class OidcEvents(
     public const string GenerationItem = "rigging.generation";
     public const string AttemptItem = "rigging.attempt";
     public const string LinkItem = "rigging.link";
+    public const string StepUpItem = "rigging.stepup";
 
     private const int MaxTokenResponseBytes = 256 * 1024;
 
@@ -46,6 +48,13 @@ internal sealed partial class OidcEvents(
         if (ProviderOf(context.Scheme.Name)?.TwoFactorAcr is { } acr)
         {
             context.ProtocolMessage.AcrValues = acr;
+        }
+
+        // A step-up must be a sign-in made just now, not a provider session from earlier.
+        if (context.Properties.Items.ContainsKey(StepUpItem))
+        {
+            context.ProtocolMessage.Prompt = OpenIdConnectPrompt.Login;
+            context.ProtocolMessage.MaxAge = "0";
         }
 
         // The browser goes to the provider's sign-in page only over https, whatever discovery says. Thrown, so the
@@ -183,7 +192,10 @@ internal sealed partial class OidcEvents(
         }
 
         var now = time.GetUtcNow();
-        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now);
+        var steppingUp = items.TryGetValue(StepUpItem, out var stepUpSession) && stepUpSession is not null;
+        // For a step-up, the person must have signed in just now (auth_time within the allowed skew).
+        var expect = new IdTokenExpectations(provider.Issuer!, provider.ClientId!, provider.TrustedAudiences, context.Nonce, now,
+            MaxAgeSeconds: steppingUp ? 0 : null);
         if (IdTokenRules.Refusal(header, claims, expect) is { } rule)
         {
             await FailAsync(http, provider, $"ID token refused ({rule})", Attempt(context.Properties));
@@ -212,6 +224,15 @@ internal sealed partial class OidcEvents(
 
         // Proof of MFA comes from the ID token only, never from claims userinfo adds (a group claim set to "amr", say).
         var mfa = IdTokenRules.ProvesMfa(claims, provider.TwoFactorAcr);
+
+        if (steppingUp)
+        {
+            var confirmed = await stepUp.ConfirmProviderAsync(
+                db, stepUpSession!, provider, subject, mfa, http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);
+            await NavigationPage.WriteAsync(http, SignInPaths.LocalOrHome(items.TryGetValue(ReturnUrlItem, out var back) ? back : null),
+                confirmed ? "Confirmed." : "That didn't confirm it's you.");
+            return;
+        }
 
         // Claims the ID token lacks may come from userinfo.
         claims = await WithUserInfoAsync(context, provider, claims);

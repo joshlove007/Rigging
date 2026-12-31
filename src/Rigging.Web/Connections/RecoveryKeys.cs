@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 
@@ -16,15 +17,32 @@ public sealed record RecoveryKeyReply(bool Ok, string Message, string? Key = nul
 }
 
 /// <summary>
-/// Shows an agent's secret-store recovery key to an admin, once, and unlocks a locked store with it. The agent seals
-/// the key to a key made here for that one answer; it's opened in memory to be shown and never stored, logged or
-/// audited. Once the admin says they saved it, the agent forgets it.
+/// Shows an agent's secret-store recovery key to an admin, once, replaces it, and unlocks a locked store with it. Each
+/// of those needs the admin's session to have confirmed it's them just now (<see cref="StepUp"/>). The agent seals the
+/// key to a key made here for that one answer; it's opened in memory to be shown and never stored, logged or audited.
+/// Once the admin says they saved it, the agent forgets it.
 /// </summary>
-public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections agents, InventoryRefresh inventory, TimeProvider time)
+internal sealed class RecoveryKeys(
+    IServiceScopeFactory scopes, AgentConnections agents, InventoryRefresh inventory, StepUp stepUp, TimeProvider time)
 {
-    public async Task<RecoveryKeyReply> ShowAsync(string hostId, Actor actor, CancellationToken ct)
+    private const string ConfirmFirst = "Confirm it's you first: Rigging asks again before anything is done with a recovery key.";
+
+    /// <summary>The waiting recovery key, for the admin of <paramref name="sessionId"/> to save.</summary>
+    public Task<RecoveryKeyReply> ShowAsync(string hostId, Actor actor, string? sessionId, CancellationToken ct) =>
+        ReceiveAsync(hostId, actor, sessionId, replace: false, ct);
+
+    /// <summary>A new recovery key in place of the old one, which stops working, shown once like the first.</summary>
+    public Task<RecoveryKeyReply> ReplaceAsync(string hostId, Actor actor, string? sessionId, CancellationToken ct) =>
+        ReceiveAsync(hostId, actor, sessionId, replace: true, ct);
+
+    private async Task<RecoveryKeyReply> ReceiveAsync(string hostId, Actor actor, string? sessionId, bool replace, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
+        if (!stepUp.IsFresh(sessionId))
+        {
+            return new(false, ConfirmFirst);
+        }
+
         if (!SealedSecrets.IsSupported)
         {
             return new(false, "Rigging can't receive the recovery key on this server.");
@@ -38,14 +56,15 @@ public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections a
             return new(false, "There's no such host.");
         }
 
-        AgentAudit.Add(db, time, actor.Name, "store.recovery.show", AgentAudit.Agent(host.Name, host.Id), actor.Address);
+        AgentAudit.Add(db, time, actor.Name, replace ? "store.recovery.replace" : "store.recovery.show",
+            AgentAudit.Agent(host.Name, host.Id), actor.Address);
         await db.SaveChangesAsync(ct);
         using var receiver = X25519DiffieHellman.GenerateKey();
         StoreRecoveryResult result;
         try
         {
             result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery,
-                new StoreRecoveryArgs(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo())), ct);
+                new StoreRecoveryArgs(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()), Replace: replace), ct);
         }
         catch (AgentCallException e)
         {
@@ -60,11 +79,19 @@ public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections a
         try
         {
             var key = SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), box, StoreRecoveryArgs.SecretContext(hostId));
+            if (replace)
+            {
+                await inventory.RefreshNowAsync(hostId, ct);
+            }
+
             return new(true, result.Message, key);
         }
         catch (CryptographicException)
         {
-            return new(false, "The recovery key didn't arrive intact. Try again.");
+            // A replaced key still waits on the agent, so Show recovery key gets it.
+            return new(false, replace
+                ? "The new recovery key didn't arrive intact. Click Show recovery key to get it."
+                : "The recovery key didn't arrive intact. Try again.");
         }
     }
 
@@ -72,9 +99,14 @@ public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections a
     /// Unlocks a host's locked secret store with its recovery key, as typed. The key is sealed to the agent's key, as
     /// every secret for an agent is, and never stored or logged here.
     /// </summary>
-    public async Task<ServiceResult> UnlockAsync(string hostId, string recoveryKey, Actor actor, CancellationToken ct)
+    public async Task<ServiceResult> UnlockAsync(string hostId, string recoveryKey, Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
+        if (!stepUp.IsFresh(sessionId))
+        {
+            return new(false, ConfirmFirst);
+        }
+
         if (string.IsNullOrWhiteSpace(recoveryKey) || recoveryKey.Length > 200)
         {
             return new(false, "Enter the recovery key.");

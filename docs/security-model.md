@@ -95,7 +95,15 @@ Every secret an agent keeps is in one store in its state folder, never in script
   stores, logs or audits it (the audit says only that it was shown). Once the admin clicks **I've saved it**, the agent
   forgets it for good. With the recovery key and a backup of the state folder, **Unlock** on the host's page (which
   seals the typed key to the agent's key, like any secret) or `rigging-agent store restore` gives the store a new
-  machine key on another machine.
+  machine key on another machine. **Replace recovery key** makes a new one in place of the old one, which stops
+  working at once, and shows it the same way.
+- **A fresh second factor first.** Show, Unlock and Replace each need the admin to confirm it's them just now, not just
+  a live session. An admin with Rigging's authenticator enters a new code: it's checked like a sign-in code, with the
+  same limit on wrong codes, and a code works once. An admin whose second factor comes from their provider signs in
+  there again (`prompt=login`, `max_age=0`); Rigging takes the answer only if it's the same linked person, signed in
+  within the last minute, with the second factor the provider's rule asks for. A confirmation lasts 5 minutes for that
+  session and lives in memory only. Each confirmation, and each failed one, is audited; codes and keys never are. The
+  agent doesn't check this itself: it's the control plane's rule, like sign-in.
 - **Moving older agents' secrets.** An agent from before the store moves the secrets from its old owner-only files
   into it at start, after copying those files to `secrets-backup/`. The copy is deleted once the settings and
   connections read back exactly as before; if they don't, the old files are put back and used as before.
@@ -215,12 +223,12 @@ other's keys.
 
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet, or a new one by replacing it. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
 | **A backup of an agent's state folder** | With `secret-store.key` in it, every secret that agent keeps. | Without that key file: read any secret, unless they also have the recovery key. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
 | **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |
-| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings and the expected public addresses. | Pair a host without running the command on it, or change a container. |
+| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings and the expected public addresses. | Pair a host without running the command on it, change a container, or see, replace or use a secret-store recovery key without the admin's second factor. |
 | **A pairing code** | If used first, pairs a fake agent under that host name (or, for a re-pair code, replaces that host's keys). The real pair command then fails, so you'd notice. | Use it a second time, or after its 10 minutes. |
 
 ## What's honest to say about v0

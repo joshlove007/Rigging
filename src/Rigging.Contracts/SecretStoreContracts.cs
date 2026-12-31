@@ -67,16 +67,18 @@ public static class SecretKinds
 /// <c>store.recovery</c>: with <see cref="ReceiverKey"/> (an X25519 public key the control plane made for this one
 /// answer), the agent seals the waiting recovery key to it; with <see cref="Saved"/>, an admin has saved it and the
 /// agent forgets it; with <see cref="SealedRecoveryKey"/> (sealed to the agent's key, <see cref="UnlockContext"/>),
-/// the agent unlocks its store with it.
+/// the agent unlocks its store with it; with <see cref="Replace"/> and a receiver key, the agent makes a new recovery
+/// key in place of the old one, which stops working, and seals the new one to the receiver key.
 /// </summary>
-public sealed record StoreRecoveryArgs(string? ReceiverKey = null, bool Saved = false, string? SealedRecoveryKey = null)
+public sealed record StoreRecoveryArgs(
+    string? ReceiverKey = null, bool Saved = false, string? SealedRecoveryKey = null, bool Replace = false)
 {
     public static string SecretContext(string hostId) => $"{hostId}|store.recovery";
 
     public static string UnlockContext(string hostId) => $"{hostId}|store.unlock";
 
     // A record would print the sealed key; keep it out of log lines.
-    public override string ToString() => $"StoreRecoveryArgs {{ Saved = {Saved} }}";
+    public override string ToString() => $"StoreRecoveryArgs {{ Saved = {Saved}, Replace = {Replace} }}";
 }
 
 /// <param name="SealedKey">The recovery key sealed to the receiver key, when one was asked for.</param>

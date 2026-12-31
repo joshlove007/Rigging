@@ -197,6 +197,54 @@ internal sealed partial class SecretStore
         }
     }
 
+    /// <summary>
+    /// Makes a new recovery key and wraps the data key with it in place of the old one, which stops working at once.
+    /// The new key waits, encrypted inside the store, until an admin has saved it, like the first one.
+    /// </summary>
+    /// <returns>The new key.</returns>
+    /// <exception cref="AgentRefusal">There's no store, or it's locked or damaged.</exception>
+    public string ReplaceRecoveryKey()
+    {
+        lock (_lock)
+        {
+            using var held = HoldLock();
+            var opened = Load(keepKey: true);
+            try
+            {
+                if (opened is not { State: SecretStoreStates.Open, Envelope: { } envelope, DataKey: { } dataKey, Contents: { } contents })
+                {
+                    throw new AgentRefusal(opened.State == SecretStoreStates.None
+                        ? "This host's agent hasn't stored any secrets yet, so it has no recovery key."
+                        : "The agent's secret store isn't open, so its recovery key can't be replaced. Unlock it first.");
+                }
+
+                var recovery = RandomNumberGenerator.GetString(Alphabet, RecoveryLength);
+                var kek = RecoveryKek(recovery, envelope.Id);
+                try
+                {
+                    var next = envelope with { RecoveryKey = SealBox(kek, dataKey, Aad(envelope.Id, "recovery")) };
+                    WriteEnvelope(next with
+                    {
+                        Payload = SealPayload(dataKey, next, contents with { PendingRecoveryKey = recovery, RecoveryKeySavedAt = null }),
+                    });
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(kek);
+                }
+
+                return recovery;
+            }
+            finally
+            {
+                if (opened.DataKey is { } key)
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                }
+            }
+        }
+    }
+
     /// <summary>An admin saved the recovery key: the store forgets it. False when none was waiting.</summary>
     /// <exception cref="AgentRefusal">The store is locked or damaged.</exception>
     public bool ForgetRecoveryKey()

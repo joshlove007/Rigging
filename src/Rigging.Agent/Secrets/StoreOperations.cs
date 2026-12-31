@@ -35,6 +35,13 @@ internal sealed class StoreOperations(SecretStore store, string hostId, string s
                 return new(false, "Nothing to seal the recovery key to.");
             }
 
+            if (args.Replace)
+            {
+                var replaced = store.ReplaceRecoveryKey();
+                return new(true, "The old recovery key no longer works. Save this new one somewhere safe, away from this host's backups.",
+                    SealedSecrets.Seal(receiver, SecretStore.FormatRecoveryKey(replaced), StoreRecoveryArgs.SecretContext(hostId)));
+            }
+
             if (store.PendingRecoveryKey() is not { } pending)
             {
                 return new(false, store.Info().State == SecretStoreStates.None

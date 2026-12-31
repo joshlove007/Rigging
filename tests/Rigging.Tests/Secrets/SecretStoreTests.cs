@@ -311,6 +311,48 @@ public sealed class SecretStoreTests : IDisposable
         Assert.False(File.Exists(store.KeyPath));
     }
 
+    [Fact]
+    public void Replacing_the_recovery_key_makes_the_old_one_stop_working()
+    {
+        var store = Store();
+        Assert.Throws<AgentRefusal>(() => store.ReplaceRecoveryKey());
+        store.Put("connections/duck-1/token", new(SecretKinds.Token, Value, [Use]));
+        var old = store.PendingRecoveryKey()!;
+        store.ForgetRecoveryKey();
+
+        var replaced = store.ReplaceRecoveryKey();
+
+        Assert.NotEqual(old, replaced);
+        Assert.Equal(replaced, store.PendingRecoveryKey());
+        Assert.True(store.Info().RecoveryKeyPending);
+        Assert.Null(store.Info().RecoveryKeySavedAt);
+        Assert.Equal(Value, store.Get("connections/duck-1/token")!.Value);
+
+        File.Delete(store.KeyPath);
+        Assert.Throws<AgentRefusal>(() => store.ReplaceRecoveryKey());
+        Assert.Throws<AgentRefusal>(() => store.Restore(old));
+        Store().Restore(replaced);
+        Assert.Equal(Value, Store().Get("connections/duck-1/token")!.Value);
+    }
+
+    [Fact]
+    public void A_replaced_recovery_key_is_handed_over_sealed()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var store = Store();
+        store.Put("settings/dns-client-secret", new(SecretKinds.ClientSecret, Value, []));
+        var old = SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!);
+        using var receiver = X25519DiffieHellman.GenerateKey();
+        var ops = new StoreOperations(store, "h1", "unused");
+
+        var result = ops.Recovery(new(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo()), Replace: true));
+
+        Assert.True(result.Ok, result.Message);
+        var key = SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), result.SealedKey!, StoreRecoveryArgs.SecretContext("h1"));
+        Assert.NotEqual(old, key);
+        Assert.Equal(SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!), key);
+    }
+
     private static void CopyFolder(string from, string to)
     {
         foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
