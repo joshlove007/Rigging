@@ -93,17 +93,10 @@
                 <MudText Typo="Typo.subtitle1" HtmlTag="h3">Allow it on @HostName</MudText>
                 <p>
                     The host's Docker proxy doesn't let Rigging do this yet. Run the command below on @HostName, once. It adds
-                    two rules to the proxy and restarts only the proxy@(_desktop && !_mac ? "" : ", backing up its compose file first if it has one").
+                    two rules to the proxy and restarts only the proxy, backing up its compose file first if it has one.
                     Running it again does no harm.
                 </p>
-                @if (_desktop)
-                {
-                    <MudRadioGroup T="bool" @bind-Value="_mac" aria-label="What the host runs">
-                        <MudRadio T="bool" Value="false" Color="Color.Primary">Docker Desktop on Windows (PowerShell)</MudRadio>
-                        <MudRadio T="bool" Value="true" Color="Color.Primary">Docker Desktop on a Mac (Terminal)</MudRadio>
-                    </MudRadioGroup>
-                }
-                <CopyBox Multiline="true" Label="Command to run on the host" Value="@Command" />
+                @CommandBox
                 <p class="rg-muted rg-small">
                     Rigging can't run this itself, on purpose: the proxy is the limit on what Rigging can do, so only someone on the
                     host can change it.
@@ -113,6 +106,11 @@
             else if (!status.WritesAvailable)
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">Rigging couldn't check what the Docker proxy on @HostName allows.</MudAlert>
+                <details class="rg-notes mb-2">
+                    <summary>Did the command to allow this stop partway?</summary>
+                    <p class="rg-small mt-2">Run it again on @HostName: it puts the old proxy back first.</p>
+                    @CommandBox
+                </details>
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="LoadAsync" Class="mb-4">Check again</MudButton>
             }
 
@@ -184,6 +182,17 @@
                 </p>
             </details>
         }
+    </div>;
+
+    private RenderFragment CommandBox => @<div class="mb-2">
+        @if (_desktop)
+        {
+            <MudRadioGroup T="bool" @bind-Value="_mac" aria-label="What the host runs">
+                <MudRadio T="bool" Value="false" Color="Color.Primary">Docker Desktop on Windows (PowerShell)</MudRadio>
+                <MudRadio T="bool" Value="true" Color="Color.Primary">Docker Desktop on a Mac (Terminal)</MudRadio>
+            </MudRadioGroup>
+        }
+        <CopyBox Multiline="true" Label="Command to run on the host" Value="@Command" />
     </div>;
 
     private RenderFragment Folders(StackStatus status) => @<div>

@@ -129,9 +129,16 @@ public sealed class PairingCommandTests
         Assert.Single(Regex.Matches(linux, "^RIGGING$", RegexOptions.Multiline));
 
         var windows = PairingCommands.AllowChangesWindows();
-        Assert.DoesNotContain("\n", windows, StringComparison.Ordinal);
-        Assert.Contains("--filter label=io.rigging.proxy", windows, StringComparison.Ordinal);
-        Assert.All(SocketProxyRules.Read.Concat(SocketProxyRules.Write), rule => Assert.Contains($"'{rule}'", windows, StringComparison.Ordinal));
+        Assert.Contains("\n& {\n", windows, StringComparison.Ordinal);
+        Assert.EndsWith("\n}\n", windows, StringComparison.Ordinal);
+        // An old console ends a pasted block at a blank line, and completes at a tab.
+        Assert.DoesNotContain("\r", windows, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n\n", windows, StringComparison.Ordinal);
+        Assert.DoesNotContain("\t", windows, StringComparison.Ordinal);
+        // "exit" would close the window it was pasted into.
+        Assert.DoesNotMatch(@"(?m)(^|[;{]) *exit\b", windows);
+        Assert.Contains($"$post = '{SocketProxyRules.Write[0]}'", windows, StringComparison.Ordinal);
+        Assert.Contains($"$delete = '{SocketProxyRules.Write[1]}'", windows, StringComparison.Ordinal);
     }
 
     [Fact]

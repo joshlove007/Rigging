@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs the command Settings shows for a host already added (src/Rigging.Web/Agents/allow-start-stop.sh) against real
-# containers: the agent's compose file, the Add host command's proxy, and files it must refuse to touch. For CI: it
-# needs Docker, Compose, curl and sudo, and it creates and removes the rigging-agent and rigging-docker-proxy
-# containers, so never run it where Rigging runs.
+# Runs the commands Settings shows for a host already added (src/Rigging.Web/Agents/allow-start-stop.sh, and .ps1 for
+# Docker Desktop on Windows) against real containers: the agent's compose file, the Add host command's proxy, and files
+# they must refuse to touch. For CI: it needs Docker, Compose, curl, sudo and pwsh, and it creates and removes the
+# rigging-agent and rigging-docker-proxy containers, so never run it where Rigging runs.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-script="$root/src/Rigging.Web/Agents/allow-start-stop.sh"
+scripts="$root/src/Rigging.Web/Agents/allow-start-stop"
 image='alpine:3.22'
 work=$(mktemp -d)
 failed=0
@@ -44,19 +44,27 @@ expect_start() {
   [[ $got =~ ^($2)$ ]] || fail "$3: a start got $got, expected $2"
 }
 
-# allow <expected exit> <text it must say>
+# allow <expected exit> <text it must say>. The PowerShell script is pasted into a window, so it never exits with one.
 allow() {
   local out code=0
-  out=$(sh <"$script" 2>&1) || code=$?
+  if [ "$shell" = sh ]; then
+    out=$(sh <"$scripts.sh" 2>&1) || code=$?
+    [ "$code" = "$1" ] || fail "Expected exit $1, got $code"
+  else
+    out=$(pwsh -NoProfile -File "$scripts.ps1" 2>&1) || fail "pwsh failed"
+  fi
   printf '%s\n' "$out"
-  [ "$code" = "$1" ] || fail "Expected exit $1, got $code"
-  grep -qF -- "$2" <<<"$out" || fail "Didn't say: $2"
+  grep -qF -- "$2" <<<"$out" || fail "$shell didn't say: $2"
 }
 
 backups() { find "$work" -name '*.rigging-backup-*' | wc -l; }
 
 docker pull -q "$image"
-docker run -d --name rg-target "$image" sleep 600 >/dev/null
+docker run -d --name rg-target "$image" sleep 900 >/dev/null
+
+for shell in sh pwsh; do
+echo "######## $shell"
+rm -rf "$work"/compose.yaml*
 
 echo "== Compose: deploy/agent.compose.yaml, with a stand-in for the agent from a second file"
 cp "$root/deploy/agent.compose.yaml" "$work/compose.yaml"
@@ -130,5 +138,9 @@ docker rename rigging-docker-proxy rigging-docker-proxy-before
 allow 0 "Already allowed"
 [ "$(docker inspect -f '{{.Id}}' rigging-docker-proxy)" = "$made" ] || fail "The proxy set aside wasn't put back"
 expect_start rigging-docker-proxy '204|304' "After putting it back"
+
+docker rm -f rigging-agent rigging-docker-proxy >/dev/null
+docker volume rm rigging-docker-proxy >/dev/null
+done
 
 exit "$failed"
