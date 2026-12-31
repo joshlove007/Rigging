@@ -171,6 +171,10 @@ jobs:
           # Blazor's own script: without it the sign-in page still works, but every live page after it stays on its
           # first, prerendered view (see RequiresAspNetWebAssets in src/Rigging.Web/Rigging.Web.csproj).
           curl -fsS -o /dev/null http://localhost:18080/_framework/blazor.web.js
+          # The shared library's files: without them the image serves an unstyled sign-in page.
+          for f in ownwaters.css ownwaters-signin.css ownwaters-signin.js fonts/InterVariable.woff2; do
+            curl -fsS -o /dev/null "http://localhost:18080/_content/OwnWaters.UI/$f"
+          done
           test "$(docker inspect -f '{{.Config.User}}' rigging:smoke)" != ""
           # The image's own health check (it has no shell, so it runs the app with --healthcheck) must pass too.
           for i in $(seq 1 40); do
