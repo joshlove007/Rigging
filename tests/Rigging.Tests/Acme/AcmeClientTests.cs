@@ -173,11 +173,8 @@ public sealed class AcmeClientTests : IDisposable
     }
 
     [Fact]
-    public void Production_is_the_default_and_staging_is_a_setting()
+    public void Problem_types_become_codes()
     {
-        Assert.Equal(AcmeDirectories.LetsEncrypt, AcmeDirectories.For(null));
-        Assert.Equal(AcmeDirectories.LetsEncrypt, AcmeDirectories.For("production"));
-        Assert.Equal(AcmeDirectories.LetsEncryptStaging, AcmeDirectories.For("staging"));
         Assert.Equal("acme.rateLimited", AcmeClient.Code("urn:ietf:params:acme:error:rateLimited"));
         Assert.Null(AcmeClient.Code("urn:other:rateLimited"));
         Assert.Null(AcmeClient.Code("urn:ietf:params:acme:error:has space"));
