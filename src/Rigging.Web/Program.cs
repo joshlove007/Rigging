@@ -22,6 +22,7 @@ builder.AddStatus();
 builder.Services.AddEngine();
 builder.AddExpiry();
 builder.AddBackups();
+builder.AddAlerts();
 builder.AddRiggingWeb();
 builder.AddRiggingApi();
 
