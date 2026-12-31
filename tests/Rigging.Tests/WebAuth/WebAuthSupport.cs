@@ -27,7 +27,7 @@ internal static partial class WebAuthSupport
         HandleCookies = cookies,
     });
 
-    public static async Task<(Admin Admin, byte[] Secret)> CreateAdminAsync(RiggingFactory factory, string name, bool withTotp = true)
+    public static async Task<(Admin Admin, byte[] Secret)> CreateAdminAsync(WebApplicationFactory<Program> factory, string name, bool withTotp = true)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -47,7 +47,7 @@ internal static partial class WebAuthSupport
     }
 
     /// <summary>Gives the admin a fresh enrollment code, as <c>admin approve</c> or <c>reset-totp</c> would, and returns it.</summary>
-    public static Task<string> IssueEnrollmentCodeAsync(RiggingFactory factory, string name) =>
+    public static Task<string> IssueEnrollmentCodeAsync(WebApplicationFactory<Program> factory, string name) =>
         WithDbAsync(factory, async db =>
         {
             var admin = await db.Admins.SingleAsync(a => a.UserName == name, Ct);
@@ -57,7 +57,7 @@ internal static partial class WebAuthSupport
         });
 
     /// <summary>Adds a session row directly and returns its cookie token.</summary>
-    public static async Task<string> AddSessionAsync(RiggingFactory factory, int adminId, Action<AdminSession>? change = null)
+    public static async Task<string> AddSessionAsync(WebApplicationFactory<Program> factory, int adminId, Action<AdminSession>? change = null)
     {
         var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
         var now = DateTimeOffset.UtcNow;
@@ -77,7 +77,7 @@ internal static partial class WebAuthSupport
         return token;
     }
 
-    public static async Task<T> WithDbAsync<T>(RiggingFactory factory, Func<RiggingDb, Task<T>> action)
+    public static async Task<T> WithDbAsync<T>(WebApplicationFactory<Program> factory, Func<RiggingDb, Task<T>> action)
     {
         await using var scope = factory.Services.CreateAsyncScope();
         return await action(scope.ServiceProvider.GetRequiredService<RiggingDb>());
