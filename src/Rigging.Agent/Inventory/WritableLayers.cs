@@ -63,7 +63,7 @@ internal static class WritableLayers
     }
 
     /// <param name="changes">Docker's <c>/changes</c>: each path, and 0 changed, 1 added or 2 deleted.</param>
-    internal static WritableLayer Summarize(string container, long? sizeRw, IEnumerable<(string Path, int Kind)> changes)
+    internal static WritableLayer Summarize(string container, IEnumerable<(string Path, int Kind)> changes)
     {
         var all = changes.ToList();
         // A folder is listed as changed whenever anything under it is; the entries under it say what.
@@ -98,7 +98,7 @@ internal static class WritableLayers
         }
 
         kept.Sort(StringComparer.Ordinal);
-        return new(container, sizeRw, kept.Count, [.. kept.Take(WritableLayer.SampleSize).Select(Shown)], ignored);
+        return new(container, kept.Count, [.. kept.Take(WritableLayer.SampleSize).Select(Shown)], ignored);
     }
 
     internal static bool IsNoise(string path) =>

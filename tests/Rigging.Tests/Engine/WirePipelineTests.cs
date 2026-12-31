@@ -155,9 +155,9 @@ public sealed class WirePipelineTests
 
         Assert.Equal(("Redeploy", false), Prompt(await apps.WritableAsync(h.HostId, "compose:who", h.Ct)));
 
-        h.Docker.Writable["who"] = new WritableLayer("who", 12_800_000, 3, ["/data/app.db", "/data/b", "/srv/c"], 4);
+        h.Docker.Writable["who"] = new WritableLayer("who", 3, ["/data/app.db", "/data/b", "/srv/c"], 4);
         var kept = await apps.WritableAsync(h.HostId, "compose:who", h.Ct);
-        Assert.Equal("who keeps 3 files in its writable layer (12.2 MB), such as /data/app.db, /data/b, /srv/c", kept.Describe());
+        Assert.Equal("who keeps 3 files in its writable layer, such as /data/app.db, /data/b, /srv/c", kept.Report!.Describe());
         Assert.Equal(("Redeploy anyway", true), Prompt(kept));
         Assert.StartsWith("Rigging holds this back: who keeps 3 files", AppsService.RedeployPrompt(kept).Message, StringComparison.Ordinal);
 
@@ -181,13 +181,16 @@ public sealed class WirePipelineTests
         h.Docker.Writable.Clear();
         h.Docker.WritableFails.Add("who");
         var unknown = await apps.WritableAsync(h.HostId, "compose:who", h.Ct);
-        Assert.Equal("Docker couldn't say what who keeps in the writable layer.", unknown.Problem);
+        Assert.Equal("Docker couldn't say what who keeps in the writable layer.", unknown.Report!.Problem);
         Assert.Equal(("Redeploy anyway", true), Prompt(unknown));
         var unchecked_ = await apps.RunAsync(h.HostId, "compose:who", AppAction.Redeploy, EngineHarness.Admin, null, h.Ct);
         Assert.Equal(JobStates.Failed, unchecked_.State);
         Assert.StartsWith("Docker couldn't say what who keeps", unchecked_.Message, StringComparison.Ordinal);
 
-        static (string Yes, bool Discard) Prompt(WritableReport layers) =>
+        // A check that couldn't be asked doesn't turn the agent's own check off.
+        Assert.Equal(("Redeploy", false), Prompt(new WritableCheck(null, "the agent didn't answer in time")));
+
+        static (string Yes, bool Discard) Prompt(WritableCheck layers) =>
             AppsService.RedeployPrompt(layers) is var (_, yes, discard) ? (yes, discard) : default;
     }
 

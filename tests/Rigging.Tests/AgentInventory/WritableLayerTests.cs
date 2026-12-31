@@ -30,7 +30,7 @@ public sealed class WritableLayerTests
     [Fact]
     public void Folders_listed_only_because_something_under_them_changed_and_deletions_dont_count()
     {
-        var layer = WritableLayers.Summarize("photos", 1234,
+        var layer = WritableLayers.Summarize("photos",
         [
             ("/config", 0), ("/config/z.db", 1), ("/config/a.db", 0), ("/config/sub", 1), ("/config/sub/b", 1),
             ("/data/c", 1), ("/data/d", 1), ("/data/e", 1), ("/usr/share/doc/readme", 2), ("/tmp", 0), ("/tmp/x", 1),
@@ -42,31 +42,30 @@ public sealed class WritableLayerTests
         Assert.Equal(2, layer.Ignored);
         Assert.Equal(WritableLayer.SampleSize, layer.Sample.Count);
         Assert.Equal(["/config/a.db", "/config/sub/b", "/config/z.db", "/data/c", "/data/d"], layer.Sample);
-        Assert.Equal(1234, layer.SizeRw);
     }
 
     [Fact]
     public void Paths_are_shown_without_control_characters()
     {
-        var layer = WritableLayers.Summarize("photos", null, [("/weird\u001b[2Jname", 1)]);
+        var layer = WritableLayers.Summarize("photos", [("/weird\u001b[2Jname", 1)]);
 
         Assert.DoesNotContain('\u001b', Assert.Single(layer.Sample));
     }
 
     [Fact]
-    public async Task The_agent_reads_the_layer_with_two_GETs()
+    public async Task The_agent_reads_the_layer_with_GETs_only()
     {
         var (operations, docker) = Samples.Operations();
         using var _ = operations;
 
         var layer = (await operations.WritableLayerAsync("sonarr", TestContext.Current.CancellationToken))!;
 
-        Assert.Equal(("sonarr", 5_242_880L, 1, 2), (layer.Container, layer.SizeRw!.Value, layer.Changed, layer.Ignored));
+        Assert.Equal(("sonarr", 1, 2), (layer.Container, layer.Changed, layer.Ignored));
         Assert.Equal(["/config/sonarr.db"], layer.Sample);
         Assert.All(docker.Requests, r => Assert.Equal((HttpMethod.Get, false), (r.Method, r.HasContent)));
-        Assert.Contains(docker.Requests, r => r.PathAndQuery.EndsWith("/containers/sonarr/json?size=true", StringComparison.Ordinal));
+        Assert.Contains(docker.Requests, r => r.PathAndQuery.EndsWith("/containers/sonarr/changes", StringComparison.Ordinal));
         Assert.Null(await operations.WritableLayerAsync("nothing-here", TestContext.Current.CancellationToken));
-        Assert.Equal("sonarr keeps 1 file in its writable layer (5 MB), such as /config/sonarr.db",
+        Assert.Equal("sonarr keeps 1 file in its writable layer, such as /config/sonarr.db",
             new WritableReport([layer]).Describe());
     }
 }

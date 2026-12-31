@@ -45,9 +45,6 @@ internal sealed class DockerContainer
     public DockerHostConfig? HostConfig { get; init; }
     public DockerNetworkSettings? NetworkSettings { get; init; }
     public IReadOnlyList<DockerMount>? Mounts { get; init; }
-
-    /// <summary>Only with <c>?size=true</c>: the bytes in the writable layer.</summary>
-    public long? SizeRw { get; init; }
 }
 
 /// <summary>One entry of <c>/containers/{id}/changes</c> (<c>docker diff</c>).</summary>

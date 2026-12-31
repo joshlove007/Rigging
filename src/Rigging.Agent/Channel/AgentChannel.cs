@@ -375,7 +375,7 @@ internal sealed class AgentChannel(
                 return Ok(await Apps.ProjectsAsync(ct));
             case AgentOps.ArcaneAction when Apps is not null:
                 return ChannelMessages.ReadBody<AppActionArgs>(args) is { } action && Apps.Request(action) is { } started
-                    ? Ok(await ChangedAsync(Task.FromResult(started), r => $"arcane.action {action.Action} {action.Project ?? action.Container}{(action.DiscardWritable ? " (writable layer discarded)" : "")}: {r.State}"))
+                    ? Ok(await ChangedAsync(Task.FromResult(started), r => $"arcane.action {action.Action} {action.Project ?? action.Container}{(action is { DiscardWritable: true, Action: AppAction.Redeploy } ? " (writable layer discarded)" : "")}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result

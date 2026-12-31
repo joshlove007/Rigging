@@ -433,7 +433,7 @@ internal sealed class FakeDocker : IAgentOperations
 
         return WritableFails.Contains(container.Name)
             ? throw new HttpRequestException("Docker answered 500.")
-            : Writable.GetValueOrDefault(container.Name) ?? new WritableLayer(container.Name, 0, 0, [], 0);
+            : Writable.GetValueOrDefault(container.Name) ?? new WritableLayer(container.Name, 0, [], 0);
     }
 
     public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>

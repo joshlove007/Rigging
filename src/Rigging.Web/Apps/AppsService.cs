@@ -47,13 +47,17 @@ public sealed record AppExtras(
     string? Problem, string? ProjectUrl, IReadOnlyList<ContainerLink> ContainerUrls, string? ComposeFileName,
     string? Compose, string? Env, IReadOnlyList<AppEvent> History);
 
+/// <param name="Report">Null when the agent couldn't be asked; <see cref="Problem"/> says why.</param>
+public sealed record WritableCheck(WritableReport? Report, string? Problem = null);
+
 public sealed record AppList(IReadOnlyList<AppDetails> Apps, IReadOnlyList<string> Notes);
 
 /// <summary>
 /// The apps on every host and start, stop, restart and redeploy through each host's Arcane, audited.
 /// </summary>
-public sealed class AppsService(
-    IServiceScopeFactory scopes, AgentConnections agents, StatusService status, InventoryRefresh inventory, TimeProvider time)
+public sealed partial class AppsService(
+    IServiceScopeFactory scopes, AgentConnections agents, StatusService status, InventoryRefresh inventory, TimeProvider time,
+    ILogger<AppsService> log)
 {
     /// <summary>What the Arcane API key needs for everything Rigging does. A missing one is named when it's used.</summary>
     public static readonly IReadOnlyList<string> ArcanePermissions =
@@ -138,47 +142,65 @@ public sealed class AppsService(
         return result;
     }
 
-    /// <summary>What the app's containers keep in their writable layers, which a redeploy can lose.</summary>
-    public async Task<WritableReport> WritableAsync(string hostId, string appId, CancellationToken ct)
+    /// <summary>What the app's containers keep in their writable layers, which a redeploy can lose. Never throws.</summary>
+    public async Task<WritableCheck> WritableAsync(string hostId, string appId, CancellationToken ct)
     {
-        var report = await status.GetAsync(ct);
-        if (report.Apps.FirstOrDefault(a => a.Status.HostId == hostId && a.Status.AppId == appId) is not { } row)
-        {
-            return new([], "There's no such app.");
-        }
-
-        var args = row.Status.Kind == AppKind.Compose
-            ? new WritableArgs(Project: appId["compose:".Length..])
-            : new WritableArgs(Container: appId["container:".Length..]);
         try
         {
-            // Docker sums the layer's size on the spot, which can take a while for a big one.
-            return await agents.AskAsync<WritableReport>(hostId, AgentOps.InventoryWritable, args, ct, TimeSpan.FromSeconds(90));
+            var report = await status.GetAsync(ct);
+            if (report.Apps.FirstOrDefault(a => a.Status.HostId == hostId && a.Status.AppId == appId) is not { } row)
+            {
+                return new(null, "There's no such app.");
+            }
+
+            var args = row.Status.Kind == AppKind.Compose
+                ? new WritableArgs(Project: appId["compose:".Length..])
+                : new WritableArgs(Container: appId["container:".Length..]);
+            return new(await agents.AskAsync<WritableReport>(hostId, AgentOps.InventoryWritable, args, ct, TimeSpan.FromSeconds(60)));
         }
         catch (AgentCallException e)
         {
-            return new([], e.Code == ChannelErrors.OpNotAllowed
-                ? "This host's agent can't check that yet; update it."
-                : AgentMessages.Describe(e.Code));
+            return new(null, e.Code == ChannelErrors.OpNotAllowed ? "this host's agent can't check yet" : AgentMessages.Describe(e.Code));
+        }
+#pragma warning disable CA1031 // The confirmation must still open; the agent checks again before it redeploys.
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            LogCheckFailed(e);
+            return new(null, "something went wrong; see Rigging's log");
         }
     }
 
-    /// <summary>The confirmation for a redeploy: whether anything would be lost, and the button that goes ahead.</summary>
-    /// <param name="Discard">The button redeploys anyway, discarding what the writable layers keep.</param>
-    public static (string Message, string Yes, bool Discard) RedeployPrompt(WritableReport layers)
+    /// <summary>The confirmation for a redeploy: what would be lost, and the button that goes ahead.</summary>
+    /// <returns>
+    /// <c>Discard</c> when the button redeploys anyway, discarding what the writable layers keep. A check that couldn't
+    /// run discards nothing: the agent checks again just before, and refuses if anything would be lost.
+    /// </returns>
+    public static (string Message, string Yes, bool Discard) RedeployPrompt(WritableCheck check)
     {
-        ArgumentNullException.ThrowIfNull(layers);
+        ArgumentNullException.ThrowIfNull(check);
         const string Plain = "Pulls newer images and recreates the containers. It's unavailable while that runs.";
+        const string Loses = "A redeploy can recreate the containers, which loses what's kept there.";
+        if (check.Report is not { } layers)
+        {
+            return ($"{Plain} Rigging couldn't check what the containers keep outside their volumes ({check.Problem}), so the "
+                + "agent checks just before and stops if anything would be lost.", "Redeploy", false);
+        }
+
+        var unknown = layers.Problem is { } problem ? $" {problem}" : "";
         if (layers.Kept.Count > 0)
         {
-            return ($"Rigging holds this back: {layers.Describe()}. A redeploy can recreate the containers, which loses that. "
-                + "Move it to a volume first, or redeploy anyway.", "Redeploy anyway", true);
+            return ($"Rigging holds this back: {layers.Describe()}.{unknown} {Loses} Move it to a volume first, or redeploy anyway.",
+                "Redeploy anyway", true);
         }
 
-        return layers.Problem is { } problem
-            ? ($"{Plain} Rigging couldn't check what the containers keep outside their volumes: {problem}", "Redeploy anyway", true)
+        return layers.Problem is not null
+            ? ($"Rigging holds this back:{unknown} {Loses} Redeploy anyway only if nothing there matters.", "Redeploy anyway", true)
             : ($"{Plain} The containers keep nothing outside their volumes that this would lose.", "Redeploy", false);
     }
+
+    [LoggerMessage(LogLevel.Warning, "Checking an app's writable layers failed")]
+    private partial void LogCheckFailed(Exception e);
 
     /// <summary>Arcane links, the masked compose file and what has been done to the app.</summary>
     public async Task<AppExtras?> GetExtrasAsync(string hostId, string appId, CancellationToken ct)
