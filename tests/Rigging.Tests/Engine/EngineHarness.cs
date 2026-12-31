@@ -127,6 +127,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
+            DirectoryApp = h.App.Services.GetRequiredService<Rigging.Contracts.DirectoryRecipe>(),
             Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, Rigging.Contracts.ComposeArgs.Context(pairing.HostId)),
             AlertsWorking = () => h.AgentAlertsWorking,
         };

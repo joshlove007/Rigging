@@ -1,0 +1,25 @@
+name: "ship-directory"
+services:
+  ship-directory:
+    image: {{image}}
+    container_name: ship-directory
+    hostname: dc1
+    restart: unless-stopped
+    environment:
+      SD_REALM: "{{realm}}"
+      SD_FIRST_USER: "{{firstUser}}"
+    ports:
+      - "{{ldap}}:389"
+      - "{{ldaps}}:636"
+    volumes:
+      - data:/data
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      com.getarcaneapp.arcane.updater: "false"
+networks:
+  default:
+    name: "ship-directory_default_${RIGGING_NETWORK_SUFFIX}"
+volumes:
+  data:
+    name: "ship-directory_data_${RIGGING_VOLUME_SUFFIX}"
