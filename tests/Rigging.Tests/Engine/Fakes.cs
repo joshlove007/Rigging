@@ -469,8 +469,12 @@ internal sealed class FakeDocker : IAgentOperations
     public Task<HostFacts> HostFactsAsync(CancellationToken ct) =>
         Task.FromResult(new HostFacts("0.1.0", "Linux", "x64", "fake-docker 1.0", null, 1000, DateTimeOffset.UtcNow));
 
+    /// <summary>How many of the next inspects fail, as when Docker or its proxy is briefly away.</summary>
+    public int InspectFails { get; set; }
+
     public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
-        Task.FromResult(Containers().FirstOrDefault(c => c.Name == idOrName || c.Id == idOrName));
+        InspectFails-- > 0 ? Task.FromException<ContainerInfo?>(new HttpRequestException("Docker answered 502."))
+            : Task.FromResult(Containers().FirstOrDefault(c => c.Name == idOrName || c.Id == idOrName));
 
     /// <summary>What a container keeps in its writable layer, by name; any other has nothing there.</summary>
     public Dictionary<string, WritableLayer> Writable { get; } = [];
@@ -545,7 +549,20 @@ internal sealed class FakeGluetun : HttpMessageHandler
 
     public System.Collections.Concurrent.ConcurrentQueue<(string Line, string? Key)> Requests { get; } = new();
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    /// <summary>When set, answers wait for it, like a read still under way.</summary>
+    public TaskCompletionSource? Hold { get; set; }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (Hold is { } hold)
+        {
+            await hold.Task.WaitAsync(cancellationToken);
+        }
+
+        return Answer(request);
+    }
+
+    private HttpResponseMessage Answer(HttpRequestMessage request)
     {
         var key = request.Headers.TryGetValues("X-API-Key", out var values) ? values.Single() : null;
         Requests.Enqueue(($"{request.Method} {request.RequestUri}", key));
@@ -556,7 +573,7 @@ internal sealed class FakeGluetun : HttpMessageHandler
 
         if (server.ApiKey is not null && server.ApiKey != key)
         {
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
         }
 
         var body = request.RequestUri.AbsolutePath switch
@@ -567,7 +584,6 @@ internal sealed class FakeGluetun : HttpMessageHandler
             "/v1/openvpn/portforwarded" when server.Old => server.Ports,
             _ => null,
         };
-        return Task.FromResult(body is null ? new HttpResponseMessage(HttpStatusCode.NotFound)
-            : FakeAzure.Json(HttpStatusCode.OK, body));
+        return body is null ? new HttpResponseMessage(HttpStatusCode.NotFound) : FakeAzure.Json(HttpStatusCode.OK, body);
     }
 }

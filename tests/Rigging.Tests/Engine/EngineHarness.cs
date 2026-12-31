@@ -216,6 +216,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             {
                 Poll = TimeSpan.FromMilliseconds(5),
                 WaitForVpn = TimeSpan.FromSeconds(1),
+                ConfirmFor = TimeSpan.FromMilliseconds(200),
             },
         };
         h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, h.Edge, router, images, vpn]);

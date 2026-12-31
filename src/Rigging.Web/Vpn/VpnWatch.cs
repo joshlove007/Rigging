@@ -34,10 +34,13 @@ public sealed record VpnProblem(VpnProblemKind Kind, string Container, string De
 }
 
 /// <summary>One host's VPN containers as the page shows them.</summary>
+/// <param name="Report">The agent's reading, or null when there's none that still says something.</param>
+/// <param name="ReadAt">When <paramref name="Report"/> arrived.</param>
 /// <param name="Note">Why the control servers weren't read at all; null otherwise.</param>
 public sealed record VpnHost(
     string HostId, string HostName, bool Connected, IReadOnlyList<VpnContainer> Vpns, IReadOnlyList<ContainerInfo> Orphans,
-    VpnReport? Report, IReadOnlyList<VpnProblem> Problems, IReadOnlyList<IPAddress> TypedAddresses, string? Note);
+    VpnReport? Report, DateTimeOffset? ReadAt, IReadOnlyList<VpnProblem> Problems, IReadOnlyList<IPAddress> TypedAddresses,
+    string? Note);
 
 /// <summary>
 /// The VPN containers on every host. Each stored inventory is looked at for who rides which VPN (kept by container name
@@ -58,6 +61,9 @@ public sealed partial class VpnWatch(
     /// <summary>How old a control server reading may get while nothing about the VPN containers changed.</summary>
     public static readonly TimeSpan ReadEvery = TimeSpan.FromMinutes(5);
 
+    /// <summary>A reading older than this says nothing about now: it's shown as not checked.</summary>
+    public static readonly TimeSpan StaleAfter = ReadEvery * 3;
+
     /// <summary>An app without a network for this long is said; a restart in progress passes first.</summary>
     public static readonly TimeSpan LostFor = TimeSpan.FromMinutes(2);
 
@@ -71,9 +77,11 @@ public sealed partial class VpnWatch(
     private readonly ConcurrentDictionary<string, Live> _hosts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Task> _reading = new(StringComparer.Ordinal);
 
+    /// <param name="Signature">The gluetun containers as the latest inventory has them.</param>
+    /// <param name="ReadFor">The <paramref name="Signature"/> the report was read for; null when one is wanted.</param>
     private sealed record Live(
-        InventorySnapshot Snapshot, VpnReport? Report = null, string? Signature = null, DateTimeOffset ReadAt = default,
-        string? Note = null, IReadOnlyList<VpnProblem>? Problems = null);
+        InventorySnapshot Snapshot, string Signature, VpnReport? Report = null, string? ReadFor = null,
+        DateTimeOffset ReadAt = default, string? Note = null, IReadOnlyList<VpnProblem>? Problems = null);
 
     internal sealed record Open(DateTimeOffset Since, bool Announced = false);
 
@@ -113,14 +121,14 @@ public sealed partial class VpnWatch(
         var now = time.GetUtcNow();
         var gluetun = VpnContainers.Find(snapshot).Where(c => VpnContainers.IsGluetun(c.Image.Reference)).ToList();
         var signature = string.Join('|', gluetun.Select(c => $"{c.Name}:{c.Id}:{c.State}:{c.Runtime?.StartedAt:O}"));
-        var live = _hosts.AddOrUpdate(hostId, _ => new Live(snapshot),
+        var live = _hosts.AddOrUpdate(hostId, _ => new Live(snapshot, signature),
             (_, old) => old.Signature == signature
                 ? old with { Snapshot = snapshot }
                 // A reading of containers that changed since says nothing about them now.
-                : old with { Snapshot = snapshot, Report = null, Signature = null, Note = null });
+                : old with { Snapshot = snapshot, Signature = signature, Report = null, ReadFor = null, Note = null });
         await EvaluateAsync(hostId, ct);
 
-        if (gluetun.Count > 0 && (live.Signature != signature || now - live.ReadAt >= ReadEvery))
+        if (gluetun.Count > 0 && (live.ReadFor != signature || now - live.ReadAt >= ReadEvery))
         {
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (_reading.TryAdd(hostId, done.Task))
@@ -154,11 +162,32 @@ public sealed partial class VpnWatch(
     public async Task ForgetReadingAsync(string hostId, CancellationToken ct)
     {
         await SettledAsync(hostId).WaitAsync(ct);
-        if (_hosts.TryGetValue(hostId, out var live))
-        {
-            _hosts[hostId] = live with { Signature = null };
-        }
+        Change(hostId, live => live with { ReadFor = null });
     }
+
+    // Changes a host's entry without undoing what another thread put there meanwhile. False when it has none, or
+    // <paramref name="change"/> gives null.
+    private bool Change(string hostId, Func<Live, Live?> change)
+    {
+        while (_hosts.TryGetValue(hostId, out var live))
+        {
+            if (change(live) is not { } next)
+            {
+                return false;
+            }
+
+            if (_hosts.TryUpdate(hostId, next, live))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // The reading that still says something: recent, from an agent that's connected.
+    private VpnReport? Current(string hostId, Live? live) =>
+        live?.Report is { } report && agents.IsConnected(hostId) && time.GetUtcNow() - live.ReadAt < StaleAfter ? report : null;
 
     private async Task ReadAsync(string hostId, string signature)
     {
@@ -178,9 +207,12 @@ public sealed partial class VpnWatch(
         // The agent's word: nothing here may be null.
         report = report is { Vpns: { } vpns } ? report with { Vpns = [.. vpns.OfType<VpnReading>()] } : null;
 
-        if (_hosts.TryGetValue(hostId, out var live))
+        // Dropped when the containers changed while it was read: the next inventory asks again.
+        var at = time.GetUtcNow();
+        if (Change(hostId, live => live.Signature == signature
+            ? live with { Report = report, ReadFor = signature, ReadAt = at, Note = note }
+            : null))
         {
-            _hosts[hostId] = live with { Report = report, Signature = signature, ReadAt = time.GetUtcNow(), Note = note };
             await EvaluateAsync(hostId, CancellationToken.None);
         }
     }
@@ -209,15 +241,16 @@ public sealed partial class VpnWatch(
             }
 
             var typed = await PublicAddressSettings.GetAsync(db, ct);
-            var vpns = VpnRules.Read(live.Snapshot, live.Report);
+            var report = Current(hostId, live);
+            var vpns = VpnRules.Read(live.Snapshot, report);
             if (row is null && vpns.Count == 0)
             {
-                _hosts[hostId] = live with { Problems = [] };
+                Change(hostId, l => l with { Problems = [] });
                 return;
             }
 
             var now = time.GetUtcNow();
-            var found = Find(watch, vpns, live.Snapshot, live.Report, typed);
+            var found = Find(watch, vpns, live.Snapshot, report, typed);
             Remember(watch, vpns, live.Snapshot);
 
             var open = new Dictionary<string, Open>(StringComparer.Ordinal);
@@ -242,7 +275,7 @@ public sealed partial class VpnWatch(
             {
                 if (name.StartsWith($"{VpnProblemKind.ExitAtHome}:", StringComparison.Ordinal) && !open.ContainsKey(name)
                     && vpns.FirstOrDefault(v => $"{VpnProblemKind.ExitAtHome}:{v.Container.Name}" == name) is { } unread
-                    && VpnRules.Exit(VpnRules.Reading(live.Report, unread.Container.Name), live.Report, typed).Check == ExitCheck.NotChecked)
+                    && VpnRules.Exit(VpnRules.Reading(report, unread.Container.Name), report, typed).Check == ExitCheck.NotChecked)
                 {
                     open[name] = state;
                 }
@@ -272,7 +305,7 @@ public sealed partial class VpnWatch(
             row.Value = JsonSerializer.Serialize(watch with { Problems = open });
             row.UpdatedAt = now;
             await db.SaveChangesAsync(CancellationToken.None);
-            _hosts[hostId] = (_hosts.GetValueOrDefault(hostId) ?? live) with { Problems = found };
+            Change(hostId, l => l with { Problems = found });
         }
         finally
         {
@@ -399,16 +432,18 @@ public sealed partial class VpnWatch(
             }
 
             var live = _hosts.GetValueOrDefault(host.Id);
-            var vpns = VpnRules.Read(snapshot, live?.Report);
+            var report = Current(host.Id, live);
+            var vpns = VpnRules.Read(snapshot, report);
             var watch = Read(watches.GetValueOrDefault(KeyPrefix + host.Id)?.Value);
-            var problems = Find(watch, vpns, snapshot, live?.Report, typed);
+            var problems = Find(watch, vpns, snapshot, report, typed);
             var orphans = VpnRules.Orphans(snapshot);
             if (vpns.Count == 0 && problems.Count == 0 && orphans.Count == 0)
             {
                 continue;
             }
 
-            list.Add(new(host.Id, host.Name, agents.IsConnected(host.Id), vpns, orphans, live?.Report, problems, typed, live?.Note));
+            list.Add(new(host.Id, host.Name, agents.IsConnected(host.Id), vpns, orphans, report, report is null ? null : live!.ReadAt,
+                problems, typed, live?.Note));
         }
 
         return list;

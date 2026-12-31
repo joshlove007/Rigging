@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Contracts;
@@ -20,6 +21,9 @@ internal sealed class VpnRestart(
     internal TimeSpan WaitForVpn { get; init; } = TimeSpan.FromSeconds(90);
 
     internal TimeSpan Poll { get; init; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long to look for the VPN's new start time when Arcane didn't confirm its restart.</summary>
+    internal TimeSpan ConfirmFor { get; init; } = TimeSpan.FromSeconds(30);
 
     public void Dispose() => handler.Dispose();
 
@@ -60,23 +64,52 @@ internal sealed class VpnRestart(
     {
         using var http = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(5) };
         var client = new ArcaneClient(http, new Uri(settings.Url!), settings.Environment, settings.ReadApiKey()!);
-        await client.ContainerActionAsync(vpn.Id, "restart", ct);
-        var note = await WaitAsync(vpn, plan, ct);
         var done = new List<string>();
         var failed = new List<string>();
-        foreach (var rider in plan.Riders)
+        var note = "";
+        // From the VPN's restart on, however this ends, the apps left without a network are named.
+        try
         {
             try
             {
-                await client.ContainerActionAsync(rider.Id, "restart", ct);
-                done.Add(rider.Name);
+                await client.ContainerActionAsync(vpn.Id, "restart", ct);
             }
-            catch (Exception e) when (e is ArcaneException or HttpRequestException or IOException
-                || (e is OperationCanceledException && !ct.IsCancellationRequested))
+            catch (Exception e) when (IsFailedCall(e, ct))
             {
-                await log.WriteLineAsync($"vpn.restart {ReadCommands.TerminalSafe(rider.Name)}: {ReadCommands.TerminalSafe(e.Message)}".AsMemory(), ct);
-                failed.Add(rider.Name);
+                await LogAsync(vpn.Name, e);
+                // Only the answer may have been lost, which leaves every app with no network.
+                if (!await RestartedAsync(vpn, ct))
+                {
+                    var why = e is ArcaneException or ArcaneUnreachableException ? $" {e.Message}" : "";
+                    throw new AgentRefusal($"Arcane didn't confirm restarting {vpn.Name}, and it doesn't look restarted.{why}"
+                        + (plan.Riders.Count == 0 ? ""
+                            : $" Its apps weren't restarted. If it did restart, {Names(plan.Riders)} have no network until they're restarted."));
+                }
+
+                note = " Arcane didn't confirm that restart, but it did start again.";
             }
+
+            note += await WaitAsync(vpn, plan, ct);
+            foreach (var rider in plan.Riders)
+            {
+                try
+                {
+                    await client.ContainerActionAsync(rider.Id, "restart", ct);
+                    done.Add(rider.Name);
+                }
+                catch (Exception e) when (IsFailedCall(e, ct))
+                {
+                    await LogAsync(rider.Name, e);
+                    failed.Add(rider.Name);
+                }
+            }
+        }
+        catch (Exception e) when (e is not AgentRefusal)
+        {
+            await LogAsync(vpn.Name, e);
+            var stranded = plan.Riders.Where(r => !done.Contains(r.Name)).ToList();
+            throw new AgentRefusal($"Restarting {vpn.Name} and its apps didn't finish."
+                + (stranded.Count == 0 ? "" : $" {Names(stranded)} may have no network until restarted."));
         }
 
         return failed.Count == 0
@@ -85,13 +118,58 @@ internal sealed class VpnRestart(
                 + (done.Count == 0 ? "" : $" Restarted {string.Join(", ", done)}."));
     }
 
+    // A call that failed or timed out, as opposed to the job being stopped.
+    private static bool IsFailedCall(Exception e, CancellationToken ct) =>
+        e is ArcaneException or HttpRequestException or IOException or JsonException
+        || (e is OperationCanceledException && !ct.IsCancellationRequested);
+
+    private static string Names(IEnumerable<ContainerInfo> containers) => string.Join(", ", containers.Select(c => c.Name));
+
+    private Task LogAsync(string container, Exception e) => log.WriteLineAsync(
+        $"vpn.restart {ReadCommands.TerminalSafe(container)}: {ReadCommands.TerminalSafe((e as ArcaneException)?.Detail ?? e.Message)}");
+
+    // Null when Docker couldn't be asked just now.
+    private async Task<ContainerInfo?> LookAsync(ContainerInfo vpn, CancellationToken ct)
+    {
+        try
+        {
+            return await docker().InventoryGetAsync(vpn.Id, ct);
+        }
+        catch (Exception e) when (IsFailedCall(e, ct))
+        {
+            await LogAsync(vpn.Name, e);
+            return null;
+        }
+    }
+
+    // Whether the container has started again since the request was read.
+    private async Task<bool> RestartedAsync(ContainerInfo vpn, CancellationToken ct)
+    {
+        var until = time.GetUtcNow() + ConfirmFor;
+        while (true)
+        {
+            if (await LookAsync(vpn, ct) is { State: ContainerState.Running, Runtime.StartedAt: { } started }
+                && started != vpn.Runtime?.StartedAt)
+            {
+                return true;
+            }
+
+            if (time.GetUtcNow() >= until)
+            {
+                return false;
+            }
+
+            await Task.Delay(Poll, ct);
+        }
+    }
+
     // Running and past "starting". An unhealthy one still gets its apps restarted: they have no network either way.
     private async Task<string> WaitAsync(ContainerInfo vpn, Plan plan, CancellationToken ct)
     {
         var until = time.GetUtcNow() + WaitForVpn;
         while (true)
         {
-            var now = await docker().InventoryGetAsync(vpn.Id, ct);
+            var now = await LookAsync(vpn, ct);
             if (now is { State: ContainerState.Running, Health: HealthState.Healthy or HealthState.None })
             {
                 return "";
@@ -109,8 +187,9 @@ internal sealed class VpnRestart(
                     return $" {vpn.Name} hasn't reported healthy yet.";
                 }
 
-                throw new AgentRefusal($"{vpn.Name} didn't start again, so its apps weren't restarted"
-                    + (plan.Riders.Count == 0 ? "." : $": {string.Join(", ", plan.Riders.Select(r => r.Name))} have no network until it runs and they're restarted."));
+                var what = now is null ? $"Rigging couldn't check that {vpn.Name} came back" : $"{vpn.Name} didn't start again";
+                throw new AgentRefusal($"{what}, so its apps weren't restarted"
+                    + (plan.Riders.Count == 0 ? "." : $": {Names(plan.Riders)} have no network until it runs and they're restarted."));
             }
 
             await Task.Delay(Poll, ct);

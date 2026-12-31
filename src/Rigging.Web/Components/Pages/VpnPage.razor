@@ -116,7 +116,12 @@ else
                             <dt>Forwarded port</dt>
                             <dd>@Port(reading)</dd>
                             <dt>Home address</dt>
-                            <dd>@(gluetun && host.Report is null ? "Not checked yet." : exit.Why)</dd>
+                            <dd>@(gluetun && host.Report is null ? "Not checked." : exit.Why)</dd>
+                            @if (reading is not null && host.ReadAt is { } readAt)
+                            {
+                                <dt>Checked</dt>
+                                <dd><LocalTime Value="readAt.UtcDateTime" /></dd>
+                            }
                         </dl>
 
                         @if (vpn.Riders.Count == 0)

@@ -887,10 +887,14 @@ asks for a key (gluetun 3.42 and newer do for every request), save its address a
 servers*. Rigging never reads a VPN container's environment or logs, where its keys are.
 
 **The leak check.** The agent reads the public address its host goes out from (two of `api.ipify.org`,
-`checkip.amazonaws.com` and `ipv4.icanhazip.com` have to agree), and Rigging compares gluetun's address with that and
-with the addresses under *Settings > Address and framing*. Apps that use the VPN's network go out where it does. The
-address gluetun reports is the one it looked up when its tunnel last connected. Only IPv4 is read for your own network, so
-an IPv6 exit is shown as not checked unless you've typed your IPv6 address. It's checked about every 5 minutes.
+`checkip.amazonaws.com` and `ipv4.icanhazip.com` have to agree), and Rigging compares gluetun's address with that. Apps
+that use the VPN's network go out where it does. The address gluetun reports is the one it looked up when its tunnel last
+connected. It's checked about every 5 minutes.
+
+When it can't be sure, it says **Leak not checked**, never **Not leaking**: the agent couldn't read your address, the VPN
+is off, the exit is IPv6 (only your IPv4 address is read), the agent isn't connected, or the last reading is more than 15
+minutes old. The addresses under *Settings > Address and framing* count as yours too: an exit that matches one is a leak,
+but differing from them proves nothing.
 
 **Alerts and Attention.** A VPN that goes out from your own address, or an app that used a VPN and now has its own
 network, always alerts. An app left with no network (its VPN container restarted, stopped or was recreated) is said after
@@ -900,7 +904,7 @@ VPN, say so on the VPN page and Rigging stops warning about it.
 **Restart VPN and its apps** restarts the VPN container, waits for it to start (up to 90 seconds for its health check),
 then restarts each app that uses its network and is running (or that Docker couldn't start); stopped ones stay stopped.
 It needs [Arcane](#arcane) on that
-host, with a key that may restart containers. An app that was left pointing at a recreated VPN container has to be
+host, with a key that may restart containers. If a step fails, the message names the apps that may have no network. An app that was left pointing at a recreated VPN container has to be
 redeployed: a restart can't fix it.
 
 ## Drift

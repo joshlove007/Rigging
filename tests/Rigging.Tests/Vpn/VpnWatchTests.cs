@@ -46,6 +46,11 @@ public sealed class VpnWatchTests
     [InlineData("198.51.100.20", "203.0.113.7", null, ExitCheck.Away)]
     [InlineData("198.51.100.20", null, "198.51.100.20", ExitCheck.Home)]
     [InlineData("198.51.100.20", null, null, ExitCheck.NotChecked)]
+    // The home read failed: a typed address that differs proves nothing.
+    [InlineData("198.51.100.20", null, "203.0.113.9", ExitCheck.NotChecked)]
+    // Only IPv4 is read, so a typed IPv6 address can show home and never away.
+    [InlineData("2001:db8::5", "203.0.113.7", "2001:db8::9", ExitCheck.NotChecked)]
+    [InlineData("2001:db8::5", "203.0.113.7", "2001:db8::5", ExitCheck.Home)]
     [InlineData("2001:db8::5", "203.0.113.7", null, ExitCheck.NotChecked)]
     [InlineData(null, "203.0.113.7", null, ExitCheck.NotChecked)]
     public void The_exit_is_compared_with_the_addresses_read_and_typed_of_its_own_family(
@@ -55,6 +60,74 @@ public sealed class VpnWatchTests
             typed is null ? [] : [IPAddress.Parse(typed)]);
         Assert.Equal(expected, verdict.Check);
     }
+
+    [Fact]
+    public void An_address_looked_up_before_the_vpn_stopped_shows_nothing()
+    {
+        var verdict = VpnRules.Exit(new VpnReading("gluetun", null, "198.51.100.20", Status: "stopped"),
+            new VpnReport(T0, "203.0.113.7", null, []), []);
+        Assert.Equal(ExitCheck.NotChecked, verdict.Check);
+    }
+
+    [Fact]
+    public async Task A_reading_is_not_shown_once_its_old_or_the_agent_is_gone()
+    {
+        await using var h = await StartReadingAsync();
+        var time = new Fixed(DateTimeOffset.UtcNow);
+        using var watch = Watching(h, time);
+        await watch.ObserveAsync(h.HostId, await SnapshotAsync(h), h.Ct);
+        await watch.SettledAsync(h.HostId);
+        var host = Assert.Single(await watch.ListAsync(h.Ct));
+        Assert.NotNull(host.Report);
+        Assert.Equal(time.Now, host.ReadAt);
+
+        time.Now += VpnWatch.StaleAfter;
+        host = Assert.Single(await watch.ListAsync(h.Ct));
+        Assert.Null(host.Report);
+        Assert.Null(host.ReadAt);
+
+        time.Now -= VpnWatch.StaleAfter;
+        h.Get<AgentConnections>().Disconnect(h.HostId);
+        Assert.Null(Assert.Single(await watch.ListAsync(h.Ct)).Report);
+    }
+
+    [Fact]
+    public async Task A_reading_under_way_while_the_containers_change_is_dropped()
+    {
+        await using var h = await StartReadingAsync();
+        var hold = h.Gluetun.Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var watch = Watching(h, TimeProvider.System);
+        var before = await SnapshotAsync(h);
+        await watch.ObserveAsync(h.HostId, before, h.Ct);
+
+        // Recreated while the control server hasn't answered yet.
+        await watch.ObserveAsync(h.HostId, before with { Containers = [Vpn(T0.AddHours(1))] }, h.Ct);
+        hold.SetResult();
+        await watch.SettledAsync(h.HostId);
+
+        Assert.Null(Assert.Single(await watch.ListAsync(h.Ct)).Report);
+
+        // The next look reads it again.
+        await watch.ObserveAsync(h.HostId, before with { Containers = [Vpn(T0.AddHours(1))] }, h.Ct);
+        await watch.SettledAsync(h.HostId);
+        Assert.NotNull(Assert.Single(await watch.ListAsync(h.Ct)).Report);
+    }
+
+    private static async Task<EngineHarness> StartReadingAsync()
+    {
+        var h = await EngineHarness.StartAsync();
+        h.Docker.Containers = () => [Vpn(T0, ports: [new PortBinding("0.0.0.0", 8000, 8000, "tcp")])];
+        h.Gluetun.Servers["192.168.1.10:8000"] = new();
+        // The inventory record the list is made from, stored without the app's own watch looking at it.
+        Assert.True(await h.Get<InventoryRefresh>().SaveAsync(
+            h.HostId, await h.Docker.HostFactsAsync(h.Ct), await SnapshotAsync(h), h.Ct));
+        return h;
+    }
+
+    private static Task<InventorySnapshot> SnapshotAsync(EngineHarness h) => h.Docker.InventoryListAsync(h.Ct);
+
+    private static VpnWatch Watching(EngineHarness h, TimeProvider time) => new(
+        h.Get<IServiceScopeFactory>(), h.Get<AgentConnections>(), time, h.Get<ILogger<VpnWatch>>());
 
     [Fact]
     public async Task A_vpn_going_out_from_home_is_alerted_once_whatever_the_switches_say()

@@ -86,6 +86,73 @@ public sealed class VpnRestartTests
         Assert.Equal(["id-gluetun", "id-qbittorrent"], Restarted(h));
     }
 
+    [Fact]
+    public async Task A_vpn_that_started_again_though_arcane_didnt_confirm_it_still_gets_its_apps_restarted()
+    {
+        await using var h = await StartAsync();
+        var started = DateTimeOffset.UnixEpoch;
+        h.Docker.Containers = () => [Vpn() with { Runtime = new ContainerRuntime(0, false, started, null, false) }, Rider("qbittorrent")];
+        h.Arcane.Backups = (_, path, _) =>
+        {
+            if (!path.Contains("id-gluetun", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            started = started.AddHours(1);
+            return (System.Net.HttpStatusCode.InternalServerError, "{}");
+        };
+
+        var result = await RestartAsync(h);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Contains("Arcane didn't confirm that restart, but it did start again.", result.Message, StringComparison.Ordinal);
+        Assert.Equal(["id-gluetun", "id-qbittorrent"], Restarted(h));
+    }
+
+    [Fact]
+    public async Task A_vpn_restart_arcane_fails_names_the_apps_that_may_have_no_network()
+    {
+        await using var h = await StartAsync();
+        h.Docker.Containers = () => [Vpn(), Rider("qbittorrent"), Rider("sonarr")];
+        h.Arcane.Backups = (_, _, _) => (System.Net.HttpStatusCode.InternalServerError, "{}");
+
+        var result = await RestartAsync(h);
+
+        Assert.False(result.Ok);
+        Assert.Contains("Arcane didn't confirm restarting gluetun", result.Message, StringComparison.Ordinal);
+        Assert.Contains("qbittorrent, sonarr have no network until they're restarted.", result.Message, StringComparison.Ordinal);
+        Assert.Equal(["id-gluetun"], Restarted(h));
+    }
+
+    [Fact]
+    public async Task A_docker_error_while_the_vpn_comes_back_is_waited_out()
+    {
+        await using var h = await StartAsync();
+        h.Docker.Containers = () => [Vpn(), Rider("qbittorrent")];
+        h.Docker.InspectFails = 3;
+
+        var result = await RestartAsync(h);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(["id-gluetun", "id-qbittorrent"], Restarted(h));
+    }
+
+    [Fact]
+    public async Task A_vpn_that_cant_be_checked_in_time_names_the_apps_left_alone()
+    {
+        await using var h = await StartAsync();
+        h.Docker.Containers = () => [Vpn(), Rider("qbittorrent")];
+        h.Docker.InspectFails = int.MaxValue;
+
+        var result = await RestartAsync(h);
+
+        Assert.False(result.Ok);
+        Assert.Contains("couldn't check that gluetun came back", result.Message, StringComparison.Ordinal);
+        Assert.Contains("qbittorrent", result.Message, StringComparison.Ordinal);
+        Assert.Equal(["id-gluetun"], Restarted(h));
+    }
+
     [Theory]
     [InlineData("web")]
     [InlineData("nothing")]

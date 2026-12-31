@@ -79,8 +79,9 @@ public static class VpnRules
     }
 
     /// <summary>
-    /// Compares where the VPN goes out with this network's own addresses: the one the host's agent reads, and the ones
-    /// the admin typed as public.
+    /// Compares where the VPN goes out with this network's own addresses. The ones the admin typed can only show it's at
+    /// home: they are where app names should point, and may be old or another place's. Only the address the host's agent
+    /// read itself, of the same family, shows it's away. When that's unsure, it says so.
     /// </summary>
     public static ExitVerdict Exit(VpnReading? reading, VpnReport? report, IReadOnlyList<IPAddress> typed)
     {
@@ -100,22 +101,25 @@ public static class VpnRules
             return new(ExitCheck.NotChecked, "Gluetun doesn't know its public address yet.");
         }
 
-        var home = new List<IPAddress>(typed);
-        if (IPAddress.TryParse(report?.HomeAddress, out var read))
-        {
-            home.Add(read);
-        }
-
-        if (home.Contains(exit))
+        var read = IPAddress.TryParse(report?.HomeAddress, out var address) ? address : null;
+        if (exit.Equals(read) || typed.Contains(exit))
         {
             return new(ExitCheck.Home, $"It goes out from {exit}, which is this network's own address.");
         }
 
-        // Only an address of the same family says anything: an IPv6 exit isn't "not home" because the IPv4 differs.
-        var comparable = home.Where(a => a.AddressFamily == exit.AddressFamily).ToList();
-        return comparable.Count > 0
-            ? new(ExitCheck.Away, $"Not this network's address ({string.Join(", ", comparable.Distinct())}).")
-            : new(ExitCheck.NotChecked, report?.HomeProblem
-                ?? "There's no address of this network to compare with. Add it under Settings > Address and framing.");
+        // Gluetun looked its address up when the tunnel last connected, so it says nothing while the VPN is off.
+        if (reading.Status is { } status && status != "running")
+        {
+            return new(ExitCheck.NotChecked, "Gluetun says its VPN isn't running.");
+        }
+
+        if (read is not null && read.AddressFamily == exit.AddressFamily)
+        {
+            return new(ExitCheck.Away, $"Not this network's address ({read}).");
+        }
+
+        return new(ExitCheck.NotChecked, read is null
+            ? report?.HomeProblem ?? "This network's own address couldn't be read."
+            : "Only this network's IPv4 address is read, so an IPv6 exit can't be checked.");
     }
 }
