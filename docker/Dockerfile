@@ -44,9 +44,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 # Ubuntu chiseled: no shell, no package manager, runs as the non-root "app" user.
 FROM mcr.microsoft.com/dotnet/aspnet:11.0-resolute-chiseled
-# Which OwnWaters library commit this image was built with (the submodule pointer).
+# Which OwnWaters library commit this image was built with (the submodule pointer), and its release tag if it has one,
+# which the System page shows.
 ARG LIB_REF=unknown
+ARG LIB_TAG=
 LABEL io.github.joshlove007.ownwaters.revision="$LIB_REF"
+ENV OWNWATERS_LIB_TAG="$LIB_TAG"
 COPY --from=slices /rootfs/ /
 WORKDIR /app
 COPY --from=build /app ./

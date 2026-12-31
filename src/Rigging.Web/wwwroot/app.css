@@ -122,6 +122,9 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 }
 
 .rg-signin-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
   margin: 16px 0 0;
   font-size: .875rem;
 }

@@ -253,7 +253,12 @@ jobs:
       # Recorded in the image next to the commit (docker/Dockerfile).
       - name: Library commit
         id: lib
-        run: echo "ref=$(git rev-parse HEAD:external/OwnWaters)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "ref=$(git rev-parse HEAD:external/OwnWaters)" >> "$GITHUB_OUTPUT"
+          # Its release tag for the System page; the short commit when it has none.
+          git -C external/OwnWaters fetch -q --depth=1 origin 'refs/tags/lib-v*:refs/tags/lib-v*' || true
+          tag=$(git -C external/OwnWaters tag --points-at HEAD --list 'lib-v*' | sort -V | tail -n 1)
+          echo "tag=${tag:-$(git -C external/OwnWaters rev-parse --short HEAD)}" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@v6
         with:
@@ -276,6 +281,7 @@ jobs:
           build-args: |
             VCS_REF=${{ github.sha }}
             LIB_REF=${{ steps.lib.outputs.ref }}
+            LIB_TAG=${{ steps.lib.outputs.tag }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - id: meta-agent
