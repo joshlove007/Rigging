@@ -49,6 +49,7 @@ internal sealed class RecoveryExportService(
     public async Task<(RecoveryExport? Export, string? Refused)> MakeAsync(
         string? sessionId, string? passphrase, Actor actor, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         if (!stepUp.IsFresh(sessionId))
         {

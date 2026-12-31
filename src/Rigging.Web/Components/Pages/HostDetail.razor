@@ -20,6 +20,7 @@
 @inject Rigging.Web.Connections.RecoveryKeys RecoveryKeys
 @inject Rigging.Web.Auth.StepUp StepUp
 @inject TimeProvider Time
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>@(_host?.Name ?? "Host") · Rigging</PageTitle>
 
@@ -93,17 +94,20 @@ else
                     <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestion">Use it</MudButton>
                 </MudAlert>
             }
-            <MudSwitch T="bool" @bind-Value="_edge" Color="Color.Primary" Label="HomePort runs on this host" Class="mt-3" />
-            @if (_edge)
-            {
-                <MudTextField T="string" @bind-Value="_edgeContainer" Label="HomePort's container (optional)" Variant="Variant.Outlined" Margin="Margin.Dense"
-                              autocomplete="off" HelperText="Leave empty and Rigging finds it by its image." />
-            }
-            @if (_editError is not null)
-            {
-                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_editError</MudAlert>
-            }
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
+            <div data-rg-submit="host.network">
+                <p class="rg-small rg-muted mt-3">Save keeps this host's address and whether HomePort runs on it.</p>
+                <MudSwitch T="bool" @bind-Value="_edge" Color="Color.Primary" Label="HomePort runs on this host" Class="mt-3" />
+                @if (_edge)
+                {
+                    <MudTextField T="string" @bind-Value="_edgeContainer" Label="HomePort's container (optional)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  autocomplete="off" HelperText="Leave empty and Rigging finds it by its image." />
+                }
+                @if (_editError is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_editError</MudAlert>
+                }
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-3" Disabled="_busy" OnClick="@(() => Guard.RunAsync("host.network", SaveAsync))">Save</MudButton>
+            </div>
 
             @if (_networks is { Count: > 0 })
             {
@@ -135,15 +139,17 @@ else
             </p>
             @if (store.State == SecretStoreStates.Locked)
             {
-                <MudAlert Severity="Severity.Error" Class="mb-2">
-                    The agent's secret store is locked: its key file is missing or doesn't fit, so its connections can't
-                    use their secrets. Enter the store's recovery key to unlock it.
-                </MudAlert>
-                <div class="d-flex gap-2 align-center mb-2">
-                    <MudTextField T="string" @bind-Value="_unlockKey" Label="Recovery key" Variant="Variant.Outlined" Margin="Margin.Dense"
-                                  InputType="InputType.Password" autocomplete="off" Class="rg-grow" />
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected"
-                               OnClick="@(() => ConfirmedAsync(KeyAction.Unlock))">Unlock</MudButton>
+                <div data-rg-submit="host.recovery">
+                    <MudAlert Severity="Severity.Error" Class="mb-2">
+                        The agent's secret store is locked: its key file is missing or doesn't fit, so its connections can't
+                        use their secrets. Enter the store's recovery key to unlock it.
+                    </MudAlert>
+                    <div class="d-flex gap-2 align-center mb-2">
+                        <MudTextField T="string" @bind-Value="_unlockKey" Label="Recovery key" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                      InputType="InputType.Password" autocomplete="off" Class="rg-grow" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected"
+                                   OnClick="@(() => Guard.RunAsync("host.recovery", () => ConfirmedAsync(KeyAction.Unlock)))">Unlock</MudButton>
+                    </div>
                 </div>
                 @* Here, not only a toast that's gone before it's read. *@
                 @if (_unlockError is { } why)
@@ -161,15 +167,15 @@ else
 
             @if (_stepUp is { } need)
             {
-                <MudAlert Severity="Severity.Info" Class="mb-2">
+                <MudAlert Severity="Severity.Info" Class="mb-2" data-rg-submit="step-up" data-rg-code>
                     @if (need.Way == StepUpWay.Code)
                     {
-                        <p>Confirm it's you: enter a two-factor code from your authenticator app.</p>
+                        <p>Confirm it's you to reach this host's recovery key: enter a two-factor code from your authenticator app.</p>
                         <div class="d-flex gap-2 align-center mt-2">
                             <MudTextField T="string" @bind-Value="_stepUpCode" Label="Two-factor code" Variant="Variant.Outlined" Margin="Margin.Dense"
                                           InputMode="InputMode.numeric" autocomplete="one-time-code" MaxLength="6" />
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy" OnClick="ConfirmCodeAsync">Confirm</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="CancelStepUp">Cancel</MudButton>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy" OnClick="@(() => Guard.RunAsync("step-up", ConfirmCodeAsync))">Confirm</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="CancelStepUp" data-rg-safe>Cancel</MudButton>
                         </div>
                     }
                     else if (need.Way == StepUpWay.Provider)
@@ -196,7 +202,7 @@ else
 
             @if (_recoveryKey is { } key)
             {
-                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                <MudAlert Severity="Severity.Warning" Class="mb-2" data-rg-submit="host.recovery">
                     <p>
                         This is the recovery key for this host's secret store. Keep it somewhere safe, such as your
                         password manager, and not with the host's backups: together with a backup of the state folder it
@@ -207,16 +213,16 @@ else
                         lost, use Replace recovery key.
                     </p>
                     <CopyBox Value="@key" Label="Recovery key" />
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Disabled="_recoveryBusy" OnClick="SavedRecoveryAsync">I've saved it</MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Disabled="_recoveryBusy" OnClick="@(() => Guard.RunAsync("host.recovery", SavedRecoveryAsync))">I've saved it</MudButton>
                 </MudAlert>
             }
             else if (store.RecoveryKeyPending)
             {
-                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                <MudAlert Severity="Severity.Warning" Class="mb-2" data-rg-submit="host.recovery">
                     This host's secret store has a recovery key that hasn't been saved yet. You need it to bring the
                     agent's secrets back on a new machine.
                     <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" Disabled="_recoveryBusy || !host.Connected"
-                               OnClick="@(() => ConfirmedAsync(KeyAction.Show))">Show recovery key</MudButton>
+                               OnClick="@(() => Guard.RunAsync("host.recovery", () => ConfirmedAsync(KeyAction.Show)))">Show recovery key</MudButton>
                 </MudAlert>
             }
             else if (store.State == SecretStoreStates.Open)

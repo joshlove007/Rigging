@@ -5,6 +5,7 @@
 @inject IServiceScopeFactory Scopes
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject NavigationManager Navigation
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @if (_result is { } result)
 {
@@ -14,7 +15,7 @@
 <ul class="rg-issues rg-drift">
     @foreach (var finding in Findings)
     {
-        <li class="rg-issue rg-tone-@(finding.Serious ? "bad" : "warn")" @key="finding.Key">
+        <li class="rg-issue rg-tone-@(finding.Serious ? "bad" : "warn")" @key="finding.Key" data-rg-submit="drift.keep">
             <MudIcon Icon="@(finding.Serious ? Icons.Material.Outlined.ErrorOutline : Icons.Material.Outlined.SyncProblem)" Class="rg-issue-icon" />
             <div class="rg-issue-text">
                 <div class="rg-strong">@finding.Title</div>
@@ -24,10 +25,10 @@
                 @if (finding.CanPutBack)
                 {
                     <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
-                               OnClick="() => PutBackAsync(finding)" aria-label="@($"Put it back: {finding.Title}")">Put it back</MudButton>
+                               OnClick="() => PutBackAsync(finding)" data-rg-safe aria-label="@($"Put it back: {finding.Title}")">Put it back</MudButton>
                 }
                 <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
-                           OnClick="() => KeepAsync(finding)" title="Stop listing it until it changes again"
+                           OnClick="@(() => Guard.RunAsync("drift.keep", () => KeepAsync(finding)))" title="Stop listing it until it changes again"
                            aria-label="@($"Keep the change: {finding.Title}")">Keep the change</MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Href="@PageFor(finding)" Class="rg-nowrap">Open</MudButton>
             </div>

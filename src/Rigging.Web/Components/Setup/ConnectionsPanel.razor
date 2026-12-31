@@ -12,6 +12,7 @@
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject TimeProvider Time
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @* One kind of connection, as many as you like: list, add, change, test and remove. Names, addresses and problems come from
    the agents and are shown as text only. *@
@@ -180,18 +181,23 @@ else
             }
             @if (_editResult is { } result)
             {
-                <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
-                if (!result.Ok && edit.Type.Fields.Any(f => f.Key == "fingerprint") && Fingerprint().Match(result.Message) is { Success: true } seen)
-                {
-                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" Disabled="_busy" OnClick="() => PinAsync(seen.Value)">
-                        It matches: pin this certificate and save
-                    </MudButton>
-                }
+                <div data-rg-submit="connections.pin">
+                    <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
+                    @if (!result.Ok && edit.Type.Fields.Any(f => f.Key == "fingerprint") && Fingerprint().Match(result.Message) is { Success: true } seen)
+                    {
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Class="mt-2" Disabled="_busy" OnClick="@(() => Guard.RunAsync("connections.pin", () => PinAsync(seen.Value)))">
+                            It matches: pin this certificate and save
+                        </MudButton>
+                    }
+                </div>
             }
-            <div class="rg-actions mt-3">
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveAsync">Save</MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestEditAsync">@(_busy ? "Working…" : "Test")</MudButton>
-                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="Cancel">Cancel</MudButton>
+            <div class="mt-3" data-rg-submit="connections.save">
+                <p class="rg-small rg-muted">Save keeps the connection <strong>@edit.Name</strong> (@edit.Type.Name) with what's typed above.</p>
+                <div class="rg-actions">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("connections.save", SaveAsync))">Save</MudButton>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="TestEditAsync" data-rg-safe>@(_busy ? "Working…" : "Test")</MudButton>
+                    <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="Cancel" data-rg-safe>Cancel</MudButton>
+                </div>
             </div>
             <ProviderHelp Provider="@edit.Type.Id" />
         </section>

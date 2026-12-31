@@ -125,6 +125,12 @@ public sealed partial class AgentConnections(
             throw new AgentCallException(ChannelErrors.OpNotAllowed);
         }
 
+        // Anything not known to only read changes something: from a framed page, only for a click the guard passed.
+        if (!AgentOps.ReadOnly.Contains(op) && !OnlyAsks(op, args))
+        {
+            Framing.FramedSubmit.Demand();
+        }
+
         if (!_connections.TryGetValue(hostId, out var connection))
         {
             throw new AgentCallException(ChannelErrors.NotConnected);
@@ -150,6 +156,15 @@ public sealed partial class AgentConnections(
             throw new AgentCallException(ChannelErrors.BadResult);
         }
     }
+
+    // A change operation asked without what would make the change: a plan, or whether or how an install is going.
+    private static bool OnlyAsks(string op, object? args) => args switch
+    {
+        StackArgs { Plan: null } => op is AgentOps.StackAdopt or AgentOps.StackRelease or AgentOps.StackStart
+            or AgentOps.StackStop or AgentOps.StackRestart or AgentOps.StackRemove,
+        LibraryDeployArgs { Compose: null } => op == AgentOps.LibraryDeploy,
+        _ => false,
+    };
 
     /// <summary>Drops the host's connection, if it has one. It may reconnect.</summary>
     public void Disconnect(string hostId)

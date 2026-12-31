@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
+using Rigging.Web.Framing;
 using Rigging.Web.Hosting;
 
 namespace Rigging.Web.Auth;
@@ -21,17 +22,24 @@ internal static class SignOutEndpoints
 {
     public static void MapSignOut(this IEndpointRouteBuilder app)
     {
-        app.MapPost(SignInPaths.SignOut, (HttpContext http, RiggingDb db, IAntiforgery antiforgery) =>
-            SignOutAsync(http, db, antiforgery, everywhere: false));
-        app.MapPost(SignInPaths.SignOutEverywhere, (HttpContext http, RiggingDb db, IAntiforgery antiforgery) =>
-            SignOutAsync(http, db, antiforgery, everywhere: true));
+        app.MapPost(SignInPaths.SignOut, (HttpContext http, RiggingDb db, IAntiforgery antiforgery, FramedPostTokens framed) =>
+            SignOutAsync(http, db, antiforgery, framed, everywhere: false));
+        app.MapPost(SignInPaths.SignOutEverywhere, (HttpContext http, RiggingDb db, IAntiforgery antiforgery, FramedPostTokens framed) =>
+            SignOutAsync(http, db, antiforgery, framed, everywhere: true));
     }
 
-    private static async Task<IResult> SignOutAsync(HttpContext http, RiggingDb db, IAntiforgery antiforgery, bool everywhere)
+    private static async Task<IResult> SignOutAsync(
+        HttpContext http, RiggingDb db, IAntiforgery antiforgery, FramedPostTokens framed, bool everywhere)
     {
         if (!await antiforgery.IsRequestValidAsync(http))
         {
             return Results.BadRequest();
+        }
+
+        // From a frame, only for a click the Dock §12.2 guard passed; ending every session, not at all.
+        if (everywhere && FramedSignIn.IsFramed(http.Request) || !await framed.AllowsAsync(http.Request, "signout"))
+        {
+            return Results.Text(FramedSubmits.Refused, statusCode: StatusCodes.Status400BadRequest);
         }
 
         if (everywhere && http.User.AdminId() is { } adminId)

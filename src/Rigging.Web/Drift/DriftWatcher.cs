@@ -180,6 +180,7 @@ public sealed partial class DriftWatcher : BackgroundService
     /// </summary>
     public async Task<bool> KeepAsync(string key, Actor actor, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         // Never while something is being put back, so a kept change can't be undone by a press already on its way.
         await _acting.WaitAsync(ct);
@@ -224,6 +225,7 @@ public sealed partial class DriftWatcher : BackgroundService
     /// </summary>
     public async Task<(bool Ok, string Message)> PutBackAsync(string key, Actor actor, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
         await _acting.WaitAsync(ct);
         try

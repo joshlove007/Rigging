@@ -10,15 +10,18 @@
 @inject NavigationManager Navigation
 @inject MudBlazor.ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <section class="rg-panel" aria-labelledby="certificates-title" id="certificates">
     <h2 id="certificates-title" class="rg-panel-title">HomePort certificates</h2>
     <p class="rg-uses">HomePort makes and keeps the private key. Rigging gets the certificate from Let's Encrypt through DNS, sends it back, and renews it by itself at about two thirds of its life.</p>
-    <MudSwitch T="bool" Value="_testMode" ValueChanged="SetTestModeAsync" Color="Color.Primary" Label="Test mode" Disabled="_busy" />
-    <p class="rg-muted rg-small">
-        Tries DNS out with Let's Encrypt's staging service, without using up its real limits. HomePort is asked for a
-        signing request but sent no certificate. Automatic renewals and Replace key stay real.
-    </p>
+    <div data-rg-submit="certificates.test-mode">
+        <MudSwitch T="bool" Value="_testMode" ValueChanged="@((bool on) => Guard.RunAsync("certificates.test-mode", () => SetTestModeAsync(on)))" Color="Color.Primary" Label="Test mode" Disabled="_busy" />
+        <p class="rg-muted rg-small">
+            Tries DNS out with Let's Encrypt's staging service, without using up its real limits. HomePort is asked for a
+            signing request but sent no certificate. Automatic renewals and Replace key stay real.
+        </p>
+    </div>
 
     @if (_views is null)
     {
@@ -47,7 +50,7 @@
                             <tbody>
                                 @foreach (var row in view.Rows)
                                 {
-                                    <tr @key="row.Certificate.Id">
+                                    <tr data-rg-submit="certificates.renew" @key="row.Certificate.Id">
                                         <td data-label="Certificate"><span class="rg-strong">@row.Certificate.Id</span>
                                             @if (row.Certificate.Issuer is { } issuer)
                                             {
@@ -68,12 +71,12 @@
                                             {
                                                 <div class="rg-actions">
                                                     <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy"
-                                                               OnClick="() => RenewAsync(view.PortalId, row.Certificate.Id, null, false)">@(_testMode ? "Test renewal" : "Renew now")</MudButton>
+                                                               OnClick="@(() => Guard.RunAsync("certificates.renew", () => RenewAsync(view.PortalId, row.Certificate.Id, null, false)))">@(_testMode ? "Test renewal" : "Renew now")</MudButton>
                                                     @if (row.Certificate.Fingerprint is not null)
                                                     {
                                                         <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_busy"
                                                                    title="For a key that may be known to someone else: HomePort makes a new key, and the old one is destroyed once the new certificate is in."
-                                                                   OnClick="() => RenewAsync(view.PortalId, row.Certificate.Id, null, true)">Replace key</MudButton>
+                                                                   OnClick="@(() => Guard.RunAsync("certificates.renew", () => RenewAsync(view.PortalId, row.Certificate.Id, null, true)))">Replace key</MudButton>
                                                     }
                                                 </div>
                                             }
@@ -92,10 +95,10 @@
                     {
                         <p class="rg-small rg-muted">@note</p>
                     }
-                    <div class="d-flex gap-2 align-center">
+                    <div class="d-flex gap-2 align-center" data-rg-submit="certificates.renew">
                         <MudTextField T="string" @bind-Value="_names[view.PortalId]" Label="Names, separated by commas" Variant="Variant.Outlined" Margin="Margin.Dense" />
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
-                                   OnClick="() => RenewAsync(view.PortalId, NewId, Split(_names[view.PortalId]), false)">@(_testMode ? "Test these names" : "Get a certificate")</MudButton>
+                                   OnClick="@(() => Guard.RunAsync("certificates.renew", () => RenewAsync(view.PortalId, NewId, Split(_names[view.PortalId]), false)))">@(_testMode ? "Test these names" : "Get a certificate")</MudButton>
                     </div>
                 }
             }

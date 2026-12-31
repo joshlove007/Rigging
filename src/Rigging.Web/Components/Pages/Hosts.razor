@@ -18,6 +18,7 @@
 @inject TimeProvider Time
 @inject OfflineAfter Offline
 @inject AgentTiming Timing
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Hosts · Rigging</PageTitle>
 
@@ -42,16 +43,18 @@
         }
         else if (_code is null)
         {
-            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                Name the host, then run the command Rigging gives you on it. The code works once, for 10 minutes. Using the
-                name of a host that's already paired pairs it again with a new key.
-            </MudText>
-            <div class="rg-field-row">
-                <MudTextField T="string" @bind-Value="_newName" Label="Host name" Placeholder="nas" Variant="Variant.Outlined"
-                              Error="@(_nameError is not null)" ErrorText="@_nameError" autocomplete="off" Immediate="true" />
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(string.IsNullOrWhiteSpace(_newName) || _busy)"
-                           OnClick="CreateCodeAsync">Create pairing code</MudButton>
-                <MudButton Variant="Variant.Text" OnClick="StopAdding">Cancel</MudButton>
+            <div data-rg-submit="hosts.pair">
+                <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                    Name the host, then run the command Rigging gives you on it. The code works once, for 10 minutes. Using the
+                    name of a host that's already paired pairs it again with a new key.
+                </MudText>
+                <div class="rg-field-row">
+                    <MudTextField T="string" @bind-Value="_newName" Label="Host name" Placeholder="nas" Variant="Variant.Outlined"
+                                  Error="@(_nameError is not null)" ErrorText="@_nameError" autocomplete="off" Immediate="true" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(string.IsNullOrWhiteSpace(_newName) || _busy)"
+                               OnClick="@(() => Guard.RunAsync("hosts.pair", CreateCodeAsync))">Create pairing code</MudButton>
+                    <MudButton Variant="Variant.Text" OnClick="StopAdding">Cancel</MudButton>
+                </div>
             </div>
         }
         else

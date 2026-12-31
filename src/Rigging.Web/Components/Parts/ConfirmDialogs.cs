@@ -1,14 +1,19 @@
+using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Components;
 using MudBlazor;
+using Rigging.Web.Framing;
 
 namespace Rigging.Web.Components.Parts;
 
 /// <summary>
 /// The yes-or-cancel questions the admin pages ask, one at a time per browser tab: a second click while one is open
-/// (a double-click on Restart, say) gets no second dialog and counts as Cancel. Escape closes them, like Cancel.
+/// (a double-click on Restart, say) gets no second dialog and counts as Cancel. Escape closes them, like Cancel. Their
+/// answers are guarded submits (Framing/FramedSubmits.cs): one the guard didn't pass counts as Cancel too.
 /// </summary>
-public sealed class ConfirmDialogs(IDialogService dialogs)
+internal sealed class ConfirmDialogs(IDialogService dialogs, FramedSubmits page)
 {
-    internal static readonly DialogOptions Options = new() { CloseOnEscapeKey = true };
+    // The dialog takes the focus, not its buttons: nothing that changes something is ready to press on arrival (Dock §12.2).
+    internal static readonly DialogOptions Options = new() { CloseOnEscapeKey = true, DefaultFocus = DefaultFocus.Element };
 
     private bool _open;
 
@@ -26,7 +31,8 @@ public sealed class ConfirmDialogs(IDialogService dialogs)
         _open = true;
         try
         {
-            return await dialogs.ShowMessageBoxAsync(title, message, yesText: first, noText: other, cancelText: "Cancel", options: Options);
+            var answer = await dialogs.ShowMessageBoxAsync(title, Guarded(message), yesText: first, noText: other, cancelText: "Cancel", options: Options);
+            return answer is null || page.Take(FramedSubmits.Dialog) ? answer : null;
         }
         finally
         {
@@ -46,11 +52,15 @@ public sealed class ConfirmDialogs(IDialogService dialogs)
         _open = true;
         try
         {
-            return await dialogs.ShowMessageBoxAsync(title, message, yesText: yes, cancelText: cancel, options: Options) == true;
+            return await dialogs.ShowMessageBoxAsync(title, Guarded(message), yesText: yes, cancelText: cancel, options: Options) == true &&
+                page.Take(FramedSubmits.Dialog);
         }
         finally
         {
             _open = false;
         }
     }
+
+    // The mark tells the guard that this dialog's answers submit something. The message is text, never markup.
+    private static MarkupString Guarded(string message) => new($"<span data-rg-confirm>{HtmlEncoder.Default.Encode(message)}</span>");
 }

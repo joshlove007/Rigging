@@ -13,6 +13,7 @@
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject IDataProtectionProvider Protection
 @inject AppsService Apps
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 @* App names, tab names, categories and addresses are untrusted text: Blazor renders them as text. *@
 <a class="rg-back" href="@(_options is null && _record is null ? "/apps" : Links.App(HostId!, AppId!))">← Back to the app</a>
@@ -146,15 +147,18 @@ else if (_record is { } record && (!(Unfinished(record) || _review) || _options 
         {
             <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@_message</MudAlert>
         }
-        <div class="rg-actions mt-3">
-            @if (!Unfinished(record) && (record.Done || _options is not null))
-            {
-                @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
-                           OnClick="@(record.Done || record.Wire.Direct ? CheckAsync : ReviewAsync)">Check it</MudButton>
-            }
-            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnrigAsync">Unrig</MudButton>
-            <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/proxy">See the whole route</MudButton>
+        <div data-rg-submit="wire.check">
+            <p class="rg-small rg-muted mt-3 mb-0">For <strong>@record.Address</strong>: checking it may make again what's missing.</p>
+            <div class="rg-actions mt-3">
+                @if (!Unfinished(record) && (record.Done || _options is not null))
+                {
+                    @* Only a direct write is known to be in place; a plan may need replacing, with choices to confirm. *@
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                               OnClick="@(() => record.Done || record.Wire.Direct ? Guard.RunAsync("wire.check", CheckAsync) : ReviewAsync())">Check it</MudButton>
+                }
+                <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy" OnClick="UnrigAsync" data-rg-safe>Unrig</MudButton>
+                <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/proxy">See the whole route</MudButton>
+            </div>
         </div>
     </section>
 }
@@ -346,7 +350,7 @@ else if (_options is { } options)
             </details>
         </div>
 
-        <aside class="rg-panel rg-rig-plan" aria-labelledby="plan">
+        <aside class="rg-panel rg-rig-plan" aria-labelledby="plan" data-rg-submit="wire.rig">
             <h2 id="plan" class="rg-panel-title">What a visitor goes through</h2>
             <ol class="rg-chain rg-chain-down">
                 <li class="rg-hop">
@@ -379,7 +383,7 @@ else if (_options is { } options)
                 </p>
             }
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Size="Size.Large" FullWidth="true"
-                       Disabled="@(_busy || block is not null)" OnClick="RigAsync">Rig @suggestion.AppName</MudButton>
+                       Disabled="@(_busy || block is not null)" OnClick="@(() => Guard.RunAsync("wire.rig", RigAsync))">Rig @suggestion.AppName</MudButton>
             @if (block is not null)
             {
                 <p class="rg-small rg-strong mt-2" role="status">@(block.Major ? "Fix what's at the top first." : block.Text)</p>

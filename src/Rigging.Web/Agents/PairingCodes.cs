@@ -71,6 +71,7 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     public async Task<NewPairingCode> CreateAsync(
         RiggingDb db, int adminId, string hostName, Uri? publicUrl, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         hostName = hostName?.Trim() ?? "";
         if (!HostNamePattern().IsMatch(hostName))

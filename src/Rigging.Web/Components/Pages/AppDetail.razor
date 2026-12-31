@@ -20,6 +20,7 @@
 @inject Rigging.Web.Agents.AgentConnections Channel
 @inject BackupCoverage BackupChecks
 @inject Rigging.Web.Drift.DriftWatcher Drift
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
@@ -130,22 +131,25 @@ else
             var stopped = app.Health.Running < app.Health.Total;
             // Anything Docker would stop, including a paused or crash-looping container.
             var active = row.Containers.Any(c => c.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting);
-            <div class="rg-actions">
-                @if (stopped)
-                {
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
-                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
-                }
-                @if (active)
-                {
-                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
-                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
-                    <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
-                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
-                }
-                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
-                           Disabled="Busy" OnClick="() => ActAsync(AppAction.Redeploy)"
-                           title="Pulls newer images and recreates the containers">Redeploy</MudButton>
+            <div data-rg-submit="app.start">
+                <p class="rg-small rg-muted mb-1">Actions for <strong>@app.Name</strong></p>
+                <div class="rg-actions">
+                    @if (stopped)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
+                                   Disabled="Busy" OnClick="@(() => Guard.RunAsync("app.start", () => ActAsync(AppAction.Start)))">Start</MudButton>
+                    }
+                    @if (active)
+                    {
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
+                                   Disabled="Busy" OnClick="() => ActAsync(AppAction.Restart)" data-rg-safe>Restart</MudButton>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
+                                   Disabled="Busy" OnClick="() => ActAsync(AppAction.Stop)" data-rg-safe>Stop</MudButton>
+                    }
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
+                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Redeploy)" data-rg-safe
+                               title="Pulls newer images and recreates the containers">Redeploy</MudButton>
+                </div>
             </div>
             @if (_details.ArcaneProject is { } project)
             {

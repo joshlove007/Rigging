@@ -40,6 +40,7 @@ public sealed class Hosts(AgentConnections connections, HostLocks locks, HostCha
     /// </summary>
     public async Task<bool> RemoveAsync(RiggingDb db, int adminId, string hostId, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         using var hostLock = await locks.AcquireAsync(hostId, ct);
         await using var transaction = await db.Database.BeginTransactionAsync(ct);

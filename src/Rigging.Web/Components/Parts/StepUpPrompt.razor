@@ -1,15 +1,16 @@
 @using Rigging.Web.Auth
+@inject Rigging.Web.Framing.FramedSubmits Guard
 @* "Confirm it's you" before a sensitive action (Auth/StepUp.cs): a two-factor code, or signing in again at the
    admin's provider. The same words as the host page's recovery-key prompt. *@
-<MudAlert Severity="Severity.Info" Class="mb-2">
+<MudAlert Severity="Severity.Info" Class="mb-2" data-rg-submit="step-up" data-rg-code>
     @if (Need.Way == StepUpWay.Code)
     {
-        <p>Confirm it's you: enter a two-factor code from your authenticator app.</p>
+        <p>Confirm it's you to @What: enter a two-factor code from your authenticator app.</p>
         <div class="d-flex gap-2 align-center mt-2">
             <MudTextField T="string" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined" Margin="Margin.Dense"
                           InputMode="InputMode.numeric" autocomplete="one-time-code" MaxLength="6" Immediate="true" />
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="Busy" OnClick="ConfirmAsync">Confirm</MudButton>
-            <MudButton Variant="Variant.Text" OnClick="OnCancel">Cancel</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="Busy" OnClick="@(() => Guard.RunAsync("step-up", ConfirmAsync))">Confirm</MudButton>
+            <MudButton Variant="Variant.Text" OnClick="OnCancel" data-rg-safe>Cancel</MudButton>
         </div>
     }
     else if (Need.Way == StepUpWay.Provider)
@@ -27,6 +28,10 @@
 @code {
     [Parameter, EditorRequired]
     public StepUpNeed Need { get; set; } = default!;
+
+    /// <summary>What the code confirms, in the prompt's words: "Confirm it's you to …".</summary>
+    [Parameter, EditorRequired]
+    public string What { get; set; } = default!;
 
     [Parameter]
     public bool Busy { get; set; }

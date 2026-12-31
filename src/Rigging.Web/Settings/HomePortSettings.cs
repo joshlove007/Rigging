@@ -78,6 +78,7 @@ public static class HomePortSettings
     public static async Task SetUrlAsync(
         RiggingDb db, string? url, string actor, string? address, CancellationToken cancellationToken = default)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         Uri? parsed = null;
         if (!string.IsNullOrWhiteSpace(url) && !TryParseUrl(url, out parsed))
@@ -94,6 +95,7 @@ public static class HomePortSettings
         RiggingDb db, IDataProtectionProvider protection, string? token, string actor, string? address,
         CancellationToken cancellationToken = default)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(protection);
         var clear = string.IsNullOrWhiteSpace(token);

@@ -9,6 +9,7 @@
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Users · Rigging</PageTitle>
 
@@ -48,27 +49,30 @@
                                 @if (user.Admin.Id != _me)
                                 {
                                     <MudMenu Icon="@Icons.Material.Filled.MoreVert" AriaLabel="@($"Actions for {user.Admin.UserName}")">
+                                        <div data-rg-submit="users.change">
+                                        <div class="rg-menu-note">For <strong>@user.Admin.UserName</strong></div>
                                         @if (user.Admin.Status == AdminStatuses.Pending || user.Admin.TotpSecretProtected is null)
                                         {
-                                            <MudMenuItem OnClick="() => ChangeAsync(user, Approve)">@(user.Admin.Status == AdminStatuses.Pending ? "Approve" : "New enrollment code")</MudMenuItem>
+                                            <MudMenuItem OnClick="@(() => Guard.RunAsync("users.change", () => ChangeAsync(user, Approve)))">@(user.Admin.Status == AdminStatuses.Pending ? "Approve" : "New enrollment code")</MudMenuItem>
                                         }
                                         @if (user.Admin.Disabled)
                                         {
-                                            <MudMenuItem OnClick="() => ChangeAsync(user, Enable)">Enable</MudMenuItem>
+                                            <MudMenuItem OnClick="@(() => Guard.RunAsync("users.change", () => ChangeAsync(user, Enable)))">Enable</MudMenuItem>
                                         }
                                         else
                                         {
-                                            <MudMenuItem OnClick="() => ChangeAsync(user, Disable)">Disable</MudMenuItem>
+                                            <MudMenuItem OnClick="() => ChangeAsync(user, Disable)" data-rg-safe>Disable</MudMenuItem>
                                         }
                                         @if (user.Admin.TotpSecretProtected is not null)
                                         {
-                                            <MudMenuItem OnClick="() => ChangeAsync(user, ResetTotp)">Reset two-factor</MudMenuItem>
+                                            <MudMenuItem OnClick="() => ChangeAsync(user, ResetTotp)" data-rg-safe>Reset two-factor</MudMenuItem>
                                         }
-                                        <MudMenuItem OnClick="() => SignOutAsync(user)">Sign out everywhere</MudMenuItem>
+                                        <MudMenuItem OnClick="@(() => Guard.RunAsync("users.change", () => SignOutAsync(user)))">Sign out everywhere</MudMenuItem>
                                         @foreach (var provider in user.Providers)
                                         {
-                                            <MudMenuItem OnClick="() => UnlinkAsync(user, provider)">Unlink @ProviderName(provider)</MudMenuItem>
+                                            <MudMenuItem OnClick="() => UnlinkAsync(user, provider)" data-rg-safe>Unlink @ProviderName(provider)</MudMenuItem>
                                         }
+                                        </div>
                                     </MudMenu>
                                 }
                                 else
@@ -83,7 +87,7 @@
             </div>
         </MudPaper>
 
-        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6" data-rg-submit="users.create">
             <MudText Typo="Typo.h6" HtmlTag="h2">Add a local admin</MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
                 A local admin signs in with a password and a two-factor code. Admins from a sign-in provider appear here
@@ -93,7 +97,7 @@
                 <MudTextField @bind-Value="_newName" Label="User name" Variant="Variant.Outlined" autocomplete="off" />
                 <MudTextField @bind-Value="_newPassword" Label="Password" InputType="InputType.Password" Variant="Variant.Outlined"
                               HelperText="@($"At least {AdminPasswords.MinLength} characters.")" autocomplete="new-password" />
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync">Add admin</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("users.create", CreateAsync))">Add admin</MudButton>
             </div>
         </MudPaper>
 
@@ -181,6 +185,8 @@
             return false;
         }
 
+        // Every account change on this page goes through here: only for a click the Dock §12.2 guard passed.
+        Rigging.Web.Framing.FramedSubmit.Demand();
         var output = new StringWriter();
         var error = new StringWriter();
         var code = await change(new AdminCli.Session(db, Settings, output, error, actor), db);

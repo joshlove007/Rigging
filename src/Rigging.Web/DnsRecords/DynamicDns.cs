@@ -72,6 +72,7 @@ public sealed record DynamicDnsSettings
     /// <summary>Saves and audits; returns <see cref="Problem"/> instead when there is one.</summary>
     public async Task<string?> SaveAsync(RiggingDb db, string actor, string? address, CancellationToken ct)
     {
+        Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         if (Problem() is { } problem)
         {

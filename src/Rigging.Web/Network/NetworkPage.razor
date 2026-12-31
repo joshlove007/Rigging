@@ -12,6 +12,7 @@
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
 
 <PageTitle>Network · Rigging</PageTitle>
 
@@ -178,9 +179,11 @@ else
                 </MudSelect>
                 <MudTextField T="string" @bind-Value="_source" Label="Allow from" Placeholder="any" HelperText="An IP or subnet, or empty for anywhere" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
             </div>
+            <div data-rg-submit="network.save">
+            <p class="rg-small rg-muted">@(_editing is null ? "Adds" : "Changes") the router's port forward <strong>@_name</strong>: public port @_external to @_ip, port @(string.IsNullOrWhiteSpace(_port) ? _external : _port), @(_enabled ? "on" : "off").</p>
             <div class="rg-actions">
                 <MudSwitch T="bool" @bind-Value="_enabled" Color="Color.Primary" Label="On" />
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync"
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("network.save", SaveAsync))"
                            Disabled="@(_busy || string.IsNullOrWhiteSpace(_name) || string.IsNullOrWhiteSpace(_external) || string.IsNullOrWhiteSpace(_ip))">
                     @(_editing is null ? "Add" : "Save")
                 </MudButton>
@@ -188,6 +191,7 @@ else
                 {
                     <MudButton Variant="Variant.Text" OnClick="ClearForm">Cancel</MudButton>
                 }
+            </div>
             </div>
             <div class="rg-muted rg-small">Changes reach the router right away. Rigging doesn't touch firewall, VLAN or DHCP settings.</div>
         </section>
