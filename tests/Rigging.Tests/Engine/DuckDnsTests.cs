@@ -47,4 +47,61 @@ public sealed class DuckDnsTests
             string.Join('\n', await db.Audit.Select(a => a.Details).ToListAsync(h.Ct)));
         Assert.DoesNotContain(h.DuckDns.Token, stored + h.AgentLog, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("myhome", "myhome")]
+    [InlineData(" MyHome.duckdns.org. ", "myhome")]
+    [InlineData("https://myhome.duckdns.org/", "myhome")]
+    [InlineData("my-home2", "my-home2")]
+    public void The_setup_takes_a_name_however_it_was_pasted(string text, string name) =>
+        Assert.Equal((name, null), DuckDnsSetup.ParseName(text));
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("photos.myhome")]
+    [InlineData("-myhome")]
+    [InlineData("my_home")]
+    public void The_setup_says_what_is_wrong_with_a_name(string text)
+    {
+        var (name, problem) = DuckDnsSetup.ParseName(text);
+        Assert.Null(name);
+        Assert.False(string.IsNullOrWhiteSpace(problem));
+    }
+
+    [Fact]
+    public async Task The_setup_connects_a_name_and_points_it_at_the_host()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        var setup = h.Get<DuckDnsSetup>();
+
+        var done = await setup.ConnectAsync(h.HostId, "MyHome.duckdns.org", h.DuckDns.Token, EngineHarness.Admin, h.Ct);
+        var again = await setup.ConnectAsync(h.HostId, "myhome", h.DuckDns.Token, EngineHarness.Admin, h.Ct);
+
+        Assert.True(done is { Ok: true, AddressSet: true, Zone: "myhome.duckdns.org" }, done.Message);
+        Assert.Equal("203.0.113.9", h.DuckDns.Addresses["myhome"].ToString());
+        Assert.Equal("myhome.duckdns.org", Assert.Single(await h.Get<DnsService>().ZonesAsync(h.Ct)).Zone);
+        Assert.False(again.Ok);
+        Assert.Contains("already connected", again.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_token_DuckDNS_refuses_leaves_no_connection_behind()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        await using var h = await EngineHarness.StartAsync();
+        var setup = h.Get<DuckDnsSetup>();
+
+        var wrong = await setup.ConnectAsync(h.HostId, "myhome", "not-the-token", EngineHarness.Admin, h.Ct);
+        var notYours = await setup.ConnectAsync(h.HostId, "someoneelse", h.DuckDns.Token, EngineHarness.Admin, h.Ct);
+        var noHost = await setup.ConnectAsync(null, "myhome", h.DuckDns.Token, EngineHarness.Admin, h.Ct);
+
+        Assert.False(wrong.Ok);
+        Assert.Contains("refused", wrong.Message, StringComparison.Ordinal);
+        Assert.False(notYours.Ok);
+        Assert.False(noHost.Ok);
+        Assert.Empty(h.DuckDns.Addresses);
+        var list = await h.Get<ConnectionsService>().ListConnectionsAsync(h.Ct);
+        Assert.DoesNotContain(list.Connections, c => c.Provider == ProviderCatalog.DuckDns);
+    }
 }

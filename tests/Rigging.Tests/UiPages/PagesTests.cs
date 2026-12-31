@@ -49,6 +49,22 @@ public sealed class PagesTests
     }
 
     [Fact]
+    public async Task DNS_settings_offer_a_free_DuckDNS_name_to_people_without_a_domain()
+    {
+        await using var factory = new RiggingFactory();
+        var (admin, _) = await CreateAdminAsync(factory, "pages");
+        var token = await AddSessionAsync(factory, admin.Id);
+        using var client = Client(factory, cookies: false);
+
+        using var page = await GetWithSessionAsync(client, "/settings/dns", token);
+        var body = await page.Content.ReadAsStringAsync(Ct);
+
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("No domain? Get a free web address", body, StringComparison.Ordinal);
+        Assert.Contains("myhome.duckdns.org", body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Settings_tells_the_two_kinds_of_token_apart_and_the_menu_links_to_api_tokens()
     {
         await using var factory = new RiggingFactory();
