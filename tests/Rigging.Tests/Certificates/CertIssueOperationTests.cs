@@ -92,6 +92,40 @@ public sealed class CertIssueOperationTests
         Assert.Contains("DuckDNS", AgentCertificateIssuing.Describe("dns.duckdns-one-txt", null), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Signing_requests_Lets_Encrypt_would_refuse_are_caught_first()
+    {
+        static byte[] Make(AsymmetricAlgorithm key, Action<SubjectAlternativeNameBuilder> names)
+        {
+            var request = key switch
+            {
+                RSA rsa => new CertificateRequest("CN=example.com", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1),
+                ECDsa ec => new CertificateRequest("CN=example.com", ec, HashAlgorithmName.SHA256),
+                _ => throw new NotSupportedException(),
+            };
+            var san = new SubjectAlternativeNameBuilder();
+            names(san);
+            request.CertificateExtensions.Add(san.Build());
+            return request.CreateSigningRequest();
+        }
+
+        using var p256 = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384);
+        using var p521 = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+        using var rsa2048 = RSA.Create(2048);
+        using var rsa1024 = RSA.Create(1024);
+        Action<SubjectAlternativeNameBuilder> dns = b => b.AddDnsName("example.com");
+
+        Assert.Null(SigningRequests.Problem(Make(p256, dns)));
+        Assert.Null(SigningRequests.Problem(Make(p384, dns)));
+        Assert.Null(SigningRequests.Problem(Make(rsa2048, dns)));
+        Assert.Contains("2048", SigningRequests.Problem(Make(rsa1024, dns)), StringComparison.Ordinal);
+        Assert.Contains("curve", SigningRequests.Problem(Make(p521, dns)), StringComparison.Ordinal);
+        Assert.Contains("isn't a DNS name", SigningRequests.Problem(Make(p256, b => { b.AddDnsName("example.com"); b.AddEmailAddress("admin@example.com"); })), StringComparison.Ordinal);
+        Assert.Contains("isn't a DNS name", SigningRequests.Problem(Make(p256, b => b.AddUri(new Uri("https://example.com/")))), StringComparison.Ordinal);
+        Assert.Null(SigningRequests.DnsNames(Make(p256, b => { b.AddDnsName("example.com"); b.AddIpAddress(System.Net.IPAddress.Loopback); })));
+    }
+
     [Theory]
     [InlineData("example.com", true)]
     [InlineData("*.example.com", true)]

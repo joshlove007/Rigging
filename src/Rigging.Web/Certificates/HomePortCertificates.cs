@@ -427,6 +427,9 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
         // This run replaced the compromised certificate itself, so the PUT's ETag is the one to delete it with.
         private bool _replacesCompromised;
 
+        // The names this entry asked for before this run, to tell Rigging's own waiting request from another's.
+        private IReadOnlyList<string>? _askedBefore;
+
         public async Task<CertResult> ExecuteAsync(IReadOnlyList<string>? asked, bool newKey)
         {
             var portal = await Portals.GetAsync(_db, services.GetRequiredService<IDataProtectionProvider>(), portalId, ct);
@@ -472,15 +475,25 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                 return await FailAsync(CertHealth.Problem, "A new key must keep every name the certificate covers today.");
             }
 
+            _askedBefore = _entry.Names;
             _entry = _entry with { Names = names };
-            if (newKey && current.Certificate?.Fingerprint is { } compromised)
+
+            // A Replace key that didn't finish: while the compromised certificate is still the current one, carry on
+            // with a new key, and never call the delete done.
+            var continuing = !newKey && _entry.DeletePrevious is { } unfinished && current.Certificate?.Fingerprint == unfinished.Fingerprint;
+            if (continuing)
+            {
+                newKey = true;
+                _replacesCompromised = true;
+            }
+            else if (newKey && current.Certificate?.Fingerprint is { } compromised)
             {
                 _entry = _entry with { DeletePrevious = new PreviousToDelete(compromised, null) };
                 _replacesCompromised = true;
             }
 
             // A chain Rigging got but couldn't deliver is sent again first: it's already counted, and it's still good.
-            if (_entry.Delivery is { } waiting && !newKey && SigningRequests.SameNames(waiting.Names, names))
+            if (_entry.Delivery is { } waiting && (!newKey || continuing) && SigningRequests.SameNames(waiting.Names, names))
             {
                 var resent = await DeliverAsync(waiting);
                 if (resent is not null)
@@ -518,9 +531,20 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
             }
 
             var csrDer = SigningRequests.FromPem(csr);
-            if (csrDer is null || SigningRequests.DnsNames(csrDer) is not { } listed || !SigningRequests.SameNames(listed, names))
+            if (csrDer is null)
             {
-                return await FailAsync(CertHealth.Problem, "HomePort's signing request couldn't be read, or doesn't list exactly the names asked for, so it wasn't sent to Let's Encrypt.");
+                return await FailAsync(CertHealth.Problem, "HomePort's signing request couldn't be read, so it wasn't sent to Let's Encrypt.");
+            }
+
+            // Checked before the order is counted: Let's Encrypt would refuse it at the end.
+            if (SigningRequests.DnsNames(csrDer) is not { } listed)
+            {
+                return await FailAsync(CertHealth.Problem, $"HomePort's signing request wasn't sent to Let's Encrypt: {SigningRequests.Problem(csrDer)}");
+            }
+
+            if (!SigningRequests.SameNames(listed, names))
+            {
+                return await FailAsync(CertHealth.Problem, "HomePort's signing request doesn't list exactly the names asked for, so it wasn't sent to Let's Encrypt.");
             }
 
             // Counted before it's sent: an order whose answer is lost may still have been issued.
@@ -599,9 +623,17 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                         _entry = _entry with { Post = null };
                         continue;
                     case RequestPending when !newKey:
-                        // A request with other names is waiting: Rigging's own, so replace it.
-                        newKey = true;
-                        continue;
+                        // Replace the waiting request only when it's the one this Rigging asked for last. Another
+                        // Rigging with an owner-rigging token may have an order in flight for it: then wait.
+                        var waitingNames = (await GetAsync()).Certificate?.Pending?.Names;
+                        if (waitingNames is { Count: > 0 } && _askedBefore is { Count: > 0 } mine && SigningRequests.SameNames(waitingNames, mine))
+                        {
+                            newKey = true;
+                            continue;
+                        }
+
+                        return new(null, null, await FailAsync(CertHealth.Working,
+                            "Another request for this certificate is waiting in HomePort, not one this Rigging made. Rigging looks again later."));
                     case KeyReused:
                         _entry = _entry with { Post = null };
                         continue;
@@ -702,7 +734,13 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
                 if (etag is null)
                 {
                     var read = await GetAsync();
-                    if (read.Certificate?.Previous?.Fingerprint != delete.Fingerprint)
+                    if (read.Certificate?.Fingerprint == delete.Fingerprint)
+                    {
+                        // Not replaced yet: the compromised key is still the one in use.
+                        return await FailAsync(CertHealth.Working, "The compromised key is still in use. Rigging replaces it first, then destroys it.");
+                    }
+
+                    if (read.Answer.Ok && read.Certificate?.Previous?.Fingerprint != delete.Fingerprint)
                     {
                         return await DeletedAsync("The compromised key was already gone.");
                     }

@@ -28,6 +28,9 @@ internal sealed class FakeHomePort : HttpMessageHandler
     /// <summary>The ETag each successful PUT answered with.</summary>
     public List<string> PutTags { get; } = [];
 
+    /// <summary>Adds to the names of every CSR it makes, to make one Let's Encrypt would refuse.</summary>
+    public Action<SubjectAlternativeNameBuilder>? ExtraSan { get; set; }
+
     public List<string> Calls { get; } = [];
 
     public List<(string Method, string Path, string? IdempotencyKey, string? IfMatch, string? Body)> Log { get; } = [];
@@ -131,7 +134,7 @@ internal sealed class FakeHomePort : HttpMessageHandler
     private static bool SigningRequestsSame(IEnumerable<string> a, IEnumerable<string> b) =>
         a.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(b);
 
-    private static string RequestJson(string requestId, Req req)
+    private string RequestJson(string requestId, Req req)
     {
         var request = new CertificateRequest("CN=" + req.Names[0].TrimStart('*', '.'), req.Key, HashAlgorithmName.SHA256);
         var san = new SubjectAlternativeNameBuilder();
@@ -140,6 +143,7 @@ internal sealed class FakeHomePort : HttpMessageHandler
             san.AddDnsName(name);
         }
 
+        ExtraSan?.Invoke(san);
         request.CertificateExtensions.Add(san.Build());
         var csr = request.CreateSigningRequestPem();
         return new JsonObject

@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -35,8 +36,23 @@ public static class CertIssueCodes
 /// <summary>Reading the names out of a signing request, the same way on both sides of the channel.</summary>
 public static class SigningRequests
 {
-    /// <summary>The request's DNS names (from its subject alternative names), lower case; null when it can't be read.</summary>
-    public static IReadOnlyList<string>? DnsNames(byte[] der)
+    /// <summary>
+    /// The request's DNS names (from its subject alternative names), lower case; null when it can't be read or Let's
+    /// Encrypt wouldn't take it (<see cref="Problem"/>).
+    /// </summary>
+    public static IReadOnlyList<string>? DnsNames(byte[] der) => Read(der).Names;
+
+    /// <summary>
+    /// Why Let's Encrypt wouldn't take the request, checked before an order is counted: a signature that doesn't fit, a
+    /// key other than RSA of 2048 bits or more or EC P-256 or P-384, a subject alternative name that isn't a DNS name,
+    /// more than one such extension, or none. Null when it's fine.
+    /// </summary>
+    public static string? Problem(byte[] der) => Read(der).Problem;
+
+    private static readonly string[] Curves = ["1.2.840.10045.3.1.7", "1.3.132.0.34"];
+    private static readonly string[] CurveNames = ["nistP256", "ECDSA_P256", "nistP384", "ECDSA_P384"];
+
+    private static (IReadOnlyList<string>? Names, string? Problem) Read(byte[] der)
     {
         ArgumentNullException.ThrowIfNull(der);
         try
@@ -44,20 +60,63 @@ public static class SigningRequests
             // Extensions are read only to list the names; nothing is signed with them.
             var request = CertificateRequest.LoadSigningRequest(
                 der, HashAlgorithmName.SHA256, CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
-            var names = new List<string>();
-            foreach (var extension in request.CertificateExtensions)
+            if (KeyProblem(request.PublicKey) is { } weak)
             {
-                if (extension.Oid?.Value == "2.5.29.17")
-                {
-                    names.AddRange(new X509SubjectAlternativeNameExtension(extension.RawData, extension.Critical).EnumerateDnsNames());
-                }
+                return (null, weak);
             }
 
-            return [.. names.Select(Normalize).Distinct(StringComparer.Ordinal)];
+            var sans = request.CertificateExtensions.Where(e => e.Oid?.Value == "2.5.29.17").ToList();
+            if (sans.Count != 1)
+            {
+                return (null, sans.Count == 0 ? "The signing request lists no names." : "The signing request has more than one list of names.");
+            }
+
+            var names = new List<string>();
+            var reader = new AsnReader(sans[0].RawData, AsnEncodingRules.DER).ReadSequence();
+            while (reader.HasData)
+            {
+                var tag = reader.PeekTag();
+                if (tag != DnsNameTag)
+                {
+                    return (null, "The signing request lists a name that isn't a DNS name (an address, email or URI).");
+                }
+
+                names.Add(reader.ReadCharacterString(UniversalTagNumber.IA5String, DnsNameTag));
+            }
+
+            return names.Count == 0
+                ? (null, "The signing request lists no names.")
+                : ([.. names.Select(Normalize).Distinct(StringComparer.Ordinal)], null);
         }
-        catch (CryptographicException)
+        catch (Exception e) when (e is CryptographicException or AsnContentException)
         {
-            return null;
+            return (null, "The signing request can't be read, or its signature doesn't fit its key.");
+        }
+    }
+
+    private static readonly Asn1Tag DnsNameTag = new(TagClass.ContextSpecific, 2);
+
+    private static string? KeyProblem(PublicKey key)
+    {
+        switch (key.Oid.Value)
+        {
+            case "1.2.840.113549.1.1.1":
+                using (var rsa = key.GetRSAPublicKey())
+                {
+                    return rsa is { KeySize: >= 2048 } ? null : "The signing request's RSA key is shorter than 2048 bits.";
+                }
+
+            case "1.2.840.10045.2.1":
+                using (var ec = key.GetECDsaPublicKey())
+                {
+                    var curve = ec?.ExportParameters(false).Curve.Oid;
+                    return curve is not null && (Curves.Contains(curve.Value) || CurveNames.Contains(curve.FriendlyName))
+                        ? null
+                        : "The signing request's key isn't on a curve Let's Encrypt takes (P-256 or P-384).";
+                }
+
+            default:
+                return "The signing request's key is neither RSA nor EC.";
         }
     }
 

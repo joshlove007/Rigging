@@ -38,9 +38,14 @@ internal sealed partial class CertIssueOperation(
             return Refused(CertIssueCodes.BadCsr, "The signing request isn't base64.");
         }
 
-        if (der.Length > CertIssueArgs.MaxCsrBytes || SigningRequests.DnsNames(der) is not { } listed)
+        if (der.Length > CertIssueArgs.MaxCsrBytes)
         {
-            return Refused(CertIssueCodes.BadCsr, "The signing request can't be read, or its signature doesn't fit its key.");
+            return Refused(CertIssueCodes.BadCsr, "The signing request is too large.");
+        }
+
+        if (SigningRequests.DnsNames(der) is not { } listed)
+        {
+            return Refused(CertIssueCodes.BadCsr, SigningRequests.Problem(der) ?? "The signing request can't be read.");
         }
 
         var names = args.Names.Select(SigningRequests.Normalize).Distinct(StringComparer.Ordinal).ToList();

@@ -204,6 +204,79 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task A_Replace_key_whose_order_failed_carries_on_with_a_new_key_and_isnt_done_early()
+    {
+        var services = await StartAsync();
+        await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+        var compromised = _homePort.Certs["wildcard"].Fingerprint;
+        _issuing.Answer = new IssueOutcome(false, null, "acme.challenge-invalid", "Let's Encrypt couldn't confirm the DNS record.");
+
+        var failed = await Service(services).RenewAsync("homeport", "wildcard", null, true, Admin, Ct);
+        Assert.Equal(CertHealth.Problem, failed.Health);
+        Assert.Equal(compromised, _homePort.Certs["wildcard"].Fingerprint);
+
+        // The order still fails: the next try must not report the delete done while the compromised key is in use.
+        var again = await Service(services).RenewAsync("homeport", "wildcard", null, false, Admin, Ct);
+        Assert.NotEqual(CertHealth.Ok, again.Health);
+        Assert.DoesNotContain(_homePort.Log, l => l.Method == "DELETE");
+        Assert.NotNull((await StateAsync(services)).Entries["homeport/wildcard"].DeletePrevious);
+        Assert.Contains("\"newKey\":true", _homePort.Log.Last(l => l.Method == "POST").Body, StringComparison.Ordinal);
+
+        // Once the order goes through, the run carries on as a Replace key and destroys the compromised key.
+        _issuing.Answer = null;
+        await ClearBackoffAsync(services);
+        await Service(services).RunDueAsync(Ct);
+
+        Assert.NotEqual(compromised, _homePort.Certs["wildcard"].Fingerprint);
+        Assert.Contains("\"newKey\":true", _homePort.Log.Last(l => l.Method == "POST").Body, StringComparison.Ordinal);
+        Assert.Single(_homePort.Log, l => l.Method == "DELETE");
+        Assert.Null(_homePort.Certs["wildcard"].PreviousFingerprint);
+        Assert.Null((await StateAsync(services)).Entries["homeport/wildcard"].DeletePrevious);
+    }
+
+    [Fact]
+    public async Task Request_pending_from_this_Riggings_last_ask_is_replaced_with_a_new_key()
+    {
+        var services = await StartAsync();
+        _homePort.PostForTest("""{ "id": "wildcard", "names": ["old.example.com"], "newKey": false }""");
+        await SeedNamesAsync(services, ["old.example.com"]);
+
+        var result = await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+
+        Assert.Equal(CertHealth.Ok, result.Health);
+        Assert.Contains("\"newKey\":true", _homePort.Log.Last(l => l.Method == "POST").Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Request_pending_from_someone_else_waits_and_leaves_it_alone()
+    {
+        var services = await StartAsync();
+        // Another Rigging (a staging one, say) asked for other names for the same id.
+        _homePort.PostForTest("""{ "id": "wildcard", "names": ["other.example.com"], "newKey": false }""");
+
+        var result = await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+
+        Assert.Equal(CertHealth.Working, result.Health);
+        Assert.Single(_homePort.Log, l => l.Method == "POST");
+        Assert.Single(_homePort.Requests);
+        Assert.Equal(0, _issuing.Orders);
+    }
+
+    [Fact]
+    public async Task A_CSR_Lets_Encrypt_would_refuse_isnt_ordered_or_counted()
+    {
+        var services = await StartAsync();
+        _homePort.ExtraSan = b => b.AddIpAddress(System.Net.IPAddress.Parse("192.0.2.1"));
+
+        var result = await Service(services).RenewAsync("homeport", "wildcard", Names, false, Admin, Ct);
+
+        Assert.Equal(CertHealth.Problem, result.Health);
+        Assert.Contains("isn't a DNS name", result.Message, StringComparison.Ordinal);
+        Assert.Equal(0, _issuing.Orders);
+        Assert.Empty((await StateAsync(services)).Issued);
+    }
+
+    [Fact]
     public async Task A_412_rereads_and_deletes_only_while_previous_is_still_the_compromised_one()
     {
         var services = await StartAsync();
@@ -463,12 +536,12 @@ public sealed class HomePortCertificatesTests : IAsyncDisposable
         Assert.False(HomePortCertificates.IsDue(c with { Owner = "homeport" }, null, from.AddDays(61)));
     }
 
-    private static async Task SeedNamesAsync(IServiceProvider services)
+    private static async Task SeedNamesAsync(IServiceProvider services, string[]? names = null)
     {
         await using var scope = services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var state = new CertState();
-        state.Entries["homeport/wildcard"] = new CertEntry { Names = Names };
+        state.Entries["homeport/wildcard"] = new CertEntry { Names = names ?? Names };
         await HomePortCertificates.SaveAsync(db, state, DateTimeOffset.UtcNow, Ct);
     }
 
