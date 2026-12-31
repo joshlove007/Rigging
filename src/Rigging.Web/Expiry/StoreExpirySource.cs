@@ -15,13 +15,21 @@ public sealed record HostStore(string HostId, string HostName, SecretStoreInfo S
 /// comes from the store (read from the certificate); every other secret takes a date set by hand.
 /// <para>
 /// A connection's secret gets the same key as in <see cref="ConnectionsExpirySource"/>, so a date set there stays with
-/// it, and that source leaves out what an open store lists: the store wins for what it holds. A store that's locked,
-/// damaged or waiting for its recovery key to be saved gets a row of its own.
+/// it. This source is registered first, so the list keeps the store's item (it says when the secret was last replaced);
+/// what a store can't list (locked, an older agent, HomePort's token, which Rigging keeps) still comes from the
+/// connections. A store that's locked, damaged or waiting for its recovery key to be saved gets a row of its own.
 /// </para>
 /// </summary>
 internal sealed class StoreExpirySource : IExpirySource
 {
     public const string SourceId = "store";
+
+    // The first Azure DNS and Arcane settings, kept from before there could be several connections: name to field.
+    private static readonly Dictionary<string, string> SettingsFields = new(StringComparer.Ordinal)
+    {
+        ["settings/dns-client-secret"] = "clientSecret",
+        ["settings/arcane-api-key"] = "apiKey",
+    };
 
     public string Id => SourceId;
 
@@ -31,25 +39,43 @@ internal sealed class StoreExpirySource : IExpirySource
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return new ExpirySourceResult(Items(await ReadStoresAsync(context.Db, ct)), []);
+        var (stores, unreadable) = await ReadStoresAsync(context.Db, ct);
+        return new ExpirySourceResult(Items(stores),
+            [.. unreadable.Select(h => $"Rigging couldn't read what {h} reported last, so its secret store isn't listed.")]);
     }
 
-    /// <summary>The store each paired host reported last; hosts without one (an older agent) are left out.</summary>
-    internal static async Task<IReadOnlyList<HostStore>> ReadStoresAsync(RiggingDb db, CancellationToken ct)
+    /// <summary>
+    /// The store each paired host reported last (hosts without one, from an older agent, are left out), and the names of
+    /// hosts whose last report couldn't be read.
+    /// </summary>
+    internal static async Task<(IReadOnlyList<HostStore> Stores, IReadOnlyList<string> Unreadable)> ReadStoresAsync(
+        RiggingDb db, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         var hosts = await db.Hosts.AsNoTracking().Where(h => !h.Removed).Select(h => new { h.Id, h.Name }).ToListAsync(ct);
         var ids = hosts.Select(h => h.Id).ToList();
         var records = await db.Inventories.AsNoTracking().Where(i => ids.Contains(i.HostId))
             .ToDictionaryAsync(i => i.HostId, i => i.SnapshotJson, StringComparer.Ordinal, ct);
-        return
-        [
-            .. hosts
-                .Select(h => (Host: h, Store: records.TryGetValue(h.Id, out var json) ? StatusService.ReadSnapshot(json)?.Secrets : null))
-                .Where(p => p.Store is not null)
-                .OrderBy(p => p.Host.Name, StringComparer.OrdinalIgnoreCase)
-                .Select(p => new HostStore(p.Host.Id, p.Host.Name, p.Store!)),
-        ];
+        var stores = new List<HostStore>();
+        var unreadable = new List<string>();
+        foreach (var host in hosts.OrderBy(h => h.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!records.TryGetValue(host.Id, out var json))
+            {
+                continue;
+            }
+
+            if (StatusService.ReadSnapshot(json) is not { } snapshot)
+            {
+                unreadable.Add(host.Name);
+            }
+            else if (snapshot.Secrets is { State: not null } store)
+            {
+                stores.Add(new HostStore(host.Id, host.Name, store));
+            }
+        }
+
+        return (stores, unreadable);
     }
 
     internal static IReadOnlyList<ExpiryItem> Items(IEnumerable<HostStore> stores)
@@ -63,64 +89,59 @@ internal sealed class StoreExpirySource : IExpirySource
                 items.Add(row);
             }
 
-            if (store.State != SecretStoreStates.Open)
+            if (store.State == SecretStoreStates.Open)
             {
-                continue;
+                // Whatever the agent sent is checked here: one odd entry is left out, never the whole list.
+                items.AddRange((store.Items ?? []).Where(i => i is { Name.Length: > 0, Kind: not null }).Select(i => Item(hostId, hostName, i)));
             }
-
-            items.AddRange(store.Items.Select(item => Item(hostId, hostName, item)));
         }
 
         return items;
     }
 
-    /// <summary>The keys of what the open stores hold, for <see cref="ConnectionsExpirySource"/> to leave out.</summary>
-    internal static IReadOnlySet<string> Keys(IEnumerable<HostStore> stores) =>
-        stores.Where(s => s.Store.State == SecretStoreStates.Open)
-            .SelectMany(s => s.Store.Items.Select(i => Key(s.HostId, i)))
-            .ToHashSet(StringComparer.Ordinal);
-
     /// <summary>
-    /// A connection's secret: <c>connections:&lt;host&gt;/&lt;connection&gt;:&lt;field&gt;</c>, as the connections source
-    /// keys it. The field is the last part of the name (<c>connections/unifi-1a2b3c/apiKey</c>), or for the first Azure
-    /// DNS and Arcane settings (<c>settings/…</c>) the kind, which is the field's name. Anything else:
-    /// <c>store:&lt;host&gt;:&lt;name&gt;</c>.
+    /// A connection's secret (<c>connections/&lt;id&gt;/&lt;field&gt;</c>, or one of the first Azure DNS and Arcane
+    /// settings) is keyed <c>connections:&lt;host&gt;/&lt;connection&gt;:&lt;field&gt;</c>, as the connections source keys it.
+    /// Anything else: <c>store:&lt;host&gt;:&lt;name&gt;</c>.
     /// </summary>
     internal static string Key(string hostId, SecretItemInfo item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        var connection = item.UsedBy.FirstOrDefault(u => u.Kind == SecretUses.Connection);
-        if (connection is null)
-        {
-            return $"{SourceId}:{hostId}:{item.Name}";
-        }
-
-        var field = item.Name.StartsWith("connections/", StringComparison.Ordinal) ? item.Name.Split('/')[^1] : item.Kind;
-        return $"{ConnectionsExpirySource.SourceId}:{hostId}/{connection.Id}:{field}";
+        var connection = Uses(item).FirstOrDefault(u => u.Kind == SecretUses.Connection);
+        var parts = item.Name.Split('/');
+        var field = connection is null ? null
+            : parts is ["connections", var id, var named] && id == connection.Id ? named
+            : SettingsFields.GetValueOrDefault(item.Name);
+        return field is null
+            ? $"{SourceId}:{hostId}:{item.Name}"
+            : $"{ConnectionsExpirySource.SourceId}:{hostId}/{connection!.Id}:{field}";
     }
+
+    private static IEnumerable<SecretUse> Uses(SecretItemInfo item) =>
+        (item.UsedBy ?? []).Where(u => u is { Kind: not null, Id: not null, Name: not null });
 
     private static ExpiryItem Item(string hostId, string hostName, SecretItemInfo item)
     {
-        var connection = item.UsedBy.FirstOrDefault(u => u.Kind == SecretUses.Connection);
-        IReadOnlyList<ExpiryUse> uses = item.UsedBy.Count == 0
-            ? [new ExpiryUse($"Kept on {hostName}")]
-            : [.. item.UsedBy.Select(u => new ExpiryUse($"{u.Name} on {hostName}"))];
+        var uses = Uses(item).ToList();
+        var connection = uses.FirstOrDefault(u => u.Kind == SecretUses.Connection);
         var known = item.ExpiresAt is not null;
         var replaced = $"Last replaced {ExpiryRules.Date(item.UpdatedAt)}.";
         return new ExpiryItem(
             Key(hostId, item),
             connection?.Name ?? item.Name,
             KindLabel(item.Kind),
-            uses,
+            uses.Count == 0 ? [new ExpiryUse($"Kept on {hostName}")] : [.. uses.Select(u => new ExpiryUse($"{u.Name} on {hostName}"))],
             item.ExpiresAt,
             ManualDate: !known,
             Note: known ? replaced : $"Its provider doesn't say when it runs out. Set the date it expires, or when you want to replace it. {replaced}",
+            DatedNote: replaced,
             Action: new ExpiryAction("Open host", Links.Host(hostId)),
             Steps: item.Kind == SecretKinds.Certificate
-                ? ["Replace the certificate where it's used, then the new date shows here after the host reports it."]
+                ? ["Replace the certificate where it's used; the new date shows here once the host reports it."]
                 : ["Make a new one where it's issued and enter it where it's used in Settings, then set the next date here."]);
     }
 
+    // Keyed store:<host>, which no secret's key (store:<host>:<name>) can be.
     private static ExpiryItem? StoreRow(string hostId, string hostName, SecretStoreInfo store)
     {
         var note = store.State switch
@@ -134,7 +155,7 @@ internal sealed class StoreExpirySource : IExpirySource
             _ => null,
         };
         return note is null ? null
-            : new ExpiryItem($"{SourceId}:{hostId}:state", $"on {hostName}", "Secret store", [new ExpiryUse($"Agent on {hostName}", hostId)],
+            : new ExpiryItem($"{SourceId}:{hostId}", $"on {hostName}", "Secret store", [new ExpiryUse($"Agent on {hostName}", hostId)],
                 null, Warns: false, Note: note, Action: new ExpiryAction("Open host", Links.Host(hostId)),
                 Steps: ["Open the host's page and follow the steps under Secrets on this host."]);
     }

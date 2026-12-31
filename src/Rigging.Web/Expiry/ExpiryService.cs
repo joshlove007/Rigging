@@ -204,7 +204,8 @@ public sealed partial class ExpiryService(
 
     /// <summary>
     /// Fills in the dates set by hand on the items that take one, and lists a date whose item no source reports now
-    /// (its host is offline, or it was removed) from what was saved with it, so it isn't lost.
+    /// (its host is offline, or it was removed) from what was saved with it, so it isn't lost. Two items with one key are
+    /// the same thing from two sources: the first source's is kept (the order they're registered in, ExpirySetup).
     /// </summary>
     internal static IReadOnlyList<ExpiryItem> ApplyDates(IEnumerable<ExpiryItem> found, IReadOnlyDictionary<string, ManualDate> dates)
     {
@@ -218,7 +219,7 @@ public sealed partial class ExpiryService(
             }
 
             items.Add(item is { ManualDate: true, ExpiresAt: null } && dates.TryGetValue(item.Key, out var date)
-                ? item with { ExpiresAt = date.At, DateKind = date.Kind, Note = null }
+                ? item with { ExpiresAt = date.At, DateKind = date.Kind, Note = item.DatedNote }
                 : item);
         }
 

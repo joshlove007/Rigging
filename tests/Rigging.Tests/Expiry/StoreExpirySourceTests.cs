@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.AspNetCore.Builder;
 using Rigging.Contracts;
+using Rigging.Web;
 using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.Expiry;
@@ -69,7 +71,7 @@ public sealed class StoreExpirySourceTests
 
         var row = Assert.Single(StoreExpirySource.Items([store]));
 
-        Assert.Equal(("store:h1:state", "on nas", "Secret store"), (row.Key, row.Name, row.Kind));
+        Assert.Equal(("store:h1", "on nas", "Secret store"), (row.Key, row.Name, row.Kind));
         Assert.StartsWith(note, row.Note, StringComparison.Ordinal);
         Assert.False(row.Warns);
         Assert.Equal("/hosts/h1", row.Action!.Href);
@@ -85,7 +87,18 @@ public sealed class StoreExpirySourceTests
     }
 
     [Fact]
-    public void A_secret_in_an_open_store_is_listed_once_by_the_store()
+    public void Only_known_names_take_a_connection_s_key()
+    {
+        var items = StoreExpirySource.Items([Open(
+            Secret("settings/something-new", SecretKinds.Other, null, Unifi),
+            Secret("connections/another-id/apiKey", SecretKinds.ApiKey, null, Unifi))]);
+
+        // A name the control plane doesn't know, or one under another connection's folder, is the store's own.
+        Assert.Equal(["store:h1:settings/something-new", "store:h1:connections/another-id/apiKey"], items.Select(i => i.Key));
+    }
+
+    [Fact]
+    public void A_secret_in_an_open_store_is_listed_once_and_from_the_store()
     {
         var connections = new[]
         {
@@ -94,16 +107,48 @@ public sealed class StoreExpirySourceTests
             new ConnectionInfo("cp/1", ConnectionKind.Portal, ProviderCatalog.HomePort, "HomePort", null, null, true, null,
                 new Dictionary<string, SettingValue> { ["token"] = new(SettingValue.Masked, SettingSource.Ui) }),
         };
-        var stores = new[] { Open(Secret("connections/unifi-1a2b3c/apiKey", SecretKinds.ApiKey, null, Unifi)) };
-        var locked = new[] { new HostStore("h1", "nas", new SecretStoreInfo(SecretStoreStates.Locked, false, [])) };
+        var store = StoreExpirySource.Items([Open(Secret("connections/unifi-1a2b3c/apiKey", SecretKinds.ApiKey, null, Unifi))]);
+        var date = new ManualDate(new DateOnly(2027, 3, 1), ExpiryDateKind.RotateBy, "Dream Machine", "API key", ["UniFi on nas"]);
 
-        // Open: the store lists the UniFi key, the connections source only HomePort's token (Rigging keeps that one).
-        var fromConnections = ConnectionsExpirySource.Items(connections, StoreExpirySource.Keys(stores));
-        Assert.Equal(["connections:cp/1:token"], fromConnections.Select(i => i.Key));
-        Assert.Equal(["connections:h1/unifi-1a2b3c:apiKey"], StoreExpirySource.Items(stores).Select(i => i.Key));
+        // In the order the sources are registered: the store before the connections.
+        var items = ExpiryService.ApplyDates([.. store, .. ConnectionsExpirySource.Items(connections)],
+            new Dictionary<string, ManualDate> { ["connections:h1/unifi-1a2b3c:apiKey"] = date });
 
-        // Locked: the store can't list it, so the connections source still does.
-        Assert.Equal(2, ConnectionsExpirySource.Items(connections, StoreExpirySource.Keys(locked)).Count);
+        Assert.Equal(["connections:h1/unifi-1a2b3c:apiKey", "connections:cp/1:token"], items.Select(i => i.Key));
+        var unifi = items[0];
+        Assert.Equal(date.At, unifi.ExpiresAt);
+        // The store's item, and its note survives the date.
+        Assert.Equal("Last replaced 4 Dec 2026.", unifi.Note);
+    }
+
+    [Fact]
+    public void The_store_is_registered_before_the_connections()
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.AddExpiry();
+
+        var order = builder.Services.Where(d => d.ServiceType == typeof(IExpirySource)).Select(d => d.ImplementationType).ToList();
+
+        Assert.True(order.IndexOf(typeof(StoreExpirySource)) < order.IndexOf(typeof(ConnectionsExpirySource)));
+    }
+
+    [Fact]
+    public void Odd_entries_from_an_agent_are_left_out_not_the_whole_store()
+    {
+        var json = """
+            {"state":"open","recoveryKeyPending":false,"items":[
+              {"name":"connections/unifi-1a2b3c/apiKey","kind":"apiKey","createdAt":"2026-12-01T09:00:00Z","updatedAt":"2026-12-04T09:00:00Z"},
+              {"kind":"token","createdAt":"2026-12-01T09:00:00Z","updatedAt":"2026-12-01T09:00:00Z"}]}
+            """;
+        var store = System.Text.Json.JsonSerializer.Deserialize<SecretStoreInfo>(json, RiggingJson.Options)!;
+
+        var item = Assert.Single(StoreExpirySource.Items([new HostStore("h1", "nas", store)]));
+
+        // No uses came with it, so it can't be tied to its connection.
+        Assert.Equal("store:h1:connections/unifi-1a2b3c/apiKey", item.Key);
+        Assert.Equal("Kept on nas", item.UsedBy.Single().Text);
+        Assert.Empty(StoreExpirySource.Items([new HostStore("h1", "nas",
+            System.Text.Json.JsonSerializer.Deserialize<SecretStoreInfo>("""{"state":"open","items":null}""", RiggingJson.Options)!)]));
     }
 
     [Fact]
@@ -123,6 +168,9 @@ public sealed class StoreExpirySourceTests
             // An older agent reports no store.
             new InventoryRecord { HostId = "h2", TakenAt = Made, SnapshotJson = JsonSerializer.Serialize(new InventorySnapshot(Made, []), RiggingJson.Options) },
             new InventoryRecord { HostId = "h3", TakenAt = Made, SnapshotJson = JsonSerializer.Serialize(new InventorySnapshot(Made, [], [], store), RiggingJson.Options) });
+        // One whose report can't be read says so.
+        db.Hosts.Add(new AgentHost { Id = "h4", Name = "broken", AgentSigningKey = "k4", Fingerprint = "f" });
+        db.Inventories.Add(new InventoryRecord { HostId = "h4", TakenAt = Made, SnapshotJson = "{" });
         await db.SaveChangesAsync(Ct);
         var source = factory.Services.GetServices<IExpirySource>().OfType<StoreExpirySource>().Single();
 
@@ -130,5 +178,6 @@ public sealed class StoreExpirySourceTests
 
         var item = Assert.Single(result.Items);
         Assert.Equal(("store:h1:certs/wildcard", expires), (item.Key, item.ExpiresAt));
+        Assert.Equal(["Rigging couldn't read what broken reported last, so its secret store isn't listed."], result.Notes);
     }
 }
