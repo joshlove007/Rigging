@@ -200,6 +200,44 @@ public sealed class SecretMigrationTests : IDisposable
     }
 
     [Fact]
+    public void A_move_that_fails_part_way_leaves_the_files_and_the_store_as_they_were()
+    {
+        WriteOldFiles();
+        // A hand-edited file with a secret name the store doesn't keep.
+        File.WriteAllText(Path.Combine(Settings, "conn-unifi-9f9f9f.json"),
+            """{"provider":"unifi","name":"Odd","values":{"url":"https://10.0.0.3"},"secrets":{"api key":"x"},"secretOrigin":"https://10.0.0.3","order":3}""");
+        var (settings, connections) = Open();
+        var before = Seen(settings, connections);
+        var files = Directory.EnumerateFiles(Settings).ToDictionary(f => f, File.ReadAllText);
+        var log = new StringWriter();
+
+        SecretMigration.Run(settings, connections, _state, log);
+
+        Assert.Contains("kept its secrets in the old files", log.ToString(), StringComparison.Ordinal);
+        Assert.Equal(before, Seen(settings, connections));
+        Assert.False(settings.Secrets.Exists);
+        Assert.False(File.Exists(settings.Secrets.KeyPath));
+        Assert.Equal(files, Directory.EnumerateFiles(Settings).ToDictionary(f => f, File.ReadAllText));
+        Assert.False(Directory.Exists(Path.Combine(_state, SecretMigration.BackupFolder)));
+    }
+
+    [Fact]
+    public void A_connection_can_be_removed_while_the_store_is_locked_and_its_secrets_go_once_it_opens()
+    {
+        var (settings, connections) = Open();
+        var id = connections.Save(null, ProviderCatalog.DuckDns, "Duck",
+            new Dictionary<string, string> { ["names"] = "myhome" }, new Dictionary<string, string> { ["token"] = DuckToken }, []);
+        var recovery = settings.Secrets.PendingRecoveryKey()!;
+        File.Delete(settings.Secrets.KeyPath);
+
+        Assert.True(connections.Delete(id));
+        settings.Secrets.Restore(recovery);
+        Assert.Single(settings.Secrets.List("connections/"));
+        SecretMigration.Run(settings, connections, _state, TextWriter.Null);
+        Assert.Empty(settings.Secrets.List("connections/"));
+    }
+
+    [Fact]
     public void Secrets_of_a_connection_whose_file_is_gone_are_dropped()
     {
         var (settings, connections) = Open();

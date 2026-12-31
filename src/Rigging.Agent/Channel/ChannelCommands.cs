@@ -84,7 +84,15 @@ internal static class ChannelCommands
             var settings = new AgentSettings(state.Directory, Environment.GetEnvironmentVariable, secrets);
             using var jobs = new AgentJobs(Console.Out, TimeProvider.System);
             var connections = new ConnectionStore(state.Directory, settings);
-            SecretMigration.Run(settings, connections, state.Directory, Console.Out);
+            try
+            {
+                SecretMigration.Run(settings, connections, state.Directory, Console.Out);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or AgentRefusal)
+            {
+                // The agent still runs: until the move works, its old secret files are used as before.
+                await Console.Out.WriteLineAsync("The agent couldn't move its secrets into the secret store this time.");
+            }
             using var duckHandler = DnsRecords.CreateHandler();
             var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
             using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
@@ -118,7 +126,7 @@ internal static class ChannelCommands
                 Apps = apps,
                 Jobs = jobs,
                 Router = router,
-                Store = new StoreOperations(secrets, pairing.HostId),
+                Store = new StoreOperations(secrets, pairing.HostId, state.SealingKeyPath),
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
         }

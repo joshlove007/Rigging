@@ -122,9 +122,13 @@ else
             {
                 <MudAlert Severity="Severity.Error" Class="mb-2">
                     The agent's secret store is locked: its key file is missing or doesn't fit, so its connections can't
-                    use their secrets. On the host, run <code>docker exec -it rigging-agent rigging-agent store restore</code>
-                    and enter the recovery key.
+                    use their secrets. Enter the store's recovery key to unlock it.
                 </MudAlert>
+                <div class="d-flex gap-2 align-center mb-2">
+                    <MudTextField T="string" @bind-Value="_unlockKey" Label="Recovery key" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  InputType="InputType.Password" autocomplete="off" Class="rg-grow" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_recoveryBusy || !host.Connected" OnClick="UnlockAsync">Unlock</MudButton>
+                </div>
             }
             else if (store.State == SecretStoreStates.Damaged)
             {
@@ -225,6 +229,7 @@ else
 
     // Shown once, held only by this page until the admin says it's saved.
     private string? _recoveryKey;
+    private string? _unlockKey;
     private bool _recoveryBusy;
     private string? _addresses;
     private bool _edge;
@@ -247,7 +252,7 @@ else
 
         var id = _loadedId = HostId;
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
-        (_secrets, _recoveryKey) = (null, null);
+        (_secrets, _recoveryKey, _unlockKey) = (null, null, null);
         _report = Status.Latest;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -522,6 +527,38 @@ else
         }
     }
 
+    private async Task UnlockAsync()
+    {
+        var id = HostId;
+        _recoveryBusy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Links.Host(id)), forceLoad: true);
+                return;
+            }
+
+            var result = await RecoveryKeys.UnlockAsync(id, _unlockKey ?? "", actor, _cts.Token);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            if (result.Ok)
+            {
+                _unlockKey = null;
+                await RefreshHostAsync();
+            }
+
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+        }
+        finally
+        {
+            _recoveryBusy = false;
+        }
+    }
+
     private async Task SavedRecoveryAsync()
     {
         var id = HostId;
@@ -560,7 +597,7 @@ else
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
     public void Dispose()
     {
-        _recoveryKey = null;
+        (_recoveryKey, _unlockKey) = (null, null);
         _cts.Cancel();
     }
 }

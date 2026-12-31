@@ -41,11 +41,22 @@ public sealed class RecoveryKeyFlowTests
         Assert.NotNull(after.Secrets.RecoveryKeySavedAt);
         Assert.False((await keys.ShowAsync(h.HostId, EngineHarness.Admin, h.Ct)).Ok);
 
+        // The state folder restored without its key file: the store is locked until the key is entered on the page.
+        File.Delete(Path.Combine(h.StateDirectory, SecretStore.KeyFileName));
+        Assert.Equal(SecretStoreStates.Locked, (await SnapshotAsync(h)).Secrets!.State);
+        Assert.False((await keys.UnlockAsync(h.HostId, "not the key", EngineHarness.Admin, h.Ct)).Ok);
+        var unlocked = await keys.UnlockAsync(h.HostId, shown.Key!.ToLowerInvariant(), EngineHarness.Admin, h.Ct);
+        Assert.True(unlocked.Ok, unlocked.Message);
+        var reopened = await SnapshotAsync(h);
+        Assert.Equal(SecretStoreStates.Open, reopened.Secrets!.State);
+        Assert.Equal("settings/arcane-api-key", Assert.Single(reopened.Secrets.Items).Name);
+
         var recorded = await AgentTestHost.WithDbAsync(h.App, async db =>
             string.Join('\n', await db.Audit.Select(a => a.Action + " " + a.Details).ToListAsync(h.Ct))
             + string.Join('\n', await db.Inventories.Select(i => i.SnapshotJson).ToListAsync(h.Ct)));
         Assert.Contains("store.recovery.show", recorded, StringComparison.Ordinal);
         Assert.Contains("store.recovery.saved", recorded, StringComparison.Ordinal);
+        Assert.Contains("store.recovery.unlock", recorded, StringComparison.Ordinal);
         foreach (var secret in new[] { h.Arcane.ApiKey, shown.Key!, SecretStore.NormalizeRecoveryKey(shown.Key)! })
         {
             Assert.DoesNotContain(secret, recorded + h.AgentLog, StringComparison.Ordinal);

@@ -16,9 +16,9 @@ public sealed record RecoveryKeyReply(bool Ok, string Message, string? Key = nul
 }
 
 /// <summary>
-/// Shows an agent's secret-store recovery key to an admin, once. The agent seals it to a key made here for that one
-/// answer; it's opened in memory to be shown and never stored, logged or audited. Once the admin says they saved it,
-/// the agent forgets it.
+/// Shows an agent's secret-store recovery key to an admin, once, and unlocks a locked store with it. The agent seals
+/// the key to a key made here for that one answer; it's opened in memory to be shown and never stored, logged or
+/// audited. Once the admin says they saved it, the agent forgets it.
 /// </summary>
 public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections agents, InventoryRefresh inventory, TimeProvider time)
 {
@@ -65,6 +65,60 @@ public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections a
         catch (CryptographicException)
         {
             return new(false, "The recovery key didn't arrive intact. Try again.");
+        }
+    }
+
+    /// <summary>
+    /// Unlocks a host's locked secret store with its recovery key, as typed. The key is sealed to the agent's key, as
+    /// every secret for an agent is, and never stored or logged here.
+    /// </summary>
+    public async Task<ServiceResult> UnlockAsync(string hostId, string recoveryKey, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        if (string.IsNullOrWhiteSpace(recoveryKey) || recoveryKey.Length > 200)
+        {
+            return new(false, "Enter the recovery key.");
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId && !h.Removed)
+            .Select(h => new { h.Id, h.Name, h.AgentSealingKey }).FirstOrDefaultAsync(ct);
+        if (host is null)
+        {
+            return new(false, "There's no such host.");
+        }
+
+        if (host.AgentSealingKey is not { } sealingKey || !SealedSecrets.IsSupported)
+        {
+            return new(false, "This host's agent can't receive secrets from the UI. Update it and pair it again.");
+        }
+
+        string box;
+        try
+        {
+            box = SealedSecrets.Seal(sealingKey, recoveryKey.Trim(), StoreRecoveryArgs.UnlockContext(hostId));
+        }
+        catch (Exception e) when (e is CryptographicException or FormatException or ArgumentException)
+        {
+            return new(false, "This host's agent can't receive secrets from the UI. Update it and pair it again.");
+        }
+
+        AgentAudit.Add(db, time, actor.Name, "store.recovery.unlock", AgentAudit.Agent(host.Name, host.Id), actor.Address);
+        await db.SaveChangesAsync(ct);
+        try
+        {
+            var result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery, new StoreRecoveryArgs(SealedRecoveryKey: box), ct);
+            if (result.Ok)
+            {
+                await inventory.RefreshNowAsync(hostId, ct);
+            }
+
+            return new(result.Ok, result.Message);
+        }
+        catch (AgentCallException e)
+        {
+            return new(false, AgentMessages.Describe(e.Code));
         }
     }
 

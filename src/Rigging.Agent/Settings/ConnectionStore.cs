@@ -88,10 +88,10 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
 
     // The secrets saved for the connection under its binding, whatever its address is now: the old file's and the
     // store's. One the store bound elsewhere (a save that only got half written) isn't carried over.
-    private Dictionary<string, string> BoundSecrets(string id, Saved? saved)
+    private static Dictionary<string, string> BoundSecrets(string id, Saved? saved, IEnumerable<StoredSecret> stored)
     {
         var secrets = new Dictionary<string, string>(saved?.Secrets ?? [], StringComparer.Ordinal);
-        foreach (var item in Secrets.List(ItemPrefix(id)).Where(i => i.Origin == saved?.SecretOrigin))
+        foreach (var item in stored.Where(i => i.Origin == saved?.SecretOrigin))
         {
             secrets[item.Name[ItemPrefix(id).Length..]] = item.Value;
         }
@@ -236,7 +236,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 }
 
                 var values = saved.Values.ToDictionary(v => v.Key, v => new SettingValue(v.Value, SettingSource.Ui));
-                var stored = BoundSecrets(id, saved);
+                var stored = BoundSecrets(id, saved, Secrets.List(ItemPrefix(id)));
                 foreach (var field in type.Fields.Where(f => f.Secret && stored.ContainsKey(f.Key)))
                 {
                     values[field.Key] = new(SettingValue.Masked, SettingSource.Ui);
@@ -385,22 +385,27 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             var bound = secrets.Count > 0 ? origin : saved?.SecretOrigin;
             // Binding to a new address must not take along a secret that was entered for the old one.
             var moved = saved?.SecretOrigin is { } previous && bound != previous;
-            var kept = moved ? [] : BoundSecrets(id, saved);
-            foreach (var field in clear)
-            {
-                kept.Remove(field);
-            }
-
-            foreach (var (field, secret) in secrets)
-            {
-                kept[field] = secret;
-            }
+            var use = new SecretUse(SecretUses.Connection, id, label);
 
             // The secrets first, each bound to the address: a locked store refuses before the file changes, and if
             // only one of the two gets written the bindings no longer match, so nothing goes to the wrong address.
-            var use = new SecretUse(SecretUses.Connection, id, label);
-            Secrets.Replace(ItemPrefix(id), kept.ToDictionary(
-                k => k.Key, k => new SecretPut(KindOf(type, k.Key), k.Value, [use], bound), StringComparer.Ordinal));
+            // What's kept is read in the store's own write, so a read that failed can't drop a secret.
+            Secrets.Replace(ItemPrefix(id), stored =>
+            {
+                var kept = moved ? [] : BoundSecrets(id, saved, stored);
+                foreach (var field in clear)
+                {
+                    kept.Remove(field);
+                }
+
+                foreach (var (field, secret) in secrets)
+                {
+                    kept[field] = secret;
+                }
+
+                return kept.ToDictionary(
+                    k => k.Key, k => new SecretPut(KindOf(type, k.Key), k.Value, [use], bound), StringComparer.Ordinal);
+            });
             var order = saved?.Order ?? (Ids().Max(other => Read(other)?.Order) ?? 0) + 1;
             Write(ConnectionPath(id), JsonSerializer.Serialize(
                 new Saved(provider, label, clean, null, bound, order), RiggingJson.Options));
@@ -417,7 +422,15 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 return false;
             }
 
-            Secrets.Replace(ItemPrefix(id), new Dictionary<string, SecretPut>());
+            try
+            {
+                Secrets.Replace(ItemPrefix(id), new Dictionary<string, SecretPut>());
+            }
+            catch (AgentRefusal)
+            {
+                // A locked or damaged store can't be changed now; PruneSecrets drops them once it opens.
+            }
+
             File.Delete(ConnectionPath(id));
             return true;
         }

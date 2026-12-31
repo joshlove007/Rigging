@@ -59,7 +59,9 @@ public static class AgentOps
     public const string RouterForwardSave = "router.forward.save";
     public const string RouterForwardDelete = "router.forward.delete";
 
-    /// <summary>Hands over the secret store's waiting recovery key, sealed, or forgets it once it's saved.</summary>
+    /// <summary>
+    /// Hands over the secret store's waiting recovery key, sealed, forgets it once it's saved, or unlocks the store with it.
+    /// </summary>
     public const string StoreRecovery = "store.recovery";
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)

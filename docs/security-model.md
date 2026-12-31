@@ -91,17 +91,17 @@ Every secret an agent keeps is in one store in its state folder, never in script
   until an admin opens the host's page and clicks **Show recovery key**. The agent then seals it to an X25519 key the
   control plane makes for that one answer, so a proxy reading the channel can't see it; Rigging shows it and never
   stores, logs or audits it (the audit says only that it was shown). Once the admin clicks **I've saved it**, the agent
-  forgets it for good. With the recovery key and a backup of the state folder, `rigging-agent store restore` gives the
-  store a new machine key on another machine.
+  forgets it for good. With the recovery key and a backup of the state folder, **Unlock** on the host's page (which
+  seals the typed key to the agent's key, like any secret) or `rigging-agent store restore` gives the store a new
+  machine key on another machine.
 - **Moving older agents' secrets.** An agent from before the store moves the secrets from its old owner-only files
   into it at start, after copying those files to `secrets-backup/`. The copy is deleted once the settings and
   connections read back exactly as before; if they don't, the old files are put back and used as before.
 
 What it doesn't protect against: the agent must open its store without anyone typing a password, so anything that runs
 as the agent's user, or as root on the host, can read the machine key and every secret, as it could before. And by
-default the machine key sits in the state folder, so a backup of the whole folder can open the store on its own. To
-keep it out, set `RIGGING_STORE_KEY_FILE` to a file on another mount and back that up separately, or not at all, and
-keep the recovery key.
+the machine key sits in the state folder, so a backup of the whole folder can open the store on its own. Leave
+`secret-store.key` out of backups kept elsewhere, and keep the recovery key.
 
 ## DNS writes (optional)
 
@@ -212,7 +212,7 @@ other's keys.
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
 | **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
-| **A backup of an agent's state folder** | With `secret-store.key` in it (the default), every secret that agent keeps. | Without that key file (`RIGGING_STORE_KEY_FILE` elsewhere): read any secret, unless they also have the recovery key. |
+| **A backup of an agent's state folder** | With `secret-store.key` in it, every secret that agent keeps. | Without that key file: read any secret, unless they also have the recovery key. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
 | **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |

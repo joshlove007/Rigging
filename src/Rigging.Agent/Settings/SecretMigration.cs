@@ -15,8 +15,8 @@ internal sealed record LegacySecret(string Name, SecretPut Put, string SourceFil
 /// Moves the secrets that older agents kept in plain owner-only files under <c>settings/</c> into the secret store,
 /// when <c>run</c> starts. The old files are copied to <c>secrets-backup/</c> first. Only once the settings and
 /// connections read back exactly as before (through the same code the agent uses) is the copy deleted; otherwise the
-/// old files are put back and the agent goes on using them, as it did before. Run again at every start, so a move that
-/// was cut short finishes.
+/// old files and the store are put back as they were and the agent goes on using the files. Run again at every start,
+/// so a move that was cut short finishes. It never stops the agent from starting.
 /// </summary>
 internal static class SecretMigration
 {
@@ -35,9 +35,10 @@ internal static class SecretMigration
         }
 
         var before = Observe(settings, connections);
+        var previous = store.Snapshot();
         try
         {
-            CreateFolder(backup);
+            SecretStore.CreateFolder(backup);
             foreach (var file in files)
             {
                 KeyFiles.WriteOwnerOnly(Path.Combine(backup, Path.GetFileName(file)), File.ReadAllText(file));
@@ -59,9 +60,9 @@ internal static class SecretMigration
             connections.StripLegacy();
             settings.StripLegacy();
         }
-        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException or ArgumentException or JsonException)
         {
-            PutBack(backup, settings, log);
+            PutBack(backup, settings, store, previous, log);
             log.WriteLine(e is AgentRefusal
                 ? $"The agent kept its secrets in the old files: {e.Message}"
                 : "The agent kept its secrets in the old files: it couldn't write its state folder.");
@@ -83,7 +84,7 @@ internal static class SecretMigration
         }
         else
         {
-            PutBack(backup, settings, log);
+            PutBack(backup, settings, store, previous, log);
             log.WriteLine("The agent couldn't check its secrets after moving them, so it put the old files back and goes on using them.");
         }
     }
@@ -114,7 +115,9 @@ internal static class SecretMigration
         }
     }
 
-    private static void PutBack(string backup, AgentSettings settings, TextWriter log)
+    // The store goes back too: the agent reads it before the old files, so a half move must leave nothing in it.
+    private static void PutBack(
+        string backup, AgentSettings settings, SecretStore store, (string? Store, bool KeyExisted) previous, TextWriter log)
     {
         try
         {
@@ -123,9 +126,10 @@ internal static class SecretMigration
                 KeyFiles.WriteOwnerOnly(Path.Combine(settings.FolderPath, Path.GetFileName(copy)), File.ReadAllText(copy));
             }
 
+            store.Revert(previous);
             Directory.Delete(backup, recursive: true);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or AgentRefusal)
         {
             log.WriteLine($"The agent couldn't put back all of its old secret files. Copies are in {backup}.");
         }
@@ -150,17 +154,5 @@ internal static class SecretMigration
         }
 
         return JsonSerializer.Serialize(used);
-    }
-
-    private static void CreateFolder(string folder)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            Directory.CreateDirectory(folder);
-        }
-        else
-        {
-            Directory.CreateDirectory(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
     }
 }

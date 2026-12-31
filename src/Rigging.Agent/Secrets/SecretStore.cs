@@ -65,7 +65,7 @@ internal sealed partial class SecretStore
 
     public string StorePath => Path.Combine(FolderPath, "store.json");
 
-    /// <summary>The machine key: kept apart from <see cref="StorePath"/>, and outside the state folder if set so.</summary>
+    /// <summary>The machine key: a file of its own, apart from <see cref="StorePath"/>.</summary>
     public string KeyPath { get; }
 
     private string LockPath => Path.Combine(FolderPath, "store.lock");
@@ -138,11 +138,19 @@ internal sealed partial class SecretStore
     public void Remove(string name) => Change(new Dictionary<string, SecretPut?> { [name] = null });
 
     /// <summary>Makes the secrets under <paramref name="prefix"/> exactly <paramref name="puts"/> (names without it).</summary>
-    public void Replace(string prefix, IReadOnlyDictionary<string, SecretPut> puts) => Edit(items =>
+    public void Replace(string prefix, IReadOnlyDictionary<string, SecretPut> puts) => Replace(prefix, _ => puts);
+
+    /// <summary>
+    /// Makes the secrets under <paramref name="prefix"/> what <paramref name="next"/> gives for the ones there now, read
+    /// in the same write, so a read that failed earlier can never drop a secret.
+    /// </summary>
+    public void Replace(string prefix, Func<IReadOnlyList<StoredSecret>, IReadOnlyDictionary<string, SecretPut>> next) => Edit(items =>
     {
-        foreach (var name in items.Keys.Where(n => n.StartsWith(prefix, StringComparison.Ordinal) && !puts.ContainsKey(n[prefix.Length..])).ToList())
+        var under = items.Values.Where(i => i.Name.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+        var puts = next(under);
+        foreach (var item in under.Where(i => !puts.ContainsKey(i.Name[prefix.Length..])))
         {
-            items.Remove(name);
+            items.Remove(item.Name);
         }
 
         foreach (var (name, put) in puts)
@@ -150,6 +158,35 @@ internal sealed partial class SecretStore
             Set(items, prefix + name, put);
         }
     });
+
+    /// <summary>The store's file as it is now, and whether its key file is there, to put back with <see cref="Revert"/>.</summary>
+    internal (string? Store, bool KeyExisted) Snapshot()
+    {
+        lock (_lock)
+        {
+            return (File.Exists(StorePath) ? File.ReadAllText(StorePath) : null, File.Exists(KeyPath));
+        }
+    }
+
+    /// <summary>Puts the store back as <see cref="Snapshot"/> found it.</summary>
+    internal void Revert((string? Store, bool KeyExisted) snapshot)
+    {
+        lock (_lock)
+        {
+            using var held = HoldLock();
+            if (snapshot.Store is { } text)
+            {
+                KeyFiles.WriteOwnerOnly(StorePath, text);
+                return;
+            }
+
+            File.Delete(StorePath);
+            if (!snapshot.KeyExisted)
+            {
+                File.Delete(KeyPath);
+            }
+        }
+    }
 
     /// <summary>The recovery key while it waits to be saved, else null. It's never written anywhere unencrypted.</summary>
     public string? PendingRecoveryKey()
@@ -181,9 +218,9 @@ internal sealed partial class SecretStore
     /// <exception cref="AgentRefusal">There's no store, or the key doesn't open it.</exception>
     public string Restore(string recoveryKey)
     {
-        using var held = HoldLock();
         lock (_lock)
         {
+            using var held = HoldLock();
             var opened = Load();
             if (opened.State == SecretStoreStates.None)
             {
@@ -218,13 +255,9 @@ internal sealed partial class SecretStore
 
             try
             {
-                try
+                if (!Readable(dataKey, envelope))
                 {
-                    _ = OpenBox(dataKey, envelope.Payload, Aad(envelope.Id, "payload"));
-                }
-                catch (CryptographicException e)
-                {
-                    throw new AgentRefusal("The recovery key fits, but the secret store's contents were changed or damaged.", e);
+                    throw new AgentRefusal("The recovery key fits, but the secret store's contents were changed or damaged.");
                 }
 
                 var machine = RandomNumberGenerator.GetBytes(KeyLength);
@@ -323,47 +356,70 @@ internal sealed partial class SecretStore
             : new StoredSecret(name, put.Kind, put.Value, now, now, expires, put.UsedBy, put.Origin);
     }
 
+    // The in-process lock first, then the file lock between processes, so threads of one agent queue rather than spin.
     private void Edit(Action<Dictionary<string, StoredSecret>> edit, Func<Contents, Contents>? also = null)
     {
-        using var held = HoldLock();
         lock (_lock)
         {
+            using var held = HoldLock();
             var opened = Load(keepKey: true);
-            if (opened.State is SecretStoreStates.Locked)
+            try
             {
-                throw new AgentRefusal(
-                    "The agent's secret store is locked: its key file is missing or doesn't fit. On the host, run rigging-agent store restore with the recovery key.");
-            }
-
-            if (opened.State is SecretStoreStates.Damaged)
-            {
-                throw new AgentRefusal("The agent's secret store was changed or damaged, so it can't be opened. Restore the state folder from a backup.");
-            }
-
-            var contents = opened.Contents ?? new Contents([]);
-            var items = contents.Items.ToDictionary(i => i.Name, StringComparer.Ordinal);
-            edit(items);
-            var next = (also ?? (c => c))(contents with { Items = [.. items.Values.OrderBy(i => i.Name, StringComparer.Ordinal)] });
-            if (opened.State == SecretStoreStates.None)
-            {
-                if (next.Items.Count == 0)
+                if (opened.State is SecretStoreStates.Locked)
                 {
-                    // Nothing to keep: the store is only made with its first secret.
+                    throw new AgentRefusal(
+                        "The agent's secret store is locked: its key file is missing or doesn't fit. Unlock it with the recovery key on the host's page in Rigging.");
+                }
+
+                if (opened.State is SecretStoreStates.Damaged)
+                {
+                    throw new AgentRefusal("The agent's secret store was changed or damaged, so it can't be opened. Restore the state folder from a backup.");
+                }
+
+                var contents = opened.Contents ?? new Contents([]);
+                var items = contents.Items.ToDictionary(i => i.Name, StringComparer.Ordinal);
+                edit(items);
+                var next = (also ?? (c => c))(contents with { Items = [.. items.Values.OrderBy(i => i.Name, StringComparer.Ordinal)] });
+                if (opened.State == SecretStoreStates.None)
+                {
+                    // The store is only made with its first secret.
+                    if (next.Items.Count > 0)
+                    {
+                        Create(next);
+                    }
+
                     return;
                 }
 
-                Create(next);
-                return;
-            }
-
-            try
-            {
                 WriteEnvelope(opened.Envelope! with { Payload = SealPayload(opened.DataKey!, opened.Envelope!.Id, next) });
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(opened.DataKey!);
+                if (opened.DataKey is { } key)
+                {
+                    CryptographicOperations.ZeroMemory(key);
+                }
             }
+        }
+    }
+
+    private static bool Readable(byte[] dataKey, Envelope envelope)
+    {
+        try
+        {
+            var plain = OpenBox(dataKey, envelope.Payload, Aad(envelope.Id, "payload"));
+            try
+            {
+                return JsonSerializer.Deserialize<Contents>(plain, RiggingJson.Options)?.Items is not null;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+        }
+        catch (Exception e) when (e is CryptographicException or JsonException)
+        {
+            return false;
         }
     }
 
@@ -443,11 +499,11 @@ internal sealed partial class SecretStore
         }
 
         var handedOver = false;
+        byte[]? plain = null;
         try
         {
-            var plain = OpenBox(dataKey, envelope.Payload, Aad(envelope.Id, "payload"));
+            plain = OpenBox(dataKey, envelope.Payload, Aad(envelope.Id, "payload"));
             var contents = JsonSerializer.Deserialize<Contents>(plain, RiggingJson.Options);
-            CryptographicOperations.ZeroMemory(plain);
             if (contents?.Items is null)
             {
                 return new(SecretStoreStates.Damaged, envelope);
@@ -462,6 +518,11 @@ internal sealed partial class SecretStore
         }
         finally
         {
+            if (plain is not null)
+            {
+                CryptographicOperations.ZeroMemory(plain);
+            }
+
             if (!handedOver)
             {
                 CryptographicOperations.ZeroMemory(dataKey);
@@ -553,7 +614,8 @@ internal sealed partial class SecretStore
         KeyFiles.WriteOwnerOnly(StorePath, JsonSerializer.Serialize(envelope, RiggingJson.Options));
     }
 
-    private static void CreateFolder(string folder)
+    /// <summary>Creates a folder, owner-only on Unix.</summary>
+    internal static void CreateFolder(string folder)
     {
         if (OperatingSystem.IsWindows())
         {

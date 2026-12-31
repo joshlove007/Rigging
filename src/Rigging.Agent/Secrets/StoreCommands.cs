@@ -10,13 +10,8 @@ internal static class StoreCommands
 {
     public const string Usage = "Usage: rigging-agent store status|restore [--state <folder>]";
 
-    /// <summary>
-    /// The store for a state folder. Its machine key is <c>secret-store.key</c> there, or the file named by
-    /// <c>RIGGING_STORE_KEY_FILE</c>, to keep it out of the state folder's backups.
-    /// </summary>
-    public static SecretStore For(string stateDirectory) =>
-        new(stateDirectory, TimeProvider.System,
-            Environment.GetEnvironmentVariable("RIGGING_STORE_KEY_FILE") is { Length: > 0 } key ? key : null);
+    /// <summary>The store for a state folder, with its machine key in <c>secret-store.key</c> there.</summary>
+    public static SecretStore For(string stateDirectory) => new(stateDirectory, TimeProvider.System);
 
     public static int Run(string[] args, TextReader input, TextWriter output, TextWriter error)
     {
@@ -52,6 +47,11 @@ internal static class StoreCommands
                     error.WriteLine(e.Message);
                     return 1;
                 }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    error.WriteLine($"The agent couldn't write its state folder ({e.Message}). Give it to the agent's user (uid 1654), then try again.");
+                    return 1;
+                }
 
             default:
                 error.WriteLine(Usage);
@@ -66,7 +66,7 @@ internal static class StoreCommands
         {
             SecretStoreStates.None => "No secret store yet: the agent makes it with the first secret it saves.",
             SecretStoreStates.Open => $"The secret store is open: {info.Items.Count} secret(s).",
-            SecretStoreStates.Locked => $"The secret store is locked: its key file ({store.KeyPath}) is missing or doesn't fit. Run rigging-agent store restore with the recovery key.",
+            SecretStoreStates.Locked => $"The secret store is locked: its key file ({store.KeyPath}) is missing or doesn't fit. Unlock it on the host's page in Rigging, or run rigging-agent store restore, with the recovery key.",
             _ => "The secret store was changed or damaged, so it can't be opened. Restore the state folder from a backup.",
         });
         foreach (var item in info.Items)

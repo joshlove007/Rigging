@@ -427,7 +427,6 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
-| `RIGGING_STORE_KEY_FILE` | `secret-store.key` in the state folder | Where the secret store's key is. Point it at a file on another mount to keep the key out of the state folder's backups |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
@@ -453,13 +452,15 @@ of them until it has checked that everything reads back the same. Nothing change
 The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
 you to show it: write it down or put it in your password manager, then click **I've saved it**, and the agent forgets
 it. Keep it away from the host's backups: the recovery key and a backup of the state folder together open every secret.
+A backup of the whole state folder includes `secret-store.key` and so opens the store by itself; leave that file out
+of backups you keep elsewhere, and keep the recovery key instead.
 
 To bring the agent back on a new machine, or after restoring a backup without `secret-store.key`:
 
 1. Restore the state folder (owned by uid 1654, mode 700) and start the agent as usual. The host's page says the secret
    store is locked, and its connections can't use their secrets yet.
-2. Run `docker exec -it rigging-agent rigging-agent store restore` and enter the recovery key. Dashes, spaces and
-   lower case are fine.
+2. On the host's page, enter the recovery key and click **Unlock**. Dashes, spaces and lower case are fine. Without
+   Rigging, run `docker exec -it rigging-agent rigging-agent store restore` on the host and enter it there.
 3. The agent writes a new `secret-store.key` and opens the store; the same recovery key keeps working. Check with
    `docker exec rigging-agent rigging-agent store status`.
 

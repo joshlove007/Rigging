@@ -202,7 +202,7 @@ public sealed class SecretStoreTests : IDisposable
         });
         var pending = store.PendingRecoveryKey()!;
 
-        var snapshot = new InventorySnapshot(_time.GetUtcNow(), [], null, new StoreOperations(store, "h1").Info());
+        var snapshot = new InventorySnapshot(_time.GetUtcNow(), [], null, new StoreOperations(store, "h1", "unused").Info());
         var json = JsonSerializer.Serialize(snapshot, RiggingJson.Options);
         var cli = new StringWriter();
         StoreCommands.Run(["status", "--state", _state], TextReader.Null, cli, TextWriter.Null);
@@ -241,7 +241,7 @@ public sealed class SecretStoreTests : IDisposable
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
         var store = Store();
-        var ops = new StoreOperations(store, "h1");
+        var ops = new StoreOperations(store, "h1", "unused");
         using var receiver = X25519DiffieHellman.GenerateKey();
         var receiverKey = Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo());
         Assert.False(ops.Recovery(new(receiverKey)).Ok);
@@ -264,6 +264,49 @@ public sealed class SecretStoreTests : IDisposable
         Assert.NotNull(store.Info().RecoveryKeySavedAt);
         Assert.False(ops.Recovery(new(receiverKey)).Ok);
         Assert.Contains("Nothing to restore", store.Restore(key), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_locked_store_is_unlocked_with_a_recovery_key_sealed_to_the_agent()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        using var agentKey = X25519DiffieHellman.GenerateKey();
+        var sealingKeyPath = Path.Combine(_state, "agent-sealing.key");
+        var store = Store();
+        store.Put("settings/dns-client-secret", new(SecretKinds.ClientSecret, Value, []));
+        File.WriteAllText(sealingKeyPath, agentKey.ExportPkcs8PrivateKeyPem());
+        var recovery = SecretStore.FormatRecoveryKey(store.PendingRecoveryKey()!);
+        File.Delete(store.KeyPath);
+        var ops = new StoreOperations(store, "h1", sealingKeyPath);
+        var publicKey = Convert.ToBase64String(agentKey.ExportSubjectPublicKeyInfo());
+
+        var forOtherHost = ops.Recovery(new(SealedRecoveryKey: SealedSecrets.Seal(publicKey, recovery, StoreRecoveryArgs.UnlockContext("h2"))));
+        var asShown = ops.Recovery(new(SealedRecoveryKey: SealedSecrets.Seal(publicKey, recovery, StoreRecoveryArgs.SecretContext("h1"))));
+        var wrong = ops.Recovery(new(SealedRecoveryKey: SealedSecrets.Seal(publicKey, new string('0', 52), StoreRecoveryArgs.UnlockContext("h1"))));
+        Assert.Equal(SecretStoreStates.Locked, store.Info().State);
+        var unlocked = ops.Recovery(new(SealedRecoveryKey: SealedSecrets.Seal(publicKey, recovery, StoreRecoveryArgs.UnlockContext("h1"))));
+
+        Assert.False(forOtherHost.Ok);
+        Assert.False(asShown.Ok);
+        Assert.False(wrong.Ok);
+        Assert.True(unlocked.Ok, unlocked.Message);
+        Assert.Equal(Value, store.Get("settings/dns-client-secret")!.Value);
+    }
+
+    [Fact]
+    public void Revert_puts_the_store_back_as_it_was()
+    {
+        var store = Store();
+        var empty = store.Snapshot();
+        store.Put("settings/a", new(SecretKinds.Other, "one", []));
+        var once = store.Snapshot();
+        store.Put("settings/b", new(SecretKinds.Other, "two", []));
+
+        store.Revert(once);
+        Assert.Equal(["settings/a"], store.Info().Items.Select(i => i.Name));
+        store.Revert(empty);
+        Assert.False(store.Exists);
+        Assert.False(File.Exists(store.KeyPath));
     }
 
     private static void CopyFolder(string from, string to)
