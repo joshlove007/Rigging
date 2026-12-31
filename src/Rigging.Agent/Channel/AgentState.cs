@@ -290,6 +290,7 @@ internal sealed class AgentState(string directory)
             (PairingJournalPath, false), (LockPath, false), (settings, true), (plans, true), (secrets, true), (backup, true),
             (Path.Combine(Directory, Secrets.SecretStore.KeyFileName), false),
             (Path.Combine(Directory, Stacks.ProjectRegistry.FileName), false),
+            (Path.Combine(journal, Stacks.StackJournal.FileName), false),
         ];
 
         // Settings, secrets and record ownership are read from these, only once their folder is known not to be a link.

@@ -84,13 +84,16 @@ internal sealed partial class StackOperations
         };
         var project = args.Project;
 
-        // Each refusal of an approved plan is journalled, and told to the alert target (not more than once in 10 minutes).
+        // A refused write is journalled and, unless the plan only ran out, told to the alert target: once per reason and
+        // project in 10 minutes, so a flood of requests can't fill the journal or bury the alerts.
         StackReply Refuse(string code, string message, StackPlan? next = null)
         {
-            if (args.Plan is { } hash)
+            // A name that isn't in the registry is the sender's own choice, so those count as one.
+            var key = code is StackCodes.NotAdopted or StackCodes.RegistryDamaged ? code : code + " " + project;
+            if (args.Plan is { } hash && FirstLately(key))
             {
                 TryJournal(new(time.GetUtcNow(), "refused", hash, op, project, Result: code));
-                if (code != StackCodes.Expired && FirstLately(code + " " + project))
+                if (code != StackCodes.Expired)
                 {
                     alerts.Send(new AgentAlert("change refused", $"Rigging refused to {verb} {project} on this host: {message}"));
                 }

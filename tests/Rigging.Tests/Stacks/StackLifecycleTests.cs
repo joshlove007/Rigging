@@ -222,10 +222,18 @@ public sealed partial class StackOperationsTests
 
         await _alerts.Sending;
         Assert.Contains("refused to stop immich", Assert.Single(_mail.Sent).Text, StringComparison.Ordinal);
-        Assert.Equal(3, new StackJournal(_state).Recent().Count(l => l is { Kind: "refused", Result: StackCodes.Protected }));
+        Assert.Single(new StackJournal(_state).Recent(), l => l is { Kind: "refused", Result: StackCodes.Protected });
 
-        var other = await ops.LifecycleAsync(AgentOps.StackStop, new StackArgs("vaultwarden", new string('1', 64)), TestContext.Current.CancellationToken);
-        Assert.Equal(StackCodes.NotAdopted, other.Code);
+        // Made-up names count as one, however many are tried.
+        _mail.Sent.Clear();
+        foreach (var name in new[] { "vaultwarden", "made-up", "another" })
+        {
+            var other = await ops.LifecycleAsync(AgentOps.StackStop, new StackArgs(name, new string('1', 64)), TestContext.Current.CancellationToken);
+            Assert.Equal(StackCodes.NotAdopted, other.Code);
+        }
+
+        await _alerts.Sending;
+        Assert.Single(_mail.Sent);
         Assert.Empty(_writes.Made);
     }
 
