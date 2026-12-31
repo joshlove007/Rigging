@@ -357,6 +357,9 @@ internal sealed class FakeSynology : HttpMessageHandler
     /// <summary>Refuse changes with this DSM error code.</summary>
     public int? Refuse { get; set; }
 
+    /// <summary>Called as each request arrives.</summary>
+    public Action? OnRequest { get; set; }
+
     public Dictionary<string, JsonObject> Rules { get; } = [];
 
     /// <summary>While set, listing the rules waits until it's completed, like a DSM that stopped answering.</summary>
@@ -376,6 +379,7 @@ internal sealed class FakeSynology : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        OnRequest?.Invoke();
         Assert.Equal((HttpMethod.Post, "/webapi/entry.cgi", ""), (request.Method, request.RequestUri!.AbsolutePath, request.RequestUri.Query));
         var form = (await request.Content!.ReadAsStringAsync(cancellationToken)).Split('&').Select(p => p.Split('=', 2))
             .ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1].Replace('+', ' ')));

@@ -225,8 +225,9 @@ public static partial class StatusChips
     public static bool HasProblem(AppStatus app)
     {
         ArgumentNullException.ThrowIfNull(app);
-        return Dns(app).Concat(Certificates(app)).Concat(Exposure(app))
-            .Append(Route(app.Route)).Append(Tab(app.Tab)).Append(Health(app.Health))
+        var chips = Dns(app).Concat(Certificates(app)).Concat(Exposure(app)).Append(Route(app.Route)).Append(Tab(app.Tab));
+        // Down on purpose, or quieted, isn't a problem.
+        return (app.StoppedOnPurpose || app.Quiet ? chips : chips.Append(Health(app.Health)))
             .Any(c => c.Tone is ChipTone.Warning or ChipTone.Bad);
     }
 

@@ -6,6 +6,7 @@
 @using Rigging.Web.HomePort
 @implements IDisposable
 @inject IConfiguration Configuration
+@inject Microsoft.AspNetCore.Hosting.Server.IServer Server
 @inject ConnectionsService Connections
 
 <PageTitle>System settings · Rigging</PageTitle>
@@ -94,7 +95,8 @@
     private IReadOnlyList<EffectiveSetting> _server = [];
     private ConnectionsOverview? _overview;
 
-    protected override void OnInitialized() => _server = EffectiveSettings.Read(Configuration);
+    protected override void OnInitialized() => _server = EffectiveSettings.Read(
+        Configuration, Server.Features.Get<Microsoft.AspNetCore.Hosting.Server.Features.IServerAddressesFeature>()?.Addresses);
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

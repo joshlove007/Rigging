@@ -654,6 +654,27 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
 
 /* Pages: header, cards, lists and tables. */
 
+/* Off screen until the keyboard reaches it. */
+.rg-skip {
+    position: absolute;
+    left: 8px;
+    top: -48px;
+    z-index: 2000;
+    padding: 8px 16px;
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+    border: 2px solid var(--mud-palette-primary);
+    border-radius: 6px;
+}
+
+.rg-skip:focus {
+    top: 8px;
+}
+
+#main:focus {
+    outline: none;
+}
+
 .rg-content h1:focus {
   outline: none;
 }
