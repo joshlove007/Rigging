@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Inventory;
 using Rigging.Agent.Library;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -74,6 +75,24 @@ internal sealed class ArcaneTest(HttpMessageHandler handler) : IProviderTest
         {
             return (false, "The agent couldn't reach Arcane at that address.");
         }
+    }
+}
+
+/// <summary>Signs in to the registry, reading no image.</summary>
+internal sealed class RegistryTest(RegistryChecker registries) : IProviderTest
+{
+    public string Provider => ProviderCatalog.Registry;
+
+    public async Task<(bool Ok, string Message)> TestAsync(ConnectionValues connection, CancellationToken ct)
+    {
+        if (ConnectionStore.RegistryHost(connection.Value("url")) is not { } host)
+        {
+            return (false, "Enter the registry's address, such as ghcr.io. It has to answer over https.");
+        }
+
+        return connection.Value("username") is { } user && connection.Secret("password") is { } password
+            ? await registries.SignInAsync(host, new RegistryLogin(user, password), ct)
+            : (false, "Enter the user name and the password or access token.");
     }
 }
 

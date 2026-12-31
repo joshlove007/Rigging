@@ -43,6 +43,30 @@ public sealed class WriteProbeTests
     }
 
     [Fact]
+    public async Task A_change_is_a_POST_to_its_own_path_for_one_full_id()
+    {
+        var id = new string('a', 64);
+        using var proxy = new Proxy(HttpStatusCode.NotFound, "[]");
+        using var client = new DockerWriteClient(proxy);
+        foreach (var write in Enum.GetValues<ContainerWrite>())
+        {
+            Assert.Equal(WriteOutcome.Gone, (await client.WriteAsync(write, id, TestContext.Current.CancellationToken)).Outcome);
+        }
+
+        Assert.Equal(
+        [
+            $"POST /v1.45/containers/{id}/start", $"POST /v1.45/containers/{id}/stop", $"POST /v1.45/containers/{id}/restart",
+            $"DELETE /v1.45/containers/{id}", $"DELETE /v1.45/networks/{id}",
+        ], proxy.Writes);
+        foreach (var bad in new[] { "sonarr", id + "/exec", id[..12], new string('A', 64) })
+        {
+            await Assert.ThrowsAsync<ArgumentException>(() => client.WriteAsync(ContainerWrite.Stop, bad, TestContext.Current.CancellationToken));
+        }
+
+        Assert.Equal(5, proxy.Writes.Count);
+    }
+
+    [Fact]
     public async Task A_free_name_is_probed_with_every_write_call()
     {
         using var proxy = new Proxy(HttpStatusCode.NotFound, "[]");

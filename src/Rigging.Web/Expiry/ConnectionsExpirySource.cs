@@ -52,6 +52,7 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
         ConnectionKind.Containers => ("/settings/containers", "Container managers"),
         ConnectionKind.Portal => ("/settings/portals", "Portals"),
         ConnectionKind.ReverseProxy => ("/settings/proxies", "Reverse proxies"),
+        ConnectionKind.Registry => ("/settings/registries", "Image registries"),
         _ => ("/settings/routers", "Routers"),
     };
 
@@ -72,6 +73,9 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
              $"Enter it in Settings, {page}, then delete the old key in UniFi."],
         ProviderCatalog.SynologyProxy =>
             ["Change the DSM account's password.", $"Enter the new one in Settings, {page}."],
+        ProviderCatalog.Registry =>
+            ["Where the registry is, make a new access token that can only read.",
+             $"Enter it in Settings, {page}, then delete the old one."],
         _ => [$"Make a new one where it's issued, enter it in Settings, {page}, then set the next date here."],
     };
 }

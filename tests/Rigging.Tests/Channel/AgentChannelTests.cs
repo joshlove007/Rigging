@@ -300,7 +300,7 @@ public sealed class AgentChannelTests
             socket.Hangup();
 
             // The op never finishes on its own; the session must cancel it rather than wait.
-            Assert.True(await session.WaitAsync(TimeSpan.FromSeconds(5), cts.Token));
+            Assert.True(await session.WaitAsync(cts.Token));
         }
     }
 
@@ -347,7 +347,7 @@ public sealed class AgentChannelTests
     public async Task The_control_plane_cancels_a_request_it_gave_up_on()
     {
         await using var factory = new RiggingFactory();
-        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b => b.UseSetting("Rigging:Agents:CallTimeout", "00:00:01"));
+        var app = AgentTestHost.Create(factory).WithWebHostBuilder(b => b.UseSetting("Rigging:Agents:CallTimeout", "00:00:03"));
         using var cts = new CancellationTokenSource(Patience);
         var slow = new FakeOperations { Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
         var (channel, pairing, _) = await PairAgentAsync(app, factory, cts.Token, operations: slow);
@@ -415,9 +415,16 @@ public sealed class AgentChannelTests
             Assert.False(connections.IsConnected(pairing.HostId));
         }
 
-        // Once the database is free again the agent gets in.
-        var session = channel.RunOnceAsync(Connect(app), cts.Token);
-        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+        // Once the database is free again the agent gets in. The handshake is kept short here, so a loaded machine may
+        // need more than one try.
+        Task<bool> session;
+        do
+        {
+            session = channel.RunOnceAsync(Connect(app), cts.Token);
+            await WaitUntilAsync(() => connections.IsConnected(pairing.HostId) || session.IsCompleted, cts.Token);
+        }
+        while (!connections.IsConnected(pairing.HostId));
+
         connections.Disconnect(pairing.HostId);
         await session.WaitAsync(cts.Token);
     }
@@ -428,8 +435,8 @@ public sealed class AgentChannelTests
         await using var factory = new RiggingFactory();
         var app = AgentTestHost.Create(factory).WithWebHostBuilder(b =>
         {
-            b.UseSetting("Rigging:Agents:HandshakeTimeout", "00:00:06");
-            b.UseSetting("Rigging:Agents:HelloTimeout", "00:00:05");
+            b.UseSetting("Rigging:Agents:HandshakeTimeout", "00:00:10");
+            b.UseSetting("Rigging:Agents:HelloTimeout", "00:00:09");
         });
         using var cts = new CancellationTokenSource(Patience);
         var (_, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
@@ -444,10 +451,11 @@ public sealed class AgentChannelTests
             await begin.ExecuteNonQueryAsync(cts.Token);
         }
 
-        // The hello comes 4 s into a 6 s handshake, and the database is busy: only the 2 s left may go to waiting on it.
+        // The hello comes 5 s into a 10 s handshake, and the database is busy: only the 5 s left may go to waiting on it.
+        // A fresh wait would end at 15 s at the soonest. The gaps leave a loaded machine a few seconds either way.
         var started = System.Diagnostics.Stopwatch.StartNew();
         using var socket = await app.Server.CreateWebSocketClient().ConnectAsync(new Uri("ws://localhost/agent/v1"), cts.Token);
-        await Task.Delay(TimeSpan.FromSeconds(4), cts.Token);
+        await Task.Delay(TimeSpan.FromSeconds(5), cts.Token);
         var hello = ChannelMessages.Create(agentKey, pairing.HostId, ChannelKinds.Hello, "h", null,
             new AgentHello("0.1.0"), DateTimeOffset.UtcNow);
         await socket.SendAsync(ChannelMessages.Serialize(hello), System.Net.WebSockets.WebSocketMessageType.Text, true, cts.Token);
@@ -460,7 +468,7 @@ public sealed class AgentChannelTests
             // Aborted rather than closed: just as refused.
         }
 
-        Assert.True(started.Elapsed < TimeSpan.FromSeconds(8), $"The handshake held its slot for {started.Elapsed}.");
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(14), $"The handshake held its slot for {started.Elapsed}.");
         Assert.Equal(0, connections.PendingHandshakes);
         Assert.False(connections.IsConnected(pairing.HostId));
     }

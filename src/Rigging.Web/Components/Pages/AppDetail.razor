@@ -114,7 +114,7 @@ else
         else if (_details.Actions.Count == 0)
         {
             <span class="rg-muted rg-small">
-                Start, stop, restart and redeploy work through Arcane. @_details.ActionsProblem
+                Start, stop, restart and redeploy work through Arcane@(Compose is null ? "" : ", or through this host's own agent once it's adopted (below)"). @_details.ActionsProblem
                 <a href="/settings/containers">Connect Arcane</a>
             </span>
         }
@@ -651,7 +651,9 @@ else
 
         @if (Compose is { } adoptable)
         {
-            <StackAdoptPanel HostId="@app.HostId" Project="@adoptable.Project" />
+            <StackAdoptPanel HostId="@app.HostId" Project="@adoptable.Project"
+                             Stopped="@(app.Health.Running < app.Health.Total)"
+                             Active="@row.Containers.Any(c => c.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting)" />
         }
 
         <section class="rg-panel" aria-labelledby="setup">

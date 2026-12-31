@@ -120,8 +120,10 @@ internal sealed class EngineHarness : IAsyncDisposable
         h.Dns = dns;
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
         var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
+        var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System, store.RegistryLogin);
         var connectionOps = new ConnectionOperations(store, settings,
-            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest(), new RegistryTest(images)],
+            pairing.HostId, state.SealingKeyPath);
         var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
         {
             VerifyDelay = TimeSpan.Zero,
@@ -140,7 +142,6 @@ internal sealed class EngineHarness : IAsyncDisposable
         };
         var key = state.LoadSigningKey();
         var router = h.UniFi.Operations(store, state.Directory);
-        var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System);
         var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
         {
             Dns = dns,

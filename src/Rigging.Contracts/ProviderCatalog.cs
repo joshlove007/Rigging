@@ -1,6 +1,6 @@
 namespace Rigging.Contracts;
 
-public enum ConnectionKind { Dns, Containers, Portal, ReverseProxy, Router }
+public enum ConnectionKind { Dns, Containers, Portal, ReverseProxy, Router, Registry }
 
 /// <summary>One setting of a connection. Secrets are write-only.</summary>
 public sealed record ProviderField(
@@ -28,6 +28,7 @@ public static class ProviderCatalog
     public const string HomePortGate = "homeport-gate";
     public const string SynologyProxy = "synology-proxy";
     public const string Unifi = "unifi";
+    public const string Registry = "registry";
 
     public static readonly IReadOnlyList<ProviderType> All =
     [
@@ -79,6 +80,12 @@ public static class ProviderCatalog
             new("apiKey", "API key", Secret: true),
             new("site", "Site", Required: false, Default: "default"),
             new("fingerprint", "Certificate SHA-256", Required: false, Help: "For a console with a self-signed certificate"),
+        ]),
+        new(Registry, ConnectionKind.Registry, "Image registry", true,
+        [
+            new("url", "Registry address", Help: "The registry in your image names, such as ghcr.io or registry.example.com:5000. For Docker Hub, docker.io"),
+            new("username", "User name"),
+            new("password", "Password or access token", Secret: true) { Password = true },
         ]),
     ];
 
