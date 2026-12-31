@@ -34,9 +34,19 @@ public sealed partial class AgentAlertsTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_state))
+        // A background send may still be writing the store as a test ends: leaving a temp folder beats a failed test.
+        try
         {
-            Directory.Delete(_state, recursive: true);
+            if (Directory.Exists(_state))
+            {
+                Directory.Delete(_state, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 
