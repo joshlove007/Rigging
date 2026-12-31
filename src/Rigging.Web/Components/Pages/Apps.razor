@@ -4,6 +4,7 @@
 @inherits ReportPage
 @inject TimeProvider Time
 @inject Rigging.Web.Wiring.WirePipeline Wiring
+@inject Rigging.Web.Images.ImageUpdates ImageChecks
 
 <PageTitle>Apps · Rigging</PageTitle>
 
@@ -118,6 +119,12 @@ else
                             <td data-label="Status">
                                 <div class="rg-chips">
                                     <StatusBadge Label="@state" Status="tone" Detail="@AppFacts.StateDetail(app)" Title="@app.Health.Text" />
+                                    @if (ImageChecks.For(app.HostId) is { } checks && row.Containers.Any(c => checks.For(c.Image)?.Available == true))
+                                    {
+                                        <a href="@($"{Links.App(app.HostId, app.AppId)}?tab=containers")">
+                                            <StatusBadge Label="update available" Status="Tone.Warn" Title="The registry has a newer image for this app's tag." />
+                                        </a>
+                                    }
                                     @if (row.Containers.Any(c => !c.Inspected))
                                     {
                                         <StatusBadge Label="not inspected" Status="Tone.Warn" Title="Docker couldn't inspect a container." />
