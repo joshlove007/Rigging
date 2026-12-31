@@ -201,7 +201,7 @@ else
         _checking = true;
         try
         {
-            await LoadAsync(ct => Expiry.RefreshAsync(probe: true, ct));
+            await LoadAsync(ct => Expiry.RefreshAsync(ct));
         }
         finally
         {

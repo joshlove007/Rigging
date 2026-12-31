@@ -80,7 +80,7 @@ public sealed class ManualDateTests
         var time = new ManualTime();
         var item = new ExpiryItem("fake:unifi", "Dream Machine", "API key", [new ExpiryUse("UniFi on nas")], null, ManualDate: true);
         var service = Service(factory, time, new FakeSource(item), new FakeSource(new ExpiryItem("other:cert", "a.example.com", "TLS certificate", [], null), "other"));
-        await service.RefreshAsync(probe: true, Ct);
+        await service.RefreshAsync(Ct);
         var soon = DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime.AddDays(10));
 
         var refused = await service.SetDateAsync("other:cert", soon, ExpiryDateKind.Expires, Josh, Ct);
@@ -102,38 +102,45 @@ public sealed class ManualDateTests
     }
 
     [Fact]
-    public async Task A_date_set_while_a_check_runs_is_in_the_list_that_comes_back()
+    public async Task Saving_a_date_doesnt_ask_the_sources_again_or_wait_for_a_slow_check()
     {
         await using var factory = new RiggingFactory();
-        var gate = new TaskCompletionSource();
+        var stuck = new TaskCompletionSource();
         var item = new ExpiryItem("fake:unifi", "Dream Machine", "API key", [], null, ManualDate: true);
-        var slow = new FakeSource(item) { Probing = true };
+        var slow = new FakeSource(item);
         var service = Service(factory, new ManualTime(), slow);
-        await service.RefreshAsync(probe: true, Ct);
+        await service.RefreshAsync(Ct);
 
-        // A check is under way (its probe is still out) when the date is saved.
-        slow.Before = () => gate.Task;
-        var running = service.RefreshAsync(probe: true, Ct);
-        var save = service.SetDateAsync("fake:unifi", new DateOnly(2027, 6, 1), ExpiryDateKind.Expires, Josh, Ct);
-        gate.SetResult();
+        // A check is under way and one agent doesn't answer.
+        slow.Before = () => stuck.Task;
+        var running = service.RefreshAsync(Ct);
+        var saved = await service.SetDateAsync("fake:unifi", new DateOnly(2027, 6, 1), ExpiryDateKind.Expires, Josh, Ct)
+            .WaitAsync(TimeSpan.FromSeconds(10), Ct);
+
+        Assert.True(saved.Ok);
+        Assert.Equal(2, slow.Reads);
+        Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 6, 1)), Assert.Single(service.Latest!.Items).ExpiresAt);
+
+        // Once the check finishes, the date is still there.
+        stuck.SetResult();
         await running;
-        Assert.True((await save).Ok);
-
         Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 6, 1)), Assert.Single(service.Latest!.Items).ExpiresAt);
     }
 
     [Fact]
-    public async Task A_quick_refresh_reuses_what_probing_sources_found_last()
+    public async Task Saving_a_date_keeps_the_note_that_a_source_couldnt_be_read()
     {
         await using var factory = new RiggingFactory();
-        var probing = new FakeSource(new ExpiryItem("fake:a", "a", "TLS certificate", [], null)) { Probing = true };
-        var service = Service(factory, new ManualTime(), probing);
+        var flaky = new FakeSource(new ExpiryItem("fake:unifi", "Dream Machine", "API key", [], null, ManualDate: true));
+        var service = Service(factory, new ManualTime(), flaky);
+        await service.RefreshAsync(Ct);
+        flaky.Fail = true;
+        await service.RefreshAsync(Ct);
 
-        await service.RefreshAsync(probe: true, Ct);
-        await service.RefreshAsync(probe: false, Ct);
-        await service.RefreshAsync(probe: true, Ct);
+        Assert.True((await service.SetDateAsync("fake:unifi", new DateOnly(2027, 6, 1), ExpiryDateKind.Expires, Josh, Ct)).Ok);
 
-        Assert.Equal(2, probing.Reads);
+        Assert.Contains(service.Latest!.Notes, n => n.Contains("Showing what it found last", StringComparison.Ordinal));
+        Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 6, 1)), Assert.Single(service.Latest.Items).ExpiresAt);
     }
 
     [Fact]
@@ -142,10 +149,10 @@ public sealed class ManualDateTests
         await using var factory = new RiggingFactory();
         var flaky = new FakeSource(new ExpiryItem("fake:a", "a", "API key", [], null));
         var service = Service(factory, new ManualTime(), flaky);
-        await service.RefreshAsync(probe: true, Ct);
+        await service.RefreshAsync(Ct);
 
         flaky.Fail = true;
-        var report = await service.RefreshAsync(probe: true, Ct);
+        var report = await service.RefreshAsync(Ct);
 
         Assert.Equal("fake:a", Assert.Single(report.Items).Key);
         Assert.Contains(report.Notes, n => n.Contains("Showing what it found last", StringComparison.Ordinal));
@@ -160,7 +167,7 @@ public sealed class ManualDateTests
         await WithDbAsync(factory, db => Rigging.Web.Api.ApiTokens.CreateAsync(
             db, admin.Id, "admin expiry", null, "Claude Code on josh-pc", 30, null, TimeProvider.System, Ct));
 
-        await factory.Services.GetRequiredService<ExpiryService>().RefreshAsync(probe: true, Ct);
+        await factory.Services.GetRequiredService<ExpiryService>().RefreshAsync(Ct);
         using var client = Client(factory, cookies: false);
         using var response = await GetWithSessionAsync(client, "/settings/expiring", token);
         var body = WebUtility.HtmlDecode(await response.Content.ReadAsStringAsync(Ct));
@@ -179,10 +186,6 @@ public sealed class ManualDateTests
     private sealed class FakeSource(ExpiryItem item, string id = "fake") : IExpirySource
     {
         public string Id => id;
-
-        public bool Probes => Probing;
-
-        public bool Probing { get; init; }
 
         public bool Fail { get; set; }
 

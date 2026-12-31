@@ -17,8 +17,6 @@ internal sealed class RiggingExpirySource(SignInSettings signIn, SignInProviderS
 
     public string Id => SourceId;
 
-    public bool Probes => false;
-
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);

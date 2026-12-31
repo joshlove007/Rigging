@@ -22,12 +22,9 @@ public interface IExpirySource
     string Id { get; }
 
     /// <summary>
-    /// It reaches out over the network (TLS probes), so it runs on the schedule and on "Check now" only. A refresh after
-    /// a date is set by hand reuses its last items.
+    /// What the source knows now. It's read on the schedule and on "Check now" only, so it may ask agents or the network
+    /// (with its own timeouts). A failure throws, and the list keeps the source's last items with a note.
     /// </summary>
-    bool Probes { get; }
-
-    /// <summary>What the source knows now. A failure throws, and the list keeps the source's last items with a note.</summary>
     Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct);
 }
 

@@ -47,8 +47,12 @@ public sealed class TlsExpirySourceTests
         var second = Assert.Single(result.Items, i => i.Name == "fallback.test");
         Assert.Equal(fallback.NotAfter.ToUniversalTime(), second.ExpiresAt!.Value.UtcDateTime);
         Assert.Equal(ExpiryStatus.Ok, ExpiryRules.Status(second, DateTimeOffset.UtcNow));
-        Assert.Equal(ExpiryStatus.Soon, ExpiryRules.Status(first, DateTimeOffset.UtcNow.AddDays(20)));
-        Assert.Equal(ExpiryRules.CertificateSoonDays, first.SoonDays);
+        // Its lifetime comes from the certificate (41 days), so its first warning is at a quarter of it.
+        Assert.Equal(named.NotAfter - named.NotBefore, first.Lifetime);
+        Assert.Equal(10, first.SoonDays);
+        Assert.Equal(ExpiryStatus.Ok, ExpiryRules.Status(first, DateTimeOffset.UtcNow.AddDays(20)));
+        Assert.Equal(ExpiryStatus.Urgent, ExpiryRules.Status(first, DateTimeOffset.UtcNow.AddDays(31)));
+        Assert.Equal(ExpiryRules.CertificateSoonDays, second.SoonDays);
     }
 
     [Fact]
@@ -184,6 +188,27 @@ public sealed class TlsExpirySourceTests
         Assert.Equal(["rigging.example.com:8443"], item.AddressList);
         Assert.Equal(["rigging.example.com:8443 (Rigging itself)"], item.UsedBy.Select(u => u.Text));
         Assert.Contains(result.Notes, n => n.StartsWith("Not every web address could be read", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_lifetime_comes_from_whichever_agent_reports_the_start()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var notAfter = now.AddDays(40);
+        var source = new TlsExpirySource(new TlsProbes
+        {
+            // One certificate on two names; the first answer has no start, as an older agent's wouldn't.
+            CertificateAsync = (_, host, port, _) => Task.FromResult<CertificateStatus?>(new(host, port, true, "CN=R11", ["*.example.com"],
+                notAfter, true, null, host == "b.example.com" ? notAfter.AddDays(-47) : null)),
+            IsConnected = _ => true,
+        }, NoPublicUrl());
+
+        var result = await source.CheckAsync(
+            [new TlsTarget("a.example.com", 443, [Photos]), new TlsTarget("b.example.com", 443, [Wiki])], "h1", now, Ct);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(TimeSpan.FromDays(47), item.Lifetime);
+        Assert.Equal(11, item.SoonDays);
     }
 
     [Fact]
