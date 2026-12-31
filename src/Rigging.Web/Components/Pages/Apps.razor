@@ -3,6 +3,7 @@
 @attribute [MainNav("Apps", Order = 20, Icon = Icons.Material.Outlined.Apps)]
 @inherits ReportPage
 @inject TimeProvider Time
+@inject Rigging.Web.Wiring.WirePipeline Wiring
 
 <PageTitle>Apps · Rigging</PageTitle>
 
@@ -131,6 +132,10 @@ else
                                 @if (url is not null)
                                 {
                                     <a href="@url" target="_blank" rel="noopener noreferrer">@Shown(url)<MudIcon Icon="@Icons.Material.Outlined.OpenInNew" Class="rg-inline-icon" /></a>
+                                }
+                                else if (Rigging.Web.Wiring.WirePipeline.IsWaiting(Wiring.Get(app.HostId, app.AppId)))
+                                {
+                                    <a href="@Links.Publish(app.HostId, app.AppId)"><Pill Text="Waiting for approval in HomePort" Tone="Tone.Warn" /></a>
                                 }
                                 else
                                 {

@@ -17,7 +17,9 @@ internal enum GateMatchKind
     Unknown,
 }
 
-internal sealed record GateMatch(GateApp Gate, GateMatchKind Kind, string Reason);
+/// <param name="Doubt">For an unknown match to one app: why it can't be confirmed, so routes with the same doubt can be told together.</param>
+/// <param name="EdgeUnknown">It's unknown because HomePort's edge container on this host isn't known: naming it on the host page settles it.</param>
+internal sealed record GateMatch(GateApp Gate, GateMatchKind Kind, string Reason, string? Doubt = null, bool EdgeUnknown = false);
 
 /// <summary>
 /// Finds which gate apps point at which app (docs/design.md §6.2, Address). An upstream matches an app exactly when it
@@ -54,7 +56,7 @@ internal static class EndpointMatcher
 
             var seen = gate.OtherPortal ? noEdge : context;
             var exact = new List<HostedApp>();
-            var doubtful = new List<(HostedApp App, string Doubt)>();
+            var doubtful = new List<(HostedApp App, Verdict Doubt)>();
             foreach (var app in apps)
             {
                 var verdicts = app.App.Containers
@@ -73,7 +75,7 @@ internal static class EndpointMatcher
                 }
                 else if (verdicts.Count > 0)
                 {
-                    doubtful.Add((app, verdicts[0].Doubt!));
+                    doubtful.Add((app, verdicts[0]));
                 }
             }
 
@@ -89,16 +91,18 @@ internal static class EndpointMatcher
                 var text = exact.Count > 1
                     ? $"{gate.Host} points at {endpoint}, which matches more than one app ({names})"
                     : $"{gate.Host} points at {endpoint}, which may match more than one app ({names}); "
-                        + string.Join("; ", doubtful.Select(d => d.Doubt).Distinct(StringComparer.Ordinal));
+                        + string.Join("; ", doubtful.Select(d => d.Doubt.Doubt).Distinct(StringComparer.Ordinal));
+                var edgeUnknown = doubtful.Any(d => d.Doubt.EdgeUnknown);
                 foreach (var app in all)
                 {
-                    result[app].Add(new GateMatch(gate, GateMatchKind.Unknown, text));
+                    result[app].Add(new GateMatch(gate, GateMatchKind.Unknown, text, EdgeUnknown: edgeUnknown));
                 }
             }
             else if (doubtful.Count == 1)
             {
-                result[doubtful[0].App].Add(new GateMatch(gate, GateMatchKind.Unknown,
-                    $"{gate.Host} points at {endpoint}; {doubtful[0].Doubt}"));
+                var (app, doubt) = doubtful[0];
+                result[app].Add(new GateMatch(gate, GateMatchKind.Unknown,
+                    $"{gate.Host} points at {endpoint}; {doubt.Doubt}", doubt.Doubt, doubt.EdgeUnknown));
             }
         }
 
@@ -203,13 +207,13 @@ internal static class EndpointMatcher
         if (isDockerHost)
         {
             return edge is null
-                ? new Verdict($"Rigging doesn't know HomePort's edge container, so {upstreamHost} may not mean this host")
+                ? new Verdict($"Rigging doesn't know HomePort's edge container, so {upstreamHost} may not mean this host", EdgeUnknown: true)
                 : coverage;
         }
 
         return edge switch
         {
-            null => new Verdict($"Rigging doesn't know HomePort's edge container, so {upstreamHost} may not mean this host"),
+            null => new Verdict($"Rigging doesn't know HomePort's edge container, so {upstreamHost} may not mean this host", EdgeUnknown: true),
             { Risk.HostNetwork: true } => coverage,
             _ => new Verdict($"HomePort's edge isn't on the host network, so {upstreamHost} means its own container"),
         };
@@ -282,7 +286,7 @@ internal static class EndpointMatcher
 
         if (edge is null)
         {
-            return new Verdict("the name matches this app, but Rigging doesn't know HomePort's edge container");
+            return new Verdict("the name matches this app, but Rigging doesn't know HomePort's edge container", EdgeUnknown: true);
         }
 
         var edgeNetworks = edge.Networks.Where(IsUserNetwork).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
@@ -324,7 +328,7 @@ internal static class EndpointMatcher
 
         if (edge is null)
         {
-            return new Verdict($"{what}, but Rigging doesn't know HomePort's edge container");
+            return new Verdict($"{what}, but Rigging doesn't know HomePort's edge container", EdgeUnknown: true);
         }
 
         var edgeNetworks = edge.Networks.Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
@@ -421,8 +425,11 @@ internal static class EndpointMatcher
 
     private enum Cover { No, Maybe, Yes }
 
-    /// <summary>A possible match: exact when <see cref="Doubt"/> is null, otherwise why it can't be confirmed.</summary>
-    private sealed record Verdict(string? Doubt)
+    /// <summary>
+    /// A possible match: exact when <see cref="Doubt"/> is null, otherwise why it can't be confirmed.
+    /// <see cref="EdgeUnknown"/>: the doubt is that HomePort's edge container isn't known.
+    /// </summary>
+    private sealed record Verdict(string? Doubt, bool EdgeUnknown = false)
     {
         public static readonly Verdict Exact = new((string?)null);
     }

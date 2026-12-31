@@ -122,7 +122,9 @@ public sealed class ExpiryRulesTests
     {
         Assert.Equal("in 12 days", ExpiryRules.When(Now.AddDays(12.5), Now));
         Assert.Equal("in 1 day", ExpiryRules.When(Now.AddDays(1.2), Now));
-        Assert.Equal("today", ExpiryRules.When(Now.AddHours(5), Now));
+        Assert.Equal("in 5 hours", ExpiryRules.When(Now.AddHours(5), Now));
+        Assert.Equal("within the hour", ExpiryRules.When(Now.AddMinutes(20), Now));
+        Assert.Equal("3 hours ago", ExpiryRules.When(Now.AddHours(-3.5), Now));
         Assert.Equal("2 days ago", ExpiryRules.When(Now.AddDays(-2.5), Now));
         Assert.Equal("Overdue", ExpiryRules.Label(ExpiryStatus.Expired, ExpiryDateKind.RotateBy));
         Assert.Equal("Expired", ExpiryRules.Label(ExpiryStatus.Expired, ExpiryDateKind.Expires));
@@ -138,7 +140,7 @@ public sealed class ExpiryRulesTests
 
         Assert.Equal(new DateTimeOffset(2027, 1, 13, 23, 59, 59, TimeSpan.Zero), at);
         Assert.Equal("in 1 day", ExpiryRules.When(at, new DateTimeOffset(2027, 1, 12, 8, 0, 0, TimeSpan.Zero)));
-        Assert.Equal("today", ExpiryRules.When(at, new DateTimeOffset(2027, 1, 13, 8, 0, 0, TimeSpan.Zero)));
+        Assert.Equal("in 16 hours", ExpiryRules.When(at, new DateTimeOffset(2027, 1, 13, 8, 0, 0, TimeSpan.Zero)));
     }
 
     [Fact]

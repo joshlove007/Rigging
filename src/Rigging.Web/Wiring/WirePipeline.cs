@@ -126,6 +126,20 @@ public sealed partial class WirePipeline(
 
     public WireRun? Get(string hostId, string appId) => _runs.TryGetValue((hostId, appId), out var run) ? run.State : null;
 
+    /// <summary>Runs that are waiting for someone to approve them in HomePort, so the pages can say so.</summary>
+    public IReadOnlyList<WireRun> Waiting() =>
+        [.. _runs.Values.Select(r => r.State).Where(IsWaiting).OrderBy(r => r.AppName, StringComparer.OrdinalIgnoreCase)];
+
+    /// <summary>Still running, and stopped at a step that waits for an approval in HomePort.</summary>
+    public static bool IsWaiting(WireRun? run) => run is { Finished: false } && run.Steps.Any(s => s.State == StepState.Waiting);
+
+    /// <summary>Where to approve a waiting run in HomePort, if HomePort gave a link.</summary>
+    public static string? ApprovalLink(WireRun run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        return run.Steps.FirstOrDefault(s => s.State == StepState.Waiting)?.Link;
+    }
+
     /// <summary>Waits until the app's run finishes.</summary>
     public async Task<WireRun?> WaitAsync(string hostId, string appId, CancellationToken ct)
     {
@@ -826,7 +840,7 @@ public sealed partial class WirePipeline(
     {
         if (!wired)
         {
-            Set(run, WireSteps.Verify, StepState.Skipped, "The wiring didn't finish.");
+            Set(run, WireSteps.Verify, StepState.Skipped, "Rigging stopped at an earlier step, so there's nothing to check yet.");
             return;
         }
 

@@ -10,6 +10,7 @@
 @inject IDialogService Dialogs
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject TimeProvider Time
 
 @* One kind of connection, as many as you like: list, add, change, test and remove. Names, addresses and problems come from
    the agents and are shown as text only. *@
@@ -35,13 +36,24 @@ else
         @foreach (var connection in mine)
         {
             var type = ProviderCatalog.Find(connection.Provider)!;
+            var (stateText, stateTone) = ConnectionState.Of(connection, _checking.Contains(connection.Key));
+            var storeLink = connection.HostId is { } storeHost ? $"{Links.Host(storeHost)}#secrets" : null;
             <section class="rg-panel" @key="connection.Key" aria-label="@connection.Name">
                 <header class="rg-card-head">
                     <h2 class="rg-panel-title">@connection.Name</h2>
-                    <Pill Text="@(connection.Configured ? "Ready" : "Needs setup")" Tone="@(connection.Configured ? Tone.Good : Tone.Warn)" />
+                    @* A live region: the state changes while the page sits there (Checking, then Working or Not working). *@
+                    <span role="status" aria-atomic="true">
+                        <span aria-hidden="true"><Pill Text="@stateText" Tone="@stateTone" Title="@connection.Check?.Message" /></span>
+                        <span class="rg-visually-hidden">@connection.Name: @stateText@(connection.Check is { } said && !_checking.Contains(connection.Key) ? $". {said.Message}" : "")</span>
+                    </span>
                 </header>
                 <p class="rg-muted rg-small">@(type.Name == connection.Name ? "" : $"{type.Name} · ")@(connection.HostName is null ? "Kept by Rigging" : $"Kept by the agent on {connection.HostName}")</p>
-                @if (connection.Problem is { } problem)
+                @if (connection.StoreProblem is { } locked)
+                {
+                    @* The agent says "enter the API key" then, which would hide the real problem. *@
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">@locked</MudAlert>
+                }
+                else if (connection.Problem is { } problem)
                 {
                     <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@problem</MudAlert>
                 }
@@ -52,7 +64,7 @@ else
                         @if (field.Secret)
                         {
                             <dt>@Label(type, field)</dt>
-                            <dd><Pill Text="@(value?.Value is null ? "Not set" : "Set")" Tone="@(value?.Value is null ? Tone.Warn : Tone.Good)" /></dd>
+                            <dd><Pill Text="@(value?.Value is not null ? "Set" : connection.Locked ? "Can't be read" : "Not set")" Tone="@(value?.Value is not null ? Tone.Good : connection.Locked ? Tone.Bad : Tone.Warn)" /></dd>
                         }
                         else if (value?.Value is { } text)
                         {
@@ -87,15 +99,36 @@ else
                 {
                     <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mt-2">@result.Message</MudAlert>
                 }
+                else if (connection is { Locked: false, Configured: true, Check: { } check })
+                {
+                    @if (check.Ok)
+                    {
+                        <p class="rg-muted rg-small mt-2">Tried @Format.Ago(check.At, Time.GetUtcNow()): @check.Message</p>
+                    }
+                    else
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@check.Message <span class="rg-small">(tried @Format.Ago(check.At, Time.GetUtcNow()))</span></MudAlert>
+                    }
+                }
                 <div class="rg-actions mt-3">
+                    @if (connection.Locked && storeLink is not null)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" Href="@storeLink">
+                            @(connection.Store == SecretStoreStates.Damaged ? "Open the host" : "Unlock it on the host page")
+                        </MudButton>
+                    }
                     @if (type.Derived)
                     {
                         <span class="rg-muted rg-small">Comes with its portal. <a href="/settings/portals">Change it there</a></span>
                     }
+                    else if (connection.Locked)
+                    {
+                        <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="() => RemoveAsync(connection)">Remove</MudButton>
+                    }
                     else
                     {
                         <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => Edit(connection)">Edit</MudButton>
-                        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_busy" OnClick="() => TestAsync(connection)"
+                        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="@(_busy || _checking.Contains(connection.Key))" OnClick="() => TestAsync(connection)"
                                    title="Checks it can sign in and read; changes nothing">Test</MudButton>
                         <MudButton Variant="Variant.Text" Color="Color.Error" Size="Size.Small" Disabled="_busy" OnClick="() => RemoveAsync(connection)">Remove</MudButton>
                     }
@@ -221,6 +254,12 @@ else
 
     private readonly CancellationTokenSource _cts = new();
     private readonly Dictionary<string, ConnectionReply> _results = new(StringComparer.Ordinal);
+    // Connections being tried now, by key.
+    private readonly HashSet<string> _checking = new(StringComparer.Ordinal);
+    // This page's own tries, by ConnectionState.CheckKey, so a list read while one ran doesn't undo it.
+    private readonly Dictionary<string, ConnectionCheck> _tried = new(StringComparer.Ordinal);
+    // Bumped when a connection is saved or removed: a try that was running then was of what was there before.
+    private readonly Dictionary<string, int> _generation = new(StringComparer.Ordinal);
     private ConnectionsList? _list;
     private Editing? _edit;
     private ConnectionReply? _editResult;
@@ -263,13 +302,80 @@ else
     {
         try
         {
-            _list = await Connections.ListConnectionsAsync(_cts.Token);
+            var fresh = await Connections.ListConnectionsAsync(_cts.Token);
+            _list = fresh with { Connections = ConnectionState.KeepNewer(fresh.Connections, _tried) };
             StateHasChanged();
         }
         catch (OperationCanceledException)
         {
             // The page closed.
+            return;
         }
+
+        // Not waited for: a try can take a while, and the page stays usable meanwhile.
+        _ = CheckUntriedAsync();
+    }
+
+    // A connection nobody has tried since Rigging started, or not for a while, is tried in the background, so its card
+    // can say whether it works rather than only that it's saved. Tries are shared between pages and remembered.
+    private async Task CheckUntriedAsync()
+    {
+        var now = Time.GetUtcNow();
+        var untried = Mine.Where(c => c is { Configured: true, Locked: false } && (c.Check is null || c.Check.Stale(now)) && !_checking.Contains(c.Key)).ToList();
+        if (untried.Count == 0 || await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is null)
+        {
+            return;
+        }
+
+        await Task.WhenAll(untried.Select(CheckOneAsync));
+    }
+
+    // Tries a saved connection and shows the result on its card.
+    private async Task CheckOneAsync(ConnectionInfo connection)
+    {
+        var key = ConnectionState.CheckKey(connection.Key);
+        var generation = _generation.GetValueOrDefault(key);
+        var outdated = false;
+        _checking.Add(connection.Key);
+        StateHasChanged();
+        try
+        {
+            var check = await Connections.CheckAsync(connection, _cts.Token);
+            outdated = _generation.GetValueOrDefault(key) != generation;
+            if (!outdated)
+            {
+                _results.Remove(connection.Key);
+                _tried[key] = check;
+                if (_list is { } list)
+                {
+                    // The gate's card shows its portal's try, and the portal's the gate's.
+                    _list = list with { Connections = ConnectionState.KeepNewer(list.Connections, _tried) };
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // The page closed, or the try couldn't be made: the card stays as it was.
+        }
+        finally
+        {
+            _checking.Remove(connection.Key);
+            StateHasChanged();
+        }
+
+        if (outdated && !_cts.IsCancellationRequested)
+        {
+            // Saved meanwhile: that try was of the old settings, so the new ones are tried now.
+            await CheckUntriedAsync();
+        }
+    }
+
+    // After a save or a removal, this page's earlier try says nothing about the connection now.
+    private void Forget(string key)
+    {
+        var checkKey = ConnectionState.CheckKey(key);
+        _tried.Remove(checkKey);
+        _generation[checkKey] = _generation.GetValueOrDefault(checkKey) + 1;
     }
 
     private static string Label(ProviderType type, ProviderField field) =>
@@ -427,9 +533,16 @@ else
             HostId: edit.Type.OnAgent ? edit.HostId : null, Key: edit.Key);
     }
 
-    // The agent would drop a TTL it can't read, so it's refused here.
+    // The agent would drop a TTL it can't read, so it's refused here, with an address that isn't one and, for a new
+    // connection, what it can't work without.
     private bool Valid(Editing edit)
     {
+        if (ConnectionState.Problem(edit.Type, edit.Values, edit.Key is null) is { } problem)
+        {
+            _editResult = new(false, problem);
+            return false;
+        }
+
         var ttl = edit.Values.GetValueOrDefault("ttl")?.Trim();
         if (string.IsNullOrEmpty(ttl) || (int.TryParse(ttl, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0))
         {
@@ -475,25 +588,13 @@ else
 
     private async Task TestAsync(ConnectionInfo connection)
     {
-        _busy = true;
         _results.Remove(connection.Key);
-        try
+        if (await ActorAsync() is null)
         {
-            if (await ActorAsync() is null)
-            {
-                return;
-            }
+            return;
+        }
 
-            _results[connection.Key] = await Connections.TestConnectionAsync(Draft(await EditingAsync(connection)), _cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            // The page closed.
-        }
-        finally
-        {
-            _busy = false;
-        }
+        await CheckOneAsync(connection);
     }
 
     private async Task SaveAsync()
@@ -520,8 +621,10 @@ else
                 if (saved.Id is { } key)
                 {
                     _results[key] = saved;
+                    Forget(key);
                 }
 
+                // Saved isn't working: the reload tries it at once, and the card says what happened.
                 await ReloadAsync();
             }
             else
@@ -555,6 +658,7 @@ else
             var removed = await Connections.DeleteConnectionAsync(connection.Key, actor, CancellationToken.None);
             if (removed.Ok)
             {
+                Forget(connection.Key);
                 if (_edit?.Key == connection.Key)
                 {
                     Cancel();
