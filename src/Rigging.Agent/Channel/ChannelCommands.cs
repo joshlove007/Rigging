@@ -146,6 +146,7 @@ internal static class ChannelCommands
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
             var hostControlLoop = hostControl.RunAsync(stop.Token);
+            var homeLoop = dns.WatchHomeAsync(stop.Token);
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
                 hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
             using var router = new RouterOperations(
@@ -172,6 +173,7 @@ internal static class ChannelCommands
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
             await hostControlLoop;
+            await homeLoop;
         }
 
         return 0;

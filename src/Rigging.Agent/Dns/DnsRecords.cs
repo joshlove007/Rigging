@@ -324,12 +324,19 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
 
     /// <param name="Names">Records that follow the public IP now.</param>
     /// <param name="Pending">Records asked for, with when they were (this agent's clock).</param>
-    internal sealed record FollowState(List<string> Names, List<DnsKeepPending> Pending);
+    /// <param name="Home">The addresses the agent has read as this network's own, oldest first.</param>
+    internal sealed record FollowState(List<string> Names, List<DnsKeepPending> Pending, List<string>? Home = null);
+
+    // Enough for an address that changes daily for weeks.
+    private const int HomeKept = 50;
 
     // The records Rigging didn't make that an admin chose to keep on the public IP, stored by the agent so the control
     // plane alone can't widen what dns.follow may rewrite: a new one waits KeepDelay, and this host's own alerts say so
     // when it's asked for and when it takes effect. Call under _followLock.
-    private FollowState ReadFollow()
+    private FollowState ReadFollow() => TryReadFollow() ?? new([], []);
+
+    // Null when there's a list that can't be read, which mustn't be written over in passing.
+    private FollowState? TryReadFollow()
     {
         try
         {
@@ -339,7 +346,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
-            return new([], []);
+            return null;
         }
     }
 
@@ -364,7 +371,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 return state;
             }
 
-            state = new([.. state.Names.Union(due.Select(d => d.Name), StringComparer.Ordinal)], [.. state.Pending.Except(due)]);
+            state = state with
+            {
+                Names = [.. state.Names.Union(due.Select(d => d.Name), StringComparer.Ordinal)],
+                Pending = [.. state.Pending.Except(due)],
+            };
             WriteFollow(state);
             foreach (var d in due)
             {
@@ -386,12 +397,91 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         return new(state.Names, [.. state.Pending.Select(p => p with { At = p.RequestedAt + KeepDelay })]);
     }
 
+    // This network's public address as the agent reads it now, remembered for later moves.
+    private async Task<(IPAddress? Address, string? Problem)> ReadHomeAsync(CancellationToken ct)
+    {
+        if (Home is null)
+        {
+            return (null, "This host's agent can't check this network's public IP address.");
+        }
+
+        var (address, problem) = await Home.ReadAsync(ct);
+        if (address is not null)
+        {
+            Remember(address.ToString());
+        }
+
+        return (address, problem);
+    }
+
+    private void Remember(string address)
+    {
+        lock (_followLock)
+        {
+            if (TryReadFollow() is not { } state)
+            {
+                return;
+            }
+
+            var seen = state.Home ?? [];
+            if (seen.Count > 0 && seen[^1] == address)
+            {
+                return;
+            }
+
+            WriteFollow(state with { Home = [.. seen.Where(a => a != address).Append(address).TakeLast(HomeKept)] });
+        }
+    }
+
+    private bool WasHome(IPAddress address)
+    {
+        lock (_followLock)
+        {
+            return ReadFollow().Home?.Contains(address.ToString()) == true;
+        }
+    }
+
+    /// <summary>
+    /// While records are on the follow list, reads this network's address every hour, so the agent knows the one they're
+    /// on before it changes.
+    /// </summary>
+    public async Task WatchHomeAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                var wait = TimeSpan.FromHours(1);
+                try
+                {
+                    FollowState state;
+                    lock (_followLock)
+                    {
+                        state = ReadFollow();
+                    }
+
+                    if (state.Names.Count + state.Pending.Count > 0 && (await ReadHomeAsync(ct)).Address is null)
+                    {
+                        wait = TimeSpan.FromMinutes(5);
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // The list's folder can't be written just now; the next round tries again.
+                }
+
+                await Task.Delay(wait, time, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
     // Why dns.follow or dns.keep can't use this address, or null when the agent itself reads it as this network's.
     private async Task<string?> NotHomeAsync(IPAddress address, CancellationToken ct)
     {
-        var (home, problem) = Home is null
-            ? (null, "This host's agent can't check this network's public IP address.")
-            : await Home.ReadAsync(ct);
+        var (home, problem) = await ReadHomeAsync(ct);
         return home is null ? $"{problem} The record was left alone."
             : home.Equals(address) ? null
             : $"This host's agent reads this network's public IP address as {home}, not {address}, so the record was left alone.";
@@ -431,14 +521,8 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                     return Result(DnsStates.Refused, fqdn, $"{fqdn} isn't an A record on one public IPv4 address.");
                 }
 
-                bool listed;
-                lock (_followLock)
-                {
-                    var state = ReadFollow();
-                    listed = state.Names.Contains(fqdn) || state.Pending.Any(p => p.Name == fqdn);
-                }
-
-                if (!listed && await NotHomeAsync(at, ct) is { } why)
+                // Also for a name already listed: it could be taken off while this runs.
+                if (await NotHomeAsync(at, ct) is { } why)
                 {
                     return Result(DnsStates.Refused, fqdn, why);
                 }
@@ -459,7 +543,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             var state = ReadFollow();
             if (!args.Keep)
             {
-                var gone = new FollowState([.. state.Names.Where(n => n != fqdn)], [.. state.Pending.Where(p => p.Name != fqdn)]);
+                var gone = state with
+                {
+                    Names = [.. state.Names.Where(n => n != fqdn)],
+                    Pending = [.. state.Pending.Where(p => p.Name != fqdn)],
+                };
                 if (gone.Names.Count == state.Names.Count && gone.Pending.Count == state.Pending.Count)
                 {
                     return Result(DnsStates.Unchanged, fqdn, "Already so.");
@@ -588,6 +676,13 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             if (!ours && !FollowList().Contains(fqdn))
             {
                 return Result(DnsStates.Refused, $"{fqdn} isn't Rigging's and isn't on this host's dynamic DNS list, so it was left alone.") with { Name = fqdn };
+            }
+
+            // Someone else's record only moves off an address that was this network's: one pointed elsewhere since stays.
+            if (!ours && !WasHome(from))
+            {
+                return Result(DnsStates.Refused, $"{fqdn} points at {from}, which this host's agent has never read as this network's "
+                    + "public IP address, so it was left alone. If it should follow, point it at your public IP.") with { Name = fqdn };
             }
 
             if (await NotHomeAsync(to, ct) is { } why)
