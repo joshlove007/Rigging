@@ -29,6 +29,7 @@ public sealed record ExpiryAction(string Label, string Href, bool TopLevelOnly =
 /// <param name="Address">For a certificate: the names it was read on, with the port when it isn't 443 ("rigging.example.com:8443"), to match the app status (which checks 443).</param>
 /// <param name="DatedNote">What <see cref="Note"/> becomes once a date is set by hand (null: no note).</param>
 /// <param name="SoonDays">The first warning threshold, in days left (the later ones are <see cref="ExpiryRules.Thresholds"/>).</param>
+/// <param name="SoonWithin">The first threshold exactly, when it isn't whole days (a quarter of a certificate's life).</param>
 public sealed record ExpiryItem(
     string Key,
     string Name,
@@ -46,6 +47,7 @@ public sealed record ExpiryItem(
     IReadOnlyList<string>? Address = null,
     DateTimeOffset? CheckedAt = null,
     int SoonDays = ExpiryRules.SoonDays,
+    TimeSpan? SoonWithin = null,
     string? DatedNote = null)
 {
     public IReadOnlyList<string> StepList => Steps ?? [];

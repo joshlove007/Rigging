@@ -517,9 +517,11 @@ date it expires, the days left and a status (OK, soon, urgent, expired, or unkno
 Rigging checks every hour, also when nobody has a page open, and **Check now** checks at once. It warns once when
 something has **30, 14 or 3 days** left and once when it has expired (a "rotate by" date that's passed shows as
 overdue): on the overview, on the page of each app that uses it, and as an entry in the audit log. For TLS certificates
-the first warning is at **21 days**, or a quarter of the certificate's life if that's sooner (11 days for a 47-day
-certificate, 1 day for a 6-day one): certificates renew themselves at about a third of their life left, so a warning
-earlier would come with every healthy renewal. (An agent older than this release doesn't report when a certificate
+the first warning is at **21 days**, or a quarter of the certificate's life if that's sooner (about 11 days for a
+47-day certificate, 40 hours for a 160-hour one): certificates renew themselves at about a third of their life left, so
+a warning earlier would come with every healthy renewal. The app status calls a certificate "expiring" from 14 days
+left, or from a quarter of its life if that's sooner, and on its last day it counts hours. Every threshold compares the
+exact time left: 30.5 days left hasn't reached the 30-day one. (An agent older than this release doesn't report when a certificate
 started, so 21 days is used.) A threshold longer than the whole life of the thing is skipped, so a 7-day API token only
 warns at 3 days. A renewed certificate, or a later date set by hand, starts the warnings over. Setting or clearing a
 date updates the list at once from the last check, without asking the hosts again. Rigging sees only names and dates,

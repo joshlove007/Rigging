@@ -13,8 +13,10 @@ public sealed class ExpiryRulesTests
     [Theory]
     [InlineData(200.0, ExpiryStatus.Ok, null)]
     [InlineData(31.0, ExpiryStatus.Ok, null)]
-    [InlineData(30.5, ExpiryStatus.Soon, 30)]
+    // Thresholds compare the exact time left: 30.5 days is more than 30, though it rounds down to "30 days".
+    [InlineData(30.5, ExpiryStatus.Ok, null)]
     [InlineData(30.0, ExpiryStatus.Soon, 30)]
+    [InlineData(29.9, ExpiryStatus.Soon, 30)]
     [InlineData(15.0, ExpiryStatus.Soon, 30)]
     [InlineData(14.0, ExpiryStatus.Urgent, 14)]
     [InlineData(4.0, ExpiryStatus.Urgent, 14)]
@@ -78,20 +80,20 @@ public sealed class ExpiryRulesTests
     [Fact]
     public void A_healthy_short_lived_certificate_never_warns()
     {
-        // Let's Encrypt's 6-day certificates, renewed at a third of their life left (2 days), checked every hour for a month.
-        var life = TimeSpan.FromDays(6);
-        var soon = ExpiryRules.CertificateSoonDaysFor(life);
+        // Let's Encrypt's 6-day certificates (160 hours), renewed by a client that looks only twice a day once a third of
+        // the life is left (about 53 hours), so as late as about 41 hours left. Checked every hour for a month.
+        var life = TimeSpan.FromHours(160);
         var issued = Now;
         WarningState? state = null;
         var raised = new List<int>();
         for (var at = Now; at < Now.AddDays(30); at = at.AddHours(1))
         {
-            if (issued + life - at <= TimeSpan.FromDays(2))
+            if ((at - Now).TotalHours % 12 == 0 && issued + life - at <= life / 3)
             {
                 issued = at;
             }
 
-            var certificate = new ExpiryItem($"tls:{issued.Ticks}", "*.example.com", "TLS certificate", [], issued + life, Lifetime: life, SoonDays: soon);
+            var certificate = Certificate(issued + life, life);
             (state, var raise) = ExpiryWarnings.Decide(certificate, state, at);
             if (raise is { } threshold)
             {
@@ -103,9 +105,61 @@ public sealed class ExpiryRulesTests
 
         Assert.Empty(raised);
         // A stuck renewal still warns, a day before it runs out.
-        var stuck = new ExpiryItem("tls:stuck", "*.example.com", "TLS certificate", [], Now.AddDays(1), Lifetime: life, SoonDays: soon);
-        Assert.Equal(1, ExpiryWarnings.Decide(stuck, null, Now).Raise);
+        Assert.Equal(1, ExpiryWarnings.Decide(Certificate(Now.AddDays(1), life), null, Now).Raise);
     }
+
+    [Fact]
+    public void A_short_certificate_warns_at_a_quarter_of_its_life_exactly()
+    {
+        var life = TimeSpan.FromHours(160);
+
+        // 47 hours rounds down to "1 day", but it's more than the 40 hours that a quarter of the life is.
+        Assert.Null(ExpiryRules.Reached(Certificate(Now.AddHours(47), life), Now));
+        Assert.Null(ExpiryRules.Reached(Certificate(Now.AddHours(41), life), Now));
+        Assert.Equal(1, ExpiryRules.Reached(Certificate(Now.AddHours(40), life), Now));
+        Assert.Equal(ExpiryStatus.Urgent, ExpiryRules.Status(Certificate(Now.AddHours(40), life), Now));
+        // A 90-day certificate's first threshold is still 21 days; without a lifetime there's no exact one.
+        Assert.Equal(TimeSpan.FromDays(21), ExpiryRules.CertificateSoonWithin(TimeSpan.FromDays(90)));
+        Assert.Null(ExpiryRules.CertificateSoonWithin(null));
+    }
+
+    [Fact]
+    public void A_stuck_short_certificate_warns_once_then_once_more_when_it_expires()
+    {
+        // Issued once and never renewed: the 40-hour warning, then "expired", and nothing in between or twice.
+        var life = TimeSpan.FromHours(160);
+        var certificate = Certificate(Now + life, life);
+        WarningState? state = null;
+        var raised = new List<(int Threshold, double HoursLeft)>();
+        for (var at = Now; at < Now + life + TimeSpan.FromDays(2); at = at.AddMinutes(30))
+        {
+            (state, var raise) = ExpiryWarnings.Decide(certificate, state, at);
+            if (raise is { } threshold)
+            {
+                raised.Add((threshold, (Now + life - at).TotalHours));
+            }
+        }
+
+        Assert.Equal([(1, 40.0), (0, 0.0)], raised);
+    }
+
+    [Theory]
+    // Between 2.5 and 3.25 days the first threshold is 2 or 3 whole days, but the exact quarter decides.
+    [InlineData(10.0, 61.0, null)]
+    [InlineData(10.0, 60.0, 2)]
+    [InlineData(13.0, 79.0, null)]
+    [InlineData(13.0, 78.0, 3)]
+    [InlineData(13.0, 77.5, 3)]
+    public void The_first_threshold_is_the_exact_quarter(double lifeDays, double hoursLeft, int? reached)
+    {
+        var life = TimeSpan.FromDays(lifeDays);
+
+        Assert.Equal(reached, ExpiryRules.Reached(Certificate(Now.AddHours(hoursLeft), life), Now));
+    }
+
+    private static ExpiryItem Certificate(DateTimeOffset notAfter, TimeSpan life) =>
+        new($"tls:{notAfter.Ticks}", "*.example.com", "TLS certificate", [], notAfter, Lifetime: life,
+            SoonDays: ExpiryRules.CertificateSoonDaysFor(life), SoonWithin: ExpiryRules.CertificateSoonWithin(life));
 
     [Fact]
     public void Worse_means_a_smaller_threshold()
