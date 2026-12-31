@@ -138,7 +138,7 @@ else
                                         <span class="rg-chips"><a class="rg-row-link" href="@Links.App(app.Status.HostId, app.Status.AppId)">@app.Status.Name</a>
                                         @if (dns?.State == DnsState.WrongIp)
                                         {
-                                            <Pill Text="Wrong address" Tone="Tone.Warn" Title="@dns.Text" />
+                                            <StatusBadge Label="Wrong address" Status="Tone.Warn" Title="@dns.Text" />
                                         }</span>
                                     }
                                     else
@@ -152,10 +152,10 @@ else
                                     @switch (record.Owner)
                                     {
                                         case DnsRecordOwner.Rigging:
-                                            <Pill Text="Rigging" Tone="Tone.Good" />
+                                            <StatusBadge Label="Rigging" Status="Tone.Good" />
                                             break;
                                         case DnsRecordOwner.RiggingChangedElsewhere:
-                                            <Pill Text="Changed outside Rigging" Tone="Tone.Warn" Title="Rigging made it, but it was edited since, so it's left alone." />
+                                            <StatusBadge Label="Changed outside Rigging" Status="Tone.Warn" Title="Rigging made it, but it was edited since, so it's left alone." />
                                             break;
                                         default:
                                             <span class="rg-muted">You, outside Rigging</span>
