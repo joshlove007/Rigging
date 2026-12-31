@@ -114,10 +114,12 @@ internal static class ChannelCommands
             }
             using var duckHandler = DnsRecords.CreateHandler();
             var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
+            using var home = new HomeAddress(HomeAddress.CreateHandler(), TimeProvider.System);
             using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
             {
                 Connections = connections,
                 Duck = duck,
+                Home = home,
                 // The challenge records it sets and removes for an ACME order go to the agent's log.
                 Log = Console.Out,
             };

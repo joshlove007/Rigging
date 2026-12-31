@@ -187,7 +187,11 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
 - **Remove** also needs a fresh step-up in the UI, and is allowed once in 10 minutes per host. It stops the project,
   deletes its containers, and deletes the networks Compose made for it that nothing else is on. It never deletes a
   volume or a file: the deletes carry no query, so Docker's defaults apply (`v=0`, `force=0`). The plan says what a
-  container keeps outside its volumes, which goes with it. The agent then forgets the project.
+  container keeps outside its volumes, which goes with it, and names every unnamed volume with its container and path,
+  since a new start won't reattach those; the journal and the alert keep the same list. The agent then
+  forgets the project.
+- Stopping, restarting or removing a container that one outside the project joins (`network_mode: container:`) says so
+  in the plan, and is refused when that outsider is protected.
 - At most 30 container changes in any 10 minutes per host. Each write is journalled in `/state/journal/stacks.log`
   before and after, each applied plan is told to the alert target, and so is a refused one (at most once per reason
   and project in 10 minutes).
@@ -349,20 +353,25 @@ other's keys.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
 - `dns.follow` (dynamic DNS) rewrites one A record from one IPv4 address to another. The agent refuses it unless both
   addresses are public unicast IPv4 (not local, private, CGNAT, multicast, reserved, documentation or 6to4 relay),
+  the new address is this network's own as the agent reads it itself (below),
   the record holds exactly the first address (checked with the record's ETag, never a CNAME), and the record is either
   Rigging's own (its mark checks out) or on the agent's own follow list. The apex and wildcards are allowed. The TTL
   and any other metadata on the record set are kept, and a record that isn't Rigging's stays without Rigging's mark.
   DuckDNS names move only when they are names the agent manages.
 - `dns.keep` asks for a record Rigging didn't make to go on that follow list, or takes it off. The agent stores the
-  list in its state directory (`dns-follow.json`) and only takes a single-address A record on a public IPv4 address in
-  one of its Azure zones. The web side asks for a step-up and audits the tick, but that is not what stops a compromised
-  control plane, which could send `dns.keep` itself. What stops it is on the agent: a new keep is refused unless the
-  host's own alerts (`AgentAlerts`) have a working target, it is alerted there at once, and it only takes effect 15
-  minutes later on the agent's clock (the time asked is stored, so restarting the agent doesn't shorten the wait), with
-  a second alert when it does. Until then, unticking it (or pressing Cancel on the card) drops it at once. Removing a
-  name is always immediate. So adding a name is never silent, and the admin has 15 minutes to stop it before
-  `dns.follow` may touch the record. Reading the list (`dns.follow.list`) is read-only. The control plane asks for moves
-  only after reading the same new address twice, at most once an hour, and every move is a tier-0 alert.
+  list in its state directory (`dns-follow.json`) and only takes a single-address A record on this network's own public
+  address, in one of its Azure zones. The web side asks for a step-up and audits the tick, but the checks that count are
+  the agent's. A new keep also needs a working target for the host's own alerts (`AgentAlerts`), is alerted there at
+  once, and only takes effect 15 minutes later on the agent's clock (the time asked is stored, so restarting the agent
+  doesn't shorten the wait), with a second alert when it does. Until then, unticking it (or pressing Cancel on the card)
+  drops it at once. Removing a name is always immediate. Those alerts are a warning for the admin, not the guard: the
+  alert target is one of the host's settings, which Rigging can change. Reading the list (`dns.follow.list`) is
+  read-only. The control plane asks for moves only after reading the same new address twice, at most once an hour, and
+  every move is a tier-0 alert.
+- **This network's address**, for `dns.follow` and `dns.keep`: the agent asks `api.ipify.org`, `checkip.amazonaws.com`
+  and `ipv4.icanhazip.com` itself (HTTPS, no redirects, never a local address), and two have to give the same public
+  IPv4 address. Nothing Rigging sends counts, neither an address service's URL nor a router connection. When the agent
+  can't confirm the address, it refuses and says why.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
   the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the

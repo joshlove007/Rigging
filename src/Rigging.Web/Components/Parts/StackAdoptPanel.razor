@@ -78,7 +78,7 @@
                     }
                 </ul>
                 <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="RunAsync">@Now(plan.Op)</MudButton>
-                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null">Cancel</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => (_plan, _stepUp) = (null, null)">Cancel</MudButton>
             </MudAlert>
         }
         else
@@ -197,7 +197,8 @@
 
     private async Task PlanAsync(string op)
     {
-        _busy = true;
+        // A second factor asked for one plan is never used for another.
+        (_busy, _stepUp) = (true, null);
         try
         {
             var reply = op is AgentOps.StackAdopt or AgentOps.StackRelease

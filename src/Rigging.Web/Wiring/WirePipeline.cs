@@ -649,10 +649,9 @@ public sealed partial class WirePipeline(
         if (zone.EndsWith(".duckdns.org", StringComparison.Ordinal))
         {
             // Every name under a DuckDNS name shares its address, so there's no record to track or take back.
-            var wanted = string.IsNullOrWhiteSpace(request.DnsTarget)
-                ? await DnsTargetAsync(db, connection, name, ct)
+            var address = string.IsNullOrWhiteSpace(request.DnsTarget)
+                ? await PublicAddressSettings.DuckDnsTargetAsync(db, ct)
                 : request.DnsTarget.Trim();
-            var address = IPAddress.TryParse(wanted, out _) || !string.IsNullOrWhiteSpace(request.DnsTarget) ? wanted! : "auto";
             var set = await dns.CreateAsync(host.Id, zone, address, actor, CancellationToken.None);
             Set(run, WireSteps.Dns, set.State is DnsStates.Applied or DnsStates.Unchanged ? StepState.Ok : StepState.Failed,
                 set.Message);

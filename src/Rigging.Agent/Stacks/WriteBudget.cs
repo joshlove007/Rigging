@@ -13,14 +13,17 @@ internal sealed class WriteBudget
 
     private readonly TimeProvider _time;
     private readonly Lock _gate = new();
-    private readonly List<DateTimeOffset> _used;
+    private readonly List<DateTimeOffset> _sent;
     private DateTimeOffset? _removed;
+
+    // Taken by a plan and not sent yet. They count until they're sent or handed back, however long the plan waits.
+    private int _taken;
 
     public WriteBudget(StackJournal journal, TimeProvider time)
     {
         _time = time;
         var lines = journal.Recent();
-        _used = [.. lines.Where(l => l.Kind == "step-start").Select(l => l.At)];
+        _sent = [.. lines.Where(l => l.Kind == "step-start").Select(l => l.At)];
         _removed = lines.LastOrDefault(l => l.Kind == "start" && l.Op == AgentOps.StackRemove)?.At;
     }
 
@@ -49,22 +52,32 @@ internal sealed class WriteBudget
         {
             var now = _time.GetUtcNow();
             // A time ahead of the clock (it was set back) still counts, for one window from now.
-            for (var i = 0; i < _used.Count; i++)
+            for (var i = 0; i < _sent.Count; i++)
             {
-                if (_used[i] > now)
+                if (_sent[i] > now)
                 {
-                    _used[i] = now;
+                    _sent[i] = now;
                 }
             }
 
-            _used.RemoveAll(at => now - at >= Window);
-            if (_used.Count + writes > Limit)
+            _sent.RemoveAll(at => now - at >= Window);
+            if (_sent.Count + _taken + writes > Limit)
             {
                 return false;
             }
 
-            _used.AddRange(Enumerable.Repeat(now, writes));
+            _taken += writes;
             return true;
+        }
+    }
+
+    /// <summary>One of the writes taken is being sent now: its window starts here.</summary>
+    public void Sent()
+    {
+        lock (_gate)
+        {
+            _taken = Math.Max(0, _taken - 1);
+            _sent.Add(_time.GetUtcNow());
         }
     }
 
@@ -73,8 +86,7 @@ internal sealed class WriteBudget
     {
         lock (_gate)
         {
-            var count = Math.Clamp(writes, 0, _used.Count);
-            _used.RemoveRange(_used.Count - count, count);
+            _taken = Math.Max(0, _taken - writes);
         }
     }
 }

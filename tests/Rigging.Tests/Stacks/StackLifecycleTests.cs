@@ -121,6 +121,43 @@ public sealed partial class StackOperationsTests
         Assert.Null(again.Plan);
     }
 
+    [Theory]
+    [InlineData("writes off")]
+    [InlineData("released")]
+    [InlineData("protected")]
+    public async Task Withdrawing_during_a_health_wait_stops_the_plan_before_the_next_start(string how)
+    {
+        var ops = await ReadyAsync();
+        SetState(ContainerState.Exited);
+        _writes.After = (_, _) =>
+        {
+            _containers[1] = With(_containers[1], ContainerState.Running, HealthState.Starting);
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(100);
+                if (how == "writes off")
+                {
+                    Assert.True(_settings.Apply(new(StackSettingKinds.WritesOff, "")).Ok);
+                }
+                else if (how == "protected")
+                {
+                    Assert.True(_settings.Apply(new(StackSettingKinds.AddProtected, "postgres")).Ok);
+                }
+                else
+                {
+                    var release = await ops.ReleaseAsync(new("immich"));
+                    Assert.True((await ops.ReleaseAsync(new("immich", release.Plan!.Hash))).Ok);
+                }
+
+                _containers[1] = With(_containers[1], health: HealthState.Healthy);
+            });
+        };
+        var done = await ApproveAsync(ops, AgentOps.StackStart);
+        Assert.False(done.Ok);
+        Assert.Equal("Stopped before immich-server: Rigging may no longer change immich.", done.Message);
+        Assert.Equal([(ContainerWrite.Start, DbId)], _writes.Made);
+    }
+
     [Fact]
     public async Task A_failed_one_shot_step_stops_the_plan_before_what_needs_it()
     {
@@ -261,6 +298,27 @@ public sealed partial class StackOperationsTests
     }
 
     [Fact]
+    public void The_allowance_counts_a_write_from_when_it_is_sent()
+    {
+        var budget = new WriteBudget(new StackJournal(_state), _time);
+        Assert.True(budget.TryTake(WriteBudget.Limit));
+        // A plan that waits keeps what it took, however long.
+        _time.Advance(WriteBudget.Window * 2);
+        Assert.False(budget.TryTake(1));
+        for (var i = 0; i < WriteBudget.Limit; i++)
+        {
+            budget.Sent();
+        }
+
+        _time.Advance(WriteBudget.Window - TimeSpan.FromSeconds(1));
+        Assert.False(budget.TryTake(1));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(budget.TryTake(1));
+        budget.Return(1);
+        Assert.True(budget.TryTake(WriteBudget.Limit));
+    }
+
+    [Fact]
     public async Task A_refused_write_fails_the_job_and_says_why()
     {
         var ops = await ReadyAsync();
@@ -299,7 +357,7 @@ public sealed partial class StackOperationsTests
             "Deletes the containers immich-server, immich-db.",
             "Deletes the networks immich_default.",
             "Keeps the network immich_shared: something else may be on it.",
-            "Keeps every volume (unnamed ones too) and every file in its folders. Rigging forgets the project afterwards.",
+            "Keeps every volume and every file in its folders. Rigging forgets the project afterwards.",
             "immich-db keeps files outside its volumes, which are deleted with it, such as /var/lib/extra.db.",
         ], plan.Steps);
 
@@ -332,6 +390,42 @@ public sealed partial class StackOperationsTests
         Assert.True((await ApproveAsync(again, AgentOps.StackRemove)).Ok);
     }
 
+    [Fact]
+    public async Task Removing_names_unnamed_volumes_and_still_forgets_when_only_a_network_stays()
+    {
+        var volume = new string('7', 64);
+        _containers[1] = Mounting(_containers[1], new MountInfo(MountKind.Volume, "/var/lib/postgresql/data", "/var/lib/docker/volumes/x", volume, "local", null, false));
+        var ops = await ReadyAsync();
+        var plan = (await DoAsync(ops, AgentOps.StackRemove)).Plan!;
+        Assert.Contains(plan.Steps, s => s.StartsWith($"immich-db keeps /var/lib/postgresql/data in an unnamed volume, {volume}.", StringComparison.Ordinal));
+        _writes.Answers = write => write == ContainerWrite.RemoveNetwork ? new(WriteOutcome.Failed, "in use") : new(WriteOutcome.Done);
+        var done = await DoAsync(ops, AgentOps.StackRemove, plan.Hash);
+        Assert.True(done.Ok, done.Message);
+        Assert.Contains("Couldn't delete the network immich_default", done.Message, StringComparison.Ordinal);
+        Assert.Contains($"immich-db /var/lib/postgresql/data is {volume}", done.Message, StringComparison.Ordinal);
+        Assert.Null(new ProjectRegistry(_state, _store).Find("immich"));
+        Assert.Single(new StackJournal(_state).Recent(), l => l.Kind == "kept-volume" && l.Result == $"/var/lib/postgresql/data {volume}");
+        await _alerts.Sending;
+        Assert.Contains(volume, Assert.Single(_mail.Sent).Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_protected_container_sharing_a_targets_network_stops_it_being_stopped()
+    {
+        var ops = await ReadyAsync();
+        var joined = new RiskFlags(false, false, false, false, false, [], NetworkContainer: ServerId);
+        _containers.Add(Container(new string('9', 64), "watcher", "watcher", "example/watcher", joined, project: "edge"));
+        Assert.Contains("watcher uses immich-server's network or IPC, and loses it.", (await DoAsync(ops, AgentOps.StackStop)).Plan!.Steps);
+        _containers[^1] = Container(new string('9', 64), "vaultwarden", "vaultwarden", "vaultwarden/server", joined, project: "edge");
+        var refused = await DoAsync(ops, AgentOps.StackStop);
+        Assert.Equal(StackCodes.Protected, refused.Code);
+        Assert.Null(refused.Plan);
+    }
+
+    private static ContainerInfo Mounting(ContainerInfo c, MountInfo mount) =>
+        new(c.Id, c.Name, c.State, c.Health, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports, c.Networks,
+            [.. c.Mounts, mount], c.LabelKeys, c.AllowedLabels, c.Risk, c.ExitCode);
+
     private static ContainerInfo OnNetwork(ContainerInfo c, string network) =>
         new(c.Id, c.Name, c.State, c.Health, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports,
             [new NetworkAttachment(network, null, [])], c.Mounts, c.LabelKeys, c.AllowedLabels, c.Risk, c.ExitCode);
@@ -341,12 +435,13 @@ public sealed partial class StackOperationsTests
         public List<(ContainerWrite Write, string Id)> Made { get; } = [];
         public WriteAnswer Answer { get; set; } = new(WriteOutcome.Done);
         public Action<ContainerWrite, string>? After { get; set; }
+        public Func<ContainerWrite, WriteAnswer>? Answers { get; set; }
 
         public Task<WriteAnswer> WriteAsync(ContainerWrite write, string id, CancellationToken ct)
         {
             Made.Add((write, id));
             After?.Invoke(write, id);
-            return Task.FromResult(Answer);
+            return Task.FromResult(Answers?.Invoke(write) ?? Answer);
         }
     }
 }
