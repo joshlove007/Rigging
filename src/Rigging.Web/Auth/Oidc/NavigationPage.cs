@@ -20,15 +20,10 @@ internal static class NavigationPage
         response.ContentType = "text/html; charset=utf-8";
         var url = HtmlEncoder.Default.Encode(target);
         return response.WriteAsync(
-            "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />" +
-            $"<meta http-equiv=\"refresh\" content=\"0;url={url}\" />" +
-            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" /><meta name=\"color-scheme\" content=\"light dark\" />" +
-            "<meta name=\"referrer\" content=\"no-referrer\" />" +
-            "<title>Rigging</title><link rel=\"stylesheet\" href=\"/app.css\" /></head><body>" +
-            "<div class=\"rg-signin-page\"><main class=\"rg-signin-main\"><section class=\"rg-card rg-signin\">" +
-            $"<p class=\"rg-signin-intro\">{HtmlEncoder.Default.Encode(message)}</p>" +
-            $"<a class=\"rg-button rg-button-link\" id=\"rg-continue\" href=\"{url}\">Continue</a>" +
-            "</section></main></div></body></html>",
+            StaticSignInPage.Html("Rigging",
+                $"<p class=\"rg-signin-intro\">{HtmlEncoder.Default.Encode(message)}</p>" +
+                $"<a class=\"rg-button rg-button-link\" id=\"rg-continue\" href=\"{url}\">Continue</a>",
+                head: $"<meta http-equiv=\"refresh\" content=\"0;url={url}\" /><meta name=\"referrer\" content=\"no-referrer\" />"),
             http.RequestAborted);
     }
 }

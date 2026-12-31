@@ -1,3 +1,4 @@
+@using OwnWaters.UI.Theme
 <!DOCTYPE html>
 <html lang="en">
 
@@ -13,6 +14,13 @@
         <link rel="stylesheet" href="@Assets["_content/MudBlazor/MudBlazor.min.css"]" />
         @* Before any image, so it sees every app icon load (see the file). *@
         <script src="@Assets["js/icons.js"]"></script>
+    }
+    @* The shared library's tokens, font, status chip and empty state; app.css builds on them. *@
+    <link rel="stylesheet" href="@Assets["_content/OwnWaters.UI/ownwaters.css"]" />
+    @if (PageRenderMode is null)
+    {
+        <link rel="stylesheet" href="@Assets["_content/OwnWaters.UI/ownwaters-signin.css"]" />
+        <ThemeColor CookieName="@RiggingTheme.ThemeCookie" />
     }
     <link rel="stylesheet" href="@Assets["app.css"]" />
     <DockHead />
