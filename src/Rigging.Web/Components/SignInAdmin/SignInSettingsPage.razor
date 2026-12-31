@@ -122,6 +122,8 @@
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("signin.auto", SaveAutoAsync))">Save</MudButton>
             </div>
         </MudPaper>
+
+        <Rigging.Web.Components.Parts.ConfirmPolicyCard />
     </ChildContent>
     <Otherwise>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">

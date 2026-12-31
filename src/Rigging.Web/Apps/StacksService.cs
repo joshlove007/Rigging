@@ -15,14 +15,14 @@ public sealed record AdoptAllResult(string Project, bool Ok, string Message);
 /// <summary>
 /// The agent's own project registry (docs/design-host-control.md, stage 1): what each host's agent would adopt, adopt
 /// and un-adopt one project, start, stop, restart and remove an adopted one (each a plan the agent made, approved by
-/// the admin's click; remove needs step-up), Adopt all (step-up), and the agent's container settings (the writes switch, allowed folders and
-/// protected images; a widening change needs step-up and the agent waits 15 minutes). The agent decides everything from
+/// the admin's click; remove asks to confirm it's you), Adopt all (asks too), and the agent's container settings (the writes switch, allowed folders and
+/// protected images; a widening change asks to confirm it's you and the agent waits 15 minutes). The agent decides everything from
 /// its own state; this only asks and audits.
 /// </summary>
 internal sealed class StacksService(
-    IServiceScopeFactory scopes, AgentConnections agents, StepUp stepUp, InventoryRefresh inventory, StatusService status, TimeProvider time)
+    IServiceScopeFactory scopes, AgentConnections agents, IConfirmCheck confirm, InventoryRefresh inventory, StatusService status, TimeProvider time)
 {
-    public const string ConfirmFirst = "Confirm it's you first: this needs your second factor.";
+    public const string ConfirmFirst = "Confirm it's you first.";
     private const string UpdateAgent = "Update this host's agent to let Rigging adopt and change its projects.";
 
     internal TimeSpan PollEvery { get; set; } = TimeSpan.FromSeconds(1.5);
@@ -58,12 +58,12 @@ internal sealed class StacksService(
     public Task<StackReply> PlanActionAsync(string hostId, string op, string project, CancellationToken ct) =>
         AskAsync(hostId, Lifecycle(op), new StackArgs(project), ct);
 
-    /// <summary>Does the plan the admin was shown and follows it until it ends. Remove needs a fresh step-up.</summary>
+    /// <summary>Does the plan the admin was shown and follows it until it ends. Remove asks to confirm it's you.</summary>
     public async Task<StackReply> RunActionAsync(
         string hostId, string op, string project, string plan, Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (op == AgentOps.StackRemove && !stepUp.IsFresh(sessionId))
+        if (op == AgentOps.StackRemove && !await confirm.AllowsAsync(sessionId, ConfirmGroup.HostControl, ct))
         {
             return new(false, ConfirmFirst);
         }
@@ -98,12 +98,12 @@ internal sealed class StacksService(
         return new(job.State == JobStates.Succeeded, message, Job: id);
     }
 
-    /// <summary>Adopts every project the agent can adopt, each by its own plan. Needs a fresh step-up.</summary>
+    /// <summary>Adopts every project the agent can adopt, each by its own plan. Asks to confirm it's you, once.</summary>
     public async Task<(IReadOnlyList<AdoptAllResult> Results, string? Problem)> AdoptAllAsync(
         string hostId, Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.Adopt, ct))
         {
             return ([], ConfirmFirst);
         }
@@ -126,12 +126,12 @@ internal sealed class StacksService(
         return (results, null);
     }
 
-    /// <summary>One change to the agent's container settings. Widening ones need a fresh step-up.</summary>
+    /// <summary>One change to the agent's container settings. Widening ones ask to confirm it's you.</summary>
     public async Task<StackReply> SettingsAsync(string hostId, StackSettingsArgs args, Actor actor, string? sessionId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(actor);
-        if (StackSettingKinds.IsWidening(args.Kind) && !args.Cancel && !stepUp.IsFresh(sessionId))
+        if (StackSettingKinds.IsWidening(args.Kind) && !args.Cancel && !await confirm.AllowsAsync(sessionId, ConfirmGroup.HostControl, ct))
         {
             return new(false, ConfirmFirst);
         }

@@ -1,0 +1,213 @@
+@using Rigging.Web.Auth
+@* The "Confirm it's you" dialog, opened by IConfirmGate: an authenticator or recovery code, or a fresh sign-in at the
+   admin's provider in a small window. Words from OwnWaters docs/suite/confirm-its-you.md. *@
+@implements IDisposable
+@inject StepUp StepUp
+@inject CircuitClient Client
+@inject IJSRuntime JS
+@inject Rigging.Web.Framing.FramedSubmits Guard
+
+<MudDialog>
+    <DialogContent>
+        @if (Name is not null)
+        {
+            <p class="mb-2">You're about to choose <strong>@Name</strong>.</p>
+            <p class="rg-muted rg-small mb-2 rg-wrap">@Words</p>
+            <p class="mb-3">
+                Rigging is inside another site's page, and this browser can't show whether that site is covering it, so
+                each change asks again.
+            </p>
+        }
+        @if (_need is null)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else if (_need.Way == StepUpWay.Code)
+        {
+            @* The frame guard watches this whole block; a click in it sends the code, which is its own confirmation. *@
+            <div data-rg-submit="step-up" data-rg-code>
+                <p>Confirm it's you to go ahead with @What: enter the code from your authenticator app, or a recovery code.</p>
+                <div class="d-flex gap-2 align-center mt-3">
+                    <MudTextField T="string" @ref="_field" @bind-Value="_code" Label="Two-factor code" Variant="Variant.Outlined"
+                                  autocomplete="one-time-code" MaxLength="16" Immediate="true"
+                                  OnKeyDown="@(k => k.Key == "Enter" ? Guard.RunAsync("step-up", ConfirmAsync) : Task.CompletedTask)" />
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_code))"
+                               OnClick="@(() => Guard.RunAsync("step-up", ConfirmAsync))">Confirm</MudButton>
+                </div>
+            </div>
+        }
+        else if (_need.Way == StepUpWay.Provider)
+        {
+            <p class="mb-3">Sign in to @_need.ProviderName again, in a small window.</p>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@_url" Target="_blank" rel="noopener"
+                       data-rg-confirm-window="true">Open the sign-in window</MudButton>
+        }
+        else
+        {
+            <p>Rigging needs a second factor to confirm it's you, and can't ask for one in this session. Set up two-factor
+               sign-in, or sign out and in again.</p>
+        }
+        <div role="status">
+            @if (_problem is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-3">@_problem</MudAlert>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="() => Dialog.Cancel()">Cancel</MudButton>
+        @if (_need?.Way == StepUpWay.Provider)
+        {
+            <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="Check">Check again</MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance Dialog { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public string SessionId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public ConfirmScope Scope { get; set; }
+
+    /// <summary>For the frame guard's ask: the control that was pressed, and the words beside it.</summary>
+    [Parameter]
+    public string? Name { get; set; }
+
+    [Parameter]
+    public string? Words { get; set; }
+
+    private string What => Name is not null ? "this" : Scope.Group is { } group ? $"a change in {ConfirmPolicy.Info(group).Label}" : Scope.ToString();
+
+    private readonly CancellationTokenSource _cts = new();
+    private StepUpNeed? _need;
+    private ConfirmWindow? _window;
+    private MudTextField<string>? _field;
+    private bool _focused;
+    private string? _url, _code, _problem;
+    private bool _busy, _opened, _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var need = await StepUp.HowAsync(SessionId, _cts.Token);
+        if (need.Way == StepUpWay.Provider)
+        {
+            _window = StepUp.OpenWindow(SessionId, Scope);
+            _window.Answered += Answered;
+            _url = StepUp.WindowPath(_window, need.ProviderId!);
+        }
+
+        _need = need;
+    }
+
+    // Opened straight away where the browser lets a page do that; the button is there when it doesn't.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // The box appears after the dialog does, so focus it then: typing works at once.
+        if (!_focused && _field is not null)
+        {
+            _focused = true;
+            await _field.FocusAsync();
+        }
+
+        if (_opened || _url is null)
+        {
+            return;
+        }
+
+        _opened = true;
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", _cts.Token, "./js/confirm.js");
+            if (!await module.InvokeAsync<bool>("openWindow", _cts.Token, _url))
+            {
+                _problem = "Your browser blocked the window. Open it with the button.";
+                StateHasChanged();
+            }
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or OperationCanceledException)
+        {
+            // The button still works.
+        }
+    }
+
+    // The provider's callback answered, on another request's thread.
+    private void Answered(bool confirmed) => _ = InvokeAsync(() =>
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (confirmed)
+        {
+            Dialog.Close(DialogResult.Ok(true));
+        }
+        else
+        {
+            _problem = "That didn't confirm it's you. Try again.";
+            StateHasChanged();
+        }
+    });
+
+    private void Check()
+    {
+        if (_window?.Confirmed == true)
+        {
+            Dialog.Close(DialogResult.Ok(true));
+        }
+        else
+        {
+            _problem = "Not confirmed yet. Finish signing in in the window, then check again.";
+        }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_code))
+        {
+            return;
+        }
+
+        _busy = true;
+        var code = _code;
+        (_code, _problem) = (null, null);
+        try
+        {
+            if (await StepUp.ConfirmCodeAsync(SessionId, code, Scope, Client.Address, _cts.Token))
+            {
+                if (!_disposed)
+                {
+                    Dialog.Close(DialogResult.Ok(true));
+                }
+            }
+            else
+            {
+                _problem = "That code didn't work. Wait for the next one, then try again.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The dialog closed.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _code = null;
+        if (_window is not null)
+        {
+            _window.Answered -= Answered;
+        }
+
+        _cts.Cancel();
+    }
+}

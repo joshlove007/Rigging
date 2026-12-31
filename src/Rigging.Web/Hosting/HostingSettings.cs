@@ -51,7 +51,7 @@ public sealed record HostingResult(HostingOutcome Outcome, string? Message = nul
 /// frame ancestors and proxies always apply and can't be removed here, and their public address applies until one is
 /// saved here (clearing it falls back). Every change is audited, applies on the next request with no restart, and one
 /// that widens trust (a site or proxy added, the address changed) needs the session to have just confirmed it's the
-/// admin (<see cref="StepUp"/>) and raises a security alert. Values are stored the way the CSP, dock.js and the wiring
+/// admin (<see cref="IConfirmCheck"/>) and raises a security alert. Values are stored the way the CSP, dock.js and the wiring
 /// compare them (<see cref="SecurityHeaders.NormalizeOrigin"/>), so the three always agree.
 /// </summary>
 public sealed partial class HostingSettings : IDisposable
@@ -95,7 +95,7 @@ public sealed partial class HostingSettings : IDisposable
     private readonly IServiceScopeFactory _scopes;
     private readonly IConfiguration _config;
     private readonly PublicUrl _publicUrl;
-    private readonly StepUp _stepUp;
+    private readonly IConfirmCheck _confirm;
     private readonly ISecurityAlerts _alerts;
     private readonly SignInSettings _signIn;
     private readonly ILogger<HostingSettings> _log;
@@ -106,13 +106,13 @@ public sealed partial class HostingSettings : IDisposable
     private volatile State _state;
 
     internal HostingSettings(
-        IServiceScopeFactory scopes, IConfiguration config, PublicUrl publicUrl, StepUp stepUp, ISecurityAlerts alerts,
+        IServiceScopeFactory scopes, IConfiguration config, PublicUrl publicUrl, IConfirmCheck confirm, ISecurityAlerts alerts,
         SignInSettings signIn, ILogger<HostingSettings> log)
     {
         _scopes = scopes;
         _config = config;
         _publicUrl = publicUrl;
-        _stepUp = stepUp;
+        _confirm = confirm;
         _alerts = alerts;
         _signIn = signIn;
         _log = log;
@@ -281,7 +281,7 @@ public sealed partial class HostingSettings : IDisposable
                 return (new(HostingOutcome.Refused, $"Rigging keeps up to {MaxEntries} sites. Remove one on Settings › Address and framing first."), false);
             }
 
-            if (!_stepUp.IsFresh(sessionId))
+            if (!await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(canonical), ct))
             {
                 return (new(HostingOutcome.NeedsStepUp), false);
             }
@@ -418,7 +418,7 @@ public sealed partial class HostingSettings : IDisposable
             "settings.hosting.frame-ancestor.added", $"{origin} may show Rigging in a frame", ct);
     }
 
-    public Task<HostingResult> RemoveFrameAncestorAsync(string? value, Actor actor, CancellationToken ct)
+    public Task<HostingResult> RemoveFrameAncestorAsync(string? value, Actor actor, string? sessionId, CancellationToken ct)
     {
         Rigging.Web.Framing.FramedSubmit.Demand();
         if (CheckFrameAncestor(value, out var origin) is not null)
@@ -426,7 +426,7 @@ public sealed partial class HostingSettings : IDisposable
             return Task.FromResult(new HostingResult(HostingOutcome.Unchanged));
         }
 
-        return ChangeListAsync(FrameAncestorsKey, origin, add: false, actor, null,
+        return ChangeListAsync(FrameAncestorsKey, origin, add: false, actor, sessionId,
             "settings.hosting.frame-ancestor.removed", $"{origin} may no longer show Rigging in a frame", ct);
     }
 
@@ -494,7 +494,11 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Unchanged);
             }
 
-            if (on && !_stepUp.IsFresh(sessionId))
+            // On always asks; off follows its group.
+            var confirmed = on
+                ? await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(origin), ct)
+                : await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct);
+            if (!confirmed)
             {
                 return new(HostingOutcome.NeedsStepUp);
             }
@@ -573,7 +577,7 @@ public sealed partial class HostingSettings : IDisposable
                     "Turn that provider off on Settings > Sign-in first, or save a new address instead.");
             }
 
-            if (!_stepUp.IsFresh(sessionId))
+            if (!await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct))
             {
                 return new(HostingOutcome.NeedsStepUp);
             }
@@ -658,7 +662,7 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Unchanged);
             }
 
-            if (!_stepUp.IsFresh(sessionId))
+            if (!await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct))
             {
                 return new(HostingOutcome.NeedsStepUp);
             }
@@ -739,7 +743,15 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Refused, $"Rigging keeps up to {MaxEntries} here. Remove one first.");
             }
 
-            if (add && !_stepUp.IsFresh(sessionId))
+            // Letting a site frame Rigging always asks, whatever the setting says. Taking one away follows its group, as adding
+            // a proxy does; removing a proxy doesn't ask.
+            var confirmed = (key == FrameAncestorsKey, add) switch
+            {
+                (true, true) => await _confirm.AllowsNewAsync(sessionId, ConfirmScope.ForFraming(value), ct),
+                (false, false) => true,
+                _ => await _confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct),
+            };
+            if (!confirmed)
             {
                 return new(HostingOutcome.NeedsStepUp);
             }

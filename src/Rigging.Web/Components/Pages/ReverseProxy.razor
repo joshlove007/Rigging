@@ -10,6 +10,7 @@
 @inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Framing.FramedSubmits Guard
+@inject Rigging.Web.Components.Parts.IConfirmGate Gate
 
 <PageTitle>Reverse proxy · Rigging</PageTitle>
 
@@ -228,7 +229,18 @@ else
     // DSM can send a name on when Caddy isn't on 443 itself.
     private static bool CanFront(HostEdge edge) => edge.Status is { BackPort: not null, CanFront: true };
 
-    private Task SetUpAsync(HostEdge edge) => ChangeEdgeAsync(actor => Routes.DeployEdgeAsync(edge.HostId, actor, CancellationToken.None));
+    private async Task SetUpAsync(HostEdge edge)
+    {
+        // Updating a running Caddy changes nothing about what's reachable; anything else opens a way in.
+        if (edge.Status.State != Rigging.Contracts.EdgeStates.Running &&
+            !await Gate.RequireAsync(Rigging.Web.Auth.ConfirmGroup.Installs, _cts.Token))
+        {
+            return;
+        }
+
+        var session = (await AuthenticationState).User.FindFirst(Rigging.Web.Auth.AdminClaims.SessionId)?.Value;
+        await ChangeEdgeAsync(actor => Routes.DeployEdgeAsync(edge.HostId, actor, session, CancellationToken.None));
+    }
 
     private async Task RemoveAsync(HostEdge edge)
     {

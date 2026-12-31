@@ -30,7 +30,7 @@ internal sealed record RecoveryExport(string FileName, byte[] Bytes, IReadOnlyLi
 /// </summary>
 internal sealed class RecoveryExportService(
     IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, DnsService dns, RoutesService routes,
-    IDataProtectionProvider protection, StepUp stepUp, TimeProvider time) : IDisposable
+    IDataProtectionProvider protection, IConfirmCheck confirm, TimeProvider time) : IDisposable
 {
     public const int MinPassphrase = 12;
     public const int MaxPassphrase = 1000;
@@ -51,7 +51,7 @@ internal sealed class RecoveryExportService(
     {
         Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(actor);
-        if (!stepUp.IsFresh(sessionId))
+        if (!await confirm.AllowsAsync(sessionId, ConfirmGroup.Recovery, ct))
         {
             return (null, "Confirm it's you first.");
         }

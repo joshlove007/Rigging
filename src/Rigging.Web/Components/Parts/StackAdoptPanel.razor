@@ -3,7 +3,7 @@
 @using Rigging.Web.Auth
 @implements IDisposable
 @inject StacksService Stacks
-@inject StepUp StepUp
+@inject IConfirmGate Confirm
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
@@ -59,11 +59,6 @@
             <p>Not adopted. Adopting lets this host's agent change it later; it changes nothing now.</p>
         }
 
-        @if (_stepUp is { } need)
-        {
-            <StepUpPrompt What="make this change to the app" Need="need" Busy="_busy" OnConfirm="ConfirmStepUpAsync" OnCancel="() => _stepUp = null" />
-        }
-
         @if (_running)
         {
             <p class="rg-small" role="status">Working on it…</p>
@@ -79,7 +74,7 @@
                     }
                 </ul>
                 <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.run", RunAsync))">@Now(plan.Op)</MudButton>
-                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => (_plan, _stepUp) = (null, null)" data-rg-safe>Cancel</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null" data-rg-safe>Cancel</MudButton>
             </MudAlert>
         }
         else
@@ -142,7 +137,6 @@
     private StackPlan? _plan;
     private string? _problem, _loaded;
     private bool _busy, _running, _writesOn;
-    private StepUpNeed? _stepUp;
 
     private IReadOnlyList<string> Changes => _project?.Changes ?? [];
 
@@ -166,7 +160,7 @@
     {
         if (_loaded != $"{HostId}/{Project}")
         {
-            (_loaded, _project, _plan, _problem, _stepUp) = ($"{HostId}/{Project}", null, null, null, null);
+            (_loaded, _project, _plan, _problem) = ($"{HostId}/{Project}", null, null, null);
             await LoadAsync();
         }
     }
@@ -198,8 +192,7 @@
 
     private async Task PlanAsync(string op)
     {
-        // A second factor asked for one plan is never used for another.
-        (_busy, _stepUp) = (true, null);
+        _busy = true;
         try
         {
             var reply = op is AgentOps.StackAdopt or AgentOps.StackRelease
@@ -247,20 +240,20 @@
                 return;
             }
 
+            var (hostId, project) = (HostId, Project);
+            // The dialog is over the page; if the page moved on to another app meanwhile, this plan isn't run.
+            if (approved.Op == AgentOps.StackRemove && (!await Confirm.RequireAsync(ConfirmGroup.HostControl, _cts.Token) || _plan != approved))
+            {
+                return;
+            }
+
             var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
             _running = true;
             StateHasChanged();
-            var (hostId, project) = (HostId, Project);
             // Not the page's token: leaving the page mustn't stop the change being followed and audited.
             var reply = approved.Op is AgentOps.StackAdopt or AgentOps.StackRelease
                 ? await Stacks.RunAsync(hostId, project, adopt: approved.Op == AgentOps.StackAdopt, approved.Hash, actor, CancellationToken.None)
                 : await Stacks.RunActionAsync(hostId, approved.Op, project, approved.Hash, actor, session, CancellationToken.None);
-            if (!reply.Ok && reply.Message == StacksService.ConfirmFirst)
-            {
-                _stepUp = await StepUp.HowAsync(session, "/" + Navigation.ToBaseRelativePath(Navigation.Uri), _cts.Token);
-                return;
-            }
-
             if (reply.Ok)
             {
                 Snackbar.Add(reply.Message, Severity.Success);
@@ -281,29 +274,6 @@
         {
             (_busy, _running) = (false, false);
         }
-    }
-
-    private async Task ConfirmStepUpAsync(string? code)
-    {
-        _busy = true;
-        bool confirmed;
-        try
-        {
-            confirmed = await StepUp.ConfirmCodeAsync((await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value, code, Client.Address, _cts.Token);
-        }
-        finally
-        {
-            _busy = false;
-        }
-
-        if (!confirmed)
-        {
-            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
-            return;
-        }
-
-        _stepUp = null;
-        await RunAsync();
     }
 
     public void Dispose() => _cts.Cancel();

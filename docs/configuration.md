@@ -28,11 +28,11 @@ connection, is set in the web UI.
   address in effect before the last change stays on the page as a one-click undo.
 - An address for agents saved on the page replaces `Rigging:Agents:PublicUrl`, and clearing it goes back. A new host
   connects to it and takes its instructions from whatever answers there, so every change to it, clearing included,
-  needs a fresh second factor and raises a security alert. It can't be localhost, and hosts already paired keep theirs.
+  asks you to [confirm it's you](#confirm-its-you) and raises a security alert. It can't be localhost, and hosts already paired keep theirs.
 
 Each change is audited (`settings.hosting.*`) and counts from the next request. Adding a site or a proxy, and changing
-the address, widen who Rigging trusts, so they need a fresh second factor first: an authenticator code, or signing in
-again at your provider, as for a host's recovery key. Removing an entry doesn't. Before the address changes, the page
+the address, widen who Rigging trusts, so they ask you to [confirm it's you](#confirm-its-you) first. Removing a
+framing site asks too, as its group is set; removing a proxy doesn't. Before the address changes, the page
 lists what depends on it, such as the redirect URI to register at each sign-in provider. The page itself never shows
 inside a frame.
 
@@ -280,6 +280,48 @@ sign-in pages never show inside another site.
 `tests/Rigging.GateTests` checks this in a real browser, with HomePort in a container in front of Rigging and both
 cookie settings. It runs with `RIGGING_GATE_TESTS=1` and Docker; CI runs it on every pull request.
 
+## Confirm it's you
+
+Before sensitive changes Rigging asks you to confirm it's you. It asks in a box over the page, and then carries on with
+what you clicked. **Settings > Sign-in > Confirm it's you before sensitive changes** holds one setting for the whole
+install (the suite's standard, OwnWaters `docs/suite/confirm-its-you.md`):
+
+- **On, every N hours** (the default, N = 8, from 1 to 24): it asks once N hours have passed since you last confirmed.
+  Using Rigging doesn't move that time. Signing in with a two-factor code counts as a confirm. So does a provider
+  sign-in whose ID token says a second factor was used then (`amr` contains `mfa`), counted from its `auth_time`.
+- **Off**: it doesn't ask after sign-in.
+
+Each group of changes then picks **Follow the setting**, **Every time** or **Don't ask**. All of them start at Follow
+the setting:
+
+| Group | What it covers |
+|---|---|
+| Recovery | Show, replace and use a host's recovery key; download the disaster recovery export |
+| Host control | Let Rigging change more on a host (writes on, a folder, fewer protected images); remove an app |
+| Adopt all | Adopt every app on a host at once |
+| Sensitive installs | A tunnel or remote-access app (also from your own compose file), SHIP Directory, and setting up Rigging's Caddy (not updating a running one) |
+| Host alerts | Save or remove where a host's own alerts go |
+| Address and proxy settings | Public and agent addresses, adding a trusted proxy, removing a framing site, turning **Everything works inside** off |
+| Dynamic DNS | Keep another record on your public address |
+
+- Making any choice weaker (Off, more hours, Every time to Follow, Follow to Don't ask) asks right then, even inside the
+  hours, is audited (`settings.confirm.weakened`) and raises a security alert. Only a signed-in admin can change it.
+- Giving a home portal more always asks, with a confirm made for that change, whatever is set: pairing it, adding a
+  framing site, turning **Everything works inside** on, and turning **Settings > Portals > Let HomePort's search find
+  apps, containers and hosts** back on (Dock protocol section 12.2).
+- Inside another site (docked in HomePort) the same rules apply. A browser that can't run all of Rigging's checks in a
+  frame asks for a new code for each change there.
+- Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
+  data folder, and at start keeps the stronger of the two for the setting and for each group. The settings card says so.
+- **How you confirm:** a code from your authenticator app, or an unused recovery code. If your second factor comes from
+  your sign-in provider, you sign in there again in a small window (`prompt=login`, `max_age=0`); if the browser blocks
+  it, the box has a button that opens it. A provider that doesn't send a newer `auth_time` is refused, except for an
+  account with no password or authenticator in Rigging that signed in within the last 10 minutes.
+- **Separate confirms that aren't part of this setting:** **Link my account** on your account page (it proves you own the
+  other account), your current password when you change your password, email or recovery codes, the code from a test
+  alert that activates a host's alert target, and approving a change on the host's command line.
+- Every sensitive change is in the audit log, whatever is set.
+
 ## Sign-in limits
 
 Failed sign-ins are limited; successful ones don't count. A password may fail 5 times per address and user name, 50
@@ -423,7 +465,7 @@ changes it (Azure DNS has no dynamic DNS of its own). Switch it on, and pick whe
 
 **Also keep these records on my address** lists the A records in Rigging's zones that Rigging didn't make and that
 point at your public IP now, such as a `*` wildcard or the domain itself. Tick one and it moves along with Rigging's
-own records. Ticking asks you to confirm it's you (a two-factor code, or signing in again), and ticking and unticking
+own records. Ticking asks you to [confirm it's you](#confirm-its-you), and ticking and unticking
 are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (**Settings > Alerts**, under
 *Alerts from each host's agent*): the host's agent
 alerts you through them straight away, shows the record as **Waiting** for 15 minutes (with **Cancel**), and alerts you
@@ -488,7 +530,7 @@ without an address:
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
 - Pair it from HomePort (Dock section 10): HomePort opens Rigging's pairing page, `/connect/dock` (the manifest names
-  it as `pairing.url`). A Rigging admin who has just confirmed it's them sees HomePort's address, ticks what it may do
+  it as `pairing.url`). A Rigging admin who has just confirmed it's them (pairing always asks) sees HomePort's address, ticks what it may do
   (follow its light or dark mode, keep its address in step, show Rigging's menu, include Rigging in its search, open
   its search with Ctrl+K) and whether everything works inside it, then chooses **Allow** or **Cancel**. Allow adds the
   site to **Settings > Address and framing**, keeps what was ticked, is audited and raises an alert. Pairing again
@@ -514,14 +556,15 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   as long as **Everything works inside** is on for that site (Dock section 12.2, full-app framing). It's on for every
   site unless you turn it off on **Settings > Address and framing**, and Compose's sites take it from
   `Rigging:FrameAncestorsLimited`. Turning it on asks you to confirm it's you, is audited and raises an alert; turning
-  it off doesn't ask. With it off, those five pages show a link that opens them in a new tab there, while the rest of
-  Rigging still works inside. Rigging tells the site its choice (`fullApp` in `dock:hello`).
+  it off, or removing the site, asks as the Address and proxy settings group is set. With it off, those five pages show a
+  link that opens them in a new tab there, while the rest of Rigging still works inside. Rigging tells the site its choice (`fullApp` in `dock:hello`).
 - Pages send the docking list (the sites under **Settings > Address and framing**, plus `Rigging:FrameAncestors`) as
   `frame-ancestors`, and the five pages above only the sites with everything working inside. It's never a wildcard,
   so the clickjacking guard still stops any site that isn't on the list. Every
-  "Confirm it's you" step and confirmation stays as it is, and a new API token or new recovery codes still show once,
-  with a Copy button. A step that needs a provider's own sign-in (linking an account, or confirming it's you with
-  the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
+  confirmation stays as it is, "Confirm it's you" asks inside the frame as it does outside it, and
+  a new API token or new recovery codes still show once, with a Copy button. A step that needs a provider's own sign-in
+  opens it outside the frame, in a small window (confirming it's you) or a new tab (linking an account), because
+  providers won't show it inside a frame.
 - Three pages stay top-level only: sign-in, **Address and framing** and the pairing page, since those two decide who
   may frame Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
   there, then reload the tab in HomePort. HomePort can send the frame to any page (its search, a link in HomePort),
@@ -580,9 +623,8 @@ the old one stops working straight away. A backup made before the replace still 
 the key doesn't change the secrets inside. If the old key may have leaked along with a backup, replace the secrets
 themselves (new API keys, tokens and passwords), and delete or replace those backups.
 
-Before it shows, replaces or uses a recovery key, Rigging asks you to confirm it's you, even though you're signed in:
-with a code from your authenticator app, or, if your second factor comes from your sign-in provider, by signing in
-there again and coming back (in a new tab when Rigging is docked in HomePort). That lasts 5 minutes. Keep it away from the host's backups: the recovery key and a backup of the state folder together open every secret.
+Before it shows, replaces or uses a recovery key, Rigging asks you to [confirm it's you](#confirm-its-you) (the
+Recovery group). Keep it away from the host's backups: the recovery key and a backup of the state folder together open every secret.
 A backup of the whole state folder includes `secret-store.key` and so opens the store by itself; leave that file out
 of backups you keep elsewhere, and keep the recovery key instead.
 
@@ -706,8 +748,8 @@ straight into a command or label with nothing to say it's secret stays, so treat
 agent can't read with certainty is left out, and the page says which. Each blanked value reads
 `${RIGGING_BLANKED:?...}`, so Compose won't start until you've filled it in.
 
-Each download needs a passphrase (at least 12 characters, typed twice), a fresh second factor, and is written to the
-audit log, which raises an [alert](#alerts) like a credential change does. Rigging doesn't keep the passphrase: **if you lose it, the file is useless.** There's no API for the
+Each download needs a passphrase (at least 12 characters, typed twice) and [Confirm it's you](#confirm-its-you) (the
+Recovery group), and is written to the audit log, which raises an [alert](#alerts) like a credential change does. Rigging doesn't keep the passphrase: **if you lose it, the file is useless.** There's no API for the
 export.
 
 The file is in the [age](https://age-encryption.org) format (a passphrase with scrypt, work factor 2^17), so it
@@ -1025,7 +1067,7 @@ https://<rigging>/library/install/ship-directory?realm=home.example.com&firstUse
 Rigging pins that image and turns it on.
 
 The link only fills in the boxes, and nothing in it is secret. You check the directory name (**it can never be changed
-later**), the first person's user name and the port, click **Install** and confirm it's you with your second factor.
+later**), the first person's user name and the port, click **Install** and [confirm it's you](#confirm-its-you).
 Rigging installs the project `ship-directory` through Arcane, with a new volume for `/data`.
 
 Only LDAPS is published, on 636. Tick **Also publish plain LDAP** for an app that can't use LDAPS and needs 389
@@ -1074,7 +1116,7 @@ into the compose file. A value with `$` in it needs single quotes. Rigging keeps
 
 **Install apps > Reach apps without a port forward** installs Cloudflare's connector (`cloudflared`) through Arcane,
 for a tunnel you made in Cloudflare. Your domain's DNS has to be at Cloudflare. Paste the tunnel's token (or the command
-Cloudflare shows) and confirm it's you with your second factor. The host's own alerts must be set up first
+Cloudflare shows) and [confirm it's you](#confirm-its-you). The host's own alerts must be set up first
 (**Settings > Alerts**, under *Alerts from each host's agent*), so the agent can say a way in was opened. Then, in Cloudflare, add each name as a public hostname
 pointing at your reverse proxy, not at the app, so the proxy's sign-in still applies.
 

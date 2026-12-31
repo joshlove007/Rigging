@@ -379,6 +379,8 @@ internal sealed class SignInFlow(
             AuditLog.Add(db, http, actor, "admin.signin", pending.Method == SessionMethods.Password ? null : $"{pending.Method}, Rigging's two-factor code");
             int? days = pending.Remember == true ? local.Current.RememberMeDays : null;
             token = AdminSessions.Add(db, pending.Admin, http, pending.Method, SecondFactors.Totp, days);
+            // A code was entered just now: that starts the "Confirm it's you" window.
+            db.AdminSessions.Local.First(s => s.Id == AdminSessions.HashToken(token)).ConfirmedAt = time.GetUtcNow();
             if (pending.Method != SessionMethods.Password && providerSessions.Get(pending.Nonce) is { } provider)
             {
                 var session = db.AdminSessions.Local.First(s => s.Id == AdminSessions.HashToken(token));

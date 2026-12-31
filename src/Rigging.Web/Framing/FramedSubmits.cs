@@ -94,7 +94,7 @@ internal sealed class FramedSubmits(ISnackbar snackbar, TimeProvider time)
 
         if (report is { } r && r.Action == action && time.GetUtcNow() - r.At < ReportLifetime)
         {
-            FramedSubmit.Pass(needsCode: r.Pass == GuardPass.WithCode);
+            FramedSubmit.Pass(needsCode: r.Pass == GuardPass.WithCode, anew: r.Pass == GuardPass.Confirmed);
             return true;
         }
 
@@ -130,6 +130,7 @@ internal static class FramedSubmit
         public FramedSubmits Page => page;
         public bool Passed { get; set; }
         public bool NeedsCode { get; set; }
+        public bool Anew { get; set; }
     }
 
     // One for each thing a circuit handles. It flows into what a handler awaits and starts.
@@ -139,12 +140,27 @@ internal static class FramedSubmit
 
     public static void Leave() => Current.Value = null;
 
-    public static void Pass(bool needsCode)
+    public static void Pass(bool needsCode, bool anew = false)
     {
         if (Current.Value is { } flow)
         {
-            (flow.Passed, flow.NeedsCode) = (!needsCode, needsCode);
+            (flow.Passed, flow.NeedsCode, flow.Anew) = (!needsCode, needsCode, anew);
         }
+    }
+
+    /// <summary>A new second factor was given for the click being handled, and no change has counted it yet.</summary>
+    public static bool Anew => Current.Value is { Passed: true, Anew: true };
+
+    /// <summary>Counts it, once, as the confirm for this click's change (Auth/StepUp.cs).</summary>
+    public static bool TakeAnew()
+    {
+        if (!Anew)
+        {
+            return false;
+        }
+
+        Current.Value!.Anew = false;
+        return true;
     }
 
     /// <summary>The second factor sent with the click being handled was right.</summary>

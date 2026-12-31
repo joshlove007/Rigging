@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
+using Rigging.Web.Auth;
 using Rigging.Web.Agents;
 using Rigging.Web.Connections;
 using Rigging.Web.Data;
@@ -99,8 +100,35 @@ public sealed class RoutesService(
     }
 
     /// <summary>Starts setting up Rigging's Caddy on a host, or updating it.</summary>
-    public Task<EdgeStatus> DeployEdgeAsync(string hostId, Actor actor, CancellationToken ct) =>
-        ChangeEdgeAsync(hostId, AgentOps.EdgeDeploy, "proxy.caddy.deploy", actor, ct);
+    public async Task<EdgeStatus> DeployEdgeAsync(string hostId, Actor actor, string? sessionId, CancellationToken ct)
+    {
+        // Setting it up, or starting a stopped one again, opens a way into the host: Sensitive installs. Updating a running
+        // one keeps the same ports. Asked of the agent now, not taken from the page.
+        await using (var scope = scopes.CreateAsyncScope())
+        {
+            var confirm = scope.ServiceProvider.GetRequiredService<IConfirmCheck>();
+            if (!await IsEdgeRunningAsync(hostId, ct) && !await confirm.AllowsAsync(sessionId, ConfirmGroup.Installs, ct))
+            {
+                return Failed("Confirm it's you first: setting up Caddy opens a way into this host.");
+            }
+        }
+
+        return await ChangeEdgeAsync(hostId, AgentOps.EdgeDeploy, "proxy.caddy.deploy", actor, ct);
+    }
+
+    private static EdgeStatus Failed(string why) => new(EdgeStates.Failed, why, 443, null, null, null, [], false, []);
+
+    private async Task<bool> IsEdgeRunningAsync(string hostId, CancellationToken ct)
+    {
+        try
+        {
+            return (await agents.AskAsync<EdgeStatus>(hostId, AgentOps.EdgeStatus, null, ct, ProxyTimeout)).State == EdgeStates.Running;
+        }
+        catch (AgentCallException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Starts removing Rigging's Caddy, with its routes and certificates.</summary>
     public Task<EdgeStatus> RemoveEdgeAsync(string hostId, Actor actor, CancellationToken ct) =>
@@ -109,7 +137,6 @@ public sealed class RoutesService(
     private async Task<EdgeStatus> ChangeEdgeAsync(string hostId, string op, string action, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
-        static EdgeStatus Failed(string why) => new(EdgeStates.Failed, why, 443, null, null, null, [], false, []);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         if (await hosts.GetAsync(db, hostId, ct) is not { } host)

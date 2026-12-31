@@ -22,7 +22,6 @@ public static class EngineSetup
         services.AddSingleton<DnsRecords.DynamicDnsWatcher>();
         services.AddHostedService(sp => sp.GetRequiredService<DnsRecords.DynamicDnsWatcher>());
         services.AddSingleton(Contracts.DirectoryRecipe.Current);
-        services.AddSingleton<DirectoryDrafts>();
         services.AddSingleton<LibraryService>();
         services.AddSingleton<TunnelService>();
         services.AddSingleton<BackupCoverage>();
