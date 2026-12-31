@@ -18,7 +18,8 @@ using Rigging.Web.Status;
 
 namespace Rigging.Web.Wiring;
 
-public enum StepState { Pending, Running, Ok, Skipped, Waiting, Failed }
+/// <summary><see cref="Warning"/> is done, with something a person should look at.</summary>
+public enum StepState { Pending, Running, Ok, Skipped, Waiting, Failed, Warning }
 
 /// <param name="Link">Where to act, for a waiting step (HomePort's approval page).</param>
 public sealed record WireStep(string Id, string Title, StepState State, string? Message = null, string? Link = null);
@@ -27,7 +28,7 @@ public sealed record WireStep(string Id, string Title, StepState State, string? 
 public sealed record WireRun(
     string HostId, string AppId, string AppName, string Address, bool Unwire, IReadOnlyList<WireStep> Steps, bool Finished)
 {
-    public bool Succeeded => Finished && Steps.All(s => s.State is StepState.Ok or StepState.Skipped);
+    public bool Succeeded => Finished && Steps.All(s => s.State is StepState.Ok or StepState.Skipped or StepState.Warning);
 
     public WireStep Step(string id) => Steps.First(s => s.Id == id);
 }
@@ -39,6 +40,7 @@ public static class WireSteps
     public const string Proxy = "proxy";
     public const string HomePort = "homeport";
     public const string Verify = "verify";
+    public const string Edge = "edge";
 }
 
 /// <param name="HostName">The public name, such as <c>photos.example.com</c>.</param>
@@ -97,7 +99,8 @@ public sealed partial class WirePipeline(
     TimeProvider time,
     ILogger<WirePipeline> log,
     RoutesService routes,
-    ConnectionsService connections)
+    ConnectionsService connections,
+    IConfiguration config)
 {
     internal const string VerifyClient = "wire-verify";
 
@@ -114,6 +117,9 @@ public sealed partial class WirePipeline(
     internal int VerifyAttempts { get; set; } = 8;
 
     internal TimeSpan VerifyDelay { get; set; } = TimeSpan.FromSeconds(4);
+
+    /// <summary>How long Unwire's edge check waits for the hosts' reverse proxy rules before it skips the check.</summary>
+    internal TimeSpan RuleLookupLimit { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Raised on every change of a run. Handlers must be quick.</summary>
     public event Action<WireRun>? Changed;
@@ -882,18 +888,31 @@ public sealed partial class WirePipeline(
         }
 
         Publish(run, run.State with { AppName = record.AppName, Address = record.Address });
+        var inHomePort = !record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal);
+        // Only a name HomePort's gate routed falls back to its catch-all, so only then is the edge worth asking.
+        var gated = record.Gated && inHomePort;
+        var steps = run.State.Steps.ToList();
         if (record.Proxy is not null)
         {
-            var steps = run.State.Steps.ToList();
             steps.Insert(steps.FindIndex(s => s.Id == WireSteps.Dns),
                 new(WireSteps.Proxy, "Remove the reverse proxy rule", StepState.Pending));
-            Publish(run, run.State with { Steps = steps });
         }
 
-        if (!await RemoveFromHomePortAsync(run, services, db, key, record, actor, ct))
+        if (gated)
         {
-            Set(run, WireSteps.Proxy, StepState.Skipped, "Kept, because HomePort may still route it.");
-            Set(run, WireSteps.Dns, StepState.Skipped, "Kept, because HomePort may still route it.");
+            steps.Insert(steps.FindIndex(s => s.Id == WireSteps.Dns),
+                new(WireSteps.Edge, "Check what answers for the name", StepState.Pending));
+        }
+
+        Publish(run, run.State with { Steps = steps });
+        var connection = inHomePort ? await PortalAsync(db, record.Portal, ct) : new HomePortConnection(null, null);
+        if (!await RemoveFromHomePortAsync(run, services, db, key, record, connection, actor, ct))
+        {
+            foreach (var step in new[] { WireSteps.Proxy, WireSteps.Edge, WireSteps.Dns })
+            {
+                Set(run, step, StepState.Skipped, "Kept, because HomePort may still route it.");
+            }
+
             return;
         }
 
@@ -905,6 +924,7 @@ public sealed partial class WirePipeline(
             await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire");
         }
 
+        WiringProxy? ownRule = null;
         if (record.Proxy is { } rule)
         {
             Set(run, WireSteps.Proxy, StepState.Running);
@@ -913,6 +933,7 @@ public sealed partial class WirePipeline(
             if (!removed.Ok && !removed.Kept)
             {
                 Set(run, WireSteps.Proxy, StepState.Failed, removed.Message);
+                Set(run, WireSteps.Edge, StepState.Skipped, "Not checked, because the reverse proxy rule is still there.");
                 Set(run, WireSteps.Dns, StepState.Skipped, "Kept, because the reverse proxy may still answer for it.");
                 return;
             }
@@ -921,6 +942,13 @@ public sealed partial class WirePipeline(
             await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire");
             Set(run, WireSteps.Proxy, removed.Ok ? StepState.Ok : StepState.Skipped,
                 removed.Ok ? removed.Message : $"{removed.Message} Remove it in DSM if it shouldn't stay.");
+            ownRule = removed.Ok ? rule : null;
+        }
+
+        if (gated)
+        {
+            // A diagnosis, never a gate: HomePort's part is confirmed gone, so the rest goes whatever the edge says.
+            await EdgeCheckAsync(run, record.Address, record.Dns is not null, ownRule, connection, ct);
         }
 
         if (record.Dns is not { } made)
@@ -944,7 +972,8 @@ public sealed partial class WirePipeline(
     }
 
     private async Task<bool> RemoveFromHomePortAsync(
-        Running run, IServiceProvider services, RiggingDb db, string key, WiringRecord record, Actor actor, CancellationToken ct)
+        Running run, IServiceProvider services, RiggingDb db, string key, WiringRecord record, HomePortConnection connection,
+        Actor actor, CancellationToken ct)
     {
         if (record.OwnerRef.StartsWith(DnsOnlyRef, StringComparison.Ordinal))
         {
@@ -959,7 +988,6 @@ public sealed partial class WirePipeline(
             return false;
         }
 
-        var connection = await PortalAsync(db, record.Portal, ct);
         if (connection is not { Url: { } url, Token: { } token })
         {
             return Fail("HomePort isn't set up, so its gate route and tab can't be removed.");
@@ -1013,8 +1041,7 @@ public sealed partial class WirePipeline(
 
             if (applied.Remaining is not { } remaining)
             {
-                Set(run, WireSteps.HomePort, StepState.Ok, "Removed the gate route and tab.");
-                return true;
+                return await ConfirmGoneAsync(run, wiring, db, key, record, url, token, "Removed the gate route and tab.", actor, ct);
             }
 
             var sent = await wiring.SendPlanAsync(url, token, remaining, CancellationToken.None);
@@ -1031,8 +1058,8 @@ public sealed partial class WirePipeline(
         var (plan, outcome) = await FollowAsync(run, WireSteps.HomePort, wiring, url, token, record.Unwire!, ct);
         if (outcome == "applied")
         {
-            Set(run, WireSteps.HomePort, StepState.Ok, "Approved in HomePort: the gate route and tab are gone.");
-            return true;
+            return await ConfirmGoneAsync(run, wiring, db, key, record, url, token,
+                "Approved in HomePort: the gate route and tab are gone.", actor, ct);
         }
 
         // A settled plan that didn't apply leaves the app wired; a pending one is followed again next time.
@@ -1041,6 +1068,172 @@ public sealed partial class WirePipeline(
             ? "The unwire plan is still waiting in HomePort."
             : $"The unwire plan is {outcome}; the app is still wired.");
     }
+
+    /// <summary>
+    /// Whether HomePort's own lists show nothing left with this wiring's <c>ownerRef</c>, after its delete was read as
+    /// applied. Only that read lets the rest of Unwire go on (v1 §7); until then the DNS record and proxy rule stay.
+    /// </summary>
+    private async Task<bool> ConfirmGoneAsync(
+        Running run, WiringService wiring, RiggingDb db, string key, WiringRecord record, Uri url, string token, string done,
+        Actor actor, CancellationToken ct)
+    {
+        // Items still listed may only lag the delete; a refusal to read won't change by waiting.
+        var left = await wiring.DraftUnwireAsync(url, token, record.OwnerRef, ct);
+        for (var again = 0; again < 2 && left.Draft is not null; again++)
+        {
+            await Task.Delay(PollEvery, ct);
+            left = await wiring.DraftUnwireAsync(url, token, record.OwnerRef, ct);
+        }
+
+        if (left is { Draft: null, Problem: null })
+        {
+            Set(run, WireSteps.HomePort, StepState.Ok, done);
+            return true;
+        }
+
+        // That delete is settled, so the next Unwire drafts a new one from what HomePort lists then.
+        await SaveAsync(db, key, record with { Unwire = null }, isNew: false, actor, "wiring.unwire-dropped");
+        Set(run, WireSteps.HomePort, StepState.Failed, left.Problem is { } problem
+            ? $"{problem} Rigging can't confirm HomePort's part is gone, so it keeps the rest for now. Unrig again to retry."
+            : "HomePort says the removal applied but still lists this wiring's gate app or tab, so Rigging keeps the rest for now. Unrig again to retry.");
+        return false;
+    }
+
+    /// <summary>
+    /// Tells what answers for a name HomePort no longer routes. HomePort's catch-all gives its unknown-host 404 (or its
+    /// redirect home); anything else means an exact rule, usually DSM's, claims the name. It's named when Rigging's DSM
+    /// adapter can see it. Only ever a diagnosis: whatever goes wrong here, Unwire goes on.
+    /// </summary>
+    /// <param name="ownRecord">Rigging made the name's DNS record, and removes it next.</param>
+    /// <param name="ownRule">Rigging's own rule for the name, removed just now, so not a claim.</param>
+    /// <param name="connection">The HomePort this wiring was in, whose home page a redirect may lead to.</param>
+    private async Task EdgeCheckAsync(
+        Running run, string name, bool ownRecord, WiringProxy? ownRule, HomePortConnection connection, CancellationToken ct)
+    {
+        Set(run, WireSteps.Edge, StepState.Running);
+        if (await ResolveAsync(name, ct) is not { Length: > 0 })
+        {
+            Set(run, WireSteps.Edge, StepState.Ok, $"{name} doesn't resolve, so nothing answers for it.");
+            return;
+        }
+
+        var gone = "HomePort's part is gone, so Unrig went on.";
+        var after = ownRecord ? " Rigging still removes the DNS record it made, so the name stops resolving for that rule too." : "";
+        var address = new Uri($"https://{name}/");
+        try
+        {
+            // Only an HTTPS rule on 443 takes the name from the catch-all. A host that stops answering mustn't hold up
+            // the cleanup after this, so the lookup gets a short deadline of its own.
+            ProxyRulesView? view = null;
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                deadline.CancelAfter(RuleLookupLimit);
+                try
+                {
+                    view = await routes.ListRulesAsync(deadline.Token);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                }
+
+                // A host that timed out is only a problem in the list, which would hide a rule it has.
+                if (deadline.IsCancellationRequested)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    view = null;
+                }
+            }
+
+            if (view is null)
+            {
+                Set(run, WireSteps.Edge, StepState.Skipped,
+                    $"Rigging's hosts didn't list their reverse proxy rules in time, so it didn't check what answers for {name}. {gone}{after}");
+                return;
+            }
+
+            var claims = view.Rules.Where(r => r.Rule.SourceHost.Equals(name, StringComparison.OrdinalIgnoreCase)
+                && r.Rule is { SourceScheme: "https", SourcePort: 443 }
+                && !(ownRule is not null && r.HostId == ownRule.HostId && r.Rule.ConnectionId == ownRule.ConnectionId
+                    && r.Rule.Id == ownRule.RuleId)).ToList();
+            if (claims.Count > 0)
+            {
+                var named = string.Join("; ", claims.Select(c => $"\"{c.Rule.Description}\" on {c.HostName} sends it to "
+                    + $"{c.Rule.DestinationScheme}://{c.Rule.DestinationHost}:{c.Rule.DestinationPort}"));
+                Set(run, WireSteps.Edge, StepState.Warning,
+                    $"A DSM rule now claims this name: {named}. {gone} Remove the rule in DSM if it shouldn't stay.{after}");
+                return;
+            }
+
+            using var client = http.CreateClient(VerifyClient);
+            using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (response.StatusCode == HttpStatusCode.NotFound
+                || (RedirectHome(response, name) is { } home && HomePortOrigins(connection).Contains(Origin(home))))
+            {
+                Set(run, WireSteps.Edge, StepState.Ok, $"HomePort no longer routes {name}.");
+                return;
+            }
+
+            if (RedirectHome(response, name) is { } elsewhere)
+            {
+                Set(run, WireSteps.Edge, StepState.Warning,
+                    $"{name} now redirects to {elsewhere.GetLeftPart(UriPartial.Authority)}/, which Rigging can't confirm "
+                    + $"is HomePort's home page, so a DSM rule or another proxy may claim this name. {gone}{after}");
+                return;
+            }
+
+            var unseen = view.Problems.Count == 0 ? ", one Rigging can't see" : "";
+            Set(run, WireSteps.Edge, StepState.Warning,
+                $"Something other than HomePort answers for {name} (HTTP {(int)response.StatusCode}), so a DSM rule or "
+                + $"another proxy now claims this name{unseen}. {gone}{after}");
+        }
+        catch (HttpRequestException)
+        {
+            Set(run, WireSteps.Edge, StepState.Skipped, $"Rigging couldn't connect to {address} to check.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Set(run, WireSteps.Edge, StepState.Skipped, $"{address} didn't answer in time.");
+        }
+#pragma warning disable CA1031 // A diagnosis must never stop the cleanup after it.
+        catch (Exception e) when (e is not OperationCanceledException)
+#pragma warning restore CA1031
+        {
+            LogFailed(e);
+            Set(run, WireSteps.Edge, StepState.Skipped, "Rigging couldn't check; see Rigging's log.");
+        }
+    }
+
+    // HomePort answers a name it doesn't know with a plain 404, or (when set to) with a redirect to its own home page,
+    // which is on another name. Any backend can redirect to some other site's root, so only HomePort's own names count.
+    private static Uri? RedirectHome(HttpResponseMessage response, string name) =>
+        (int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { IsAbsoluteUri: true } to
+            && to.AbsolutePath == "/" && to.Query.Length == 0
+            && !string.Equals(to.IdnHost, name, StringComparison.OrdinalIgnoreCase)
+            ? to
+            : null;
+
+    // Rigging may know HomePort only by its LAN address; when docked, HomePort's public origin is a frame ancestor.
+    // Whole origins are compared, so another service on HomePort's machine (DSM on another port) doesn't count.
+    private HashSet<string> HomePortOrigins(HomePortConnection connection)
+    {
+        var origins = new HashSet<string>(StringComparer.Ordinal);
+        if (connection.Url is { } url)
+        {
+            origins.Add(Origin(url));
+        }
+
+        foreach (var origin in SecurityHeaders.FrameAncestors(config).Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (Uri.TryCreate(origin, UriKind.Absolute, out var framer))
+            {
+                origins.Add(Origin(framer));
+            }
+        }
+
+        return origins;
+    }
+
+    private static string Origin(Uri uri) => $"{uri.Scheme}://{uri.IdnHost}:{uri.Port}".ToLowerInvariant();
 
     private async Task<UpstreamChoice> UpstreamAsync(
         RiggingDb db, AppRow row, HomePortConnection connection, CancellationToken ct)

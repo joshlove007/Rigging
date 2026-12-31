@@ -765,6 +765,7 @@ code, .rg-secret {
 .rg-run-ok .rg-run-icon { color: var(--mud-palette-success); }
 .rg-run-failed .rg-run-icon { color: var(--mud-palette-error); }
 .rg-run-waiting .rg-run-icon { color: var(--mud-palette-warning); }
+.rg-run-warning .rg-run-icon { color: var(--mud-palette-warning); }
 .rg-run-skipped .rg-run-icon { color: var(--mud-palette-text-secondary); }
 
 .rg-card-head {

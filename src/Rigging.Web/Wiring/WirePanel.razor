@@ -88,6 +88,11 @@ else if (_run is not null)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="BackToFormAsync">Try again</MudButton>
                 }
+                else if (_run.Steps.Any(s => s.State == StepState.Warning))
+                {
+                    @* A run with a warning stays shown when you come back, so it needs a way on. *@
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="BackToFormAsync">@(_run.Unwire ? "Rig again" : "Done")</MudButton>
+                }
             </div>
         }
         else
@@ -380,8 +385,10 @@ else if (_options is { } options)
         Pipeline.Changed += OnRunChanged;
         if (HostId is not null && AppId is not null)
         {
-            // A failed run stays shown until it's retried, so leaving the page doesn't lose what went wrong.
-            _run = Pipeline.Get(HostId, AppId) is { } last && (!last.Finished || !last.Succeeded) ? last : null;
+            // A failed run, or one with a warning, stays shown until the next one, so leaving the page doesn't lose
+            // what went wrong or what Rigging noticed.
+            _run = Pipeline.Get(HostId, AppId) is { } last
+                && (!last.Finished || !last.Succeeded || last.Steps.Any(s => s.State == StepState.Warning)) ? last : null;
             await LoadAsync();
         }
 
@@ -694,6 +701,7 @@ else if (_options is { } options)
         StepState.Failed => Icons.Material.Filled.Error,
         StepState.Skipped => Icons.Material.Outlined.RemoveCircleOutline,
         StepState.Waiting => Icons.Material.Filled.HourglassTop,
+        StepState.Warning => Icons.Material.Filled.Warning,
         _ => Icons.Material.Outlined.Circle,
     };
 
