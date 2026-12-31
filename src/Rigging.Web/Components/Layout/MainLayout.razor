@@ -29,7 +29,7 @@
         {
             <a href="/" class="rg-back-pill"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Overview</a>
         }
-        <a href="/" class="rg-brand">
+        <a href="/" class="rg-brand" aria-label="Rigging">
             <img src="@Assets["rigging-logo.svg"]" alt="" width="32" height="32" />
             <span>Rigging</span>
         </a>
@@ -50,8 +50,8 @@
         <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
             <ActivatorContent>
                 <MudButton Color="Color.Inherit" aria-label="Account" OnClick="@context.ToggleAsync">
-                    <UserAvatar Picture="@_picture" Name="@_userName" Size="Size.Small" Class="mr-2" />
-                    @_userName
+                    <UserAvatar Picture="@_picture" Name="@_userName" Size="Size.Small" Class="rg-account-avatar mr-2" />
+                    <span class="rg-account-name">@_userName</span>
                 </MudButton>
             </ActivatorContent>
             <ChildContent>

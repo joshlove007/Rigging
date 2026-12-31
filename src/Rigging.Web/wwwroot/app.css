@@ -760,6 +760,12 @@ html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):n
   max-width: 640px;
 }
 
+/* MudBlazor takes the padding off every list, which leaves the numbers and bullets hanging outside the card. */
+.rg-steps,
+.mud-main-content :where(ul, ol):not([class]) {
+  padding-left: 1.4em;
+}
+
 .rg-steps li {
   margin-bottom: 8px;
 }
@@ -1169,6 +1175,16 @@ a.rg-list-row:hover {
   .rg-table-cards td.rg-row-actions {
     justify-content: flex-end;
   }
+
+  /* A cell's second lines (issuer, note, message, each use) go under it, not squeezed in beside it. */
+  .rg-table-cards td {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .rg-table-cards td:not(.rg-row-actions) > div:is(.rg-muted, .rg-wrap) {
+    flex-basis: 100%;
+  }
 }
 
 .rg-segments {
@@ -1270,6 +1286,20 @@ a.rg-list-row:hover {
   font-size: .8125rem;
 }
 
+/* The app page's backups: one row for each thing that needs a copy. */
+.rg-backup-list {
+  margin: 8px 0 12px;
+}
+
+.rg-backup-list li {
+  padding: 6px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+}
+
+.rg-backup-list span {
+  display: block;
+}
+
 .rg-containers-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
@@ -1338,7 +1368,7 @@ a.rg-list-row:hover {
 
 /* MudBlazor, adjusted to the shared tokens: the action gradient on filled main buttons in both modes, and the
    primary tint behind the selected menu item. */
-.mud-button-filled.mud-button-filled-primary:not(.mud-button-disabled) {
+.mud-button-filled.mud-button-filled-primary:not(:disabled):not(.mud-button-disabled) {
   background: var(--rg-action-gradient);
   color: #ffffff;
 }
@@ -1458,6 +1488,14 @@ a.rg-list-row:hover {
   font-size: 1.05rem;
   font-weight: 600;
   letter-spacing: .05em;
+}
+
+/* A pairing code or its words stay together in one box, on the next line if this one is too short. */
+code.rg-code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 10px;
+  vertical-align: middle;
 }
 
 .rg-waiting {
@@ -1913,5 +1951,44 @@ html[data-rg-apple] .rg-key-cmd {
 @media (prefers-reduced-motion: reduce) {
   .rg-unsaved {
     animation: none;
+  }
+}
+
+/* A long word or code block inside an alert wraps or scrolls instead of pushing the alert out of its card. */
+.mud-alert-position,
+.mud-alert-message {
+  min-width: 0;
+}
+
+.mud-alert-message {
+  overflow-wrap: anywhere;
+}
+
+/* A status with a sentence for a label wraps in a narrow column. */
+.rg-facts dd .rg-status {
+  white-space: normal;
+}
+
+/* Domain names wrap between names, and inside one only when there's no room at all. */
+.rg-names {
+  overflow-wrap: break-word;
+}
+
+.rg-adopt-all td:last-child {
+  overflow-wrap: anywhere;
+}
+
+/* Settings on a phone: the way back, the logo and the account all fit. */
+@media (max-width: 599.98px) {
+  .rg-account-name {
+    display: none;
+  }
+
+  .rg-account-avatar.mr-2 {
+    margin-right: 0 !important;
+  }
+
+  .rg-back-pill ~ .rg-brand span {
+    display: none;
   }
 }
