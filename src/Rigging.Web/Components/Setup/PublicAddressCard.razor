@@ -15,7 +15,8 @@
         check that names resolve.
     </p>
     <MudTextField T="string" @bind-Value="_text" Label="Expected public addresses" Placeholder="203.0.113.7, 2001:db8::7"
-                  Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(_error is not null)" ErrorText="@_error" autocomplete="off" />
+                  Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(_error is not null)" ErrorText="@_error" autocomplete="off"
+                  Immediate="true" />
     @if (_suggestion is not null && _saved.Length == 0 && string.IsNullOrWhiteSpace(_text))
     {
         <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
@@ -23,9 +24,7 @@
             <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestionAsync">Use it</MudButton>
         </MudAlert>
     }
-    <div class="rg-actions">
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync">Save</MudButton>
-    </div>
+    <UnsavedChangesBar Dirty="@(_text.Trim() != _saved)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
 </section>
 
 @code {
@@ -37,6 +36,13 @@
     private string _saved = "";
     private string? _error;
     private string? _suggestion;
+    private bool _busy;
+
+    private void Discard()
+    {
+        _text = _saved;
+        _error = null;
+    }
 
     protected override async Task OnInitializedAsync()
     {
@@ -80,18 +86,26 @@
         }
 
         _error = null;
-        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+        _busy = true;
+        try
         {
-            Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
-            return;
-        }
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
+                return;
+            }
 
-        await using var scope = Scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        await PublicAddressSettings.SetAsync(db, addresses, actor.Name, actor.Address);
-        _text = _saved = await PublicAddressSettings.GetTextAsync(db) ?? "";
-        Status.MarkStale();
-        Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared." : "Public addresses saved.", Severity.Success);
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            await PublicAddressSettings.SetAsync(db, addresses, actor.Name, actor.Address);
+            _text = _saved = await PublicAddressSettings.GetTextAsync(db) ?? "";
+            Status.MarkStale();
+            Snackbar.Add(addresses.Count == 0 ? "Public addresses cleared" : "Public addresses saved", Severity.Normal);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
