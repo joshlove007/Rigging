@@ -33,9 +33,6 @@ internal sealed class StoreExpirySource : IExpirySource
 
     public string Id => SourceId;
 
-    // It reads the database only.
-    public bool Probes => false;
-
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(context);
