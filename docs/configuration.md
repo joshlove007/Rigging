@@ -904,8 +904,8 @@ VPN, say so on the VPN page and Rigging stops warning about it.
 **Restart VPN and its apps** restarts the VPN container, waits for it to start (up to 90 seconds for its health check),
 then restarts each app that uses its network and is running (or that Docker couldn't start); stopped ones stay stopped.
 It needs [Arcane](#arcane) on that
-host, with a key that may restart containers. If a step fails, the message names the apps that may have no network. An app that was left pointing at a recreated VPN container has to be
-redeployed: a restart can't fix it.
+host, with a key that may restart containers. If a step fails, the message names the apps that may have no network. An app
+that was left pointing at a recreated VPN container has to be redeployed: a restart can't fix it.
 
 ## Drift
 
