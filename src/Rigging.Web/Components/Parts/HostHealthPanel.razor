@@ -1,0 +1,35 @@
+@using Rigging.Web.Agents
+@inject AgentConnections Agents
+
+@* Read-only health from what the agent reports and how far its clock is from Rigging's. *@
+<section class="rg-panel mt-4" aria-labelledby="host-health">
+    <h2 id="host-health" class="rg-panel-title">Health</h2>
+    @if (_items.Count == 0)
+    {
+        <p class="rg-muted rg-small">
+            @(Connected ? "This host's agent doesn't report its health yet. Update the agent to see disk space, memory and its clock here."
+                : "Shown once the agent is connected again.")
+        </p>
+    }
+    else
+    {
+        <IssueList Issues="@_items" />
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public string HostId { get; set; } = "";
+
+    [Parameter]
+    public HostFacts? Facts { get; set; }
+
+    [Parameter]
+    public bool Connected { get; set; }
+
+    private IReadOnlyList<Issue> _items = [];
+
+    protected override void OnParametersSet() =>
+        _items = [.. HostHealthCheck.Evaluate(Facts, Agents.Clock(HostId), Connected)
+            .Select(i => new Issue(i.Tone == Tone.Good ? Tone.Neutral : i.Tone, i.Title, i.Detail))];
+}

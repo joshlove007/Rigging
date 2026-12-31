@@ -17,6 +17,9 @@ internal sealed class DockerSystemInfo
 {
     public string? OperatingSystem { get; init; }
     public string? Architecture { get; init; }
+    public string? DockerRootDir { get; init; }
+    public long? MemTotal { get; init; }
+    public string? SystemTime { get; init; }
 }
 
 internal sealed class DockerContainerSummary

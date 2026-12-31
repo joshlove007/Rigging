@@ -290,7 +290,9 @@ else
         var offline = _hosts!.Where(h => !h.Connected).Select(h => (h.Id, h.Name)).ToList();
         var found = ExpiryView.Combine(Attention.Find(Report!, offline), _expiry?.Items ?? [], Report!.Apps.Select(a => a.Status),
             Time.GetUtcNow(), fold: true);
-        return [.. _stores.Concat(Waiting(Pipeline.Waiting())).Concat(found).Concat(_strays).OrderByDescending(i => i.Tone)];
+        // Disk, memory, clock and Docker problems from each host's agent (read only).
+        var health = _hosts!.SelectMany(h => HostHealthCheck.Issues(h.Id, h.Name, _facts.GetValueOrDefault(h.Id), Agents.Clock(h.Id), h.Connected));
+        return [.. _stores.Concat(Waiting(Pipeline.Waiting())).Concat(found).Concat(health).Concat(_strays).OrderByDescending(i => i.Tone)];
     }
 
     private async Task LoadExpiryAsync()
