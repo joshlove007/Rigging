@@ -9,6 +9,7 @@
 @inject AgentConnections Agents
 @inject PairingCodes Pairing
 @inject IOptions<AgentOptions> AgentSettings
+@inject Rigging.Web.Hosting.PublicUrl RiggingUrl
 @inject StatusService Status
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
@@ -30,11 +31,11 @@
 {
     <MudPaper Outlined="true" Class="pa-6 mb-6 rg-add-host">
         <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-2">Add a host</MudText>
-        @if (string.IsNullOrEmpty(AgentSettings.Value.PublicUrl))
+        @if (PairingCodes.AgentUrl(AgentSettings.Value, RiggingUrl) is null)
         {
             <MudAlert Severity="Severity.Warning" Class="mb-4">
                 Rigging doesn't know the address agents use to reach it, so it can't write the pairing command yet. Set
-                <code>Rigging__PublicUrl</code> (for example <code>https://rigging.example.com</code>) in Rigging's environment and restart it.
+                Rigging's public address on <a href="/settings/address">Address and framing</a> (for example <code>https://rigging.example.com</code>).
             </MudAlert>
         }
         else if (_code is null)
@@ -157,7 +158,8 @@ else
                 <header>
                     <MudIcon Icon="@Icons.Material.Outlined.Dns" Class="rg-host-icon" />
                     <h2 class="rg-grow">@host.Name</h2>
-                    <StatusBadge Label="@(host.Connected ? "OK" : "Reconnecting")" Status="@(host.Connected ? Tone.Good : Tone.Warn)" Title="@(host.Connected ? null : "The agent isn't connected. It keeps trying by itself.")" />
+                    @{ var (label, tone, title) = Connection(host); }
+                    <StatusBadge Label="@label" Status="@tone" Title="@title" />
                 </header>
                 <dl class="rg-facts rg-facts-tight">
                     <dt>System</dt>
@@ -184,6 +186,24 @@ else
 
     private readonly CancellationTokenSource _cts = new();
     private IReadOnlyList<HostSummary>? _hosts;
+
+    /// <summary>How long an agent's own retries count as reconnecting; after that someone has to look at the host.</summary>
+    internal static readonly TimeSpan ReconnectingFor = TimeSpan.FromHours(1);
+
+    // "Reconnecting" is the glossary's word for a state that fixes itself, so only while the agent's retries can still
+    // bring it back; a host gone longer is offline and needs someone to look.
+    private (string Label, Tone Tone, string? Title) Connection(HostSummary host)
+    {
+        if (host.Connected)
+        {
+            return ("OK", Tone.Good, null);
+        }
+
+        var since = host.LastSeenAt ?? host.PairedAt;
+        return Time.GetUtcNow() - since < ReconnectingFor
+            ? ("Reconnecting", Tone.Warn, "The agent isn't connected. It keeps trying by itself.")
+            : ("Offline", Tone.Bad, $"The agent was last connected {Format.Ago(since, Time.GetUtcNow())}. Check the host is on and its agent is running.");
+    }
     private IReadOnlyDictionary<string, HostWiring> _wirings = new Dictionary<string, HostWiring>();
     private IReadOnlyDictionary<string, HostFacts> _facts = new Dictionary<string, HostFacts>();
     private StatusReport? _report;
@@ -322,7 +342,7 @@ else
         }
         catch (InvalidOperationException)
         {
-            _nameError = "Set Rigging__PublicUrl to the address agents use to reach Rigging, then restart it.";
+            _nameError = "Set Rigging's public address on Settings › Address and framing first.";
         }
         finally
         {

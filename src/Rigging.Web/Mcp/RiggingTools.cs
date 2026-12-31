@@ -21,7 +21,7 @@ internal sealed class RiggingTools(IServiceScopeFactory scopes)
 
     public static readonly IReadOnlyList<string> ComingInV1 =
     [
-        "rigging_plan: plan wiring an app (DNS, certificate, HomePort route and tab). Comes in v1.",
+        "rigging_plan: plan rigging an app (DNS, certificate, HomePort route and tab). Comes in v1.",
         "rigging_apply: apply a plan once a person has approved it; it answers with the approval URL until then. Comes in v1.",
         "rigging_plan_status: a plan's state (pending, approved, applied, stale). Comes in v1.",
     ];

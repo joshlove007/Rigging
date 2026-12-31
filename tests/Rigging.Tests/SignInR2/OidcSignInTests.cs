@@ -244,6 +244,10 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         Assert.StartsWith("/signin", response.Headers.Location?.OriginalString, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A provider needs the public address, but its absence no longer stops the start (review on #120): the providers
+    /// stay off and the local account signs in. HostingSettingsTests checks the rest.
+    /// </summary>
     [Fact]
     public async Task An_enabled_provider_needs_the_public_url()
     {
@@ -254,8 +258,8 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
             .UseSetting("Rigging:SignIn:Providers:x:ClientId", "x")
             .UseSetting("Rigging:SignIn:Providers:x:ClientSecretFile", "/run/secrets/x"));
 
-        var error = Assert.Throws<InvalidOperationException>(() => app.CreateClient());
-        Assert.Contains("Rigging:PublicUrl isn't set", error.Message, StringComparison.Ordinal);
+        using var client = app.CreateClient();
+        Assert.False(app.Services.GetRequiredService<SignInSettings>().Providers["x"].Enabled);
     }
 
     [Fact]

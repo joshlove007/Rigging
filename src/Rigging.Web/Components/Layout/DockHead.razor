@@ -1,6 +1,7 @@
 @using Rigging.Web.Dock
 @using Rigging.Web.Settings
 @inject IConfiguration Configuration
+@inject Rigging.Web.Hosting.HostingSettings Hosting
 @inject IServiceScopeFactory Scopes
 
 @* The Dock helper, only when some host may frame Rigging (Rigging:FrameAncestors). It does nothing unless the page is
@@ -8,6 +9,7 @@
 @if (_hosts.Length > 0)
 {
     <meta name="rigging-dock-hosts" content="@_hosts" />
+    <meta name="rigging-dock-full-app" content="@DockScript.FullAppOrigins(Hosting)" />
     @if (_navigationInHost)
     {
         <meta name="rigging-dock-nav" content="host" />
@@ -22,7 +24,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _hosts = DockScript.HostOrigins(Configuration);
+        _hosts = DockScript.HostOrigins(Hosting);
         if (_hosts.Length > 0)
         {
             await using var scope = Scopes.CreateAsyncScope();

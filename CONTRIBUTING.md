@@ -57,7 +57,7 @@ so a person moving between HomePort, SHIP and Rigging never has to translate. In
 - What Rigging does to an app is **Rig**, **Unrig** and **Rigged**, never wire. The page is `/rig` (`/wire` redirects
   to it); the Dock token `rigging.wire` keeps its name because code depends on it.
 - The access modes are **Everyone signs in**, **No sign-in at home, sign-in from outside**, **Only from home, no
-  sign-in**, **Sign-in only on some paths** and **Anyone on the internet, no sign-in** (`WireAccess.Name`). Their
+  sign-in** and **Anyone on the internet, no sign-in** (`WireAccess.Name`). Their
   fields are **Web address**, **Where the app listens**, **Sign-in** and **Who gets in**.
 - Sign in, not log in. **Two-factor code**, **Confirm it's you**, **Local account**.
 

@@ -1,9 +1,11 @@
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Rigging.Tests.Api;
 using Rigging.Web.Components.Parts;
+using Rigging.Web.Status;
 using static Rigging.Tests.Api.ApiSupport;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
 
@@ -49,6 +51,28 @@ public sealed class StatusBadgeTests(ApiFixture fixture) : IClassFixture<ApiFixt
         // The glossary's word for a state that fixes itself, in amber (cohesion item 8).
         Assert.Matches("<span class=\"rg-status rg-status-setup\" title=\"[^\"]+\">Reconnecting</span>", html);
         Assert.DoesNotContain("rg-pill", html, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_host_gone_for_days_is_offline_not_reconnecting()
+    {
+        await AddHostAsync(fixture.App, "status-gone", "gone.example.com");
+        await WithDbAsync(fixture.App, async db =>
+        {
+            var host = await db.Hosts.AsTracking().SingleAsync(h => h.Id == "status-gone", Ct);
+            host.LastSeenAt = DateTimeOffset.UtcNow.AddDays(-3);
+            await db.SaveChangesAsync(Ct);
+        });
+        fixture.App.Services.GetRequiredService<StatusService>().MarkStale();
+        var session = await SessionAsync(fixture.App, await AddAdminAsync(fixture.App, "status-gone"));
+        using var client = Client(fixture.App);
+
+        using var page = await GetWithSessionAsync(client, "/hosts", session);
+        var html = await page.Content.ReadAsStringAsync(Ct);
+
+        // It won't fix itself any more, so it isn't "Reconnecting" (glossary D4): red, and the title says what to check.
+        var card = html[html.IndexOf("gone.example.com", StringComparison.Ordinal)..];
+        Assert.Matches("^[^§]*?<span class=\"rg-status rg-status-problem\" title=\"The agent was last connected [^\"]+\">Offline</span>", card);
     }
 
     /// <summary>No page draws a status of its own: no old pill, dot or tone classes outside the shared ones.</summary>
