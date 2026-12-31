@@ -40,7 +40,7 @@ class from today's GET-only `DockerClient`, and it knows only the paths in this 
 
 The agent keeps reading Docker through `wollomatic/socket-proxy`. Turning writes on means adding these rules to the
 proxy, on hosts where the agent is the executor. **On a host where Arcane does the writes, the proxy stays exactly as
-it is today** (GET only, as on josh-NAS now). The proxy anchors each regex itself (`^...$`) and matches the path
+it is today** (GET only, as on the NAS now). The proxy anchors each regex itself (`^...$`) and matches the path
 *(confirm it ignores the query string, so it can't check that a pull names a digest)*. `{ref}` below is today's
 pattern `[a-zA-Z0-9][a-zA-Z0-9_.-]*`.
 
@@ -124,7 +124,7 @@ A compromised control plane can send any request. So the agent decides, from its
   at adoption, recorded in the registry; a later apply can't add others. And any folder that **any** container on the
   host mounts (managed, protected or unmanaged, worked out from live `inspect` data at each create, not from a list) is
   refused for every other project, at, inside or above it. So a new project can't bind
-  `/volume1/docker/vaultwarden`, HomePort's config, or `/volume1/docker/plex` used by an unmanaged Plex.
+  `/path/to/docker/vaultwarden`, HomePort's config, or `/path/to/docker/plex` used by an unmanaged Plex.
 - **Who makes that folder.** The agent mounts the allowed folders read-only, and a folder Docker makes from a short
   bind is owned by root, so neither works. Instead the first step of a new project's apply is a one-shot **prepare
   container** that the agent builds itself, never from a plan: the agent's own running image by digest, user 0 with
@@ -171,8 +171,8 @@ or network shares through volumes, or delete volumes itself. Each of those actio
   until an alert target works** (a test alert is sent and confirmed). Alerts go out:
   - **on change (tier 0):** writes turned on or off; the agent seeing its proxy allow more or fewer write calls than
     last time; the protected list, allowed folders or a service's repository changed; the alert target changed;
-  - **on use:** each applied plan with writes, one alert per plan ("Rigging stopped immich on josh-NAS, plan 9c1e77ab,
-    by josh"), and each refusal for rate limit, protected project or basis moved.
+  - **on use:** each applied plan with writes, one alert per plan ("Rigging stopped immich on nas, plan 9c1e77ab,
+    by admin"), and each refusal for rate limit, protected project or basis moved.
 - **A 15-minute cool-down for widening, timed by the agent.** Widening changes are: turning writes on, removing a
   protected entry, adding an allowed folder, changing a service's repository, turning host full mode on (B.3), and
   **changing or removing the alert target**. The agent records when each was asked for (in its journal), alerts at
@@ -273,7 +273,7 @@ It isn't a privileged container, because a container with the rights for full mo
 is a root shell with extra steps, and its limits would live in a compose file Rigging could rewrite once it has
 container writes. Instead:
 
-Below, `<root>` is the plugin's folder: `/var/lib/rigging-host` on Debian and Ubuntu, `/volume1/@rigging-host` on DSM
+Below, `<root>` is the plugin's folder: `/var/lib/rigging-host` on Debian and Ubuntu, `/volumeN/@rigging-host` on Synology
 (B.5). It's root-owned, mode 0755, and is one of the agent's protected folders (A.3).
 
 - **The collector** (both modes): a fixed root program on a timer (every 5 minutes) that takes no input and writes
@@ -392,8 +392,8 @@ read-only bind mount doesn't stop connecting to a Unix socket inside it, which i
     No Package Center package, since an unsigned one needs the trust level lowered. The undo deadline is checked by
     the same loop (or a once-a-minute task), from its root state.
   - **Everything lives on the volume.** DSM updates rewrite the system partition, and files under `/etc`,
-    `/usr/local` or `/var/lib` aren't promised to survive one, while Task Scheduler entries and `/volume1` are. So
-    the binary, allow-list, state, audit log and folders all sit under `/volume1/@rigging-host` (root-owned), and the
+    `/usr/local` or `/var/lib` aren't promised to survive one, while Task Scheduler entries and the data volume (`/volumeN`) are. So
+    the binary, allow-list, state, audit log and folders all sit under `/volumeN/@rigging-host` on Synology (root-owned), and the
     boot task checks the allow-list's and the binary's hashes against the ones the installer recorded before starting
     the handler. A mismatch or a missing file means no handler, and an alert: never a handler without its ceiling.
   - SMART, pool health and DSM updates come from **DSM's own API** through the existing DSM connection, where its
@@ -412,7 +412,7 @@ read-only bind mount doesn't stop connecting to a Unix socket inside it, which i
   compromised").
 - **Host page facts**: disks and SMART, space per data path, updates waiting (security first), reboot needed, time
   sync, temperatures, failed services. Each feeds an alert (FEAT-008).
-- **Actions** (full mode): one button each, plan in plain words first ("Reboots josh-NAS in 1 minute. Every app is down
+- **Actions** (full mode): one button each, plan in plain words first ("Reboots nas in 1 minute. Every app is down
   for about 5 minutes."), step-up, then live result.
 - **Turn off**: the switch (immediate disarm), or **Uninstall** with the command to run on the host.
 
@@ -480,7 +480,7 @@ can't read or change that target, so a compromised Rigging can't silence it.
    folder added, a service's repository changed, the alert target changed), with **Turn off** immediate? *Recommended: yes. Daily actions stay instant.*
 3. **Default protected list**: Rigging, its proxy, Arcane, HomePort, SHIP, Vaultwarden. Add-only from the UI, removal
    with the cool-down? *Recommended: yes.*
-4. **On josh-NAS**, keep the proxy GET-only and Arcane as the executor, and turn on the agent's writes only when a
+4. **On the NAS**, keep the proxy GET-only and Arcane as the executor, and turn on the agent's writes only when a
    project there isn't in Arcane? *Recommended: yes. It keeps the NAS as it is while Arcane-less hosts get the full
    path.*
 5. **Updates with no recent backup**: allowed with "Update without a backup" and step-up, or refused? *Recommended:
