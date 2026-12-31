@@ -114,6 +114,12 @@ public sealed class DriftTests
 
         await watcher.CheckAsync(h.Ct);
         Assert.Empty(await watcher.ListAsync(h.Ct));
+        // The schedule doesn't sign in to DSM again this soon.
+        var requests = 0;
+        h.Synology.OnRequest = () => requests++;
+        await watcher.CheckAsync(scheduled: true, h.Ct);
+        Assert.Equal(0, requests);
+        h.Synology.OnRequest = null;
 
         h.Azure.Records.Clear();
         h.Synology.Rules.Clear();

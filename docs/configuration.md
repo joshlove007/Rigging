@@ -788,7 +788,8 @@ restarting" (if it happens often enough) rather than "ran out of memory".
 ## Drift
 
 Every 15 minutes, and when you press **Check again** on the Overview page, Rigging reads back what it set up and lists
-what isn't as it left it, under **Needs attention** there and on the app's page:
+what isn't as it left it, under **Needs attention** there and on the app's page. DSM's reverse proxy rules are read
+hourly instead (and on **Check again**), since reading them signs in to DSM, which logs each sign-in.
 
 | What | Listed when | Put it back |
 | --- | --- | --- |

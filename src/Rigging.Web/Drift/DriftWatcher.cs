@@ -32,6 +32,9 @@ public sealed partial class DriftWatcher : BackgroundService
     public const string Actor = "system (drift)";
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
 
+    /// <summary>Reading DSM's rules signs in there, and DSM logs each sign-in, so the schedule does that less often.</summary>
+    public static readonly TimeSpan ProxyInterval = TimeSpan.FromHours(1);
+
     private const int MaxListed = 20;
     private const string RiggedForward = "router.forward.saved.result";
     private static readonly TimeSpan AgentTimeout = TimeSpan.FromSeconds(60);
@@ -53,6 +56,7 @@ public sealed partial class DriftWatcher : BackgroundService
     private readonly SemaphoreSlim _acting = new(1, 1);
     private readonly HashSet<string> _gone = new(StringComparer.Ordinal);
     private readonly HashSet<string> _relearn = new(StringComparer.Ordinal);
+    private DateTimeOffset? _proxiesReadAt;
 
     public DriftWatcher(
         IServiceScopeFactory scopes, AgentConnections agents, Hosts hosts, DnsService dns, RoutesService routes,
@@ -98,8 +102,11 @@ public sealed partial class DriftWatcher : BackgroundService
             .OrderByDescending(f => f.Serious).ThenBy(f => f.Title, StringComparer.OrdinalIgnoreCase)];
     }
 
-    /// <summary>One check, now.</summary>
-    public async Task CheckAsync(CancellationToken ct)
+    /// <summary>One check, now, of everything.</summary>
+    public Task CheckAsync(CancellationToken ct) => CheckAsync(scheduled: false, ct);
+
+    /// <param name="scheduled">A check nobody asked for leaves DSM alone if it was read within <see cref="ProxyInterval"/>.</param>
+    internal async Task CheckAsync(bool scheduled, CancellationToken ct)
     {
         await _checking.WaitAsync(ct);
         try
@@ -132,7 +139,13 @@ public sealed partial class DriftWatcher : BackgroundService
             var now = _time.GetUtcNow();
 
             await ReadDnsAsync(wired, before, observed, read, now, ct);
-            await ReadProxiesAsync(wired, before, observed, read, now, ct);
+            // Rules that aren't read are carried over as they were.
+            if (!scheduled || _proxiesReadAt is not { } last || now - last >= ProxyInterval)
+            {
+                await ReadProxiesAsync(wired, before, observed, read, now, ct);
+                _proxiesReadAt = now;
+            }
+
             await ReadHomePortAsync(services, db, wired, before, observed, read, now, ct);
             await ReadForwardsAsync(db, before, observed, read, now, ct);
             await StoreAsync(db, wired, observed, read, relearn, now, ct);
@@ -592,7 +605,7 @@ public sealed partial class DriftWatcher : BackgroundService
     {
         try
         {
-            await CheckAsync(ct);
+            await CheckAsync(scheduled: true, ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
