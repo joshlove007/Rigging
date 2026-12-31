@@ -23,7 +23,7 @@ wiring plans (design §5) come in v1.
    [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
+   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `compose.deploy`, `tunnel.deploy`, `arcane.action`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`
@@ -42,6 +42,12 @@ wiring plans (design §5) come in v1.
    Docker can't inspect is marked "not inspected", so its risk shows as unknown, not as safe. The one exception is an app's page: with Arcane set up, the agent reads that project's
    compose file and `.env` through Arcane (`arcane.app`) and masks secret-looking values before sending them. Masking
    is a safeguard, not a guarantee: it can't recognise every secret.
+   The [disaster recovery export](configuration.md#disaster-recovery-export) is the other exception: `stack.export`
+   sends the compose files of one adopted or Arcane-managed project, blanked on the host. It parses the file and
+   writes it out again with every literal environment value and build argument, inline config and recognisable secret
+   replaced, and gives only the names from `.env`; a file it can't parse with certainty isn't sent. A secret typed
+   into a command or label with nothing to mark it gets through, which is why the export is encrypted with a
+   passphrase before it's handed out, needs a fresh second factor, and is audited.
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
    Rigging shows them as text and never acts on them.
 5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.

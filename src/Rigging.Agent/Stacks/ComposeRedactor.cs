@@ -146,7 +146,8 @@ internal static partial class ComposeRedactor
         public ComposeYaml.Map Root(ComposeYaml.Map root) => Each(root, (key, value) => key switch
         {
             "services" => value is ComposeYaml.Map services ? Each(services, (_, service) => Service(service)) : Generic(value, key),
-            "secrets" or "configs" => Definitions(value),
+            // By definition, so a volume or network that happens to be called "authelia" isn't blanked for its name.
+            "secrets" or "configs" or "volumes" or "networks" => Definitions(value),
             "name" or "version" or "include" => Plain(value),
             _ => Generic(value, key),
         });

@@ -1,0 +1,151 @@
+@* The disaster recovery export on Settings > Backups (Recovery/RecoveryExportService.cs): a passphrase typed twice, a
+   fresh second factor, then the file is sent over this circuit. There's no address it can be fetched from. *@
+@using Rigging.Web.Recovery
+@implements IDisposable
+@inject RecoveryExportService Exports
+@inject StepUp StepUp
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+
+<section class="rg-panel mt-4" aria-labelledby="recovery-export">
+    <h2 id="recovery-export" class="rg-panel-title">Disaster recovery export</h2>
+    <p>One file to rebuild your apps and routes on a new computer: compose files with their values blanked, variable names, images with their digests, ports and folders, DNS records, proxy rules, HomePort routes and tabs, and port forwards.</p>
+    <ul class="rg-plain-list mt-2">
+        <li><strong>It can't rebuild</strong> app data, passwords and keys, or HomePort's and the router's own settings. Back those up separately.</li>
+        <li><strong>Lose the passphrase and the file is useless.</strong> Rigging doesn't keep it and can't recover it.</li>
+        <li><strong>Keep the file private.</strong> Rigging blanks what looks like a password in compose files, but it can't recognise every one typed into a command or a label.</li>
+    </ul>
+    <p class="rg-muted rg-small mt-2">To open it, install <a href="https://age-encryption.org" target="_blank" rel="noopener noreferrer">age</a> on any computer, run <code>age -d -o recovery.zip</code> followed by the file's name, type the passphrase and unzip. Start with <code>README.md</code>.</p>
+
+    <div class="rg-settings mt-4">
+        <MudTextField T="string" @bind-Value="_passphrase" InputType="InputType.Password" Label="Passphrase"
+                      HelperText="@($"At least {RecoveryExportService.MinPassphrase} characters. A few words work well.")"
+                      Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" MaxLength="RecoveryExportService.MaxPassphrase" />
+        <MudTextField T="string" @bind-Value="_again" InputType="InputType.Password" Label="Passphrase again"
+                      Variant="Variant.Outlined" autocomplete="new-password" Immediate="true" Class="mt-4" MaxLength="RecoveryExportService.MaxPassphrase" />
+        @if (_stepUp is { } need)
+        {
+            <div class="mt-4">
+                <StepUpPrompt Need="need" Busy="_busy" OnConfirm="ConfirmAsync" OnCancel="() => _stepUp = null" />
+            </div>
+        }
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-4" StartIcon="@Icons.Material.Outlined.Download"
+                   Disabled="_busy" OnClick="DownloadAsync">@(_busy ? "Gathering…" : "Download export")</MudButton>
+    </div>
+
+    <div role="status">
+        @if (_refused is not null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mt-4">@_refused</MudAlert>
+        }
+        @if (_done is { } done)
+        {
+            <MudAlert Severity="@(done.Missing.Count == 0 ? Severity.Success : Severity.Warning)" Class="mt-4">
+                Downloaded <code>@done.FileName</code>: @done.Apps apps, @done.ComposeFiles compose files.
+                @if (done.Missing.Count > 0)
+                {
+                    <p class="mt-2">Not in it (also listed in its README):</p>
+                    <ul>
+                        @foreach (var missing in done.Missing)
+                        {
+                            <li class="rg-wrap">@missing</li>
+                        }
+                    </ul>
+                }
+            </MudAlert>
+        }
+    </div>
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private string? _passphrase, _again, _refused;
+    private StepUpNeed? _stepUp;
+    private (string FileName, int Apps, int ComposeFiles, IReadOnlyList<string> Missing)? _done;
+    private bool _busy;
+
+    private async Task<string?> SessionIdAsync() => (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+
+    private async Task ConfirmAsync(string? code)
+    {
+        _busy = true;
+        try
+        {
+            if (!await StepUp.ConfirmCodeAsync(await SessionIdAsync(), code, Client.Address, _cts.Token))
+            {
+                Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+                return;
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+
+        await DownloadAsync();
+    }
+
+    private async Task DownloadAsync()
+    {
+        (_refused, _done) = (null, null);
+        if (_passphrase is not { Length: >= RecoveryExportService.MinPassphrase } passphrase)
+        {
+            _refused = $"Use a passphrase of at least {RecoveryExportService.MinPassphrase} characters.";
+            return;
+        }
+
+        if (passphrase != _again)
+        {
+            _refused = "The two passphrases aren't the same.";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/backups"), forceLoad: true);
+                return;
+            }
+
+            var session = await SessionIdAsync();
+            if (!StepUp.IsFresh(session))
+            {
+                _stepUp = await StepUp.HowAsync(session, "/settings/backups", _cts.Token);
+                return;
+            }
+
+            _stepUp = null;
+            var (export, refused) = await Exports.MakeAsync(session, passphrase, actor, _cts.Token);
+            if (export is null)
+            {
+                _refused = refused;
+                return;
+            }
+
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", _cts.Token, $"./{Assets["js/save-file.js"]}");
+            using var bytes = new MemoryStream(export.Bytes);
+            using var stream = new DotNetStreamReference(bytes);
+            await module.InvokeVoidAsync("saveFile", _cts.Token, export.FileName, stream);
+            _done = (export.FileName, export.Apps, export.ComposeFiles, export.Missing);
+            (_passphrase, _again) = (null, null);
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            // The page was left.
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose() => _cts.Cancel();
+}

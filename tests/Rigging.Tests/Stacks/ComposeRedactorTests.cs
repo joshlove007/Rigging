@@ -111,6 +111,21 @@ public sealed class ComposeRedactorTests
         Assert.DoesNotContain("Canary", made, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void A_volume_or_network_with_a_secret_sounding_name_keeps_its_definition()
+    {
+        var made = ComposeRedactor.Redact("""
+            volumes:
+              keys:
+                name: app_keys
+            networks:
+              authelia:
+                name: authelia_net
+            """);
+        Assert.Contains("app_keys", made, StringComparison.Ordinal);
+        Assert.Contains("authelia_net", made, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("services: [unclosed")]
     [InlineData("a: 1\n---\nb: CanarySecondDocument")]

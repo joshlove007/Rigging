@@ -74,7 +74,12 @@ jobs:
             global.json
       - name: Build
         run: dotnet build Rigging.slnx -c Release
+      # The disaster recovery export has to open with the ordinary age tool, and one test checks that it does.
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age expect
       - name: Test
+        env:
+          RIGGING_AGE_TESTS: '1'
         run: dotnet test --solution Rigging.slnx -c Release --no-build
 
   # Sign-in through HomePort's gate in a real browser (docs/design-signin.md §9): HomePort and a Playwright browser in

@@ -669,7 +669,7 @@ damaged database, not against losing the volume or the machine. Copy `backups` a
 your NAS's own backup task, for example), and keep those copies private: they hold password hashes and the keys
 that decrypt Rigging's secrets.
 
-Restoring from the page and exports come later (see [plan.md](plan.md)). To restore by hand:
+Restoring from the page comes later (see [plan.md](plan.md)). To restore by hand:
 
 1. Stop Rigging.
 2. Copy the backup over `rigging.db`, and delete any `rigging.db-wal` and `rigging.db-shm` beside it.
@@ -679,6 +679,44 @@ Restoring from the page and exports come later (see [plan.md](plan.md)). To rest
 
 Use a backup from the same version of Rigging or an older one. A backup made by a newer version can't be restored
 onto an older one, because its database may already have been upgraded past what the older version knows.
+
+## Disaster recovery export
+
+**Settings > Backups > Disaster recovery export** downloads one file to rebuild your apps and routes on a new
+computer, without a Rigging to restore into. It's a zip holding:
+
+- `README.md`: what's in it, what it can't rebuild, how to rebuild, and what couldn't be read this time.
+- `inventory.md` and `records.json`: the hosts, each app's images with their digests, ports, volumes, folders and
+  networks, the DNS records, reverse proxy rules, HomePort routes and tabs, port forwards, and what **Rig** made.
+- `compose/<host>/<app>/`: the compose files of apps that are [adopted](security-model.md#the-project-registry-and-container-writes-optional) or managed by Arcane, with their
+  values blanked, and `env.example` with the variable names of their `.env`. No `.env` file is included.
+
+It can't rebuild app data, passwords and keys, or HomePort's and the router's own settings. Back those up
+separately.
+
+The agent blanks each compose file before it leaves the host: every literal environment value and build argument,
+inline configs, and whatever else looks like a password or key or is called one (in a command, health check, label,
+driver option or address), plus any copy of a secret from the `.env`. References such as `${DB_PASSWORD}` stay,
+without their defaults. Comments and `x-` sections are dropped. **It can't recognise every secret**: one typed
+straight into a command or label with nothing to say it's secret stays, so treat the file as private. A file the
+agent can't read with certainty is left out, and the page says which. Each blanked value reads
+`${RIGGING_BLANKED:?...}`, so Compose won't start until you've filled it in.
+
+Each download needs a passphrase (at least 12 characters, typed twice), a fresh second factor, and is written to the
+audit log. Rigging doesn't keep the passphrase: **if you lose it, the file is useless.** There's no API for the
+export.
+
+The file is in the [age](https://age-encryption.org) format (a passphrase with scrypt, work factor 2^17), so it
+opens on any computer with `age` installed, no Rigging needed:
+
+```
+age -d -o recovery.zip rigging-recovery-<time>.zip.age
+unzip recovery.zip -d recovery
+```
+
+An app that isn't adopted and isn't in Arcane is listed without its compose file, and so is every app on a host that
+isn't connected (the rest of what's listed for it is as of its last report) or whose agent is older than this
+feature.
 
 ## HomePort certificates
 

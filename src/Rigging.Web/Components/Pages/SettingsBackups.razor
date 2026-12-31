@@ -10,7 +10,7 @@
 
 <PageTitle>Backups · Rigging</PageTitle>
 
-<PageHeader Title="Backups" Subtitle="Copies of Rigging's own database, made while it runs.">
+<PageHeader Title="Backups" Subtitle="Copies of Rigging's own database, and a file to rebuild from if this computer is lost.">
     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Backup"
                Disabled="_busy" OnClick="BackUpNowAsync">@(_busy ? "Backing up…" : "Back up now")</MudButton>
 </PageHeader>
@@ -77,6 +77,8 @@
         </table>
     }
 </section>
+
+<RecoveryExportPanel />
 
 @code {
     [CascadingParameter]
