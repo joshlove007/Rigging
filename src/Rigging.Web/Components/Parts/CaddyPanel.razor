@@ -48,6 +48,10 @@
                     @* Not set up and with something to say: what removing it left to do. *@
                     <MudAlert Severity="@(status.State == EdgeStates.None ? Severity.Info : Severity.Warning)" Dense="true" Class="mb-2">@message</MudAlert>
                 }
+                @foreach (var route in status.Routes.Where(r => r.CertificateProblem is not null))
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@($"The certificate for {route.Name} didn't come through. {route.CertificateProblem}")</MudAlert>
+                }
                 <div class="rg-actions">
                     @switch (status.State)
                     {

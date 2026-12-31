@@ -372,8 +372,10 @@ else
             if (_result.Ok)
             {
                 _form = null;
-                await LoadAsync();
             }
+
+            // Also after a failure: part of it may have been done, such as Caddy's side of a name DSM didn't take.
+            await LoadAsync();
         }
         finally
         {

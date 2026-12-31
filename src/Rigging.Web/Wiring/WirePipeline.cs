@@ -214,8 +214,13 @@ public sealed partial class WirePipeline(
         IReadOnlyList<string> categories = connection is { Url: { } url, Token: { } token }
             ? await services.GetRequiredService<WiringService>().CategoriesAsync(url, token, ct)
             : [];
-        var proxies = (await connections.ListConnectionsAsync(ct)).Connections
+        var configured = (await connections.ListConnectionsAsync(ct)).Connections
             .Where(c => c is { Provider: ProviderCatalog.SynologyProxy or ProviderCatalog.CaddyEdge, Configured: true, HostId: not null })
+            .ToList();
+        // Rigging serves https://name, so a Caddy that isn't on 443 is only offered with a DSM there to send the name on.
+        var proxies = configured
+            .Where(c => c.Provider == ProviderCatalog.SynologyProxy || c.Values.GetValueOrDefault("port")?.Value == "443"
+                || configured.Exists(d => d.Provider == ProviderCatalog.SynologyProxy && d.HostId == c.HostId))
             .Select(c => new RigProxy(c.HostId!, c.HostName!, c.Key[(c.HostId!.Length + 1)..], c.Name))
             .ToList();
         RigProxy? fronting = null;

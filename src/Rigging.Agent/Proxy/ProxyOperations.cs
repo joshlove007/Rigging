@@ -69,9 +69,9 @@ internal sealed partial class ProxyOperations(
 
         if (Edge is { IsSetUp: true })
         {
-            var (own, failed) = Edge.Rules();
-            rules.AddRange(own);
-            problems.AddRange(failed);
+            // A certificate that didn't come isn't a proxy that couldn't be read, so it's said by the edge status only:
+            // drift checks skip a host whose rules have a problem.
+            rules.AddRange(Edge.Rules());
             // Its localhost is this computer.
             addresses[EdgeNames.ConnectionId] = "http://localhost";
         }
@@ -127,9 +127,15 @@ internal sealed partial class ProxyOperations(
             return change;
         }
 
+        // Asked to serve https://name and can't: that isn't done, though Caddy took the route.
+        var unsent = $"{change.Message} https://{name} itself doesn't reach it";
         if (noDsm)
         {
-            return change with { Message = $"{change.Message} There's no DSM connection here to send the name on." };
+            return change with
+            {
+                Ok = false,
+                Message = $"{unsent}: there's no DSM connection here to send the name on. Add DSM in Settings, or use the address with the port.",
+            };
         }
 
         if (!edge.IsFront(name))
@@ -157,12 +163,9 @@ internal sealed partial class ProxyOperations(
         // Only a new rule, or one Rigging made: DSM's other rules are left as they are.
         var rule = await SaveDsmAsync(new ProxySaveArgs(null, name, "http", "localhost", back, args.Description), ct);
         // The route stays marked either way: DSM may have taken a rule whose answer got lost.
-        return change with
-        {
-            Message = rule.Ok
-                ? $"{change.Message} DSM sends https://{name} to it."
-                : $"{change.Message} The DSM rule wasn't made: {rule.Message}",
-        };
+        return rule.Ok
+            ? change with { Message = $"{change.Message} DSM sends https://{name} to it." }
+            : change with { Ok = false, Message = $"{unsent}: the DSM rule wasn't made. {rule.Message}" };
     }
 
     /// <summary>Removes the rules Rigging made in DSM that send a name on to Caddy, and no other.</summary>
