@@ -136,7 +136,7 @@ else
                     var facts = _facts.GetValueOrDefault(host.Id);
                     <li>
                         <a class="rg-list-row" href="@Links.Host(host.Id)">
-                            <span class="rg-status-dot @(host.Connected ? "rg-on" : "rg-off")" aria-hidden="true"></span>
+                            <span aria-hidden="true"><StatusBadge Status="@(host.Connected ? Tone.Good : Tone.Warn)" Label="" /></span>
                             <span class="rg-grow">
                                 <span class="rg-strong">@host.Name</span>
                                 <span class="rg-muted rg-small rg-block">
@@ -193,13 +193,13 @@ else
                                 <td data-label="App"><span><a class="rg-row-link" href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a> <span class="rg-muted rg-small">on @row.HostName</span></span></td>
                                 <td data-label="Who gets in">@(!route.Enabled ? "Turned off" : !route.Served ? "Not being served" : route.Summary ?? route.Mode ?? "unknown")</td>
                                 <td data-label="DNS">
-                                    <Pill Tone="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => Tone.Good, Rigging.Web.Status.DnsState.WrongIp => Tone.Warn, Rigging.Web.Status.DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
-                                          Text="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => "OK", Rigging.Web.Status.DnsState.WrongIp => "Wrong address", Rigging.Web.Status.DnsState.DoesNotResolve => "Missing", _ => "Not checked" })"
+                                    <StatusBadge Status="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => Tone.Good, Rigging.Web.Status.DnsState.WrongIp => Tone.Warn, Rigging.Web.Status.DnsState.DoesNotResolve => Tone.Bad, _ => Tone.Neutral })"
+                                          Label="@(dns?.State switch { Rigging.Web.Status.DnsState.Resolves => "OK", Rigging.Web.Status.DnsState.WrongIp => "Wrong address", Rigging.Web.Status.DnsState.DoesNotResolve => "Missing", _ => "Not checked" })"
                                           Title="@dns?.Text" />
                                 </td>
                                 <td data-label="Certificate">
-                                    <Pill Tone="@(certificate?.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked or null => Tone.Neutral, _ => Tone.Bad })"
-                                          Text="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } or null => "Not checked", _ => "Problem" })"
+                                    <StatusBadge Status="@(certificate?.State switch { CertificateState.Valid => Tone.Good, CertificateState.Expiring => Tone.Warn, CertificateState.NotChecked or null => Tone.Neutral, _ => Tone.Bad })"
+                                          Label="@(certificate switch { { State: CertificateState.Valid or CertificateState.Expiring, DaysLeft: { } d } => $"{d} days left", { State: CertificateState.NotChecked } or null => "Not checked", _ => "Problem" })"
                                           Title="@certificate?.Text" />
                                 </td>
                             </tr>

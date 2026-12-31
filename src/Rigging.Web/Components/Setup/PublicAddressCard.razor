@@ -8,7 +8,7 @@
 <section class="rg-panel" aria-labelledby="public-address">
     <header class="rg-card-head">
         <h2 id="public-address" class="rg-panel-title">Your public IP</h2>
-        <Pill Text="@(_saved.Length > 0 ? "Checking DNS against it" : "Not set")" Tone="@(_saved.Length > 0 ? Tone.Good : Tone.Neutral)" />
+        <StatusBadge Label="@(_saved.Length > 0 ? "Checking DNS against it" : "Not set")" Status="@(_saved.Length > 0 ? Tone.Good : Tone.Neutral)" />
     </header>
     <p class="rg-uses">
         Where your web addresses should point. Rigging flags a name that resolves anywhere else. Leave it empty to only

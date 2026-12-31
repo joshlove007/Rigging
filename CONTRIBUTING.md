@@ -49,6 +49,15 @@ Rigging uses HomePort's save model, so the suite saves one way:
 - Anything that changes a host, DNS, a certificate, a route or a sign-in client runs only from a plan a person
   approved, bound to the plan's hash.
 
+## Status
+
+Every status Rigging shows is a `StatusBadge` (ported from HomePort): a coloured dot and word in one of four states,
+`Tone.Neutral` (Off, muted), `Tone.Warn` (Needs setup, amber), `Tone.Good` (OK, green) and `Tone.Bad` (Problem, red).
+Pick the state by what it means, not how bad it looks: red is for a problem that needs someone, and something that may
+come back by itself (a host that dropped its connection) is amber. `Label` names the state more exactly and keeps its
+colour. Container states (Running, Stopped, Restarting) are labels on these colours too. Never draw a status dot or
+pill of your own; `StatusBadgeTests` checks this.
+
 ## Pull requests
 
 All changes go through pull requests to `main`. CI must pass and the PR needs an approving review. Pull requests that
