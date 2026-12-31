@@ -4,17 +4,23 @@ using Rigging.Web.Data;
 namespace Rigging.Web.Settings;
 
 /// <summary>
-/// How Rigging looks docked in HomePort: by default it keeps its side menu and only its top bar goes. Optionally the
-/// menu moves into HomePort's top bar as Dock sections instead.
+/// How Rigging looks docked in HomePort: by default its menu moves into HomePort's top bar as Dock sections, so the
+/// frame shows one menu (HomePort docs/docking.md). An admin who prefers Rigging's own side menu can keep it.
+/// With no row at all, nobody ever chose, so the default applies. Before this default changed, turning the old switch off
+/// left the row with a null value (it was never deleted), so a null row is that deliberate "off": the side menu. New
+/// choices are stored as "true" or "false".
 /// </summary>
 public static class DockSettings
 {
     public const string Key = "dock.navigationInHost";
 
-    public static Task<bool> NavigationInHostAsync(RiggingDb db, CancellationToken ct) =>
-        db.Settings.AsNoTracking().AnyAsync(s => s.Key == Key && s.Value == "true", ct);
+    public static async Task<bool> NavigationInHostAsync(RiggingDb db, CancellationToken ct)
+    {
+        var row = await db.Settings.AsNoTracking().Where(s => s.Key == Key).Select(s => new { s.Value }).FirstOrDefaultAsync(ct);
+        return row is null || row.Value == "true";
+    }
 
     public static Task SetNavigationInHostAsync(RiggingDb db, bool inHost, string actor, string? address, CancellationToken ct) =>
-        HomePortSettings.WriteAsync(db, Key, setting => setting.Value = inHost ? "true" : null, actor, address,
+        HomePortSettings.WriteAsync(db, Key, setting => setting.Value = inHost ? "true" : "false", actor, address,
             "settings.dock", inHost ? "navigation in HomePort's top bar" : "navigation in Rigging's side menu", ct);
 }
