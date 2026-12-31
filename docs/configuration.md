@@ -441,9 +441,16 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
 - HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, and Ctrl+K inside Rigging opens it. **Settings >
   Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages.
-- Sign-in, API tokens and sign-in settings open in their own tab, so a password is only typed on Rigging's own page.
-  When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
-  then reload the tab in HomePort.
+- Docked, every page works inside the frame, Alerts, Users, Sign-in settings, API tokens and Your account included.
+  They send the docking list (the sites under **Settings > Address and framing**, plus `Rigging:FrameAncestors`) as
+  `frame-ancestors`, never a wildcard, so the clickjacking guard still stops any site that isn't on the list. Every
+  "Confirm it's you" step and confirmation stays as it is, and a new API token or new recovery codes still show once,
+  with a Copy button. A step that needs a provider's own sign-in (linking an account, or confirming it's you with
+  the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
+- Two pages stay top-level only: sign-in, and **Address and framing**, since that page decides who may frame
+  Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
+  there, then reload the tab in HomePort. HomePort still can't send the frame to sign-in, sign-out, tokens, sign-in
+  settings, users or your account on its own (Dock protocol section 8.1); you get there by clicking inside Rigging.
 
 ## Web server and health check
 

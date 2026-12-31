@@ -225,7 +225,7 @@ else
             : Array.Empty<Step>(),
         new(_publicAddress, "Set your public address", "So Rigging can tell when a DNS name points somewhere else.", "/settings/dns"),
         new(SignIn.Providers.Values.Any(p => p.Enabled) || SignIn.Ldap.Enabled, "Set up single sign-on",
-            "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in", TopLevelOnly: true, Optional: true),
+            "Use your directory or Microsoft Entra instead of a local password.", "/settings/sign-in", Optional: true),
     ];
 
     // What a tile says for a kind of connection the hosts keep: whether they work, not only that they're saved.

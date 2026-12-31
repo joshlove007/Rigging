@@ -16,108 +16,101 @@
 
 <PageHeader Title="Alerts" Subtitle="Email, a webhook or ntfy when something changes Rigging's trust or needs a look." />
 
-<Rigging.Web.Components.Tokens.TopLevelOnly>
-    <ChildContent>
-        @if (_settings is null)
+@if (_settings is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else
+{
+    <MudPaper Outlined="true" Class="pa-6 rg-settings">
+        <MudText Typo="Typo.h6" HtmlTag="h2">What alerts</MudText>
+        <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+            These always go out, straight from Rigging, ahead of anything else: @string.Join(", ", Tier0.Select(e => Alert.Words(e).ToLowerInvariant())).
+        </MudText>
+        <MudSwitch @bind-Value="_expiry" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ExpiryWarning)" />
+    </MudPaper>
+
+    <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudText Typo="Typo.h6" HtmlTag="h2">Email</MudText>
+        <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+            Sent through the mail server on <a href="/settings/sign-in/local">Local accounts</a>@(Channels.MailReady ? "." : ", which isn't set up yet.")
+            Each chosen admin gets their own email, at the address on their account.
+        </MudText>
+        <MudSwitch @bind-Value="_emailOn" Color="Color.Primary" Label="Email alerts" />
+        @foreach (var admin in _admins)
         {
-            <MudProgressLinear Indeterminate="true" />
+            <MudCheckBox T="bool" Value="@_chosen.Contains(admin.Id)" ValueChanged="on => Choose(admin.Id, on)" Color="Color.Primary"
+                         Disabled="admin.Email is null" Label="@(admin.Email is null ? $"{admin.UserName} (no email address)" : admin.UserName)" />
         }
-        else
+        <TestButton Channel="AlertChannel.Email" Saved="@(_settings.Email.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
+    </MudPaper>
+
+    <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudText Typo="Typo.h6" HtmlTag="h2">Webhook</MudText>
+        <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+            A JSON post to any https address, signed with HMAC-SHA256 in the @AlertPayload.SignatureHeader header.
+        </MudText>
+        <MudSwitch @bind-Value="_webhookOn" Color="Color.Primary" Label="Webhook alerts" />
+        <MudTextField @bind-Value="_webhookUrl" Label="Webhook address" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="off"
+                      HelperText="@(_stored.Contains(AlertSettingsStore.WebhookUrlKey) ? $"Stored encrypted (to {_settings.Webhook.Host}). Leave empty to keep it." : "For example https://hooks.example.com/rigging. Stored encrypted.")" />
+        <MudTextField @bind-Value="_webhookSecret" Label="Signing secret" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="new-password"
+                      HelperText="@(_stored.Contains(AlertSettingsStore.WebhookSecretKey) ? "Stored encrypted. Leave empty to keep it." : "At least 16 characters. Stored encrypted.")" />
+        <MudSwitch @bind-Value="_webhookLan" Color="Color.Primary" Label="Allow LAN addresses" />
+        <TestButton Channel="AlertChannel.Webhook" Saved="@(_settings.Webhook.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
+    </MudPaper>
+
+    <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+        <MudText Typo="Typo.h6" HtmlTag="h2">ntfy</MudText>
+        <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+            Push notifications to your phone through ntfy.sh or your own ntfy server. On ntfy.sh, anyone who knows the topic can read it, so pick a long random one.
+        </MudText>
+        <MudSwitch @bind-Value="_ntfyOn" Color="Color.Primary" Label="ntfy alerts" />
+        <MudTextField @bind-Value="_ntfyServer" Label="Server" Variant="Variant.Outlined" Immediate="true" Class="mt-4" />
+        <MudTextField @bind-Value="_ntfyTopic" Label="Topic" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="off"
+                      HelperText="@(_stored.Contains(AlertSettingsStore.NtfyTopicKey) ? "Stored encrypted. Leave empty to keep it." : "Letters, digits, dashes and underscores. Stored encrypted.")" />
+        <MudTextField @bind-Value="_ntfyToken" Label="Access token (optional)" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="new-password"
+                      HelperText="@(_stored.Contains(AlertSettingsStore.NtfyTokenKey) ? "Stored encrypted. Leave empty to keep it, or tick below to remove it." : "For a server that needs one. Stored encrypted.")" />
+        @if (_stored.Contains(AlertSettingsStore.NtfyTokenKey))
         {
-            <MudPaper Outlined="true" Class="pa-6 rg-settings">
-                <MudText Typo="Typo.h6" HtmlTag="h2">What alerts</MudText>
-                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
-                    These always go out, straight from Rigging, ahead of anything else: @string.Join(", ", Tier0.Select(e => Alert.Words(e).ToLowerInvariant())).
-                </MudText>
-                <MudSwitch @bind-Value="_expiry" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ExpiryWarning)" />
-            </MudPaper>
-
-            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-                <MudText Typo="Typo.h6" HtmlTag="h2">Email</MudText>
-                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
-                    Sent through the mail server on <a href="/settings/sign-in/local">Local accounts</a>@(Channels.MailReady ? "." : ", which isn't set up yet.")
-                    Each chosen admin gets their own email, at the address on their account.
-                </MudText>
-                <MudSwitch @bind-Value="_emailOn" Color="Color.Primary" Label="Email alerts" />
-                @foreach (var admin in _admins)
-                {
-                    <MudCheckBox T="bool" Value="@_chosen.Contains(admin.Id)" ValueChanged="on => Choose(admin.Id, on)" Color="Color.Primary"
-                                 Disabled="admin.Email is null" Label="@(admin.Email is null ? $"{admin.UserName} (no email address)" : admin.UserName)" />
-                }
-                <TestButton Channel="AlertChannel.Email" Saved="@(_settings.Email.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
-            </MudPaper>
-
-            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-                <MudText Typo="Typo.h6" HtmlTag="h2">Webhook</MudText>
-                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
-                    A JSON post to any https address, signed with HMAC-SHA256 in the @AlertPayload.SignatureHeader header.
-                </MudText>
-                <MudSwitch @bind-Value="_webhookOn" Color="Color.Primary" Label="Webhook alerts" />
-                <MudTextField @bind-Value="_webhookUrl" Label="Webhook address" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="off"
-                              HelperText="@(_stored.Contains(AlertSettingsStore.WebhookUrlKey) ? $"Stored encrypted (to {_settings.Webhook.Host}). Leave empty to keep it." : "For example https://hooks.example.com/rigging. Stored encrypted.")" />
-                <MudTextField @bind-Value="_webhookSecret" Label="Signing secret" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="new-password"
-                              HelperText="@(_stored.Contains(AlertSettingsStore.WebhookSecretKey) ? "Stored encrypted. Leave empty to keep it." : "At least 16 characters. Stored encrypted.")" />
-                <MudSwitch @bind-Value="_webhookLan" Color="Color.Primary" Label="Allow LAN addresses" />
-                <TestButton Channel="AlertChannel.Webhook" Saved="@(_settings.Webhook.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
-            </MudPaper>
-
-            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
-                <MudText Typo="Typo.h6" HtmlTag="h2">ntfy</MudText>
-                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
-                    Push notifications to your phone through ntfy.sh or your own ntfy server. On ntfy.sh, anyone who knows the topic can read it, so pick a long random one.
-                </MudText>
-                <MudSwitch @bind-Value="_ntfyOn" Color="Color.Primary" Label="ntfy alerts" />
-                <MudTextField @bind-Value="_ntfyServer" Label="Server" Variant="Variant.Outlined" Immediate="true" Class="mt-4" />
-                <MudTextField @bind-Value="_ntfyTopic" Label="Topic" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="off"
-                              HelperText="@(_stored.Contains(AlertSettingsStore.NtfyTopicKey) ? "Stored encrypted. Leave empty to keep it." : "Letters, digits, dashes and underscores. Stored encrypted.")" />
-                <MudTextField @bind-Value="_ntfyToken" Label="Access token (optional)" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="new-password"
-                              HelperText="@(_stored.Contains(AlertSettingsStore.NtfyTokenKey) ? "Stored encrypted. Leave empty to keep it, or tick below to remove it." : "For a server that needs one. Stored encrypted.")" />
-                @if (_stored.Contains(AlertSettingsStore.NtfyTokenKey))
-                {
-                    <MudCheckBox T="bool" @bind-Value="_clearNtfyToken" Color="Color.Primary" Label="Remove the stored token" />
-                }
-                <MudSwitch @bind-Value="_ntfyLan" Color="Color.Primary" Label="Allow LAN addresses" />
-                <TestButton Channel="AlertChannel.Ntfy" Saved="@(_settings.Ntfy.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
-            </MudPaper>
-
-            @if (_message is { } message)
-            {
-                <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
-            }
-            <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="DiscardAsync" />
-
-            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-8 mb-2">Latest deliveries</MudText>
-            @if (Sender.Recent() is { Count: > 0 } recent)
-            {
-                <MudSimpleTable Dense="true" Class="mb-4">
-                    <thead><tr><th>When</th><th>Alert</th><th>Delivered by</th><th>Result</th></tr></thead>
-                    <tbody>
-                        @foreach (var d in recent)
-                        {
-                            <tr>
-                                <td>@d.At.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</td>
-                                <td>@d.Title</td>
-                                <td>Rigging, @AlertChannels.Words(d.Channel)</td>
-                                <td><StatusBadge Label="@(d.Delivered ? "Delivered" : "Failed")" Status="@(d.Delivered ? Tone.Good : Tone.Bad)" /> <span class="rg-muted rg-small">@d.Detail</span></td>
-                            </tr>
-                        }
-                    </tbody>
-                </MudSimpleTable>
-            }
-            else
-            {
-                <p class="rg-muted rg-small">Nothing sent since Rigging started.</p>
-            }
-            @if (Sender.HeldBack > 0)
-            {
-                <p class="rg-muted rg-small">@Sender.HeldBack.ToString(CultureInfo.CurrentCulture) repeated alerts were held back since Rigging started (at most one per thing every 10 minutes).</p>
-            }
+            <MudCheckBox T="bool" @bind-Value="_clearNtfyToken" Color="Color.Primary" Label="Remove the stored token" />
         }
-    </ChildContent>
-    <Otherwise>
-        <a class="rg-button rg-button-link" href="/settings/alerts" target="_blank" rel="noopener">Open Alerts in a new tab</a>
-    </Otherwise>
-</Rigging.Web.Components.Tokens.TopLevelOnly>
+        <MudSwitch @bind-Value="_ntfyLan" Color="Color.Primary" Label="Allow LAN addresses" />
+        <TestButton Channel="AlertChannel.Ntfy" Saved="@(_settings.Ntfy.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
+    </MudPaper>
+
+    @if (_message is { } message)
+    {
+        <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
+    }
+    <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="DiscardAsync" />
+
+    <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-8 mb-2">Latest deliveries</MudText>
+    @if (Sender.Recent() is { Count: > 0 } recent)
+    {
+        <MudSimpleTable Dense="true" Class="mb-4">
+            <thead><tr><th>When</th><th>Alert</th><th>Delivered by</th><th>Result</th></tr></thead>
+            <tbody>
+                @foreach (var d in recent)
+                {
+                    <tr>
+                        <td>@d.At.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</td>
+                        <td>@d.Title</td>
+                        <td>Rigging, @AlertChannels.Words(d.Channel)</td>
+                        <td><StatusBadge Label="@(d.Delivered ? "Delivered" : "Failed")" Status="@(d.Delivered ? Tone.Good : Tone.Bad)" /> <span class="rg-muted rg-small">@d.Detail</span></td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    }
+    else
+    {
+        <p class="rg-muted rg-small">Nothing sent since Rigging started.</p>
+    }
+    @if (Sender.HeldBack > 0)
+    {
+        <p class="rg-muted rg-small">@Sender.HeldBack.ToString(CultureInfo.CurrentCulture) repeated alerts were held back since Rigging started (at most one per thing every 10 minutes).</p>
+    }
+}
 
 @code {
     private static readonly AlertEvent[] Tier0 = [.. Enum.GetValues<AlertEvent>().Where(e => Alert.IsTier0(e) && e != AlertEvent.Missed)];
