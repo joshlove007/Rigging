@@ -1,0 +1,43 @@
+# Contract C25: app health split between HomePort and Rigging
+
+Status: agreed by HomePort and Rigging, registered as C25 in OwnWaters `docs/contracts.md`. Version 1.
+
+HomePort owns per-route HTTP health when it is installed (OwnWaters `docs/ownership.md`, "Per-route HTTP health").
+Rigging shows that health and checks apps itself only where HomePort can't.
+
+## Where Rigging reads health
+
+`GET /api/admin/v1/gate/health` on HomePort, with scope `gate:read` (already on Rigging's wiring token).
+
+The answer has `gateOn`, and per app: `id`, `host`, `pathPrefix`, `enabled`, `maintenance` and `health`, which holds
+`status` (`up`, `down` or `unknown`), `statusCode`, `problem`, `checked` and `served`. HomePort `docs/admin-api.md` is
+the source of truth for the shape.
+
+HomePort sends a GET to each app's backend URL once a minute with a 5 second limit. Any HTTP answer counts as `up`,
+even a 500. Rigging may show a 5xx `statusCode` as a warning, but it doesn't change HomePort's status.
+
+## When Rigging checks by itself
+
+Rigging runs its own check only when:
+
+- HomePort isn't connected to Rigging, or
+- HomePort is connected but doesn't list the app.
+
+If HomePort is connected but doesn't answer, Rigging shows `unknown` with the time of the last good check. It doesn't
+quietly switch to its own probe, so two systems never disagree about the same app.
+
+## Rigging's own check: `probe.http`
+
+A narrow agent operation, in line with CONTRIBUTING.md:
+
+- Targets only the host's own LAN addresses and the app's published ports, taken from the agent's inventory, never a
+  URL the control plane sends.
+- Plain GET, no redirects followed, no credentials, cookies or custom headers sent.
+- Returns the status code and timing only, never the body.
+- Uses the health path Rig already stores per app (#80), or `/` when none is set.
+- Same rhythm as HomePort: once a minute, 5 second limit.
+
+## Later, optional
+
+HomePort may add an optional health path per gate app, filled in by Rigging when it rigs an app. Neither side waits for
+it.
