@@ -55,32 +55,44 @@ The order keeps the app reachable through the gate the whole time, apart from th
 
 ### 2.2 The compose change, and keeping the gate connected
 
-**Additive override (chosen).** Rigging never edits the user's own compose file. All of its change lives in one
-override it owns, so Unrig just removes that override and the user's file, with any edits Josh made since, is used as
-it is. The plan shows the override in full, it carries a `# rigging: isolated (Unrig removes this)` comment, and it's
-visible in Arcane. Rigging keeps no copy of the user's compose text anywhere (it can hold secrets): the isolation
-record holds only the hash of the user's file at isolation time and the override's hash.
+**Additive override (chosen, when the project has no override yet).** Arcane gives a project exactly one override
+file, `compose.override.yaml` (the project update takes one `overrideContent` and a `removeOverride` flag). When the
+project has none, Rigging writes it and owns all of it, so the user's compose file is never edited. The plan shows the
+override in full, it carries a `# rigging: isolated (Unrig removes this)` comment, and it's visible in Arcane.
+Rigging keeps no copy of the user's compose text anywhere (it can hold secrets): the isolation record holds only the
+hash of the user's file at isolation time, the override's hash, and Arcane's project revision id from before the
+change.
 
-Stage 1 must confirm three things before this route is used (§6): Arcane loads the project's override content
-(`ReadComposeOverrideContent`) for this project, which it skips when the project sets `COMPOSE_FILE`; Arcane's
-compose-go accepts `!reset` and `!override` (only `!reset` can take `ports:` away in an override); and `pullPolicy:
-"never"` with `forceRecreate: false` recreates only the changed services.
+**Unrig removes the override only if it's still Rigging's.** It sends `removeOverride` only when the live override's
+hash equals the one Rigging recorded. If Josh edited it in Arcane since, Unrig uses the three-way merge below on the
+override file instead, and stops with the difference shown on a conflict.
 
-**Fallback, only where the override can't be used** (a project that sets `COMPOSE_FILE`, say): Rigging edits the main
-file, recording only the hash and **Arcane's project revision id** from before the edit, never a copy. Unrig is then a
-three-way merge of that revision (original), Rigging's edited text and the current file: Josh's later edits are kept,
-Rigging's additions are removed **and** its deletions (`ports:`, shared networks) are put back. Any conflict stops
-Unrig with the difference shown; it never writes a half-restored file. On the agent's own path (§3), which has no
-revisions, the original text goes into the agent's encrypted secret store, never a plain file.
+The reviewer checked that Arcane's compose-go (v2.18.0) accepts `!reset` and `!override` (only `!reset` can take
+`ports:` away in an override). Stage 1 still confirms (§6) that Arcane loads the override for this project, which it
+skips when the project sets `COMPOSE_FILE`, and that `pullPolicy: "never"` with `forceRecreate: false` recreates only
+the changed services.
+
+**Fallback: a three-way merge**, used when the project **already has its own override** (Rigging edits that file,
+never the main one) or the override can't be used (a project that sets `COMPOSE_FILE`: Rigging edits the main file).
+Rigging records only the file's hash and **Arcane's project revision id** from before the edit, never a copy. Unrig is
+then a three-way merge of that revision (original), Rigging's edited text and the current file: Josh's later edits are
+kept, Rigging's additions are removed **and** its deletions (`ports:`, shared networks) are put back, and the file is
+written back as a whole, never with `removeOverride`. Any conflict stops Unrig with the difference shown; it never
+writes a half-restored file. On the agent's own path (§3), which has no revisions, the original text goes into the
+agent's encrypted secret store, never a plain file.
 
 **The gate after a HomePort recreate.** The app's side is in its compose project, so a later redeploy keeps it
 isolated. The gate's side is a live connect, so **every recreate of HomePort's container (each HomePort update, and
 the mount step of #107) drops all its `rg-*` connections, and every isolated app fails through the gate until they're
 back**; HomePort's once-a-minute health check marks them down in that window. To keep the window to seconds:
 
-- The agent watches Docker's event stream (a GET, so the read-only proxy allows it) and runs `isolation.repair` as
-  soon as the recorded gate container's ID changes, instead of waiting for the 60 s inventory scan
-  (`Rigging:Agents:InventoryInterval`), which stays as the backstop.
+- The agent watches Docker's event stream and runs `isolation.repair` as soon as the recorded gate container's ID
+  changes, instead of waiting for the 60 s inventory scan (`Rigging:Agents:InventoryInterval`), which stays as the
+  backstop. `GET /events` is a long-lived stream, so the wollomatic proxy passes it only if its GET allowlist includes
+  `^/v1\.\d+/events`; stage 2 adds that entry to the agent's install docs in configuration.md, and the agent shows
+  "events stream not allowed" on the Host page when it's missing. The stream ends on every Docker daemon restart, so
+  the agent reconnects with a backoff and **runs repair on every reconnect**, which catches an event missed while it
+  was down.
 - Every Rigging operation that recreates HomePort runs repair as its last step.
 - Repair is audited and touches only the recorded gate and the recorded `rg-*` networks.
 
@@ -112,6 +124,8 @@ The plan names each of these before the click, using the inventory Rigging alrea
 | Host-network, macvlan or ipvlan apps (Home Assistant) | Can't be isolated: they sit on the LAN directly. Shown as "can't isolate: host network", no button |
 | Containers made with `docker run`, or stacks neither Arcane nor the agent's own operations manage (§3) | Steps 1 and 2 only ("partly isolated"), since there's no compose project to change. The UI says what would make full isolation possible |
 | Rigging's control plane, Arcane, the socket proxy, HomePort, or anything the agent's or control plane's configured addresses point at (`Rigging:PublicUrl`, `RIGGING_ARCANE_URL`, the HomePort URL) | Can't isolate, no button, with the reason: agents reach the control plane and Arcane on their published ports, so isolating either cuts off the agent that would Unrig it, and HomePort is the gate itself. The plan builder checks this against the live configuration and the containers that serve those addresses, not a list of names |
+| The project already has its own `compose.override.yaml` | Rigging edits that file instead of owning a new one; the plan shows the diff and says Unrig will merge rather than remove (2.2) |
+| Josh edited Rigging's override in Arcane after isolating | Unrig sees the hash changed and merges instead of removing the file, so his edit isn't lost; a conflict stops Unrig with the difference shown |
 | HomePort's container is recreated (an update, #107's mount step) | Isolated apps fail through the gate for a few seconds until repair reconnects it (2.2). Said on the Rig page |
 | An edge that isn't a container (DSM's reverse proxy) | Can't use a Docker network. Later option: publish on `127.0.0.1` only, which is safe only on Engine 28 or later (older engines let LAN neighbours reach loopback-published ports) |
 | A port Docker picks (`"2283"`, a range) | Unrig can't restore it exactly, so it's refused (same rule as v1) |
@@ -120,7 +134,7 @@ The plan names each of these before the click, using the inventory Rigging alrea
 
 Unrig runs the steps backwards from the isolation record, never from guesses:
 
-1. Remove Rigging's override (or, on the fallback, write the three-way merge of 2.2) and `up` with
+1. Remove Rigging's override if its hash still matches (otherwise, and on the fallback, write the three-way merge of 2.2) and `up` with
    `pullPolicy: "never"`. The user's own file, with any edits Josh made since, brings the ports and original networks
    back. Right after, the agent connects the app to `rg-<app>` again live, so the gate path still works.
 2. Point the gate route back at the original upstream.
@@ -267,7 +281,9 @@ OwnWaters chat.
   macvlan, default bridge, a `docker run` container, Docker-picked ports, and the control plane, Arcane, the socket
   proxy and HomePort found from live configuration); the override's content; Unrig after Josh edits his own file (an
   environment variable, say): the ports and shared networks come back and his edit stays; the fallback three-way
-  merge, including a conflict that stops it; every agent refusal (wrong network name, wrong container, basis moved,
+  merge, including a conflict that stops it; a project that already has an override (Unrig keeps Josh's settings);
+  Josh editing Rigging's override in Arcane (no `removeOverride`, merge instead); the events stream reconnecting
+  (repair runs); every agent refusal (wrong network name, wrong container, basis moved,
   image moved, writable layer); repair firing on a gate container ID change; the firewall
   generator on Synology-style and `br-*` interfaces, legacy iptables, iptables-nft and nftables, and its refusals.
 - **CI integration** (Linux runner, never Josh's PC): Docker Engine 28 and an older engine, Arcane in a container, a
