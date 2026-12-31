@@ -292,6 +292,27 @@ public sealed partial class StackOperationsTests
     }
 
     [Fact]
+    public void The_allowance_counts_a_write_from_when_it_is_sent()
+    {
+        var budget = new WriteBudget(new StackJournal(_state), _time);
+        Assert.True(budget.TryTake(WriteBudget.Limit));
+        // A plan that waits keeps what it took, however long.
+        _time.Advance(WriteBudget.Window * 2);
+        Assert.False(budget.TryTake(1));
+        for (var i = 0; i < WriteBudget.Limit; i++)
+        {
+            budget.Sent();
+        }
+
+        _time.Advance(WriteBudget.Window - TimeSpan.FromSeconds(1));
+        Assert.False(budget.TryTake(1));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(budget.TryTake(1));
+        budget.Return(1);
+        Assert.True(budget.TryTake(WriteBudget.Limit));
+    }
+
+    [Fact]
     public async Task A_refused_write_fails_the_job_and_says_why()
     {
         var ops = await ReadyAsync();

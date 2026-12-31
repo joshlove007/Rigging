@@ -269,6 +269,7 @@ internal sealed partial class StackOperations
                 // Again: a wait can take minutes, and nothing may come between this and the write.
                 StopIfWithdrawn(project, target);
                 Record("step-start", [target.Name]);
+                Budget.Sent();
                 sent++;
                 var answer = await Writes!.WriteAsync(write, target.Id, ct);
                 // Docker's own words, cut short, when it wouldn't.
