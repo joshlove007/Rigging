@@ -24,12 +24,13 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
     }
 
     // The dialog's window: it opens the provider through Rigging, and the provider sends it back to Rigging's callback.
-    private async Task<(ConfirmWindow Window, HttpResponseMessage Back)> ConfirmAsync(HttpClient client, string session, string subject)
+    private async Task<(ConfirmWindow Window, HttpResponseMessage Back)> ConfirmAsync(
+        HttpClient client, string session, string subject, ConfirmScope? scope = null)
     {
         var stepUp = fixture.App.Services.GetRequiredService<StepUp>();
         var need = await stepUp.HowAsync(session, Ct);
         Assert.Equal((StepUpWay.Provider, "SHIP", "ship"), (need.Way, need.ProviderName, need.ProviderId));
-        var window = stepUp.OpenWindow(session, ConfirmGroup.Recovery);
+        var window = stepUp.OpenWindow(session, scope ?? ConfirmGroup.Recovery);
         using var start = await client.GetAsync(new Uri(StepUp.WindowPath(window, need.ProviderId!), UriKind.Relative), Ct);
         Assert.Equal(HttpStatusCode.Redirect, start.StatusCode);
         var callback = new Uri(fixture.Ship.Authorize(start.Headers.Location!, subject));
@@ -120,6 +121,20 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
         var session = await db.AdminSessions.SingleAsync(s => s.AdminId == admin.Id, Ct);
         Assert.Null(session.ConfirmedAt);
         Assert.False(await AllowsAsync(session.Id));
+    }
+
+    [Fact]
+    public async Task Signing_in_again_never_answers_the_frame_guards_ask()
+    {
+        var (client, session) = await SignedInAsync("guid-stepup-5");
+        using var _ = client;
+        var scope = ConfirmScope.ForSubmit("apps.delete");
+
+        var (window, back) = await ConfirmAsync(client, session, "guid-stepup-5", scope);
+        using var __ = back;
+
+        Assert.False(window.Confirmed);
+        Assert.False(await fixture.App.Services.GetRequiredService<StepUp>().AllowsNewAsync(session, scope, Ct));
     }
 
     [Fact]
