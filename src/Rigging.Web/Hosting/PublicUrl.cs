@@ -18,26 +18,54 @@ public sealed class PublicUrl
             return;
         }
 
-        if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp) ||
-            uri.Query.Length > 0 || uri.Fragment.Length > 0 || uri.UserInfo.Length > 0)
+        if (TryParse(value, out var uri) is { } problem)
         {
-            throw new InvalidOperationException(
-                $"{Setting} must be an http(s) address like https://rigging.example.com:8443, without a query or user name.");
+            throw new InvalidOperationException($"{Setting} {problem}");
         }
 
-        if (uri.AbsolutePath != "/")
-        {
-            throw new InvalidOperationException(
-                $"{Setting} has a path ({uri.AbsolutePath}). Rigging's web UI must be served at the root of its own host name, " +
-                "like https://rigging.example.com:8443; serving it under a path isn't supported yet.");
-        }
-
-        Base = uri;
+        Compose = uri;
     }
 
-    /// <summary>The configured base URL (scheme, host and port, path <c>/</c>); null when it isn't set.</summary>
-    public Uri? Base { get; }
+    private volatile Uri? _saved;
+
+    /// <summary>The address from the server's settings (Compose), the floor under the one saved in Rigging.</summary>
+    public Uri? Compose { get; }
+
+    /// <summary>
+    /// The address in effect: the one saved on Settings › Address and framing (<see cref="HostingSettings"/>), else
+    /// <see cref="Compose"/>. Scheme, host and port, path <c>/</c>; null when neither is set.
+    /// </summary>
+    public Uri? Base => _saved ?? Compose;
+
+    /// <summary>The address saved in Rigging, null when Compose's applies.</summary>
+    internal Uri? Saved => _saved;
+
+    /// <summary>Set by <see cref="HostingSettings"/> when it loads or saves; null falls back to <see cref="Compose"/>.</summary>
+    internal void UseSaved(Uri? saved) => _saved = saved;
+
+    /// <summary>
+    /// Reads an address like <c>https://rigging.example.com:8443</c>: http(s), no path, query, fragment or user name.
+    /// Returns what's wrong (to follow "Rigging:PublicUrl " or "The address "), or null with <paramref name="uri"/> set.
+    /// </summary>
+    public static string? TryParse(string? value, out Uri uri)
+    {
+        uri = null!;
+        if (!Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var parsed) ||
+            (parsed.Scheme != Uri.UriSchemeHttps && parsed.Scheme != Uri.UriSchemeHttp) ||
+            parsed.Query.Length > 0 || parsed.Fragment.Length > 0 || parsed.UserInfo.Length > 0)
+        {
+            return "must be an http(s) address like https://rigging.example.com:8443, without a query or user name.";
+        }
+
+        if (parsed.AbsolutePath != "/")
+        {
+            return $"has a path ({parsed.AbsolutePath}). Rigging's web UI must be served at the root of its own host name, " +
+                "like https://rigging.example.com:8443; serving it under a path isn't supported yet.";
+        }
+
+        uri = parsed;
+        return null;
+    }
 
     public bool IsConfigured => Base is not null;
 
@@ -48,14 +76,14 @@ public sealed class PublicUrl
     public Uri For(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        if (Base is null)
+        if (Base is not { } @base)
         {
             throw new InvalidOperationException($"Set {Setting} (env Rigging__PublicUrl) to the address people and agents use to reach Rigging.");
         }
 
         // Relative to the base ("./" so "a:b" isn't read as a scheme), so a base path is kept and nothing can leave it.
-        var result = new Uri(Base, "./" + path.TrimStart('/', '\\'));
-        return result.AbsoluteUri.StartsWith(Base.AbsoluteUri, StringComparison.Ordinal)
+        var result = new Uri(@base, "./" + path.TrimStart('/', '\\'));
+        return result.AbsoluteUri.StartsWith(@base.AbsoluteUri, StringComparison.Ordinal)
             ? result
             : throw new ArgumentException($"'{path}' isn't a path under {Setting}.", nameof(path));
     }

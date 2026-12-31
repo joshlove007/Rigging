@@ -73,7 +73,16 @@ internal static class WebSetup
         services.AddScoped<DirectorySignIn>();
         services.AddRiggingOidc();
         services.AddSingleton<PublicUrl>();
+        services.TryAddSingleton<ISecurityAlerts, NoSecurityAlerts>();
+        services.AddSingleton(sp => new HostingSettings(
+            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<PublicUrl>(),
+            sp.GetRequiredService<StepUp>(), sp.GetRequiredService<ISecurityAlerts>(), sp.GetRequiredService<SignInSettings>(),
+            sp.GetRequiredService<ILogger<HostingSettings>>()));
     }
+
+    /// <summary>The public address, frame ancestors and trusted proxies saved in Rigging (needs the database migrated).</summary>
+    public static Task LoadHostingSettingsAsync(this WebApplication app) =>
+        app.Services.GetRequiredService<HostingSettings>().LoadAsync(app.Lifetime.ApplicationStopping);
 
     /// <summary>The providers from the database, imported from the settings the first time (needs the database migrated).</summary>
     public static async Task LoadSignInProvidersAsync(this WebApplication app)
@@ -104,11 +113,11 @@ internal static class WebSetup
                 $"Sign-in provider {provider.Id} is on, but {PublicUrl.Setting} isn't set. Sign-in through a provider sends it Rigging's callback address, which comes from {PublicUrl.Setting}.");
         }
 
-        var frameAncestors = SecurityHeaders.FrameAncestors(app.Configuration);
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
         app.UseTrustedProxies();
 
-        app.UseSecurityHeaders(frameAncestors);
-        app.UseFramedSignInNotice(frameAncestors);
+        app.UseSecurityHeaders(() => hosting.FrameAncestors);
+        app.UseFramedSignInNotice(() => hosting.FrameAncestors);
         app.UseRelativeRedirects();
         app.UseNotFoundPage();
         app.UseAuthentication();

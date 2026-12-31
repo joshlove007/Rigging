@@ -80,11 +80,13 @@
     private readonly FormSnapshot _saved = new();
 
     // What the bar saves. Typed passwords count as a change without being copied anywhere; the test address isn't a setting.
-    private object Snapshot => new
+    private object Snapshot => Form(!string.IsNullOrEmpty(_registrationPassword), !string.IsNullOrEmpty(_password));
+
+    private object Form(bool registrationPassword, bool mailPassword) => new
     {
         _attempts, _lockout, _days, _rememberDefault, _registration, _recovery, _host, _port, _security, _user, _from,
-        RegistrationPassword = !string.IsNullOrEmpty(_registrationPassword),
-        MailPassword = !string.IsNullOrEmpty(_password),
+        RegistrationPassword = registrationPassword,
+        MailPassword = mailPassword,
     };
 
     protected override void OnInitialized() => Load();
@@ -133,6 +135,11 @@
 
     private async Task SaveAsync()
     {
+        // Copy the form before anything waits, save the copy, then take it as saved (HomePort's copy-then-take): what's
+        // typed while the save runs stays, and still counts as unsaved.
+        var draft = Draft();
+        var (registrationPassword, password) = (_registrationPassword, _password);
+        var sent = Form(registrationPassword: false, mailPassword: false);
         _busy = true;
         try
         {
@@ -141,14 +148,17 @@
                 return;
             }
 
-            if (await Store.SaveAsync(Draft(), _registrationPassword, _password, PublicUrl.Base?.Scheme == Uri.UriSchemeHttps, actor, Client.Address) is { } refused)
+            if (await Store.SaveAsync(draft, registrationPassword, password, PublicUrl.Base?.Scheme == Uri.UriSchemeHttps, actor, Client.Address) is { } refused)
             {
                 _message = (false, refused);
                 return;
             }
 
             _message = null;
-            Load();
+            // A stored password isn't shown again; one typed meanwhile stays.
+            _registrationPassword = _registrationPassword == registrationPassword ? null : _registrationPassword;
+            _password = _password == password ? null : _password;
+            _saved.Take(sent);
             Snackbar.Add("Local account settings saved", Severity.Normal);
         }
         finally

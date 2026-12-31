@@ -17,8 +17,9 @@ internal static class FramedSignIn
         request.Headers["Sec-Fetch-Dest"].ToString() is "iframe" or "frame";
 
     /// <summary>Goes after <see cref="SecurityHeaders.UseSecurityHeaders"/>, whose headers it replaces for this page only.</summary>
-    public static IApplicationBuilder UseFramedSignInNotice(this IApplicationBuilder app, string frameAncestors) => app.Use(async (context, next) =>
+    public static IApplicationBuilder UseFramedSignInNotice(this IApplicationBuilder app, Func<string> frameAncestorsNow) => app.Use(async (context, next) =>
     {
+        var frameAncestors = frameAncestorsNow();
         var request = context.Request;
         if (!request.Path.StartsWithSegments(SignInPaths.SignIn, StringComparison.OrdinalIgnoreCase))
         {
