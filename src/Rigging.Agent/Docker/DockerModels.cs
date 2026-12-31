@@ -176,6 +176,7 @@ internal sealed class DockerMount
 
 internal sealed class DockerVolume
 {
+    public string? CreatedAt { get; init; }
     public string? Driver { get; init; }
     public DockerVolumeOptions? Options { get; init; }
 }

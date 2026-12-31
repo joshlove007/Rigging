@@ -809,7 +809,8 @@ DSM's WebAPI for this isn't published by Synology and may change between DSM ver
 ## Arcane
 
 Optional. With Arcane set up on a host (under **Settings > Container managers**, or with the variables below), Rigging installs from the
-*Library* through it and starts, stops, restarts and redeploys apps. It needs Arcane 3, and the Arcane environment must
+*Library* through it, starts, stops, restarts and redeploys apps, and shows and takes their
+[backups](#app-backups). It needs Arcane 3, and the Arcane environment must
 be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that the container
 runs.
 
@@ -823,6 +824,9 @@ runs.
    | `projects:create`, `projects:deploy` | Library installs; redeploying a project |
    | `containers:start`, `containers:stop`, `containers:restart` | Starting, stopping and restarting an app |
    | `containers:redeploy` | Redeploying an app that isn't an Arcane project |
+   | `volumes:read` | Showing when each volume was last backed up |
+   | `projects:backup`, `volumes:backup` | **Back up now** |
+   | `projects:down` | **Back up now** on a running project, which Arcane stops for the copy |
 2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
@@ -842,6 +846,24 @@ the same name again.
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
 Arcane.
+
+### App backups
+
+Arcane makes and keeps the backups. Set their schedules, remote storage and restores in Arcane. Rigging reads what
+Arcane recorded, about once an hour, and each app's page says when every volume and host folder it uses was last backed
+up, and whether that copy is off the host. An app is only as backed up as its oldest one. If Rigging can't check, it
+says **unknown**, never "no backup". Project backups need Arcane 3.2 or newer; on 3.0 and 3.1 only volumes are counted
+and copied. A backup whose copy off the host failed doesn't count, and neither does one made before the volume it's
+named after (a volume removed and made again starts with none).
+
+**Back up now** (also offered before a redeploy) backs up the app's Arcane project, stopping it for the copy so a
+database in it is whole, then any volume that isn't in the project backup. Without an Arcane project only its volumes
+are copied, while the app runs. A copy off the host is made when the last backup had one, and if that copy fails, Back
+up now fails and the redeploy doesn't happen.
+
+Host folders (bind mounts) are only in a backup when they're inside the project's folder, or you chose them for the
+project's backup in Arcane. Rigging lists the others as having no Arcane backup, though something else on the host may
+copy them.
 
 ## Router (UniFi)
 

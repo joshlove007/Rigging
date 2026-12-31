@@ -16,6 +16,7 @@
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
 @inject Rigging.Web.Images.ImageUpdates ImageChecks
+@inject BackupCoverage BackupChecks
 
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
@@ -126,17 +127,17 @@ else
                 @if (stopped)
                 {
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
-                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
+                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Start)">Start</MudButton>
                 }
                 @if (active)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.RestartAlt"
-                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
+                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Restart)">Restart</MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Stop"
-                               Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
+                               Disabled="Busy" OnClick="() => ActAsync(AppAction.Stop)">Stop</MudButton>
                 }
                 <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudSync"
-                           Disabled="_doing is not null || _checking || _asking" OnClick="() => ActAsync(AppAction.Redeploy)"
+                           Disabled="Busy" OnClick="() => ActAsync(AppAction.Redeploy)"
                            title="Pulls newer images and recreates the containers">Redeploy</MudButton>
             </div>
             @if (_details.ArcaneProject is { } project)
@@ -144,7 +145,14 @@ else
                 <span class="rg-muted rg-small">Arcane project @project.Name</span>
             }
         }
-        @if (_doing is { } doing)
+        @if (_backingUp)
+        {
+            <div class="rg-waiting">
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                <span>Backing up through Arcane… @(_job?.Message)</span>
+            </div>
+        }
+        else if (_doing is { } doing)
         {
             <div class="rg-waiting">
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" />
@@ -595,6 +603,52 @@ else
             </dl>
         </section>
 
+        @{
+            var backup = Rigging.Web.Status.BackupStatuses.Of(_backups, app.AppId, Time.GetUtcNow());
+            var backupChip = StatusChips.Backups(backup);
+        }
+        <section class="rg-panel" aria-labelledby="backups">
+            <h2 id="backups" class="rg-panel-title">Backups</h2>
+            <p>
+                <StatusBadge Label="@backupChip.Label" Status="@BackupTone(backupChip.Tone)" />
+                <span class="rg-small">@backup.Text</span>
+            </p>
+            @if (AppBackup is { Data.Count: > 0 } backed)
+            {
+                <ul class="rg-mounts">
+                    @foreach (var data in backed.Data)
+                    {
+                        <li>
+                            <code>@Rigging.Web.Status.BackupStatuses.Name(data)</code>
+                            <span class="rg-small @(data.LastBackup is null || data.LastFailure is not null ? "rg-text-warn" : "rg-muted")">@BackupLine(data)</span>
+                        </li>
+                    }
+                </ul>
+            }
+            @if (AppBackup?.Problem is { } appProblem && backup.State != BackupState.Unknown)
+            {
+                <p class="rg-small rg-muted">@appProblem</p>
+            }
+            <div class="rg-actions">
+                @if (CanBackUp)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                               StartIcon="@Icons.Material.Outlined.Backup" Disabled="Busy" OnClick="BackUpNowAsync">Back up now</MudButton>
+                }
+                <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_checkingBackups" OnClick="CheckBackupsAsync">
+                    @(_checkingBackups ? "Asking Arcane…" : "Check backups")
+                </MudButton>
+            </div>
+            <p class="rg-small rg-muted">
+                @(_backups is null ? "Backups haven't been checked yet." : $"Checked {Format.Ago(_backups.CheckedAt, Time.GetUtcNow())}.")
+                Arcane makes the backups; schedules and restores are set up there.
+            </p>
+            @if (_backupsProblem is { } backupsProblem)
+            {
+                <p class="rg-small rg-text-warn" role="alert">@backupsProblem <a href="/settings/containers">Container managers</a></p>
+            }
+        </section>
+
         @if (Compose is { } adoptable)
         {
             <StackAdoptPanel HostId="@app.HostId" Project="@adoptable.Project" />
@@ -714,6 +768,7 @@ else
         if (_detailsFor != $"{HostId}/{AppId}")
         {
             (_details, _job, _doing, _extras, _extrasFailed) = (null, null, null, null, false);
+            (_backups, _backupsProblem, _backingUp) = (null, null, false);
         }
 
         return OnReportAsync();
@@ -728,6 +783,16 @@ else
         if (_row is null)
         {
             return;
+        }
+
+        if (Current == "overview" && _backupsFor != key)
+        {
+            _backupsFor = key;
+            // What's stored is shown at once; an old answer is asked again without holding the page up.
+            if (_backups is null || Time.GetUtcNow() - _backups.CheckedAt > TimeSpan.FromMinutes(5))
+            {
+                _ = ShowBackupsAsync();
+            }
         }
 
         if (Current == "dns" && _routesFor != key)
@@ -845,7 +910,7 @@ else
 
     private async Task CheckAgainAsync()
     {
-        (_detailsFor, _routesFor) = (null, null);
+        (_detailsFor, _routesFor, _backupsFor) = (null, null, null);
         await RefreshAsync();
     }
 
@@ -860,9 +925,150 @@ else
     // Set from the first click until the action ends (or is cancelled), so a double-click runs it once (UX-024).
     private bool _asking;
 
+    private HostBackups? _backups;
+    private string? _backupsFor, _backupsProblem;
+    private bool _checkingBackups, _backingUp;
+
+    private bool Busy => _doing is not null || _checking || _asking || _backingUp;
+
+    private Rigging.Contracts.AppBackups? AppBackup => _backups?.Apps.FirstOrDefault(a => a.AppId == AppId);
+
+    private bool CanBackUp => AppBackup?.CanBackUp == true;
+
+    private async Task CheckBackupsAsync()
+    {
+        if (_checkingBackups)
+        {
+            return;
+        }
+
+        var hostId = HostId;
+        (_checkingBackups, _backupsProblem) = (true, null);
+        try
+        {
+            var problem = await BackupChecks.CheckNowAsync(hostId, Closed);
+            var backups = await BackupChecks.ForAsync(hostId, Closed);
+            if (hostId == HostId)
+            {
+                (_backups, _backupsProblem) = (backups, problem);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _backupsProblem = "Rigging couldn't check the backups. Try again.";
+        }
+        finally
+        {
+            _checkingBackups = false;
+        }
+    }
+
+    // Started after a render, so it has to say when there's something new to show.
+    private async Task ShowBackupsAsync()
+    {
+        var check = CheckBackupsAsync();
+        StateHasChanged();
+        await check;
+        StateHasChanged();
+    }
+
+    private string BackupLine(DataBackup data)
+    {
+        var line = data.LastBackup is { } at
+            ? $"backed up {Format.Ago(at, Time.GetUtcNow())}, {(data.Remote ? "with a copy off this host" : "on this host only")}"
+            : data.Unchecked ? "couldn't be checked"
+            : data.Kind == DataKind.Folder ? "a folder on the host with no Arcane backup" : "no Arcane backup";
+        if (data.LastFailure is { } failed)
+        {
+            line += $"; a backup failed {Format.Ago(failed, Time.GetUtcNow())}";
+        }
+
+        return data.Running ? line + "; being backed up now" : line;
+    }
+
+    private static Tone BackupTone(ChipTone tone) => tone switch
+    {
+        ChipTone.Good => Tone.Good,
+        ChipTone.Warning => Tone.Warn,
+        ChipTone.Bad => Tone.Bad,
+        _ => Tone.Neutral,
+    };
+
+    private async Task BackUpNowAsync()
+    {
+        if (Busy || _row is null)
+        {
+            return;
+        }
+
+        _asking = true;
+        try
+        {
+            var (hostId, appId, name) = (HostId, AppId, _row.Status.Name);
+            if (!await Confirm.AskAsync($"Back up {name}?", BackupWarning(name), "Back up now"))
+            {
+                return;
+            }
+
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Links.App(hostId, appId)), forceLoad: true);
+                return;
+            }
+
+            await BackUpAsync(hostId, appId, actor);
+        }
+        finally
+        {
+            _asking = false;
+        }
+    }
+
+    // What backing up does to the app, said before it's asked for.
+    private string BackupWarning(string name) => _details?.ArcaneProject is not null
+        ? $"Arcane copies the project's files and volumes. {name} may stop while it does, then starts again."
+        : "Arcane copies its volumes while it runs. A database copied this way may not restore cleanly.";
+
+    /// <summary>True when the backup succeeded.</summary>
+    private async Task<bool> BackUpAsync(string hostId, string appId, Rigging.Web.Engine.Actor actor)
+    {
+        (_backingUp, _job) = (true, null);
+        StateHasChanged();
+        JobResult result;
+        try
+        {
+            // Not the page's token: leaving the page mustn't stop the backup being followed and audited.
+            result = await Apps.BackUpAsync(hostId, appId, actor, progress => _ = InvokeAsync(() =>
+            {
+                if (hostId == HostId && appId == AppId)
+                {
+                    _job = progress;
+                    StateHasChanged();
+                }
+            }), CancellationToken.None);
+        }
+        catch (Exception)
+        {
+            result = new JobResult(null, JobStates.Failed, "Rigging couldn't finish the backup. Check the audit log and Arcane.");
+        }
+
+        if (hostId == HostId && appId == AppId)
+        {
+            (_backingUp, _job, _detailsFor) = (false, result, null);
+            _backups = await BackupChecks.ForAsync(hostId, CancellationToken.None);
+            StateHasChanged();
+        }
+
+        return result.State == JobStates.Succeeded;
+    }
+
     private async Task ActAsync(AppAction action)
     {
-        if (_asking || _doing is not null || _checking)
+        if (Busy)
         {
             return;
         }
@@ -882,6 +1088,7 @@ else
     {
         var (hostId, appId, name) = (HostId, AppId, _row!.Status.Name);
         var discard = false;
+        var backUpFirst = false;
         if (action != AppAction.Start)
         {
             var (title, message, yes) = action switch
@@ -905,7 +1112,19 @@ else
                 }
             }
 
-            if (!await Confirm.AskAsync(title, message, yes))
+            if (action == AppAction.Redeploy && CanBackUp)
+            {
+                var status = Rigging.Web.Status.BackupStatuses.Of(_backups, appId, Time.GetUtcNow());
+                if (await Confirm.ChooseAsync(title, $"{message} {status.Text.TrimEnd('.')}. If you back up first: {BackupWarning(name)}",
+                        $"Back up, then {yes.ToLowerInvariant()}", yes)
+                    is not { } choice)
+                {
+                    return;
+                }
+
+                backUpFirst = choice;
+            }
+            else if (!await Confirm.AskAsync(title, message, yes))
             {
                 return;
             }
@@ -915,6 +1134,15 @@ else
         {
             Navigation.NavigateTo(SignInPaths.SignInFor(Links.App(hostId, appId)), forceLoad: true);
             return;
+        }
+
+        if (backUpFirst)
+        {
+            // A backup that didn't work stops here: its message says why, and nothing was changed.
+            if (!await BackUpAsync(hostId, appId, actor) || hostId != HostId || appId != AppId)
+            {
+                return;
+            }
         }
 
         (_doing, _job) = (action, null);
@@ -964,6 +1192,7 @@ else
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _addresses = (await HostWirings.GetAsync(db, HostId, Closed)).Addresses;
         _wiring = await WiringStore.GetAsync(db, WiringStore.Key(HostId, AppId), Closed);
+        _backups = await BackupChecks.ForAsync(HostId, Closed);
     }
 
     private static string Subtitle(AppRow row)
