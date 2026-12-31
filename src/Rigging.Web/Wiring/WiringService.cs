@@ -80,14 +80,21 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
 
     private const string PlansPath = "api/admin/v1/plans";
 
-    public async Task<IReadOnlyList<HomePortGroup>> GroupsAsync(Uri url, string token, CancellationToken ct)
+    /// <summary>
+    /// The groups who can get in. <c>Problem</c> says why HomePort couldn't be used at all: no answer, not an answer,
+    /// a refused token or an error of its own. Any other refusal only leaves the groups out.
+    /// </summary>
+    public async Task<(IReadOnlyList<HomePortGroup> Groups, string? Problem)> GroupsAsync(Uri url, string token, CancellationToken ct)
     {
         var answer = await SendAsync(HttpMethod.Get, url, token, "api/admin/v1/groups", null, ct);
         var groups = (Items(answer.Json) ?? [])
             .Select(g => (Id: Number(g, "id"), Name: Text(g, "name")))
             .Where(g => g.Id is > 0 and <= 998 && g.Name is not null)
             .Select(g => new HomePortGroup(g.Id!.Value, $"{g.Name} and above"));
-        return [new HomePortGroup(0, "Admins only"), .. groups.OrderBy(g => g.Id)];
+        var problem = answer.Problem is not null || (int?)answer.Status is 401 or >= 500
+            ? Refusal(answer)
+            : null;
+        return ([new HomePortGroup(0, "Admins only"), .. groups.OrderBy(g => g.Id)], problem);
     }
 
     public async Task<Drafted> DraftWireAsync(Uri url, string token, WireForm form, CancellationToken ct)

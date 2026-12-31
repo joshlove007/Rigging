@@ -31,6 +31,7 @@
                 </MudText>
                 <MudText Typo="Typo.body2" Class="rg-muted mb-2">A failed backup of Rigging's database always alerts too, at most once a day.</MudText>
                 <MudSwitch @bind-Value="_expiry" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ExpiryWarning)" />
+                <MudSwitch @bind-Value="_containers" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ContainerProblem)" />
             </MudPaper>
 
             <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
@@ -134,7 +135,7 @@
     private IReadOnlySet<string> _stored = new HashSet<string>();
     private List<AdminChoice> _admins = [];
     private HashSet<int> _chosen = [];
-    private bool _expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _clearNtfyToken, _busy;
+    private bool _expiry, _containers, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _clearNtfyToken, _busy;
     private string? _webhookUrl, _webhookSecret, _ntfyServer, _ntfyTopic, _ntfyToken;
     private (bool Ok, string Text)? _message;
     private readonly FormSnapshot _saved = new();
@@ -145,7 +146,7 @@
     // With typedSecrets false: the form as it is once saved, when the typed secrets are stored and their fields empty.
     private object Form(bool typedSecrets) => new
     {
-        _expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer,
+        _expiry, _containers, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer,
         ClearNtfyToken = typedSecrets && _clearNtfyToken,
         Chosen = _chosen.Order().ToArray(),
         WebhookUrl = typedSecrets && !string.IsNullOrEmpty(_webhookUrl),
@@ -175,8 +176,8 @@
         }
 
         var s = _settings = config.Settings;
-        (_expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer) =
-            (s.ExpiryWarning, s.Email.Enabled, s.Webhook.Enabled, s.Webhook.AllowLan, s.Ntfy.Enabled, s.Ntfy.AllowLan, s.Ntfy.Server);
+        (_expiry, _containers, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer) =
+            (s.ExpiryWarning, s.ContainerProblem, s.Email.Enabled, s.Webhook.Enabled, s.Webhook.AllowLan, s.Ntfy.Enabled, s.Ntfy.AllowLan, s.Ntfy.Server);
         _chosen = [.. s.Email.AdminIds];
         _webhookUrl = _webhookSecret = _ntfyTopic = _ntfyToken = null;
         _clearNtfyToken = false;
@@ -217,6 +218,7 @@
         var draft = _settings! with
         {
             ExpiryWarning = _expiry,
+            ContainerProblem = _containers,
             Email = new AlertSettings.EmailChannel { Enabled = _emailOn, AdminIds = [.. _chosen.Where(id => _admins.Any(a => a.Id == id && a.Email is not null))] },
             Webhook = _settings!.Webhook with { Enabled = _webhookOn, AllowLan = _webhookLan },
             Ntfy = new AlertSettings.NtfyChannel { Enabled = _ntfyOn, AllowLan = _ntfyLan, Server = _ntfyServer?.Trim() ?? "" },

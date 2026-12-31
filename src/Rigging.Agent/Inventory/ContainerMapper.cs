@@ -49,7 +49,8 @@ internal static class ContainerMapper
             labels.Allowed,
             MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets, cgroupHostIsDefault),
             container.State?.ExitCode,
-            ExposedPorts: MapExposedPorts(container.Config?.ExposedPorts is { Count: > 0 } own ? own : imageExposedPorts));
+            ExposedPorts: MapExposedPorts(container.Config?.ExposedPorts is { Count: > 0 } own ? own : imageExposedPorts),
+            Runtime: MapRuntime(container));
     }
 
     /// <summary>
@@ -89,6 +90,18 @@ internal static class ContainerMapper
             new RiskFlags(false, false, false, false, false, []),
             Inspected: false);
     }
+
+    // Docker writes 0001-01-01T00:00:00Z for "never".
+    private static ContainerRuntime MapRuntime(DockerContainer container) => new(
+        Math.Max(0, container.RestartCount ?? 0),
+        container.State?.OomKilled ?? false,
+        Moment(container.State?.StartedAt),
+        Moment(container.State?.FinishedAt),
+        !string.IsNullOrEmpty(container.State?.Error));
+
+    private static DateTimeOffset? Moment(string? text) =>
+        DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at)
+        && at.Year > 1 ? at : null;
 
     private static ContainerState MapState(string? status) => status switch
     {
