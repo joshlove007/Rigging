@@ -27,22 +27,16 @@
                 else if (status.State is EdgeStates.Running or EdgeStates.Stopped)
                 {
                     <p class="rg-small">
-                        Port @status.HttpsPort. @status.PortNote
+                        @(status.PortNote ?? $"Listens on port {status.HttpsPort}.")
                         @Format.Count(status.Routes.Count, "name").
-                        @if (status.Routes.Any(r => r.Issuing))
-                        {
-                            <span>Getting certificates.</span>
-                        }
+                        @(status.Routes.Any(r => r.Issuing) ? "Getting certificates." : "")
                     </p>
                 }
                 else
                 {
                     <p class="rg-small">
                         @(status.HttpsPort == 443 ? "Takes port 443, so apps are at https://name." : status.PortNote)
-                        @if (others.Count > 0)
-                        {
-                            <span>This host already has @string.Join(", ", others). Add Caddy only if you want it too.</span>
-                        }
+                        @(others.Count > 0 ? $"This host already has {string.Join(", ", others)}. Add Caddy only if you want it too." : "")
                     </p>
                 }
                 @if (status.Problem is { } problem)

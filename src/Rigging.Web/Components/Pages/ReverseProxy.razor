@@ -128,9 +128,9 @@ else
                             {
                                 var rule = item.Rule;
                                 <tr @key="@($"{item.HostId}/{rule.ConnectionId}/{rule.Id}")">
-                                    <td data-label="Web name"><span class="rg-strong">@rule.SourceHost</span>@(rule.SourcePort == 443 ? "" : $":{rule.SourcePort}")</td>
+                                    <td data-label="Web name"><span><span class="rg-strong">@rule.SourceHost</span>@(rule.SourcePort == 443 ? "" : $":{rule.SourcePort}")</span></td>
                                     <td data-label="Sends to" class="rg-wrap"><code>@rule.DestinationScheme://@rule.DestinationHost:@rule.DestinationPort</code></td>
-                                    <td data-label="Proxy">@rule.ConnectionName <span class="rg-muted rg-small">on @item.HostName</span></td>
+                                    <td data-label="Proxy"><span>@rule.ConnectionName <span class="rg-muted rg-small">on @item.HostName</span></span></td>
                                     <td data-label="Made by">@(rule.Owned ? "Rigging" : "You, in DSM")</td>
                                     <td class="rg-row-actions">
                                         @if (rule.Owned)
