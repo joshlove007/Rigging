@@ -42,6 +42,9 @@ internal sealed class EngineHarness : IAsyncDisposable
 
     public StringWriter AgentLog { get; } = new();
 
+    /// <summary>The agent's DNS records, for what only runs inside an operation (ACME challenges).</summary>
+    public DnsRecords Dns { get; private set; } = null!;
+
     public string HostId { get; private set; } = "";
 
     /// <summary>The agent's state folder.</summary>
@@ -81,6 +84,7 @@ internal sealed class EngineHarness : IAsyncDisposable
         var store = new ConnectionStore(state.Directory, settings);
         var duck = new DuckDns(h.DuckDns, h.DuckDns.ResolveAsync);
         var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System) { Connections = store, Duck = duck };
+        h.Dns = dns;
         var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
         var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
         var connectionOps = new ConnectionOperations(store, settings,

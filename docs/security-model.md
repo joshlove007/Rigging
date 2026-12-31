@@ -126,6 +126,29 @@ Rigging wrote, so it never overwrites or deletes someone else's.
 For a DuckDNS name the admin added, the agent sets its address (an app being rigged only fills in an empty one) or its
 TXT record, and never clears its addresses.
 
+### Certificate challenge records (approved by Josh on 2026-12-31)
+
+Getting a certificate from Let's Encrypt (contract C26) needs a DNS-01 challenge: a TXT value at
+`_acme-challenge.<name>`. This is the one exception to "no underscore names", and it's kept narrow:
+
+- **Only inside an order.** The records are written only by the agent's ACME client while it issues a certificate,
+  never by an operation of their own, and each one is removed as soon as the order ends, whether it worked or not.
+  The control plane audits the operation that issues; the agent's log says each record it set and removed.
+- **Only `_acme-challenge.<name>`, only TXT.** `<name>` must be the zone's own name or a plain host name inside one of
+  the agent's zones: no wildcard, no other underscore label. Every other write path still refuses underscore names and
+  TXT records, and the Azure client checks the name again before any TXT write.
+- **Only Rigging's value.** A challenge set someone else made keeps its own values; Rigging adds its value and takes
+  only that value away again. A set it made goes when its last value does.
+- **DuckDNS** keeps one TXT value per name, shared by every name under it. So a certificate for a DuckDNS name and its
+  wildcard (or two names under it) can't be issued in one order. The agent refuses with `dns.duckdns-one-txt` rather
+  than overwrite a value an order is still using.
+- **Checked before validation.** The agent asks the zone's authoritative name servers directly, without recursion,
+  until each one has the value, and only then asks the CA to validate.
+
+The ACME account key is an ES256 key kept in the agent's secret store, one per CA directory. The certificate's private
+key never reaches the agent's ACME client: it only sees the CSR. Requests go only to the directory's https addresses,
+and no contact address is sent. Let's Encrypt's production directory is the default; staging is a setting.
+
 ## Library installs and app actions (optional)
 
 An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, and start, stop, restart or
