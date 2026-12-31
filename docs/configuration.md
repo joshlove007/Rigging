@@ -87,7 +87,7 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 | `Rigging:Agents:MaxPendingHandshakesPerAddress` | `4` | Connections that haven't said hello yet from one client |
 | `Rigging:Agents:MaxPendingHandshakes` | `256` | The same, from all clients together |
 | `Rigging:Agents:PublicUrl` | `Rigging:PublicUrl` | The address in the pairing command, if agents reach Rigging at a different address than people do |
-| `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command and the agent compose snippet on *Hosts* |
+| `Rigging:Agents:AgentImage` | `joshlove007/rigging-agent` | The image named in the pairing command on *Hosts*. The command pulls it first, so it must be in a registry |
 
 A client is an IPv4 address or an IPv6 /64, after `Rigging:TrustedProxies` is applied.
 
@@ -535,14 +535,14 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `pair-code` (the hash of the last one-command code), `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
 | `RIGGING_ACME_DIRECTORY` | production | Which Let's Encrypt the agent's `cert.issue` orders from. `staging` uses Let's Encrypt's staging directory, to try certificates out without using up the real limits (HomePort refuses staging certificates, so nothing gets installed). Anything else, or unset, is production |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
 | --- | --- |
 | `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
-| `run [--state <folder>]` | Connects to the paired control plane and answers its requests |
+| `run [--url <url> --code <code>] [--state <folder>]` | Connects to the paired control plane and answers its requests; with a code it hasn't used, pairs first |
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
@@ -758,7 +758,9 @@ No domain? Add a **DuckDNS (free)** DNS connection under **Connections**: sign i
 add a name such as `myhome`, and enter the name and your token. Apps are then published as `app.myhome.duckdns.org`.
 Every name under `myhome.duckdns.org` shares its address, so Rigging sets that address only when the name has none, and
 removing an app leaves it. Forward port 443 on your router to the host that serves your apps. The host's agent keeps the
-token and sends it only to `www.duckdns.org`. Rigging doesn't get certificates yet.
+token and sends it only to `www.duckdns.org`. Rigging gets certificates for these names only for HomePort (**Settings >
+Expiring**). A wildcard, `*.myhome.duckdns.org`, covers every app name, but one certificate can't also hold
+`myhome.duckdns.org`. Otherwise the proxy in front of your apps needs its own.
 
 ## DNS records (Azure DNS)
 
@@ -809,7 +811,8 @@ DSM's WebAPI for this isn't published by Synology and may change between DSM ver
 ## Arcane
 
 Optional. With Arcane set up on a host (under **Settings > Container managers**, or with the variables below), Rigging installs from the
-*Library* through it and starts, stops, restarts and redeploys apps. It needs Arcane 3, and the Arcane environment must
+*Library* through it, starts, stops, restarts and redeploys apps, and shows and takes their
+[backups](#app-backups). It needs Arcane 3, and the Arcane environment must
 be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that the container
 runs.
 
@@ -823,6 +826,9 @@ runs.
    | `projects:create`, `projects:deploy` | Library installs; redeploying a project |
    | `containers:start`, `containers:stop`, `containers:restart` | Starting, stopping and restarting an app |
    | `containers:redeploy` | Redeploying an app that isn't an Arcane project |
+   | `volumes:read` | Showing when each volume was last backed up |
+   | `projects:backup`, `volumes:backup` | **Back up now** |
+   | `projects:down` | **Back up now** on a running project, which Arcane stops for the copy |
 2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
@@ -865,6 +871,24 @@ into the compose file. A value with `$` in it needs single quotes. Rigging keeps
 **App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
 would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
 Arcane.
+
+### App backups
+
+Arcane makes and keeps the backups. Set their schedules, remote storage and restores in Arcane. Rigging reads what
+Arcane recorded, about once an hour, and each app's page says when every volume and host folder it uses was last backed
+up, and whether that copy is off the host. An app is only as backed up as its oldest one. If Rigging can't check, it
+says **unknown**, never "no backup". Project backups need Arcane 3.2 or newer; on 3.0 and 3.1 only volumes are counted
+and copied. A backup whose copy off the host failed doesn't count, and neither does one made before the volume it's
+named after (a volume removed and made again starts with none).
+
+**Back up now** (also offered before a redeploy) backs up the app's Arcane project, stopping it for the copy so a
+database in it is whole, then any volume that isn't in the project backup. Without an Arcane project only its volumes
+are copied, while the app runs. A copy off the host is made when the last backup had one, and if that copy fails, Back
+up now fails and the redeploy doesn't happen.
+
+Host folders (bind mounts) are only in a backup when they're inside the project's folder, or you chose them for the
+project's backup in Arcane. Rigging lists the others as having no Arcane backup, though something else on the host may
+copy them.
 
 ## Router (UniFi)
 

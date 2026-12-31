@@ -15,6 +15,8 @@
 @inject TimeProvider Time
 @inject Rigging.Web.Expiry.ExpiryService Expiry
 @inject Rigging.Web.Wiring.WirePipeline Pipeline
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject NavigationManager Navigation
 
 <PageTitle>Overview · Rigging</PageTitle>
 
@@ -51,6 +53,8 @@ else
 {
     var apps = Report.Apps;
     var down = apps.Count(a => AppFacts.State(a.Status).Tone == Tone.Bad);
+    var stopped = apps.Count(a => AppFacts.State(a.Status) is ("Stopped", Tone.Neutral));
+    var quieted = apps.Where(a => a.Status.Quiet).ToList();
     var online = _hosts.Count(h => h.Connected);
     var published = apps.SelectMany(a => a.Status.Route.Routes.Select(r => (Route: r, Row: a)))
         .DistinctBy(p => (p.Route.Host, p.Route.PathPrefix))
@@ -63,7 +67,7 @@ else
         <a class="rg-stat" href="/apps">
             <span class="rg-stat-label">Apps</span>
             <span class="rg-stat-value">@apps.Count</span>
-            <span class="rg-stat-note @(down > 0 ? "rg-text-bad" : "rg-text-good")">@(down > 0 ? $"{down} stopped or unhealthy" : "all running")</span>
+            <span class="rg-stat-note @(down > 0 ? "rg-text-bad" : "rg-text-good")">@(down > 0 ? $"{down} stopped or unhealthy" : stopped > 0 ? $"{stopped} stopped, none need you" : "all running")</span>
         </a>
         <a class="rg-stat" href="/hosts">
             <span class="rg-stat-label">Hosts online</span>
@@ -106,12 +110,33 @@ else
             {
                 <div class="rg-all-good">
                     <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" Color="Color.Success" />
-                    <span>Nothing needs you. Every app Rigging can see is running and its addresses check out.</span>
+                    <span>Nothing needs you. No app is down that shouldn't be, and addresses check out.</span>
                 </div>
             }
             else
             {
-                <IssueList Issues="issues" />
+                <IssueList Issues="issues" OnQuiet="QuietAsync" Busy="_quieting" />
+            }
+            @if (quieted.Count > 0)
+            {
+                <details class="rg-notes">
+                    <summary>@Format.Count(quieted.Count, "quieted app")</summary>
+                    <ul class="rg-list">
+                        @foreach (var row in quieted)
+                        {
+                            var (state, tone) = AppFacts.State(row.Status);
+                            <li class="rg-list-row" @key="@($"{row.Status.HostId}/{row.Status.AppId}")">
+                                <span class="rg-grow">
+                                    <a class="rg-strong" href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a>
+                                    <span class="rg-muted rg-small">on @row.HostName</span>
+                                </span>
+                                <StatusBadge Label="@state" Status="tone" />
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_quieting"
+                                           OnClick="() => ShowAgainAsync(row)" aria-label="@($"Show {row.Status.Name} again")">Show again</MudButton>
+                            </li>
+                        }
+                    </ul>
+                </details>
             }
             @if (Report.Notes.Count > 0)
             {
@@ -211,6 +236,10 @@ else
 }
 
 @code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private bool _quieting;
     private IReadOnlyList<HostSummary>? _hosts;
     private IReadOnlyDictionary<string, HostFacts> _facts = new Dictionary<string, HostFacts>();
     private IReadOnlyList<Issue> _strays = [];
@@ -225,6 +254,43 @@ else
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         _hosts = await HostList.ListAsync(db, Closed);
         _stores = StoreIssues((await Rigging.Web.Expiry.StoreExpirySource.ReadStoresAsync(db, Closed)).Stores);
+    }
+
+    private async Task QuietAsync(Issue issue)
+    {
+        if (issue.App is var (hostId, appId) && Report?.Apps.FirstOrDefault(a => a.Status.HostId == hostId && a.Status.AppId == appId) is { } row)
+        {
+            await ChangeQuietAsync(row, quiet: true);
+        }
+    }
+
+    private Task ShowAgainAsync(AppRow row) => ChangeQuietAsync(row, quiet: false);
+
+    private async Task ChangeQuietAsync(AppRow row, bool quiet)
+    {
+        _quieting = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, Closed) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/"), forceLoad: true);
+                return;
+            }
+
+            await using var scope = Scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var (hostId, appId, name) = (row.Status.HostId, row.Status.AppId, $"{row.Status.Name} on {row.HostName}");
+            await (quiet
+                ? QuietApps.QuietAsync(db, hostId, appId, name, QuietApps.Down(row.Containers, row.Status.Health.Finished),
+                    actor.Name, actor.Address, Closed)
+                : QuietApps.ShowAsync(db, hostId, appId, name, actor.Name, actor.Address, Closed));
+            Status.MarkStale();
+            await RefreshAsync();
+        }
+        finally
+        {
+            _quieting = false;
+        }
     }
 
     /// <summary>Rigs and unrigs waiting for approval in HomePort: they wait up to a day, and are easy to forget.</summary>
@@ -291,9 +357,12 @@ else
             Time.GetUtcNow(), fold: true);
         // Disk, memory, clock and Docker problems from each host's agent (read only).
         var health = _hosts!.SelectMany(h => HostHealthCheck.Issues(h.Id, h.Name, _facts.GetValueOrDefault(h.Id), Agents.Clock(h.Id), h.Connected,
-            HealthWatch.MemoryConfirmed(h.Id)).Concat(h.Connected ? HealthWatch.Issues(h.Id, h.Name) : []));
+            HealthWatch.MemoryConfirmed(h.Id)).Concat(h.Connected ? HealthWatch.Issues(h.Id, h.Name, QuietedOn(h.Id)) : []));
         return [.. _stores.Concat(Waiting(Pipeline.Waiting())).Concat(found).Concat(health).Concat(_strays).OrderByDescending(i => i.Tone)];
     }
+
+    private HashSet<string> QuietedOn(string hostId) => Report!.Apps.Where(a => a.Status.Quiet && a.Status.HostId == hostId)
+        .SelectMany(a => a.Status.Containers).ToHashSet(StringComparer.Ordinal);
 
     private async Task LoadExpiryAsync()
     {

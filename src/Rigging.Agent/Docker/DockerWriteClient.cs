@@ -17,7 +17,9 @@ internal sealed class DockerWriteClient : IDisposable
     public const string StartPath = "/containers/{0}/start";
     public const string StopPath = "/containers/{0}/stop";
     public const string RestartPath = "/containers/{0}/restart";
-    public const string RemoveContainerPath = "/containers/{0}?v=false";
+    // No query, ever: Docker's defaults refuse a running container (force) and keep anonymous volumes (v), and the
+    // socket proxy, which checks only paths, couldn't stop either.
+    public const string RemoveContainerPath = "/containers/{0}";
     public const string RemoveNetworkPath = "/networks/{0}";
 
     // What the reads and writes below are asked at, as DockerClient asks its own.

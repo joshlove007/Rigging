@@ -177,6 +177,9 @@ internal sealed class FakeArcane : HttpMessageHandler
     /// <summary>Permissions the key doesn't have.</summary>
     public HashSet<string> Missing { get; } = [];
 
+    /// <summary>Answers the backup calls, given the method, the path and the body; null leaves it to the rest.</summary>
+    public Func<string, string, string, (HttpStatusCode Status, string Body)?>? Backups { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var key = request.Headers.TryGetValues("X-API-Key", out var values) ? values.Single() : null;
@@ -186,6 +189,11 @@ internal sealed class FakeArcane : HttpMessageHandler
         if (key != ApiKey)
         {
             return FakeAzure.Json(HttpStatusCode.Unauthorized, "{}");
+        }
+
+        if (Backups?.Invoke(request.Method.Method, path, Requests[^1].Body) is { } answer)
+        {
+            return FakeAzure.Json(answer.Status, answer.Body);
         }
 
         var deploy = path.Contains("/deploy?", StringComparison.Ordinal);
@@ -349,6 +357,9 @@ internal sealed class FakeSynology : HttpMessageHandler
     /// <summary>Refuse changes with this DSM error code.</summary>
     public int? Refuse { get; set; }
 
+    /// <summary>Called as each request arrives.</summary>
+    public Action? OnRequest { get; set; }
+
     public Dictionary<string, JsonObject> Rules { get; } = [];
 
     /// <summary>While set, listing the rules waits until it's completed, like a DSM that stopped answering.</summary>
@@ -368,6 +379,7 @@ internal sealed class FakeSynology : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        OnRequest?.Invoke();
         Assert.Equal((HttpMethod.Post, "/webapi/entry.cgi", ""), (request.Method, request.RequestUri!.AbsolutePath, request.RequestUri.Query));
         var form = (await request.Content!.ReadAsStringAsync(cancellationToken)).Split('&').Select(p => p.Split('=', 2))
             .ToDictionary(p => p[0], p => Uri.UnescapeDataString(p[1].Replace('+', ' ')));

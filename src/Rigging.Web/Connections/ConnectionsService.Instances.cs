@@ -208,7 +208,9 @@ public sealed partial class ConnectionsService
 
         var secrets = draft.Secrets?.Where(s => s.Value.Length > 0).Select(s => s.Key).ToList() ?? [];
         var note = (secrets.Count > 0 ? $", {string.Join(", ", secrets)} replaced" : "")
-            + (draft.ClearSecrets is { Count: > 0 } cleared ? $", {string.Join(", ", cleared)} removed" : "");
+            + (draft.ClearSecrets is { Count: > 0 } cleared ? $", {string.Join(", ", cleared)} removed" : "")
+            // Not a secret, and which certificate is trusted from now on is worth a record (95 characters as SHA-256).
+            + (draft.Values.GetValueOrDefault("fingerprint") is { Length: > 0 } pin ? $", certificate {pin[..Math.Min(pin.Length, 100)]} pinned" : "");
         var what = $"{type.Id} \"{Short(draft.Name)}\"{(draft.Values.TryGetValue("url", out var url) ? $" at {Loggable(url)}" : "")}";
         AgentAudit.Add(db, time, actor.Name, "connections.save", $"{what}{note} on {AgentAudit.Agent(host!, hostId)}", actor.Address);
         await db.SaveChangesAsync(ct);
