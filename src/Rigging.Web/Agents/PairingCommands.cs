@@ -98,16 +98,23 @@ public static class PairingCommands
     /// </summary>
     public static string AllowChanges(bool sudo) => $"{(sudo ? "sudo " : "")}sh <<'RIGGING'\n{AllowScript}RIGGING\n";
 
-    /// <summary>The same for Docker Desktop on Windows, where Rigging's proxy is replaced by one with every rule.</summary>
+    /// <summary>
+    /// The same for Docker Desktop on Windows, where Rigging's proxy is replaced by one with every rule. The old one is
+    /// only removed once the new one is up, and an earlier run that was cut off is put right first.
+    /// </summary>
     public static string AllowChangesWindows()
     {
         const string old = Proxy + "-before";
-        return $"if (docker ps -aq --filter 'name=^/{Proxy}$' --filter label={SocketProxyRules.Label}) {{ "
-            + $"docker rm -f {old} 2>$null; docker rename {Proxy} {old}; docker stop {old}; "
-            + $"{RunProxy(allowChanges: true, "/" + Socket)}; "
-            + $"if ($LASTEXITCODE -eq 0) {{ docker rm -f {old} }} "
-            + $"else {{ docker rm -f {Proxy} 2>$null; docker rename {old} {Proxy}; docker start {Proxy} }} "
-            + "} else { Write-Host 'Nothing was changed: there is no proxy made by Rigging here.' }";
+        const string current = $"docker ps -aq --filter 'name=^/{Proxy}$'";
+        return $"if ((docker ps -aq --filter 'name=^/{old}$') -and -not ({current})) {{ docker rename {old} {Proxy}; docker start {Proxy} }}; "
+            + $"if ({current} --filter label={SocketProxyRules.Label}) {{ "
+            + $"docker rm -f {old} 2>$null; docker rename {Proxy} {old}; if ($LASTEXITCODE -eq 0) {{ docker stop {old}; "
+            + $"{RunProxy(allowChanges: true, "/" + Socket)}; Start-Sleep 5; "
+            + $"if ((docker inspect -f '{{{{.State.Running}}}} {{{{.State.Restarting}}}} {{{{.RestartCount}}}}' {Proxy}) -eq 'true false 0') "
+            + $"{{ docker rm -f {old}; Write-Host 'Done. In Rigging, press Check again.' }} "
+            + $"else {{ docker rm -f {Proxy} 2>$null; docker rename {old} {Proxy}; docker start {Proxy}; "
+            + "Write-Host 'Nothing was changed: the proxy did not start with the new rules, so the old one is back.' } } } "
+            + "else { Write-Host 'Nothing was changed: there is no proxy made by Rigging here.' }";
     }
 
     private static readonly string AllowScript = ReadScript();

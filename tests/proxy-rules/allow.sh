@@ -125,4 +125,10 @@ made=$(docker inspect -f '{{.Id}}' rigging-docker-proxy)
 allow 0 "Already allowed"
 [ "$(docker inspect -f '{{.Id}}' rigging-docker-proxy)" = "$made" ] || fail "The second run replaced the proxy"
 
+echo "== A run cut off while the proxy was set aside"
+docker rename rigging-docker-proxy rigging-docker-proxy-before
+allow 0 "Already allowed"
+[ "$(docker inspect -f '{{.Id}}' rigging-docker-proxy)" = "$made" ] || fail "The proxy set aside wasn't put back"
+expect_start rigging-docker-proxy '204|304' "After putting it back"
+
 exit "$failed"

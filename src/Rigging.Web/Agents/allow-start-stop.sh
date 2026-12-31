@@ -192,9 +192,11 @@ main() {
   docker info >/dev/null 2>&1 || nothing "Docker can't be reached. Run this on the host, with sudo."
   # A run that was cut off may have left the proxy set aside under another name.
   if exists rigging-docker-proxy-before; then
-    if exists rigging-docker-proxy; then
+    # The new one is only kept if it's up.
+    if exists rigging-docker-proxy && running rigging-docker-proxy; then
       docker rm -f rigging-docker-proxy-before >/dev/null
     else
+      docker rm -f rigging-docker-proxy >/dev/null 2>&1 || true
       docker rename rigging-docker-proxy-before rigging-docker-proxy
       docker start rigging-docker-proxy >/dev/null
     fi
