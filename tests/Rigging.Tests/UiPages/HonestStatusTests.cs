@@ -158,12 +158,23 @@ public sealed class HonestStatusTests
         [
             new HostStore("h1", "josh-pc", new SecretStoreInfo(SecretStoreStates.Locked, false, [])),
             new HostStore("h2", "nas", new SecretStoreInfo(SecretStoreStates.Damaged, false, [])),
-            new HostStore("h3", "pi", new SecretStoreInfo(SecretStoreStates.Open, true, [])),
+            new HostStore("h3", "pi", new SecretStoreInfo(SecretStoreStates.Open, false, [])),
         ]);
 
         Assert.Equal(["The secret store on josh-pc is locked", "The secret store on nas is damaged"], issues.Select(i => i.Title));
         Assert.All(issues, i => Assert.Equal(Tone.Bad, i.Tone));
         Assert.Equal("/hosts/h1#secrets", issues[0].Href);
+    }
+
+    // UX-021: until someone has saved it, the Overview keeps saying so.
+    [Fact]
+    public void An_unsaved_recovery_key_is_a_warning_on_the_overview()
+    {
+        var issue = Assert.Single(Home.StoreIssues([new HostStore("h3", "pi", new SecretStoreInfo(SecretStoreStates.Open, true, []))]));
+
+        Assert.Equal("The recovery key for pi isn't saved", issue.Title);
+        Assert.Equal(Tone.Warn, issue.Tone);
+        Assert.Equal("/hosts/h3#secrets", issue.Href);
     }
 
     // UX-028 and UX-043: counts that aren't known aren't 0.

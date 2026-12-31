@@ -1,0 +1,28 @@
+@* A new admin's enrollment code, with a Copy button and what they do with it. Shown once (UsersPage.OneTimeSecret). *@
+@inject NavigationManager Navigation
+
+<MudDialog>
+    <DialogContent>
+        <p class="mb-3">@Done</p>
+        <CopyBox Value="@Code" Label="Enrollment code" />
+        <p class="mt-3">
+            Give it to them privately. It works for 24 hours, and Rigging won't show it again. They sign in at
+            <code class="rg-wrap">@Navigation.BaseUri</code> and enter it when asked, to set up their authenticator app.
+        </p>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Dialog.Close())">I've noted it</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance Dialog { get; set; } = default!;
+
+    /// <summary>What was done, such as "Created admin alex."</summary>
+    [Parameter, EditorRequired]
+    public string Done { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+}

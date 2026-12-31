@@ -101,6 +101,11 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
         Assert.Contains(FramedSignIn.LinkText, page, StringComparison.Ordinal);
         Assert.Contains("href=\"/signin?returnUrl=%2Fapps\" target=\"_blank\"", page, StringComparison.Ordinal);
         Assert.DoesNotContain("type=\"password\"", page, StringComparison.Ordinal);
+        // UX-046: the page carries on by itself once signed in, from the address it was asked to come back to.
+        Assert.Contains("id=\"rg-carry-on\" href=\"/apps\"", page, StringComparison.Ordinal);
+        Assert.Contains("<script type=\"module\" src=\"/js/signed-out.js\"></script>", page, StringComparison.Ordinal);
+        using var script = await client.GetAsync(new Uri("/js/signed-out.js", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.OK, script.StatusCode);
         Assert.EndsWith("frame-ancestors https://homeport.example.com", Header(response, "Content-Security-Policy"), StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("X-Frame-Options"));
         using var css = await client.GetAsync(new Uri("/app.css", UriKind.Relative), Ct);
