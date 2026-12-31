@@ -48,8 +48,8 @@ internal sealed class DockerClient : IDisposable
             ConnectTimeout = TimeSpan.FromSeconds(5),
             PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
             ConnectCallback = endpoint.IsPipe
-                ? (_, ct) => ConnectPipeAsync(endpoint.Address, ct)
-                : (_, ct) => ConnectUnixAsync(endpoint.Address, ct),
+                ? (_, ct) => DockerSockets.ConnectPipeAsync(endpoint.Address, ct)
+                : (_, ct) => DockerSockets.ConnectUnixAsync(endpoint.Address, ct),
         };
         return new DockerClient(handler, endpoint.ToString());
     }
@@ -160,36 +160,6 @@ internal sealed class DockerClient : IDisposable
     private sealed record DockerResponse(HttpStatusCode Status, string? ApiVersion, byte[] Body)
     {
         public bool IsSuccess => (int)Status is >= 200 and <= 299;
-    }
-
-    private static async ValueTask<Stream> ConnectUnixAsync(string path, CancellationToken ct)
-    {
-        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-        try
-        {
-            await socket.ConnectAsync(new UnixDomainSocketEndPoint(path), ct);
-            return new NetworkStream(socket, ownsSocket: true);
-        }
-        catch
-        {
-            socket.Dispose();
-            throw;
-        }
-    }
-
-    private static async ValueTask<Stream> ConnectPipeAsync(string pipeName, CancellationToken ct)
-    {
-        var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
-        try
-        {
-            await pipe.ConnectAsync(5000, ct);
-            return pipe;
-        }
-        catch
-        {
-            await pipe.DisposeAsync();
-            throw;
-        }
     }
 }
 

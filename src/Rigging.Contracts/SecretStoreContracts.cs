@@ -61,6 +61,9 @@ public static class SecretKinds
     public const string Certificate = "certificate";
     public const string PrivateKey = "privateKey";
     public const string Other = "other";
+
+    /// <summary>An adopted project's compose files and <c>.env</c>, for un-adopt, rollback and drift (at most 256 KB).</summary>
+    public const string ComposeSnapshot = "compose-snapshot";
 }
 
 /// <summary>

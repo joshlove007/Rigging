@@ -15,6 +15,7 @@ using Rigging.Agent.Network;
 using Rigging.Agent.Proxy;
 using Rigging.Agent.Secrets;
 using Rigging.Agent.Settings;
+using Rigging.Agent.Stacks;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -82,6 +83,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The agent's own alert target (FEAT-008).</summary>
     internal AgentAlerts? Alerts { get; init; }
+
+    /// <summary>The project registry, adopt and release, and the container settings.</summary>
+    internal StackOperations? Stacks { get; init; }
 
     public Uri SocketUri
     {
@@ -447,10 +451,32 @@ internal sealed class AgentChannel(
                 return Ok(await ChangedAsync(Task.FromResult(Alerts.Remove()), r => $"alerts.remove: {r.Message}"));
             case AgentOps.AlertsCancel when Alerts is not null:
                 return Ok(await ChangedAsync(Task.FromResult(Alerts.Cancel()), r => $"alerts.cancel: {r.Message}"));
+            case AgentOps.StackStatus when Stacks is not null:
+                return Ok(await Stacks.StatusAsync(ct));
+            case AgentOps.StackAdopt when Stacks is not null:
+                return ReadStack(args) is { } adopt
+                    ? Ok(await ChangedAsync(Stacks.AdoptAsync(adopt, ct), r => $"stack.adopt {adopt.Project}{(adopt.Plan is null ? " (plan)" : "")}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StackRelease when Stacks is not null:
+                return ReadStack(args) is { } release
+                    ? Ok(await ChangedAsync(Stacks.ReleaseAsync(release), r => $"stack.release {release.Project}{(release.Plan is null ? " (plan)" : "")}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.StackSettings when Stacks is not null:
+                return ChannelMessages.ReadBody<StackSettingsArgs>(args) is { Kind.Length: > 0 and <= 40, Value: not null and { Length: <= 400 } } change
+                    ? Ok(await ChangedAsync(Stacks.SettingsAsync(change), r => $"stack.settings {ReadCommands.TerminalSafe(change.Kind)} {ReadCommands.TerminalSafe(change.Value)}{(change.Cancel ? " cancel" : "")}: {r.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             default:
                 return new ChannelResponse(false, Error: ChannelErrors.OpNotAllowed);
         }
     }
+
+    // A compose project name as Docker allows it, and a plan hash when there is one.
+    private static StackArgs? ReadStack(JsonElement args) =>
+        ChannelMessages.ReadBody<StackArgs>(args) is { Project: { Length: > 0 and <= 100 } project } stack
+        && project.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c is '-' or '_') && char.IsAsciiLetterOrDigit(project[0])
+        && (stack.Plan is null || (stack.Plan.Length == 64 && stack.Plan.All(char.IsAsciiHexDigitLower)))
+            ? stack
+            : null;
 
     private static ConnectionArgs? ReadConnection(JsonElement args) =>
         ChannelMessages.ReadBody<ConnectionArgs>(args) is
