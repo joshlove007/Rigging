@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Library;
+using Rigging.Agent.Secrets;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -10,18 +11,31 @@ namespace Rigging.Agent.Settings;
 
 /// <summary>
 /// The agent's Azure DNS and Arcane settings: values saved from the UI (owner-only files in <c>settings/</c> under the
-/// state folder) over the <c>RIGGING_DNS_*</c> and <c>RIGGING_ARCANE_*</c> environment variables. Secrets are only ever
-/// written; views say whether one is set and where it came from.
+/// state folder, and secrets in the <see cref="SecretStore"/>) over the <c>RIGGING_DNS_*</c> and <c>RIGGING_ARCANE_*</c>
+/// environment variables. Secrets are only ever written; views say whether one is set and where it came from.
 /// </summary>
-internal sealed partial class AgentSettings(string stateDirectory, Func<string, string?> environment)
+internal sealed partial class AgentSettings(string stateDirectory, Func<string, string?> environment, SecretStore? secrets = null)
 {
     public const string Folder = "settings";
 
+    // The files secrets were kept in before the store; read until they're moved into it (SecretMigration).
     private const string DnsSecretName = "dns-client-secret";
     private const string ArcaneKeyName = "arcane-api-key";
 
+    internal const string DnsSecretItem = "settings/" + DnsSecretName;
+    internal const string ArcaneKeyItem = "settings/" + ArcaneKeyName;
+
+    private static readonly SecretUse DnsUse = new(SecretUses.Connection, ProviderCatalog.AzureDns, "Azure DNS");
+    private static readonly SecretUse ArcaneUse = new(SecretUses.Connection, ProviderCatalog.Arcane, "Arcane");
+
     private readonly string _folder = Path.Combine(stateDirectory, Folder);
     private readonly Lock _lock = new();
+
+    /// <summary>Where every secret this agent keeps is: the same store for its connections.</summary>
+    public SecretStore Secrets { get; } = secrets ?? new SecretStore(stateDirectory, TimeProvider.System);
+
+    /// <summary>The <c>settings/</c> folder.</summary>
+    internal string FolderPath => _folder;
 
     private sealed record SavedDns(
         string? TenantId = null, string? SubscriptionId = null, string? ResourceGroup = null, string? Zone = null,
@@ -57,20 +71,21 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
                 ["CLIENT_ID"] = saved.ClientId,
                 ["TTL"] = saved.Ttl?.ToString(CultureInfo.InvariantCulture),
             };
-            var savedSecret = trialSecret is null && !withoutSaved && File.Exists(DnsSecret);
+            var savedValue = trialSecret is null && !withoutSaved ? SavedDnsSecret() : null;
+            var savedSecret = savedValue is not null;
 
             string? Variable(string name)
             {
                 var field = name["RIGGING_DNS_".Length..];
                 if (savedSecret && field is "CLIENT_SECRET_FILE" or "CERTIFICATE_FILE")
                 {
-                    return field == "CLIENT_SECRET_FILE" ? DnsSecret : null;
+                    return null;
                 }
 
                 return Clean(fields.GetValueOrDefault(field)) ?? Env(name);
             }
 
-            var (settings, problem) = DnsSettings.Read(Variable, trialSecret);
+            var (settings, problem) = DnsSettings.Read(Variable, trialSecret ?? savedValue);
 
             SettingValue Field(string field, string? fallback = null) =>
                 Value(fields.GetValueOrDefault(field), "RIGGING_DNS_" + field, fallback);
@@ -102,30 +117,33 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
             var url = Clean(ui.Url) ?? envUrl;
             var environmentId = Clean(ui.Environment) ?? Env("RIGGING_ARCANE_ENVIRONMENT") ?? "0";
             var envKeyFile = Env("RIGGING_ARCANE_API_KEY_FILE");
+            var (savedKey, savedKeyOrigin) = SavedArcaneKey(saved.KeyOrigin);
 
             // A key only ever goes to the address it was given for: changing the address needs the key entered again.
             string? keyFile = null;
+            var key = trialKey;
             var keySource = SettingSource.Unset;
             string? keyProblem = null;
             if (trialKey is not null)
             {
                 keySource = SettingSource.Ui;
             }
-            else if (!withoutSaved && File.Exists(ArcaneKey) && Origin(url) is { } origin && origin == saved.KeyOrigin)
+            else if (!withoutSaved && savedKey is not null && Origin(url) is { } origin && origin == saved.KeyOrigin
+                && savedKeyOrigin == saved.KeyOrigin)
             {
-                (keyFile, keySource) = (ArcaneKey, SettingSource.Ui);
+                (key, keySource) = (savedKey, SettingSource.Ui);
             }
             else if (envKeyFile is not null && envUrl is not null && Origin(envUrl) == Origin(url))
             {
                 (keyFile, keySource) = (envKeyFile, SettingSource.Environment);
             }
-            else if (File.Exists(ArcaneKey) || (envKeyFile is not null && url is not null))
+            else if (savedKey is not null || (envKeyFile is not null && url is not null))
             {
                 keyProblem = "Enter the Arcane API key again: the saved one is for another address.";
             }
 
             // Read now, with its address: a save meanwhile must not pair a new key with this address.
-            var settings = new ArcaneSettings(url, keyFile, environmentId, trialKey)
+            var settings = new ArcaneSettings(url, keyFile, environmentId, key)
             {
                 WebUrl = Value(trial?.WebUrl ?? saved.WebUrl, "RIGGING_ARCANE_WEB_URL").Value ?? url,
             };
@@ -160,8 +178,9 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
         CheckSecret(secret);
         lock (_lock)
         {
+            // The secret first: a locked store refuses before anything else changes.
+            SaveSecret(DnsSecretItem, DnsSecret, secret is null ? null : new(SecretKinds.ClientSecret, secret, [DnsUse]), clearSecret);
             Write(DnsFile, JsonSerializer.Serialize(saved, RiggingJson.Options));
-            SaveSecret(DnsSecret, secret, clearSecret);
         }
     }
 
@@ -198,9 +217,10 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
 
             var saved = Read<SavedArcane>(ArcaneFile) ?? new SavedArcane();
             var origin = key is not null ? Origin(effective) : clearKey ? null : saved.KeyOrigin;
+            // The key is bound to its address in the store too, so the two files can't pair it with another one.
+            SaveSecret(ArcaneKeyItem, ArcaneKey, key is null ? null : new(SecretKinds.ApiKey, key, [ArcaneUse], origin), clearKey);
             Write(ArcaneFile, JsonSerializer.Serialize(
                 new SavedArcane(url, environmentId, origin, input.WebUrl is null ? saved.WebUrl : web), RiggingJson.Options));
-            SaveSecret(ArcaneKey, key, clearKey);
         }
     }
 
@@ -221,13 +241,78 @@ internal sealed partial class AgentSettings(string stateDirectory, Func<string, 
         }
     }
 
-    private void SaveSecret(string path, string? secret, bool clear)
+    private void SaveSecret(string item, string legacyPath, SecretPut? put, bool clear)
     {
-        if (secret is not null)
+        if (put is null && !clear)
         {
-            Write(path, secret);
+            return;
         }
-        else if (clear)
+
+        Secrets.Change(new Dictionary<string, SecretPut?> { [item] = put });
+        // A plain copy left from before the store mustn't outlive what replaced it.
+        DeleteIfThere(legacyPath);
+    }
+
+    private string? SavedDnsSecret() => Secrets.Get(DnsSecretItem)?.Value ?? LegacyDnsSecret(DnsSecret);
+
+    /// <summary>The saved Arcane key and the address it's bound to: the store's, or for an old file its settings'.</summary>
+    private (string? Key, string? Origin) SavedArcaneKey(string? settingsOrigin) =>
+        Secrets.Get(ArcaneKeyItem) is { } item ? (item.Value, item.Origin)
+        : LegacyArcaneKey(ArcaneKey) is { } key ? (key, settingsOrigin)
+        : (null, null);
+
+    // Read as the DNS client read the old file: its first line.
+    private static string? LegacyDnsSecret(string path)
+    {
+        try
+        {
+            return File.Exists(path) && File.ReadLines(path).FirstOrDefault()?.Trim() is { Length: > 0 } secret ? secret : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string? LegacyArcaneKey(string path) => File.Exists(path) ? new ArcaneSettings(null, path).ReadApiKey() : null;
+
+    /// <summary>Secrets still in the files from before the store, with the names they move to.</summary>
+    internal IReadOnlyList<LegacySecret> LegacySecrets()
+    {
+        lock (_lock)
+        {
+            var found = new List<LegacySecret>();
+            if (LegacyDnsSecret(DnsSecret) is { } dns)
+            {
+                found.Add(new(DnsSecretItem, new(SecretKinds.ClientSecret, dns, [DnsUse]), DnsSecret));
+            }
+
+            if (LegacyArcaneKey(ArcaneKey) is { } arcane)
+            {
+                var origin = Read<SavedArcane>(ArcaneFile)?.KeyOrigin;
+                found.Add(new(ArcaneKeyItem, new(SecretKinds.ApiKey, arcane, [ArcaneUse], origin), ArcaneKey));
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>The old secret files that are still there, usable or not.</summary>
+    internal IReadOnlyList<string> LegacyFiles() => [.. new[] { DnsSecret, ArcaneKey }.Where(File.Exists)];
+
+    /// <summary>Removes the old secret files, once what they held is in the store.</summary>
+    internal void StripLegacy()
+    {
+        lock (_lock)
+        {
+            DeleteIfThere(DnsSecret);
+            DeleteIfThere(ArcaneKey);
+        }
+    }
+
+    private static void DeleteIfThere(string path)
+    {
+        if (File.Exists(path))
         {
             File.Delete(path);
         }

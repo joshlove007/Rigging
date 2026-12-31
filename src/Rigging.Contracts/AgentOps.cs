@@ -59,6 +59,9 @@ public static class AgentOps
     public const string RouterForwardSave = "router.forward.save";
     public const string RouterForwardDelete = "router.forward.delete";
 
+    /// <summary>Hands over the secret store's waiting recovery key, sealed, or forgets it once it's saved.</summary>
+    public const string StoreRecovery = "store.recovery";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
@@ -69,7 +72,7 @@ public static class AgentOps
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
         DnsUpsert, DnsDelete, DnsTxt, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
-        ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete,
+        ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

@@ -17,6 +17,7 @@
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Connections.RecoveryKeys RecoveryKeys
 @inject TimeProvider Time
 
 <PageTitle>@(_host?.Name ?? "Host") · Rigging</PageTitle>
@@ -109,6 +110,75 @@ else
         </section>
     </div>
 
+    @if (_secrets is { } store)
+    {
+        @* Secret names and what uses them are metadata only; connection names are untrusted text. *@
+        <section class="rg-panel mt-4" aria-labelledby="secrets">
+            <h2 id="secrets" class="rg-panel-title">Secrets on this host <span class="rg-count">@store.Items.Count</span></h2>
+            <p class="rg-muted rg-small mb-2">
+                Kept encrypted in the agent's state folder. Rigging only knows their names, never their values.
+            </p>
+            @if (store.State == SecretStoreStates.Locked)
+            {
+                <MudAlert Severity="Severity.Error" Class="mb-2">
+                    The agent's secret store is locked: its key file is missing or doesn't fit, so its connections can't
+                    use their secrets. On the host, run <code>docker exec -it rigging-agent rigging-agent store restore</code>
+                    and enter the recovery key.
+                </MudAlert>
+            }
+            else if (store.State == SecretStoreStates.Damaged)
+            {
+                <MudAlert Severity="Severity.Error" Class="mb-2">
+                    The agent's secret store was changed or damaged, so it won't open. Restore the agent's state folder from
+                    a backup.
+                </MudAlert>
+            }
+
+            @if (_recoveryKey is { } key)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                    <p>
+                        This is the recovery key for this host's secret store, and Rigging won't show it again. Keep it
+                        somewhere safe, such as your password manager, and not with the host's backups: together with a
+                        backup of the state folder it opens every secret.
+                    </p>
+                    <p class="mt-2"><code class="rg-strong" aria-label="Recovery key">@key</code></p>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Disabled="_recoveryBusy" OnClick="SavedRecoveryAsync">I've saved it</MudButton>
+                </MudAlert>
+            }
+            else if (store.RecoveryKeyPending)
+            {
+                <MudAlert Severity="Severity.Warning" Class="mb-2">
+                    This host's secret store has a recovery key that hasn't been saved yet. You need it to bring the
+                    agent's secrets back on a new machine.
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" Disabled="_recoveryBusy || !host.Connected"
+                               OnClick="ShowRecoveryAsync">Show recovery key</MudButton>
+                </MudAlert>
+            }
+
+            @if (store.Items.Count > 0)
+            {
+                <div class="rg-table-scroll">
+                    <table class="rg-table rg-table-cards">
+                        <thead><tr><th>Secret</th><th>Kind</th><th>Used by</th><th>Changed</th><th>Expires</th></tr></thead>
+                        <tbody>
+                            @foreach (var item in store.Items)
+                            {
+                                <tr>
+                                    <td data-label="Secret"><code>@item.Name</code></td>
+                                    <td data-label="Kind">@KindLabel(item.Kind)</td>
+                                    <td data-label="Used by">@(item.UsedBy.Count == 0 ? "nothing" : string.Join(", ", item.UsedBy.Select(u => u.Name)))</td>
+                                    <td data-label="Changed" class="rg-small">@Format.Ago(item.UpdatedAt, Time.GetUtcNow())</td>
+                                    <td data-label="Expires" class="rg-small">@(item.ExpiresAt is { } at ? at.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture) : "not known")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    }
+
     <section class="rg-panel mt-4" aria-labelledby="apps">
         <h2 id="apps" class="rg-panel-title">Apps on this host <span class="rg-count">@apps.Count</span></h2>
         @if (apps.Count == 0)
@@ -151,6 +221,11 @@ else
     private StatusReport? _report;
     private IReadOnlyList<NetworkInfo>? _networks;
     private IReadOnlyList<ContainerInfo> _containers = [];
+    private SecretStoreInfo? _secrets;
+
+    // Shown once, held only by this page until the admin says it's saved.
+    private string? _recoveryKey;
+    private bool _recoveryBusy;
     private string? _addresses;
     private bool _edge;
     private string? _edgeContainer;
@@ -172,6 +247,7 @@ else
 
         var id = _loadedId = HostId;
         (_loaded, _host, _facts, _networks, _containers, _suggested, _editError, _factsFor) = (false, null, null, null, [], null, null, null);
+        (_secrets, _recoveryKey) = (null, null);
         _report = Status.Latest;
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -190,7 +266,7 @@ else
             (_addresses, _edge, _edgeContainer) = (string.Join(", ", wiring.Addresses), wiring.RunsEdge, wiring.EdgeContainer);
             if (json is not null && ReadSnapshot(json) is { } snapshot)
             {
-                (_networks, _containers) = (snapshot.Networks, snapshot.Containers ?? []);
+                (_networks, _containers, _secrets) = (snapshot.Networks, snapshot.Containers ?? [], snapshot.Secrets);
             }
         }
 
@@ -282,7 +358,7 @@ else
         (_host, _report, _facts) = (host, report, facts);
         if (json is not null && ReadSnapshot(json) is { } snapshot)
         {
-            (_networks, _containers) = (snapshot.Networks, snapshot.Containers ?? []);
+            (_networks, _containers, _secrets) = (snapshot.Networks, snapshot.Containers ?? [], snapshot.Secrets);
         }
 
         StateHasChanged();
@@ -402,6 +478,89 @@ else
         Navigation.NavigateTo("/hosts");
     }
 
+    private static string KindLabel(string kind) => kind switch
+    {
+        SecretKinds.ApiKey => "API key",
+        SecretKinds.Password => "Password",
+        SecretKinds.Token => "Token",
+        SecretKinds.ClientSecret => "Client secret",
+        SecretKinds.Certificate => "Certificate",
+        SecretKinds.PrivateKey => "Private key",
+        _ => "Secret",
+    };
+
+    private async Task ShowRecoveryAsync()
+    {
+        var id = HostId;
+        _recoveryBusy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Links.Host(id)), forceLoad: true);
+                return;
+            }
+
+            var reply = await RecoveryKeys.ShowAsync(id, actor, _cts.Token);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            if (reply.Key is { } key)
+            {
+                _recoveryKey = key;
+            }
+            else
+            {
+                Snackbar.Add(reply.Message, Severity.Error);
+            }
+        }
+        finally
+        {
+            _recoveryBusy = false;
+        }
+    }
+
+    private async Task SavedRecoveryAsync()
+    {
+        var id = HostId;
+        _recoveryBusy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor(Links.Host(id)), forceLoad: true);
+                return;
+            }
+
+            var result = await RecoveryKeys.SavedAsync(id, actor, _cts.Token);
+            if (id != HostId)
+            {
+                return;
+            }
+
+            if (result.Ok)
+            {
+                _recoveryKey = null;
+                await RefreshHostAsync();
+                Snackbar.Add(result.Message, Severity.Success);
+            }
+            else
+            {
+                Snackbar.Add(result.Message, Severity.Error);
+            }
+        }
+        finally
+        {
+            _recoveryBusy = false;
+        }
+    }
+
     // Cancelled, not disposed: work still finishing after the page closed reads the token.
-    public void Dispose() => _cts.Cancel();
+    public void Dispose()
+    {
+        _recoveryKey = null;
+        _cts.Cancel();
+    }
 }

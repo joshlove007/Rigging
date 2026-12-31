@@ -104,6 +104,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Apps = apps,
             Jobs = jobs,
             Router = router,
+            Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId),
         };
         h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router]);
         var client = h.App.Server.CreateWebSocketClient();

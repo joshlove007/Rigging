@@ -1,0 +1,100 @@
+using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
+using Rigging.Web.Agents;
+using Rigging.Web.Data;
+using Rigging.Web.Engine;
+
+namespace Rigging.Web.Connections;
+
+/// <summary>What showing a recovery key gave: the key to show once, or why not.</summary>
+public sealed record RecoveryKeyReply(bool Ok, string Message, string? Key = null)
+{
+    // A record would print the key; keep it out of log lines.
+    public override string ToString() => $"RecoveryKeyReply {{ Ok = {Ok} }}";
+}
+
+/// <summary>
+/// Shows an agent's secret-store recovery key to an admin, once. The agent seals it to a key made here for that one
+/// answer; it's opened in memory to be shown and never stored, logged or audited. Once the admin says they saved it,
+/// the agent forgets it.
+/// </summary>
+public sealed class RecoveryKeys(IServiceScopeFactory scopes, AgentConnections agents, InventoryRefresh inventory, TimeProvider time)
+{
+    public async Task<RecoveryKeyReply> ShowAsync(string hostId, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        if (!SealedSecrets.IsSupported)
+        {
+            return new(false, "Rigging can't receive the recovery key on this server.");
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId && !h.Removed).Select(h => new { h.Id, h.Name }).FirstOrDefaultAsync(ct);
+        if (host is null)
+        {
+            return new(false, "There's no such host.");
+        }
+
+        AgentAudit.Add(db, time, actor.Name, "store.recovery.show", AgentAudit.Agent(host.Name, host.Id), actor.Address);
+        await db.SaveChangesAsync(ct);
+        using var receiver = X25519DiffieHellman.GenerateKey();
+        StoreRecoveryResult result;
+        try
+        {
+            result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery,
+                new StoreRecoveryArgs(Convert.ToBase64String(receiver.ExportSubjectPublicKeyInfo())), ct);
+        }
+        catch (AgentCallException e)
+        {
+            return new(false, AgentMessages.Describe(e.Code));
+        }
+
+        if (!result.Ok || result.SealedKey is not { } box)
+        {
+            return new(false, result.Message);
+        }
+
+        try
+        {
+            var key = SealedSecrets.Open(receiver.ExportPkcs8PrivateKeyPem(), box, StoreRecoveryArgs.SecretContext(hostId));
+            return new(true, result.Message, key);
+        }
+        catch (CryptographicException)
+        {
+            return new(false, "The recovery key didn't arrive intact. Try again.");
+        }
+    }
+
+    /// <summary>The admin saved the key: the agent forgets it.</summary>
+    public async Task<ServiceResult> SavedAsync(string hostId, Actor actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId && !h.Removed).Select(h => new { h.Id, h.Name }).FirstOrDefaultAsync(ct);
+        if (host is null)
+        {
+            return new(false, "There's no such host.");
+        }
+
+        AgentAudit.Add(db, time, actor.Name, "store.recovery.saved", AgentAudit.Agent(host.Name, host.Id), actor.Address);
+        await db.SaveChangesAsync(ct);
+        try
+        {
+            var result = await agents.AskAsync<StoreRecoveryResult>(hostId, AgentOps.StoreRecovery, new StoreRecoveryArgs(Saved: true), ct);
+            if (result.Ok)
+            {
+                await inventory.RefreshNowAsync(hostId, ct);
+            }
+
+            return new(result.Ok, result.Message);
+        }
+        catch (AgentCallException e)
+        {
+            return new(false, AgentMessages.Describe(e.Code));
+        }
+    }
+}

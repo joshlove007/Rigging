@@ -14,6 +14,7 @@ public static class EngineSetup
     {
         services.AddSingleton<ConnectionsService>();
         services.AddSingleton<AzureSetupService>();
+        services.AddSingleton<RecoveryKeys>();
         services.AddSingleton<ReverseProxies.RoutesService>();
         services.AddSingleton<DnsService>();
         services.AddSingleton<NetworkService>();

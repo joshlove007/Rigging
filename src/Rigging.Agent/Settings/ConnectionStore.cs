@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Library;
+using Rigging.Agent.Secrets;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -18,8 +19,9 @@ internal sealed record ConnectionValues(
 
 /// <summary>
 /// The connections this agent keeps. The first Azure DNS and Arcane connections are the settings of
-/// <see cref="AgentSettings"/> (with the environment as fallback); others are owner-only files in <c>settings/</c>. A
-/// secret saved for a connection with an address only goes to that address.
+/// <see cref="AgentSettings"/> (with the environment as fallback); others are owner-only files in <c>settings/</c>,
+/// with their secrets in the <see cref="SecretStore"/> under <c>connections/&lt;id&gt;/</c>. A secret saved for a
+/// connection with an address only goes to that address: the store binds each one to it.
 /// </summary>
 internal sealed partial class ConnectionStore(string stateDirectory, AgentSettings defaults)
 {
@@ -32,11 +34,16 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     private readonly string _folder = Path.Combine(stateDirectory, AgentSettings.Folder);
     private readonly Lock _lock = new();
 
+    /// <param name="Secrets">Only in files from before the secret store, until they're moved into it.</param>
     /// <param name="SecretOrigin">The address the secrets were entered for.</param>
     /// <param name="Order">Which was added first: the earlier one is used where only one can be.</param>
     private sealed record Saved(
         string Provider, string Name, Dictionary<string, string> Values, Dictionary<string, string>? Secrets = null,
         string? SecretOrigin = null, long Order = 0);
+
+    private SecretStore Secrets => defaults.Secrets;
+
+    private static string ItemPrefix(string id) => $"connections/{id}/";
 
     /// <summary>Connections of a kind, the first one first.</summary>
     public IReadOnlyList<ConnectionValues> List(ConnectionKind kind) =>
@@ -55,15 +62,42 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             }
 
             // Taken now, with their address: a save meanwhile must not pair new secrets with this address.
-            var secrets = SecretsFor(saved, saved.Values.GetValueOrDefault("url"));
+            var secrets = SecretsFor(id, saved, saved.Values.GetValueOrDefault("url"));
             return new(id, saved.Provider, saved.Name, saved.Values, secrets.GetValueOrDefault);
         }
     }
 
-    private static Dictionary<string, string> SecretsFor(Saved saved, string? url) =>
-        saved.Secrets is { } secrets && (saved.SecretOrigin is null || saved.SecretOrigin == Origin(url))
-            ? new(secrets, StringComparer.Ordinal)
-            : [];
+    // Each stored secret must be for this address as well as the connection's binding, so a save that only got half
+    // written (the store or the file) never sends a secret to an address it wasn't entered for.
+    private Dictionary<string, string> SecretsFor(string id, Saved saved, string? url)
+    {
+        var origin = Origin(url);
+        if (saved.SecretOrigin is not null && saved.SecretOrigin != origin)
+        {
+            return [];
+        }
+
+        var secrets = new Dictionary<string, string>(saved.Secrets ?? [], StringComparer.Ordinal);
+        foreach (var item in Secrets.List(ItemPrefix(id)).Where(i => i.Origin is null || i.Origin == origin))
+        {
+            secrets[item.Name[ItemPrefix(id).Length..]] = item.Value;
+        }
+
+        return secrets;
+    }
+
+    // The secrets saved for the connection under its binding, whatever its address is now: the old file's and the
+    // store's. One the store bound elsewhere (a save that only got half written) isn't carried over.
+    private Dictionary<string, string> BoundSecrets(string id, Saved? saved)
+    {
+        var secrets = new Dictionary<string, string>(saved?.Secrets ?? [], StringComparer.Ordinal);
+        foreach (var item in Secrets.List(ItemPrefix(id)).Where(i => i.Origin == saved?.SecretOrigin))
+        {
+            secrets[item.Name[ItemPrefix(id).Length..]] = item.Value;
+        }
+
+        return secrets;
+    }
 
     /// <summary>The first DNS connections that are set up, one zone each, in order.</summary>
     public IReadOnlyList<DnsSettings> Zones()
@@ -202,7 +236,8 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 }
 
                 var values = saved.Values.ToDictionary(v => v.Key, v => new SettingValue(v.Value, SettingSource.Ui));
-                foreach (var field in type.Fields.Where(f => f.Secret && saved.Secrets?.ContainsKey(f.Key) == true))
+                var stored = BoundSecrets(id, saved);
+                foreach (var field in type.Fields.Where(f => f.Secret && stored.ContainsKey(f.Key)))
                 {
                     values[field.Key] = new(SettingValue.Masked, SettingSource.Ui);
                 }
@@ -261,7 +296,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
         }
 
         var clean = values.Count == 0 && saved is not null ? saved.Values : Clean(provider, values);
-        var effective = saved is null ? [] : SecretsFor(saved, clean.GetValueOrDefault("url"));
+        var effective = saved is null ? [] : SecretsFor(id!, saved, clean.GetValueOrDefault("url"));
         foreach (var field in clear)
         {
             effective.Remove(field);
@@ -350,7 +385,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
             var bound = secrets.Count > 0 ? origin : saved?.SecretOrigin;
             // Binding to a new address must not take along a secret that was entered for the old one.
             var moved = saved?.SecretOrigin is { } previous && bound != previous;
-            var kept = moved ? [] : new Dictionary<string, string>(saved?.Secrets ?? [], StringComparer.Ordinal);
+            var kept = moved ? [] : BoundSecrets(id, saved);
             foreach (var field in clear)
             {
                 kept.Remove(field);
@@ -361,10 +396,14 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 kept[field] = secret;
             }
 
-            // One file, replaced at once: the secrets and the address they're for can't get out of step.
+            // The secrets first, each bound to the address: a locked store refuses before the file changes, and if
+            // only one of the two gets written the bindings no longer match, so nothing goes to the wrong address.
+            var use = new SecretUse(SecretUses.Connection, id, label);
+            Secrets.Replace(ItemPrefix(id), kept.ToDictionary(
+                k => k.Key, k => new SecretPut(KindOf(type, k.Key), k.Value, [use], bound), StringComparer.Ordinal));
             var order = saved?.Order ?? (Ids().Max(other => Read(other)?.Order) ?? 0) + 1;
             Write(ConnectionPath(id), JsonSerializer.Serialize(
-                new Saved(provider, label, clean, kept, bound, order), RiggingJson.Options));
+                new Saved(provider, label, clean, null, bound, order), RiggingJson.Options));
             return id;
         }
     }
@@ -378,8 +417,93 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
                 return false;
             }
 
+            Secrets.Replace(ItemPrefix(id), new Dictionary<string, SecretPut>());
             File.Delete(ConnectionPath(id));
             return true;
+        }
+    }
+
+    /// <summary>What kind of secret a provider's field is, for the store's metadata.</summary>
+    internal static string KindOf(ProviderType? type, string field) =>
+        type?.Fields.FirstOrDefault(f => f.Key == field) is { Password: true } ? SecretKinds.Password
+        : field switch
+        {
+            "apiKey" => SecretKinds.ApiKey,
+            "token" => SecretKinds.Token,
+            "clientSecret" => SecretKinds.ClientSecret,
+            "password" => SecretKinds.Password,
+            _ => SecretKinds.Other,
+        };
+
+    /// <summary>Secrets still in connection files from before the store, with the names they move to.</summary>
+    internal IReadOnlyList<LegacySecret> LegacySecrets()
+    {
+        lock (_lock)
+        {
+            var found = new List<LegacySecret>();
+            foreach (var id in Ids())
+            {
+                if (Read(id) is not { Secrets.Count: > 0 } saved)
+                {
+                    continue;
+                }
+
+                var type = ProviderCatalog.Find(saved.Provider);
+                var use = new SecretUse(SecretUses.Connection, id, saved.Name);
+                found.AddRange(saved.Secrets.Select(s => new LegacySecret(
+                    ItemPrefix(id) + s.Key, new SecretPut(KindOf(type, s.Key), s.Value, [use], saved.SecretOrigin), ConnectionPath(id))));
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>Rewrites the connection files that still hold secrets without them, once they're in the store.</summary>
+    internal void StripLegacy()
+    {
+        lock (_lock)
+        {
+            foreach (var id in Ids())
+            {
+                if (Read(id) is { Secrets: not null } saved)
+                {
+                    Write(ConnectionPath(id), JsonSerializer.Serialize(saved with { Secrets = null }, RiggingJson.Options));
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Every connection as the agent would use it, secrets included, to check a migration changed nothing. Kept in
+    /// memory only.
+    /// </summary>
+    internal IEnumerable<KeyValuePair<string, string?>> Observe()
+    {
+        foreach (var id in Ids())
+        {
+            var c = Get(id);
+            var secrets = ProviderCatalog.Find(c?.Provider ?? "")?.Fields.Where(f => f.Secret)
+                .ToDictionary(f => f.Key, f => c!.Secret(f.Key), StringComparer.Ordinal);
+            yield return new("connection/" + id, c is null ? null
+                : JsonSerializer.Serialize(new { c.Provider, c.Name, Values = new SortedDictionary<string, string>(
+                    c.Values.ToDictionary(), StringComparer.Ordinal), secrets }, RiggingJson.Options));
+        }
+    }
+
+    /// <summary>Drops stored secrets whose connection is gone (its file was deleted while the store couldn't be).</summary>
+    internal int PruneSecrets()
+    {
+        lock (_lock)
+        {
+            var ids = Ids().ToHashSet(StringComparer.Ordinal);
+            var orphans = Secrets.List("connections/").Select(i => i.Name.Split('/')[1]).Where(id => !ids.Contains(id))
+                .Distinct(StringComparer.Ordinal).ToList();
+            foreach (var id in orphans)
+            {
+                Secrets.Replace(ItemPrefix(id), new Dictionary<string, SecretPut>());
+            }
+
+            return orphans.Count;
         }
     }
 

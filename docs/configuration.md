@@ -426,7 +426,8 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, and `pair.lock`, which stops two `pair` commands writing at once. The `--state <folder>` argument of `pair` and `run` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_STORE_KEY_FILE` | `secret-store.key` in the state folder | Where the secret store's key is. Point it at a file on another mount to keep the key out of the state folder's backups |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
@@ -436,9 +437,34 @@ and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everyt
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
+| `store status [--state <folder>]` | Says what the secret store holds: names, kinds and what uses them, never a value |
+| `store restore [--state <folder>]` | Unlocks a restored secret store with its recovery key, read from input (not shown as you type) |
 | `--version` | Prints the agent's version |
 
 How to run it is in [deploy/README.md](../deploy/README.md).
+
+### The agent's secret store
+
+Every secret a host's agent keeps (the Azure DNS client secret, API keys, tokens and passwords of its connections, and
+later its certificates) is in one encrypted store in its state folder: `secrets/store.json`, opened by the key in
+`secret-store.key`. An agent from before the store moves its old secret files into it when it starts, and keeps a copy
+of them until it has checked that everything reads back the same. Nothing changes in the UI.
+
+The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
+you to show it: write it down or put it in your password manager, then click **I've saved it**, and the agent forgets
+it. Keep it away from the host's backups: the recovery key and a backup of the state folder together open every secret.
+
+To bring the agent back on a new machine, or after restoring a backup without `secret-store.key`:
+
+1. Restore the state folder (owned by uid 1654, mode 700) and start the agent as usual. The host's page says the secret
+   store is locked, and its connections can't use their secrets yet.
+2. Run `docker exec -it rigging-agent rigging-agent store restore` and enter the recovery key. Dashes, spaces and
+   lower case are fine.
+3. The agent writes a new `secret-store.key` and opens the store; the same recovery key keeps working. Check with
+   `docker exec rigging-agent rigging-agent store status`.
+
+If the store can't be opened because it was changed or damaged, the agent says so and never overwrites it. Restore the
+state folder from a backup.
 
 ## Connections
 
@@ -452,7 +478,8 @@ there can be several of each kind:
 - **Reverse proxies:** each portal's HomePort gate, and Synology DSM.
 
 Azure DNS and Arcane connections are kept by a host's agent in its state folder (`settings/`, readable only by the
-agent); portals are kept by Rigging, with the token encrypted. The settings saved before there could be several stay as
+agent, with their secrets in its [encrypted secret store](#the-agents-secret-store)); portals are kept by Rigging, with
+the token encrypted. The settings saved before there could be several stay as
 the first connection of their kind. Secrets are **write-only**: Rigging encrypts them to the agent's key and never
 stores or logs them, and the agent only ever says whether one is set. A secret is only sent to the address it was saved
 for. An agent shown as unable to receive secrets needs pairing again. For the first Azure DNS and Arcane connections, a

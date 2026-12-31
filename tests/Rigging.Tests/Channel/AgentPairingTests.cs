@@ -133,6 +133,8 @@ public sealed class AgentPairingTests : IDisposable
     [InlineData("agent-sealing.key")]
     [InlineData("journal/pairing.log")]
     [InlineData("pair.lock")]
+    [InlineData("secret-store.key")]
+    [InlineData("secrets/store.json")]
     public async Task A_link_planted_in_the_state_folder_stops_pair_and_run(string entry)
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs Unix links and permissions.");
@@ -140,6 +142,7 @@ public sealed class AgentPairingTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(state.PairingJournalPath)!);
         var target = Path.Combine(_root, "attacker.json");
         await File.WriteAllTextAsync(target, "attacker", TestContext.Current.CancellationToken);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(state.Directory, entry))!);
         File.CreateSymbolicLink(Path.Combine(state.Directory, entry), target);
 
         var (exit, output, controlPlane) = await PairAsync(state);
