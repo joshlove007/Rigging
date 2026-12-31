@@ -76,8 +76,9 @@ normal renewal of the same `id` and names is marked routine, so admins can quiet
 When two certificates cover the same name, HomePort uses, in order:
 
 1. the certificate an admin chose for that name;
-2. an exact name over a wildcard;
-3. the one that expires last.
+2. one an admin loaded by hand, while it's valid;
+3. an exact name over a wildcard;
+4. the one that expires last.
 
 A new certificate from Rigging never silently takes a name away from one an admin loaded by hand.
 
