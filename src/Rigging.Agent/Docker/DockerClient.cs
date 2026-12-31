@@ -87,8 +87,14 @@ internal sealed class DockerClient : IDisposable
         if (!response.IsSuccess)
             throw new HttpRequestException($"Docker answered {(int)response.Status} to GET /_ping.", null, response.Status);
 
+        return ApiPrefix(response.ApiVersion);
+    }
+
+    /// <summary>The path prefix for what <c>/_ping</c> said the daemon's API version is: <c>v1.47</c>.</summary>
+    internal static string ApiPrefix(string? daemonVersion)
+    {
         var version = MaxApiVersion;
-        if (Version.TryParse(response.ApiVersion, out var server) && server < MaxApiVersion)
+        if (Version.TryParse(daemonVersion, out var server) && server < MaxApiVersion)
             version = server;
         return string.Create(CultureInfo.InvariantCulture, $"v{version.Major}.{version.Minor}");
     }

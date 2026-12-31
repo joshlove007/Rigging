@@ -114,10 +114,12 @@ internal static class ChannelCommands
             }
             using var duckHandler = DnsRecords.CreateHandler();
             var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
+            using var home = new HomeAddress(HomeAddress.CreateHandler(), TimeProvider.System);
             using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
             {
                 Connections = connections,
                 Duck = duck,
+                Home = home,
                 // The challenge records it sets and removes for an ACME order go to the agent's log.
                 Log = Console.Out,
             };
@@ -140,6 +142,7 @@ internal static class ChannelCommands
             dns.AlertsWorking = () => alerts.IsWorking;
             dns.Alert = alerts.Send;
             var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
+            var hostControlLoop = hostControl.RunAsync(stop.Token);
             using var library = new LibraryInstaller(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out)
             {
@@ -179,6 +182,7 @@ internal static class ChannelCommands
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;
+            await hostControlLoop;
         }
 
         return 0;

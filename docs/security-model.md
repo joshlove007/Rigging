@@ -128,8 +128,14 @@ control plane can't hide what's done on a host (FEAT-008, [design-host-control.m
 - A target counts as working only once a test alert reached a person: the test carries a code the admin types back
   (five tries, 30 minutes). Container writes (stage 2) need a working target.
 - Moving or removing a working target is a widening change: the agent records the time on its own clock, warns the
-  current target at once, and puts the change in effect only after 15 minutes, telling the old target again then. A
-  new target must also have passed its test. Cancelling a waiting change works at once.
+  current target at once, and puts the change in effect only 15 minutes after that warning was delivered, telling the
+  old target again then. A new target must also have passed its test. Cancelling a waiting change works at once.
+- A warning that can't be delivered is sent again every half hour. Only after 24 hours without it does the change
+  happen, so a dead target can be replaced; a control plane that blocks or rate-limits the warning gains nothing for
+  that day. A warning not yet delivered when the agent stops is sent again when it starts.
+- **The first target is trusted as set up.** On a host with no working target yet, whoever controls the control plane
+  can save their own, confirm it and widen 15 minutes later with nobody else told. So set the alert target up yourself
+  when you pair a host, and check where it goes before you turn container changes on.
 - Saving or removing a target from the UI needs a fresh step-up. Testing, typing the code and cancelling don't.
 - What the agent sends goes only to https addresses (ntfy, Pushover) or the mail server given, never to loopback,
   link-local or metadata addresses, and to LAN addresses only when the target allows it. Messages hold no secrets.
@@ -143,18 +149,27 @@ may act on, with no Docker writes yet.
   `rigging/registry-hmac`, which the agent makes itself. It catches corruption and casual edits, not someone who can
   already read the state folder. A file that doesn't check out is reported as damaged and never written over.
 - `stack.adopt` records a project only if its compose files are inside a folder allowed in Settings > Containers and
-  readable by the agent, no container is privileged, on the host network or PID namespace, given devices, added
-  capabilities or the Docker socket, no volume uses another driver or mount options, no image is protected, and
-  Arcane (when set up) doesn't list it. It's a plan: the agent shows the steps and a hash, and the click with that hash
-  does it only if nothing moved (`stack.basis-moved`). An encrypted copy of the compose files and `.env` (at most
-  256 KB) goes into the secret store as `compose-snapshot`; nothing is copied in plain text. `stack.release` forgets
-  both. Neither changes Docker.
-- Adding an allowed folder or removing a protected image you added waits 15 minutes on the agent's clock and alerts
-  the agent's target at once; removing a folder or adding a protected image applies at once. The built-in protected
-  images (Rigging, its agent and socket proxy, Arcane, HomePort, SHIP, Vaultwarden) can't be removed.
-- The agent probes which write calls its Docker path lets through, on a random container name that can't exist
-  (the proxy's 403 means blocked, Docker's 404 means allowed), and alerts when that changes. The NAS keeps its
-  GET-only proxy, so it shows "writes not available".
+  readable by the agent, no container is privileged, on the host network, or shares the host's or another container's
+  PID namespace, the host's IPC, user or cgroup namespace, the network or IPC of a container outside the project, is
+  given devices, added capabilities or the Docker socket, or turns off a security profile (seccomp, AppArmor, SELinux,
+  masked and read-only system paths), no volume uses another driver or
+  mount options, no image is protected, and Arcane (when set up) doesn't list it. It's a plan: the agent shows the
+  steps and a hash, and the click with that hash does it only if nothing moved (`stack.basis-moved`).
+- Every file that shapes the project is hashed into the registry and the plan, and copied encrypted into the secret
+  store as `compose-snapshot` (at most 256 KB together): the compose files, the `.env` in the project folder (watched
+  even while there's none), each `env_file`, and the override and compose file names Compose would pick up by itself
+  (watched while absent too). A file that's there but can't be read is never taken as absent. Nothing is copied in
+  plain text. A compose file that uses `include`,
+  `extends` from another file or `label_file`, or a project started with `--env-file`, isn't adopted, since Rigging
+  wouldn't see those files change. `stack.release` forgets the entry and the copy. Neither op changes Docker.
+- Adding an allowed folder or removing a protected image you added needs a working alert target, warns it at once and
+  waits 15 minutes on the agent's clock. It only takes effect if that warning was delivered; a warning lost in a
+  restart is sent again and the wait starts over. Removing a folder or adding a protected image applies at once. The
+  built-in protected images (Rigging, its agent and socket proxy, Arcane, HomePort, SHIP, Vaultwarden) can't be
+  removed.
+- The agent probes which write calls its Docker path lets through, on a random name. It first asks Docker that no
+  container or network has it, and sends no write otherwise. The proxy's 403 means blocked, Docker's 404 means
+  allowed, and a change is alerted. The NAS keeps its GET-only proxy, so it shows "writes not available".
 
 ## DNS writes (optional)
 
@@ -344,20 +359,25 @@ other's keys.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
 - `dns.follow` (dynamic DNS) rewrites one A record from one IPv4 address to another. The agent refuses it unless both
   addresses are public unicast IPv4 (not local, private, CGNAT, multicast, reserved, documentation or 6to4 relay),
+  the new address is this network's own as the agent reads it itself (below),
   the record holds exactly the first address (checked with the record's ETag, never a CNAME), and the record is either
   Rigging's own (its mark checks out) or on the agent's own follow list. The apex and wildcards are allowed. The TTL
   and any other metadata on the record set are kept, and a record that isn't Rigging's stays without Rigging's mark.
   DuckDNS names move only when they are names the agent manages.
 - `dns.keep` asks for a record Rigging didn't make to go on that follow list, or takes it off. The agent stores the
-  list in its state directory (`dns-follow.json`) and only takes a single-address A record on a public IPv4 address in
-  one of its Azure zones. The web side asks for a step-up and audits the tick, but that is not what stops a compromised
-  control plane, which could send `dns.keep` itself. What stops it is on the agent: a new keep is refused unless the
-  host's own alerts (`AgentAlerts`) have a working target, it is alerted there at once, and it only takes effect 15
-  minutes later on the agent's clock (the time asked is stored, so restarting the agent doesn't shorten the wait), with
-  a second alert when it does. Until then, unticking it (or pressing Cancel on the card) drops it at once. Removing a
-  name is always immediate. So adding a name is never silent, and the admin has 15 minutes to stop it before
-  `dns.follow` may touch the record. Reading the list (`dns.follow.list`) is read-only. The control plane asks for moves
-  only after reading the same new address twice, at most once an hour, and every move is a tier-0 alert.
+  list in its state directory (`dns-follow.json`) and only takes a single-address A record on this network's own public
+  address, in one of its Azure zones. The web side asks for a step-up and audits the tick, but the checks that count are
+  the agent's. A new keep also needs a working target for the host's own alerts (`AgentAlerts`), is alerted there at
+  once, and only takes effect 15 minutes later on the agent's clock (the time asked is stored, so restarting the agent
+  doesn't shorten the wait), with a second alert when it does. Until then, unticking it (or pressing Cancel on the card)
+  drops it at once. Removing a name is always immediate. Those alerts are a warning for the admin, not the guard: the
+  alert target is one of the host's settings, which Rigging can change. Reading the list (`dns.follow.list`) is
+  read-only. The control plane asks for moves only after reading the same new address twice, at most once an hour, and
+  every move is a tier-0 alert.
+- **This network's address**, for `dns.follow` and `dns.keep`: the agent asks `api.ipify.org`, `checkip.amazonaws.com`
+  and `ipv4.icanhazip.com` itself (HTTPS, no redirects, never a local address), and two have to give the same public
+  IPv4 address. Nothing Rigging sends counts, neither an address service's URL nor a router connection. When the agent
+  can't confirm the address, it refuses and says why.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
   the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the

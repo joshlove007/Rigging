@@ -67,12 +67,13 @@ public static class HostHealthCheck
     }
 
     /// <summary>The ones that need someone to look, for Attention.</summary>
-    public static IReadOnlyList<HostHealthItem> Problems(HostFacts? facts, AgentClock? clock, bool connected) =>
-        [.. Evaluate(facts, clock, connected).Where(i => i.Tone is Tone.Warn or Tone.Bad)];
+    /// <param name="memoryConfirmed">Whether low memory was read twice in a row; one low reading alone isn't shown.</param>
+    public static IReadOnlyList<HostHealthItem> Problems(HostFacts? facts, AgentClock? clock, bool connected, bool memoryConfirmed = true) =>
+        [.. Evaluate(facts, clock, connected).Where(i => (i.Tone is Tone.Warn or Tone.Bad) && (memoryConfirmed || i.Key != "memory"))];
 
     /// <summary>A host's health problems as Attention items, each linking to the host page.</summary>
-    public static IEnumerable<Issue> Issues(string hostId, string hostName, HostFacts? facts, AgentClock? clock, bool connected) =>
-        Problems(facts, clock, connected).Select(i =>
+    public static IEnumerable<Issue> Issues(string hostId, string hostName, HostFacts? facts, AgentClock? clock, bool connected, bool memoryConfirmed = true) =>
+        Problems(facts, clock, connected, memoryConfirmed).Select(i =>
             new Issue(i.Tone, $"{hostName}: {LowerFirst(i.Title)}", i.Detail, Links.Host(hostId), "Open host"));
 
     private static string LowerFirst(string text) =>

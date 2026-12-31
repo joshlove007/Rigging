@@ -160,8 +160,9 @@ internal sealed partial class LibraryInstaller
         }
 
         // What was checked had none of these. If it runs with one, something changed it on the way.
-        if ((await ContainersAsync(project, ct)).Any(c => c.Risk is { Privileged: true } or { HostNetwork: true } or { HostPid: true }
-            or { DockerSocketMounted: true } or { Devices: true } || c.Risk.CapAdd.Count > 0))
+        var containers = await ContainersAsync(project, ct);
+        if (containers.Any(c => c.Risk is { Privileged: true } or { HostNetwork: true } or { HostPid: true }
+                or { DockerSocketMounted: true } or { Devices: true } || c.Risk.CapAdd.Count > 0 || Loose(c, containers)))
         {
             Alert?.Invoke(new AgentAlert("deployed app has powers Rigging refused",
                 $"{project} is running with more access to this host than the compose file Rigging checked. Stop it in Arcane and check what changed it."));
@@ -170,6 +171,14 @@ internal sealed partial class LibraryInstaller
 
         return done;
     }
+
+    // The newer flags. Sharing another service's network is allowed, so only a container outside the app counts.
+    private static bool Loose(ContainerInfo container, List<ContainerInfo> own) =>
+        container.Risk is { HostIpc: true } or { HostUserns: true } or { HostCgroup: true } or { ContainerPid: true }
+            or { IpcContainer: not null }
+        || container.Risk.Unconfined is { Count: > 0 }
+        || (container.Risk.NetworkContainer is { } joined
+            && !own.Any(o => o.Name == joined || o.Id.StartsWith(joined, StringComparison.Ordinal)));
 
     // HasFiles means anything but empty folders, such as the ones an earlier try left.
     internal static FolderState Look(string path)

@@ -112,7 +112,14 @@
                 @foreach (var change in status.Pending)
                 {
                     <div class="d-flex align-center gap-2">
-                        <span>@Words(change) at @change.EffectiveAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)</span>
+                        @if (change.Warning == AgentAlertWarnings.Failed)
+                        {
+                            <span>@Words(change): the warning couldn't be delivered, so this won't happen. Check the alert target, then ask again.</span>
+                        }
+                        else
+                        {
+                            <span>@Words(change) at @change.EffectiveAt.ToLocalTime().ToString("t", CultureInfo.CurrentCulture)@(change.Warning == AgentAlertWarnings.Sending ? ", once its warning is delivered" : "")</span>
+                        }
                         <MudButton Variant="Variant.Text" Size="Size.Small" Disabled="_busy" OnClick="() => ChangeAsync(change.Kind, change.Value, cancel: true)">Cancel</MudButton>
                     </div>
                 }

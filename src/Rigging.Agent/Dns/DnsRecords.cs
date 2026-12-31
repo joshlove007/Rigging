@@ -25,6 +25,9 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     /// <summary>More connections than the first one.</summary>
     internal ConnectionStore? Connections { get; init; }
 
+    /// <summary>How this agent reads its network's public address. Without it, nothing follows the address.</summary>
+    internal HomeAddress? Home { get; init; }
+
     /// <summary>DuckDNS names count as zones of their own when this is set.</summary>
     internal DuckDns? Duck { get; init; }
 
@@ -129,6 +132,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     {
         _duck.Dispose();
         handler.Dispose();
+        Home?.Dispose();
     }
 
     public static HttpMessageHandler CreateHandler() => new SocketsHttpHandler { AllowAutoRedirect = false };
@@ -303,12 +307,6 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         }
     }
 
-    /// <summary>
-    /// Dynamic DNS: moves one A record from <see cref="DnsFollowArgs.From"/> to <see cref="DnsFollowArgs.To"/>, whoever
-    /// made it, the zone apex and wildcards included. Only while it holds exactly <c>From</c> (checked against the
-    /// record's ETag, so a change made meanwhile wins), never a CNAME or a record with several addresses. A DuckDNS name
-    /// moves only while it resolves to exactly <c>From</c>.
-    /// </summary>
     private string FollowPath => Path.Combine(stateDirectory, "dns-follow.json");
 
     private readonly Lock _followLock = new();
@@ -388,10 +386,21 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         return new(state.Names, [.. state.Pending.Select(p => p with { At = p.RequestedAt + KeepDelay })]);
     }
 
+    // Why dns.follow or dns.keep can't use this address, or null when the agent itself reads it as this network's.
+    private async Task<string?> NotHomeAsync(IPAddress address, CancellationToken ct)
+    {
+        var (home, problem) = Home is null
+            ? (null, "This host's agent can't check this network's public IP address.")
+            : await Home.ReadAsync(ct);
+        return home is null ? $"{problem} The record was left alone."
+            : home.Equals(address) ? null
+            : $"This host's agent reads this network's public IP address as {home}, not {address}, so the record was left alone.";
+    }
+
     /// <summary>
     /// <c>dns.keep</c>: asks for an A record Rigging didn't make to go on this agent's dynamic DNS list, or takes it off
-    /// (and cancels a waiting one) at once. Only a single-address A record on a public IPv4 address in one of the agent's
-    /// Azure zones can be asked for, the apex and wildcards included, and only while this host's own alerts work: the
+    /// (and cancels a waiting one) at once. Only a single-address A record on this network's own public address (as the
+    /// agent reads it, <see cref="HomeAddress"/>) in one of the agent's Azure zones can be asked for, the apex and wildcards included, and only while this host's own alerts work: the
     /// request is alerted there, waits <see cref="KeepDelay"/>, and is alerted again when it takes effect.
     /// </summary>
     public async Task<DnsChange> KeepAsync(DnsKeepArgs args, CancellationToken ct)
@@ -420,6 +429,18 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 if (await azure.GetAsync("A", name, ct) is not { Target: { } target } || !IPAddress.TryParse(target, out var at) || !IsPublicV4(at))
                 {
                     return Result(DnsStates.Refused, fqdn, $"{fqdn} isn't an A record on one public IPv4 address.");
+                }
+
+                bool listed;
+                lock (_followLock)
+                {
+                    var state = ReadFollow();
+                    listed = state.Names.Contains(fqdn) || state.Pending.Any(p => p.Name == fqdn);
+                }
+
+                if (!listed && await NotHomeAsync(at, ct) is { } why)
+                {
+                    return Result(DnsStates.Refused, fqdn, why);
                 }
             }
         }
@@ -478,6 +499,13 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     /// <summary>For tests only: their example addresses are documentation ones.</summary>
     internal static bool AllowDocumentationAddresses { get; set; }
 
+    /// <summary>
+    /// <c>dns.follow</c> (dynamic DNS): moves one A record from <see cref="DnsFollowArgs.From"/> to
+    /// <see cref="DnsFollowArgs.To"/>, the zone apex and wildcards included. Only to this network's public address as the
+    /// agent reads it itself, only while the record holds exactly <c>From</c> (checked against its ETag, so a change made
+    /// meanwhile wins), never a CNAME or a record with several addresses. A DuckDNS name moves only while it resolves to
+    /// exactly <c>From</c>.
+    /// </summary>
     public async Task<DnsChange> FollowAsync(DnsFollowArgs args, CancellationToken ct)
     {
         DnsChange Result(string state, string message) => new(state, args.Name, "A", args.To, message);
@@ -506,6 +534,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 if (v4.Count != 1 || !v4[0].Equals(from))
                 {
                     return Result(DnsStates.Refused, $"{duck.Zone} doesn't point at {from} any more, so it was left alone.");
+                }
+
+                if (await NotHomeAsync(to, ct) is { } why)
+                {
+                    return Result(DnsStates.Refused, why);
                 }
 
                 using var writing = new CancellationTokenSource(WriteLimit);
@@ -555,6 +588,11 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
             if (!ours && !FollowList().Contains(fqdn))
             {
                 return Result(DnsStates.Refused, $"{fqdn} isn't Rigging's and isn't on this host's dynamic DNS list, so it was left alone.") with { Name = fqdn };
+            }
+
+            if (await NotHomeAsync(to, ct) is { } why)
+            {
+                return Result(DnsStates.Refused, why) with { Name = fqdn };
             }
 
             var tag = ours ? Mark(dns.Zone, "A", name, to.ToString(), current.Ttl) : null;
