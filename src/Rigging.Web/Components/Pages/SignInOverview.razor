@@ -12,14 +12,7 @@
         Who can become a Rigging admin is set up per provider on the sign-in page; links, approvals and the emergency switch
         are made with the admin command (<code>admin link</code>, <code>admin approve</code>, <code>admin sso off</code>).
     </MudText>
-    <Rigging.Web.Components.Tokens.TopLevelOnly>
-        <ChildContent>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/settings/sign-in" Class="mb-4">Manage sign-in</MudButton>
-        </ChildContent>
-        <Otherwise>
-            <a class="rg-button rg-button-link" href="/settings/sign-in" target="_blank" rel="noopener">Open sign-in settings in a new tab</a>
-        </Otherwise>
-    </Rigging.Web.Components.Tokens.TopLevelOnly>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/settings/sign-in" Class="mb-4">Manage sign-in</MudButton>
 
     @if (_ssoOff)
     {
@@ -48,7 +41,7 @@
         </thead>
         <tbody>
             <tr>
-                <td>Local (break-glass)</td>
+                <td>Local account</td>
                 <td>On, @(SignIn.LocalNetworks is null ? "from anywhere" : "local network only")</td>
                 <td>Not used</td>
                 <td>@Names(_local)</td>

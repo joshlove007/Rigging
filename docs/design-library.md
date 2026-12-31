@@ -1,10 +1,10 @@
 # Rigging Library design: one-click installs
 
 **Status: Proposed, 2026-12-22.** The suite-scope questions were signed off by the Suite chat the same day
-(Library §10); the rest is proposed for Josh's review. It builds on the agreed v0 design ([design.md](design.md)) and on the v1 "Wire this app" design
+(Library §10); the rest is proposed for the owner's review. It builds on the agreed v0 design ([design.md](design.md)) and on the v1 "Wire this app" design
 ([design-v1.md](design-v1.md), PR #38; this design merges after it).
 "§5.3" points into design.md, "v1 §3" into design-v1.md, and "Library §3" here. The scope is "Rigging scope v2"
-(approved by Josh 2026-12-22) with its trims of the same day, plus the gate split in #49: the Library starts now, in
+(approved by the owner 2026-12-22) with its trims of the same day, plus the gate split in #49: the Library starts now, in
 parallel with OwnWaters suite v1, is admin-only, and comes first in the roadmap, with installs through Arcane and
 14 curated recipes. The few places where this changes v0 or v1 are listed in Library §1.1.
 
@@ -15,9 +15,9 @@ server with every change reviewed and audited. For a homelabber it means a new a
 evening of compose files. Both get the same thing: nothing changes on the host until a person approves exactly what
 will run.
 
-**The milestones in two sentences.** First, on josh-NAS: Josh installs Forgejo from the Library, answers three
+**The milestones in two sentences.** First, on the NAS: the owner installs Forgejo from the Library, answers three
 questions, approves on the host and in HomePort, and within ten minutes Arcane has deployed it,
-`https://git.josh-nas.com` works through HomePort's gate, its database password was generated on the NAS and never
+`https://git.example.com` works through HomePort's gate, its database password was generated on the NAS and never
 shown, and it publishes no port. Then, on a bare Docker host with only Rigging: the same recipe and plan shape,
 deployed by the agent, and served by a Caddy that Rigging set up because the host had no proxy, with a certificate,
 Forgejo's own sign-in, and its first-run page reachable only from the LAN until the admin finishes setup.
@@ -38,9 +38,9 @@ Forgejo's own sign-in, and its first-run page reachable only from the LAN until 
 | L10 | **Routes go through proxy adapters** (#49). The install targets whichever proxy the host has. The "built-in route" is the first proxy adapter's "no proxy yet" case: Rigging deploys Caddy | No proxy is assumed, and a bare host still gets a working app, as Cosmos manages |
 | L11 | **Who gets in is never Rigging's.** It's HomePort's access rules (in HomePort's proxy, or by forward auth to HomePort's `/auth/check`) or a third-party gate the admin already runs, wired per #49. Without one, apps use their own sign-in | Never a Rigging-built gate (#49) |
 | L12 | **Certificates: existing files now**, Let's Encrypt through lego in roadmap step 2 | One certificate owner from the start |
-| L13 | **Admin-only.** No app requests from non-admins | Josh, 2026-12-22 |
+| L13 | **Admin-only.** No app requests from non-admins | The owner, 2026-12-22 |
 | L14 | **Approval stays host CLI only** (v1 D4) | Nothing new to trust; other approval modes come later for every plan kind at once |
-| L15 | **Adapters one at a time**: Josh's own first, then the most popular, up to 3 to 5 per kind, each with contract tests, reads before writes (Library §4.6) | Josh's trim C |
+| L15 | **Adapters one at a time**: The owner's own first, then the most popular, up to 3 to 5 per kind, each with contract tests, reads before writes (Library §4.6) | The owner's trim C |
 
 ### 1.1 Changes to v0 and v1
 
@@ -79,7 +79,7 @@ category, tags) and filters for category, sign-in kind, source (Official, a thir
 development builds only) and **fits this host** (architecture, free memory and disk against the recipe's hints).
 
 A **card** shows the icon (dashboard-icons, as today), name, one line, a trust badge, the sign-in kind and a resource
-line ("about 1 GB RAM"). Installed apps carry "Installed on josh-NAS" and, when a newer recipe exists, "Update
+line ("about 1 GB RAM"). Installed apps carry "Installed on nas" and, when a newer recipe exists, "Update
 available". A recipe the host can't run stays visible but greyed, with the reason in words. The **detail page** says
 what will be installed before anyone clicks: services and images with versions, the data it keeps and where, backup
 hints, sign-in options, links to the upstream project and its license, the recipe's revision and signer, and "What
@@ -88,13 +88,13 @@ Rigging will do" in plain words.
 ### 2.2 The install form: at most three questions
 
 The host is picked on the card's Install button when there's more than one; it isn't a question. For Forgejo on
-josh-NAS:
+the NAS:
 
 | Question | Default | Choices |
 | --- | --- | --- |
-| Name | `git` . `josh-nas.com` | Any free name in a zone the host allows (v1 §2.1) |
+| Name | `git` . `example.com` | Any free name in a zone the host allows (v1 §2.1) |
 | Who gets in | **Admins only until you finish setup, then anyone (Forgejo asks for its own sign-in)** | The connected gate's choices: for HomePort, v1 §2.1's four (Anyone; People signed in to HomePort, group *X*; Only my home network; Admins only) |
-| Where should repositories live? | `/volume1/docker/forgejo` | A folder inside an allowed root (`policy.yaml`), never inside a project or stacks folder |
+| Where should repositories live? | `/path/to/docker/forgejo` | A folder inside an allowed root (`policy.yaml`), never inside a project or stacks folder |
 
 Name and Who gets in are always two of the three; a recipe adds at most one question of its own. Everything else has a
 default the plan shows, under **Options**: tab category (with HomePort), health check (on), and recipe options such as
@@ -114,29 +114,29 @@ executor and the proxy can do their parts.
 
 ### 2.3 One plan preview
 
-**Make plan** renders one plan, the same text the host CLI prints. On josh-NAS, where HomePort's proxy sits behind DSM:
+**Make plan** renders one plan, the same text the host CLI prints. On the NAS, where HomePort's proxy sits behind DSM:
 
 ```text
-Install Forgejo on josh-NAS          plan rp_8M2D  code 41F0-9A2C  expires 15:40  risk: Change (new app)
+Install Forgejo on nas          plan rp_8M2D  code 41F0-9A2C  expires 15:40  risk: Change (new app)
 Recipe forgejo 3 (Forgejo 13.x) from OwnWaters Library, signed by key 7C1E-0B44
 Executor: Arcane, agent 0      Proxy: HomePort (gate)
 
-On josh-NAS (you approve on the host)
+On nas (you approve on the host)
   1 + secrets   forgejo/db_password (readers: forgejo 1000, db 999), forgejo/secret_key, forgejo/internal_token
                 generated here, never shown
-  2 + network   rigging-forgejo (internal, 10.251.0.0/24, bridge rg-s0): homeport (edge)
+  2 + network   rigging-forgejo (internal, 10.21.0.0/24, bridge rg-s0): homeport (edge)
   3 + project   forgejo in Arcane: 2 services, compose sha256:5be0..., no published ports, no build
                 codeberg.org/forgejo/forgejo@sha256:1a2b...   docker.io/library/postgres@sha256:3c4d...
-                network forgejo_default 10.251.1.0/24 (bridge rg-s1)   data /volume1/docker/forgejo (new)
+                network forgejo_default 10.21.1.0/24 (bridge rg-s1)   data /path/to/docker/forgejo (new)
                 volume forgejo_pgdata (new)   Arcane auto-update off, auto-heal off (labels)
   4 ~ deploy    up through Arcane, pulls only the digests above; then checked from Docker against the plan
   5 ? health    forgejo and db report healthy in Docker (HTTP health comes once the route exists)
-  6 ? dns       git.josh-nas.com: covered by the * record (no change)
-  7 ? cert      *.josh-nas.com covers git.josh-nas.com, expires 2027-02-14 (check only)
+  6 ? dns       git.example.com: covered by the * record (no change)
+  7 ? cert      *.example.com covers git.example.com, expires 2027-02-14 (check only)
 In HomePort (you approve in HomePort)
-  8 + gate      git.josh-nas.com -> http://rg-forgejo:3000, Admins only (until you finish setup)
+  8 + gate      git.example.com -> http://rg-forgejo:3000, Admins only (until you finish setup)
   9 + tab       Forgejo in Development, new window
-Then on josh-NAS
+Then on nas
  10 ? ready     /api/healthz through the edge gives the gate's answer for Admins only (v1 §3.1)
  11 ? verify    nothing published, images, config and networks as planned, gate health, HomePort read-back
 ```
@@ -158,7 +158,7 @@ audit plus port forwards), the audit shows whether that forward exists, and a mi
 - **Progress.** Steps tick live, grouped by where they run: pulls show bytes, the deploy shows the manager's own log
   lines (Arcane streams them) as untrusted text, health shows tries left. Stuck states are words: "Arcane hasn't
   answered for 2 minutes; the agent is still waiting".
-- **Done.** "Forgejo is ready at https://git.josh-nas.com" with **Open**, and a first-run card: "Create your account
+- **Done.** "Forgejo is ready at https://git.example.com" with **Open**, and a first-run card: "Create your account
   now; the first account becomes Forgejo's admin. Only HomePort's Admins can reach it until you click **Finish
   setup**, which opens it to anyone, as you chose." Finish setup is a small follow-up plan. The app row on **Apps**
   says **wired**, from the Library, recipe revision 3.
@@ -298,7 +298,7 @@ Nothing else is removed or rewritten.
 - **Generated on the agent** with the OS's CSPRNG (`secret.generate`, §4.3), as one step of the approved plan. The plan
   carries names only (`forgejo/db_password`).
 - **Stored where the app reads them:** one file per secret per reading uid under the secrets root (§3; on the NAS
-  `/volume1/rigging/secrets/forgejo/`), mode 0400, owned by the reader, mounted read-only into that service only. Apps
+  `/path/to/rigging/secrets/forgejo/`), mode 0400, owned by the reader, mounted read-only into that service only. Apps
   read them through `*_FILE` variables or Docker secrets.
 - **Never shown, logged or sent:** not in plans, journal lines, events, API or MCP answers, or a manager's project
   files or API. The canary test (v1 §8) seeds every generated secret.
@@ -345,7 +345,7 @@ each host, never through a signed statement, because nothing remote may change h
 highest serial **per release key**, so a serial inflated with a stolen key doesn't lock out the genuine index once the
 key is replaced.
 
-**The key ceremony** (Josh, once, before the first signed release; Suite sign-off, 2026-12-22):
+**The key ceremony** (the owner, once, before the first signed release; Suite sign-off, 2026-12-22):
 
 1. **Generate, test and encrypt on the offline machine** (networking off; a live USB boot is fine), in one session:
    `openssl ecparam -name prime256v1 -genkey -noout -out release.key` and
@@ -354,18 +354,18 @@ key is replaced.
    `openssl dgst -sha256 -verify release.pub -signature t.sig t.txt`); then encrypt it
    (`openssl pkcs8 -topk8 -v2 aes-256-cbc -in release.key -out release.key.enc`), note
    `sha256sum release.key.enc`, and delete the plain `release.key`. The plain key never leaves that machine.
-2. **Vault first.** Carry only `release.key.enc` and `release.pub` on a USB stick to Josh's PC, store them in
+2. **Vault first.** Carry only `release.key.enc` and `release.pub` on a USB stick to the owner's PC, store them in
    Vaultwarden ("OwnWaters Library release key", attachments on a secure note) and confirm they read back
    (`Verified=True`). Keep one more copy of the `.enc` file offline. The passphrase goes on paper, kept apart from both
    copies and never in the vault, so the vault alone can't sign anything. Nothing is published until all of this
    exists.
 3. **Verify.** Download the vault copy and check its SHA-256 matches step 1's note. Record the key's fingerprint
    (SHA-256 of the public key's DER) in the Library repo (`keys/release.pub`) and in the default `policy.yaml`. Wipe
-   the USB stick and the copies on Josh's PC.
+   the USB stick and the copies on the owner's PC.
 4. **Each release** is signed on the offline machine, the only place the key is ever decrypted.
 5. **The CI freshness key** is made the same way but lives as a GitHub Actions secret in an environment limited to
    `main` and scheduled runs, with no required reviewer for the timestamp job, so the weekly re-signing never waits on
-   anyone. Any job that could touch the index needs Josh's approval. It's listed beside the release key.
+   anyone. Any job that could touch the index needs the owner's approval. It's listed beside the release key.
 **The agent checks for itself.** When a plan is offered, the agent fetches the catalog's index and timestamp from the
 URL in its policy (an outbound call, like its channel), so the control plane can't hold back a newer index. It refuses
 a serial lower than the highest it has seen (rollback), an expired timestamp for new installs (freeze), and a recipe
@@ -494,7 +494,7 @@ runs `up --no-start --pull never --no-build` and v1's create, inspect, start for
 waiting for `service_healthy` conditions. Nothing starts that wasn't inspected against the plan.
 
 The write path grows by exactly image pull and volume create. A path-and-method proxy can't tell that a pull names a
-digest, so the agent's own check is the real guard, as for creates. On josh-NAS, where Arcane deploys, the proxy keeps
+digest, so the agent's own check is the real guard, as for creates. On the NAS, where Arcane deploys, the proxy keeps
 refusing pulls. Private registries aren't supported in Library v1.
 
 ### 4.4 Manager auto-update and auto-heal
@@ -517,11 +517,11 @@ wouldn't undo that.
 
 ### 4.6 Adapters, one at a time
 
-Josh's rule (trim C): his own first, then the most popular, up to 3 to 5 per kind, added one at a time, each with
+The owner's rule (trim C): their own first, then the most popular, up to 3 to 5 per kind, added one at a time, each with
 contract tests against pinned versions and each shipping its read half before any write. Later adapters slot in
 between roadmap steps without blocking them. Where the Library touches each kind:
 
-| Kind | First (Josh's) | Then | What the Library needs from it |
+| Kind | First (the owner's) | Then | What the Library needs from it |
 | --- | --- | --- | --- |
 | Container manager | Arcane | Portainer, Komodo, Dockge (files), Dockhand (API, BSL 1.1) | `deploy`. Dockge has no deploy API, so on a Dockge host the executor is `docker` and Dockge only supplies `projects.location`: the agent writes the project into Dockge's folder and Dockge lists it |
 | Proxy (#49) | HomePort's proxy (v1), Caddy | Traefik, NPM, nginx, Cloudflare Tunnel; DSM read only (v1: never written) | A route for the name, and the TLS hand-off (Library §6) |
@@ -561,7 +561,7 @@ Per #49, routes and TLS are pluggable: Rigging writes routes through **proxy ada
 writing any, with a TLS hand-off in its contract. The proxy adapter contract itself is #49's to design; the Library
 only uses it. An install plan's route step targets the host's proxy, named in `policy.yaml`:
 
-- **HomePort's proxy:** the route is HomePort's part of the plan, as in Wire (josh-NAS today, with DSM as the TLS edge
+- **HomePort's proxy:** the route is HomePort's part of the plan, as in Wire (the NAS today, with DSM as the TLS edge
   in front).
 - **Caddy:** the agent's `route.upsert` on the Caddy admin API, in an approved plan.
 - **Later proxies** (Traefik, NPM, nginx, Cloudflare Tunnel) plug in the same way, one at a time. DSM stays read only.
@@ -610,7 +610,7 @@ Issuing and renewing certificates (Let's Encrypt through lego, DNS-01) is roadma
 agent manages uses **existing certificate files**: a certificate and key the admin puts in a root-owned folder,
 loaded by Caddy and watched by `cert.status`, which warns at 14 days. It's the "existing files" certificate adapter,
 built early. In step 2 an approved plan moves each zone to Rigging-issued certificates deployed to the proxy. Behind
-HomePort's proxy on josh-NAS, DSM's wildcard stays, checked as in v1 (D6).
+HomePort's proxy on the NAS, DSM's wildcard stays, checked as in v1 (D6).
 
 ### 6.5 Adding HomePort later
 
@@ -620,7 +620,7 @@ HomePort service token in Rigging's Settings (v1 §3.7). Then (decided, Suite si
 
 - **Routes move into HomePort's proxy first**, exactly as v1 §12's condition 1 says, never two proxies for one name.
   A one-time plan gives Caddy a catch-all that
-  passes every name it doesn't route to HomePort's gate, as DSM's catch-all does on josh-NAS, with HomePort's trusted
+  passes every name it doesn't route to HomePort's gate, as DSM's catch-all does on the NAS, with HomePort's trusted
   proxies set to `rigging-edge`'s address so source addresses (and `lan-only`) stay right. Then per app, a plan shaped
   like Wire: phase A attaches HomePort's gate to `rigging-<app>` (policy lists both edges while routes move, Library
   §1.1); HomePort's part imports the route (`gate.import`, `homeport-gate/1.1`, `open`, or Admins only (`gate`,
@@ -711,7 +711,7 @@ surface (minimum height 160, subjects `hostname`), a Library section and Library
 
 ## 9. Work packages and order
 
-The roadmap after Josh's trims: **(1) the Library and installs through Arcane** with the recipes of Library §3.6, then
+The roadmap after the owner's trims: **(1) the Library and installs through Arcane** with the recipes of Library §3.6, then
 the standalone path (direct Docker, and Caddy for hosts with no proxy); **(2)** certificate issue and renewal and the
 renewal calendar; **(3)** UniFi, read-only audit plus port forwards; **(4)** update policy; **(5)** suite bootstrap.
 Later adapters per kind (Library §4.6) and #49's work items slot in between, one at a time.
@@ -732,7 +732,7 @@ and saga contract) and WP2 (agent plan runtime) and reuse WP4's create, inspect,
 
 **First PR order:** LW1; LW2 and LW3 in parallel; LW5's read half; after v1's WP1 and WP2, LW4 and LW5's deploy half
 against Arcane in CI; LW7 for that path; a NAS pilot through Arcane and HomePort (`whoami`, then Forgejo), following
-the homelab rules and only when Josh says so, with the new `docker.subnetPool` and the host rule regenerated by hand
+the homelab rules and only when the owner says so, with the new `docker.subnetPool` and the host rule regenerated by hand
 first (Library §10, item 7); then LW6.
 
 ## 10. Decisions and defaults
@@ -745,7 +745,7 @@ first (Library §10, item 7); then LW6.
 2. **Starter recipes:** the 13 plus Arcane as the 14th ("add a container manager"), and `whoami` hidden for tests.
    SHIP is left out (its broker runs on a domain controller; it joins through bootstrap or the Linux broker), and so is
    Home Assistant while it needs host networking (Library §3.6).
-3. **Signing:** an offline release key plus a CI key that only signs 30-day timestamps, with Josh's one-time key
+3. **Signing:** an offline release key plus a CI key that only signs 30-day timestamps, with the owner's one-time key
    ceremony (Library §3.5). Unsigned local recipes work in development builds only, so the Arcane pilot isn't blocked
    on the ceremony.
 4. **HomePort arriving on a Caddy host:** routes move into HomePort's proxy first, exactly condition 1, never two
@@ -755,11 +755,11 @@ first (Library §10, item 7); then LW6.
 
 **Rigging-internal defaults, which stand:**
 
-6. **Arcane's key:** a dedicated Arcane user with a custom role on one Arcane agent, made by hand in Arcane by Josh
+6. **Arcane's key:** a dedicated Arcane user with a custom role on one Arcane agent, made by hand in Arcane by the owner
    and entered straight into the agent on the host, never Arcane's static admin key. It isn't kept in the vault: it's a
    host-root credential (Library §4.2), and it can be revoked and remade in Arcane at any time.
-7. **josh-NAS for the pilot:** a new `docker.subnetPool` in an unused range, `10.251.0.0/18` (64 networks, about 30
-   apps, 65 lines in the host rule; `10.250.0.0/16` already holds `homeport` and `arcane-internal`), the host rule
+7. **The NAS for the pilot:** a new `docker.subnetPool` in an unused range, `10.21.0.0/18` (64 networks, about 30
+   apps, 65 lines in the host rule; `10.20.0.0/16` already holds `homeport` and `arcane-internal`), the host rule
    regenerated and re-applied by hand once, after a backup; `library.dataRoot` and `library.stacksRoot` separate from
    Arcane's projects directory; image pulls still refused on the NAS's Docker proxy, since Arcane pulls there; a
    development build of the agent until the key ceremony is done.

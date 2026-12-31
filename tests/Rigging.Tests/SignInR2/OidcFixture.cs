@@ -54,8 +54,19 @@ public sealed partial class OidcFixture : IAsyncDisposable
                 builder.UseSetting(key, value);
             }
 
-            builder.ConfigureTestServices(services => services.AddSingleton(backchannel).AddSingleton<IStartupFilter, TestPeer>().AddSingleton<TimeProvider>(Time));
+            builder.ConfigureTestServices(services =>
+            {
+                services.AddSingleton(backchannel).AddSingleton<IStartupFilter, TestPeer>().AddSingleton<TimeProvider>(Time);
+                // Sign-ins never reach the real Microsoft Graph or a picture URL.
+                services.AddHttpClient<Rigging.Web.Auth.Profiles.AvatarHttp>().ConfigurePrimaryHttpMessageHandler(() => new NoPictures());
+            });
         });
+    }
+
+    private sealed class NoPictures : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
     }
 
     public RiggingFactory Root { get; } = new();

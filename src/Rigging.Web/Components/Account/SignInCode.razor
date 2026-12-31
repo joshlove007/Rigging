@@ -12,9 +12,9 @@
     }
     <form method="post" @formname="signin-code" @onsubmit="VerifyAsync" class="rg-signin-form">
         <AntiforgeryToken />
-        <label for="signin-code">Code from your authenticator app</label>
-        <input id="signin-code" name="Code" class="rg-signin-code" inputmode="numeric" autocomplete="one-time-code"
-               maxlength="8" required autofocus />
+        <label for="signin-code">Code from your authenticator app, or a recovery code</label>
+        <input id="signin-code" name="Code" class="rg-signin-code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false"
+               maxlength="11" required autofocus />
         <button type="submit" class="rg-button">Sign in</button>
     </form>
     <p class="rg-signin-links"><a href="@SignInPaths.SignIn">Start over</a></p>
@@ -59,7 +59,7 @@
                 _error = SignInMessages.TooMany;
                 break;
             default:
-                _error = SignInMessages.Failed;
+                _error = SignInMessages.WrongCode;
                 break;
         }
     }

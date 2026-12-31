@@ -5,7 +5,7 @@
 @inject SignInProviderStore Store
 @inject SignInSettings Settings
 @inject ISnackbar Snackbar
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject Rigging.Web.Hosting.PublicUrl PublicUrl
@@ -22,7 +22,7 @@ else
 {
     <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">@_stored.Name <span class="rg-muted">(@SignInSettingsPage.Kind(_stored.Preset))</span></MudText>
 
-    <Rigging.Web.Components.Tokens.TopLevelOnly>
+    <Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
         <ChildContent>
             <MudPaper Outlined="true" Class="pa-6 rg-settings">
                 <MudSwitch @bind-Value="_enabled" Color="Color.Primary" Label="On: show it on the sign-in page" />
@@ -31,9 +31,9 @@ else
                 {
                     <MudTextField @bind-Value="_tenant" Label="Tenant ID" HelperText="Directory (tenant) ID, a GUID from the Entra admin center's overview page." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
                 }
-                <MudTextField @bind-Value="_issuer" Label="@(IsEntra ? "Issuer (leave empty to use the tenant's)" : "Issuer")" Variant="Variant.Outlined" Class="mt-4" Immediate="true"
-                              Placeholder="@(IsEntra ? "https://login.microsoftonline.com/<tenant>/v2.0" : "https://idp.example.com")"
-                              HelperText="Exactly as the provider states it, not the discovery document's address." />
+                <MudTextField @bind-Value="_issuer" Label="@(IsEntra ? "Issuer (leave empty to use the tenant's)" : _stored.Preset == "ship" ? "SHIP address" : "Issuer")" Variant="Variant.Outlined" Class="mt-4" Immediate="true"
+                              Placeholder="@(IsEntra ? "https://login.microsoftonline.com/<tenant>/v2.0" : _stored.Preset == "ship" ? "https://ship.example.com" : "https://idp.example.com")"
+                              HelperText="@(_stored.Preset == "ship" ? "SHIP's address; in SHIP, under Settings, Apps, make a client for Rigging with the redirect URI below." : "Exactly as the provider states it, not the discovery document's address.")" />
                 <MudTextField @bind-Value="_clientId" Label="Client ID" Variant="Variant.Outlined" Class="mt-4" Immediate="true" autocomplete="off" />
 
                 <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Register these at the provider</MudText>
@@ -49,7 +49,7 @@ else
 
                 <MudSelect T="string" @bind-Value="_clientAuth" Label="Rigging proves itself with" Variant="Variant.Outlined" Class="mt-4">
                     <MudSelectItem Value="@("secret")">A client secret</MudSelectItem>
-                    @if (IsEntra || _stored.ClientAuth != "secret")
+                    @if (IsEntra || _stored.UsesCertificate)
                     {
                         <MudSelectItem Value="@("certificate")">A certificate Rigging makes (no secret to copy or leak)</MudSelectItem>
                     }
@@ -57,13 +57,16 @@ else
                     {
                         <MudSelectItem Value="@("private_key_jwt")">A signed key (private_key_jwt)</MudSelectItem>
                     }
+                    <MudSelectItem Value="@("none")">Nothing: a public client that uses PKCE alone</MudSelectItem>
                 </MudSelect>
                 @if (_clientAuth == "secret")
                 {
                     <MudTextField @bind-Value="_secret" Label="Client secret" InputType="InputType.Password" Variant="Variant.Outlined" Class="mt-4" autocomplete="off" Immediate="true"
                                   HelperText="@SecretHelp" />
+                    <MudTextField @bind-Value="_secretExpires" Label="Secret expires (optional)" InputType="InputType.Date" Variant="Variant.Outlined" Class="mt-4" Immediate="true"
+                                  HelperText="The date the provider shows; Sign-in warns 30 days before." ShrinkLabel="true" />
                 }
-                else
+                else if (_clientAuth != "none")
                 {
                     <div class="mt-4">
                         @if (_thumbprint is not null)
@@ -107,6 +110,19 @@ else
                 }
                 <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Add" OnClick="() => _groups.Add(new())" Class="mt-1">Add group</MudButton>
 
+                <MudSwitch @bind-Value="_autoCreate" Color="Color.Primary" Class="mt-4"
+                           Label="Create accounts for new people in these groups" />
+                <MudSwitch @bind-Value="_linkByName" Color="Color.Warning" Class="mt-2"
+                           Label="Link an existing local admin with the same user name at first sign-in" />
+                @if (_linkByName)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">
+                        Only with a group mapping and the provider's proof of MFA. The local admin then signs in here only (their
+                        password is removed); the last local admin is never taken over. Turn it on only when this provider's user
+                        names are yours to control.
+                    </MudAlert>
+                }
+
                 <MudSelect T="TwoFactorRule" @bind-Value="_twoFactor" Label="Two-factor" Variant="Variant.Outlined" Class="mt-4">
                     <MudSelectItem Value="TwoFactorRule.ProviderOrTotp">Accept the provider's proof of MFA, else ask for Rigging's code</MudSelectItem>
                     <MudSelectItem Value="TwoFactorRule.Provider">Require proof of MFA from the provider</MudSelectItem>
@@ -123,8 +139,21 @@ else
             <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
                 <MudText Typo="Typo.h6" HtmlTag="h2" Class="mb-4">Advanced</MudText>
                 <MudTextField @bind-Value="_scopes" Label="Scopes" HelperText="Space-separated; openid is always asked for." Variant="Variant.Outlined" Immediate="true" />
+                @if (IsEntra && !(_scopes ?? string.Empty).Contains("User.Read", StringComparison.OrdinalIgnoreCase))
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mt-2">For Microsoft profile pictures, add <code>User.Read</code> to the scopes.</MudAlert>
+                }
                 <MudTextField @bind-Value="_pins" Label="Pinned signing keys (optional)" HelperText="RFC 7638 thumbprints, space-separated. Settings lists keys that aren't pinned." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+                <MudTextField @bind-Value="_discovery" Label="Discovery URL (optional)" HelperText="Only when the discovery document isn't at the issuer's /.well-known/openid-configuration." Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
                 <MudSwitch @bind-Value="_signOut" Color="Color.Primary" Label="Signing out of Rigging signs out at the provider too" Class="mt-4" />
+                @if (!IsEntra)
+                {
+                    <MudSwitch @bind-Value="_backChannel" Color="Color.Primary" Label="Back-channel logout: the provider can end Rigging sessions" />
+                    @if (_backChannel && PublicUrl.IsConfigured)
+                    {
+                        <MudTextField T="string" Value="@PublicUrl.For(OidcBackChannelLogout.PathFor(_stored.Id)).AbsoluteUri" Label="Back-channel logout URI" ReadOnly="true" Variant="Variant.Outlined" Class="mt-2" />
+                    }
+                }
             </MudPaper>
 
             @if (_message is { } message)
@@ -167,7 +196,12 @@ else
     private TwoFactorRule _twoFactor;
     private string? _scopes;
     private string? _pins;
+    private string? _discovery;
+    private bool _linkByName;
     private bool _signOut;
+    private bool _autoCreate = true;
+    private bool _backChannel;
+    private string? _secretExpires;
     private string? _thumbprint;
     private string? _expires;
     private (bool Ok, string Text)? _message;
@@ -202,7 +236,12 @@ else
         _groups = [.. p.GroupMappings.Keys.Select(g => new GroupRow { Name = g })];
         _scopes = string.Join(' ', p.Scopes);
         _pins = string.Join(' ', p.PinnedKeys);
-        using var certificate = p.ClientAuth == "secret" ? null : Store.Certificate(p);
+        _discovery = p.DiscoveryUrl;
+        _linkByName = p.LinkByUserName;
+        _autoCreate = p.AutoCreate;
+        _backChannel = p.BackChannelLogout;
+        _secretExpires = p.SecretExpires?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        using var certificate = p.UsesCertificate ? Store.Certificate(p) : null;
         _thumbprint = certificate?.Thumbprint;
         _expires = certificate?.NotAfter.ToUniversalTime().ToString("d MMM yyyy", CultureInfo.InvariantCulture);
     }
@@ -226,14 +265,19 @@ else
             Enabled = _enabled,
             Name = Text(_name) ?? Id,
             TenantId = IsEntra ? Text(_tenant) : null,
-            Issuer = Text(_issuer),
             ClientId = Text(_clientId),
             ClientAuth = _clientAuth,
-            GroupClaim = Text(_groupClaim) ?? (IsEntra ? "roles" : "groups"),
+            GroupClaim = Text(_groupClaim) ?? ProviderPreset.Find(_stored!.Preset)?.DefaultGroupClaim ?? "groups",
             GroupMappings = groups,
             TwoFactor = _twoFactor,
             Scopes = Words(_scopes) is { Count: > 0 } scopes ? scopes : ["openid", "profile", "email"],
             PinnedKeys = Words(_pins),
+            DiscoveryUrl = Text(_discovery),
+            LinkByUserName = _linkByName,
+            AutoCreate = _autoCreate,
+            BackChannelLogout = !IsEntra && _backChannel,
+            SecretExpires = DateOnly.TryParseExact(_secretExpires, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var expiry) ? expiry : null,
+            Issuer = _stored.Preset == "ship" && Text(_issuer) is { } ship ? ShipSignIn.Origin(ship) ?? ship : Text(_issuer),
             SignOutAtProvider = _signOut,
         };
     }
@@ -294,10 +338,10 @@ else
 
     private async Task CreateCertificateAsync()
     {
-        if ((_thumbprint is not null || _stored?.Enabled == true) && await Dialogs.ShowMessageBoxAsync(
+        if ((_thumbprint is not null || _stored?.Enabled == true) && !await Confirm.AskAsync(
                 "Use a new certificate?",
                 "It's used at once: sign-in with this provider stops working until the new certificate is uploaded to it.",
-                yesText: "Create", cancelText: "Cancel") != true)
+                "Create", "Cancel"))
         {
             return;
         }

@@ -20,22 +20,32 @@ internal sealed partial class DirectorySignIn(
 {
     public const string BindPasswordPurpose = "Rigging.Settings.LdapBindPassword";
 
-    public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl)
+    public async Task<SignInResult> CheckPasswordAsync(HttpContext http, string? userName, string? password, string? returnUrl, bool? remember = null)
     {
         var ldap = settings.Ldap;
         var login = userName?.Trim();
         // An empty password would be an "unauthenticated bind", which the directory answers with success.
         if (!ldap.Enabled || string.IsNullOrEmpty(password) || string.IsNullOrEmpty(login) || login.Length > 256)
         {
-            return await flow.CheckPasswordAsync(http, userName, password, returnUrl);
+            return await flow.CheckPasswordAsync(http, userName, password, returnUrl, remember);
         }
 
         var ct = http.RequestAborted;
         var name = AdminNames.Normalize(login);
         var sso = await SsoSwitch.ReadAsync(db, ct);
-        if (sso.Off || (name is not null && await db.Admins.AnyAsync(a => a.UserName == name && a.PasswordHash != null, ct)))
+        var localAccount = name is not null && await db.Admins.AnyAsync(a => a.UserName == name && a.PasswordHash != null, ct);
+        if (localAccount && ldap.DirectoryOnly && !sso.Off && await ReachableAsync(ldap, ct))
         {
-            return await flow.CheckPasswordAsync(http, userName, password, returnUrl);
+            // "Directory only": local passwords stand in only while the directory can't be reached (break-glass). Throttled
+            // like any password, so this answer doesn't give local names away.
+            return throttle.StartPassword(http, name!) is null
+                ? SignInResult.Limited
+                : await FailedAsync(http, $"admin {name}: local passwords are off while the directory answers");
+        }
+
+        if (sso.Off || localAccount)
+        {
+            return await flow.CheckPasswordAsync(http, userName, password, returnUrl, remember);
         }
 
         var started = time.GetUtcNow();
@@ -44,77 +54,18 @@ internal sealed partial class DirectorySignIn(
             return SignInResult.Limited;
         }
 
-        if (LdapSettings.From(ldap.Hosts) is not { } server || ldap.BaseDn is null || ldap.BindUsername is null ||
-            BindPassword(ldap, protection) is not { } bindPassword)
+        var (person, id, failure) = await VerifyAsync(ldap, login, password, ct);
+        if (person is null)
         {
-            return await FailedAsync(http, "LDAP sign-in isn't completely set up");
+            return await FailedAsync(http, failure!);
         }
 
-        // A few at a time: a slow directory mustn't tie up every thread.
-        if (!await failures.Gate.WaitAsync(TimeSpan.FromSeconds(5), ct))
-        {
-            return await FailedAsync(http, "the directory is busy");
-        }
-
-        LdapPerson person;
-        Guid id;
-        try
-        {
-            // A refused search password isn't retried by every visitor, which would lock that account.
-            var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{string.Join(' ', ldap.Hosts)}\n{ldap.BindUsername}\n{bindPassword}")));
-            if (failures.SearchRefused(account))
-            {
-                return await FailedAsync(http, "the directory refused the search account's password; fix it in Settings > Sign-in");
-            }
-
-            // Not cancelled with the request: the slot is held until the directory has answered.
-            var lookup = new LdapLookup(null, login, ldap.BaseDn, IncludePhoto: false, ["sAMAccountName"], new LdapGroupQuery(Nested: true));
-            var found = await gateway.BindAsync(server, ldap.BindUsername, bindPassword, lookup, CancellationToken.None);
-            if (found.Status != LdapBindStatus.Ok)
-            {
-                LogDirectory(logger, found.Status, found.Error);
-                if (found.Status == LdapBindStatus.InvalidCredentials)
-                {
-                    failures.RefuseSearch(account);
-                }
-
-                return await FailedAsync(http, "the directory couldn't be searched");
-            }
-
-            if (found.Person is not { DirectoryObjectId: { } objectId, Dn.Length: > 0 } entry)
-            {
-                return await FailedAsync(http, "no such directory account");
-            }
-
-            (person, id) = (entry, objectId);
-
-            // Kept low, across all addresses, so this form can't lock the account in the domain.
-            if (!failures.TryReserve(id, ldap.MaxFailuresPerName))
-            {
-                return await FailedAsync(http, $"directory account {id}: too many wrong passwords");
-            }
-
-            var bound = await gateway.BindAsync(server, person.Dn, password, null, CancellationToken.None);
-            if (bound.Status != LdapBindStatus.Ok)
-            {
-                LogDirectory(logger, bound.Status, bound.Error);
-                return await FailedAsync(http, $"directory account {id}: the directory didn't accept the password");
-            }
-
-            failures.Release(id);
-        }
-        finally
-        {
-            failures.Gate.Release();
-        }
-
-        var groups = person.Groups is { Truncated: false } read
-            ? new GroupList([.. read.Items.SelectMany(g => g.Names.Append(LdapNames.NormalizeDn(g.Dn)))], false)
-            : new GroupList([], true);
+        var groups = GroupsOf(person);
         var outcome = await external.CompleteAsync(http, new ExternalIdentity(
-            AdminOrigins.Ldap, AdminOrigins.Ldap, id.ToString("D"),
-            person.Values?.GetValueOrDefault("sAMAccountName") is [var sam, ..] ? sam : login,
-            groups, MfaProven: false, started, sso.Generation, returnUrl));
+            AdminOrigins.Ldap, AdminOrigins.Ldap, id.ToString("D"), NameOf(person, login),
+            groups, MfaProven: false, started, sso.Generation, returnUrl,
+            Profile: new Profiles.ProviderProfile(person.DisplayName, person.Email, person.Photo is { } photo ? _ => Task.FromResult<byte[]?>(photo) : null),
+            Remember: remember));
         if (outcome is not (ExternalOutcome.NeedsCode or ExternalOutcome.NeedsSetup))
         {
             return SignInResult.Failed;
@@ -123,6 +74,156 @@ internal sealed partial class DirectorySignIn(
         attempt.Succeeded();
         return outcome == ExternalOutcome.NeedsSetup ? SignInResult.NeedsSetup : SignInResult.NeedsCode;
     }
+
+    /// <summary>Checks a name and password against the directory and reads the person, or says why not.</summary>
+    public async Task<(LdapPerson? Person, Guid Id, string? Failure)> VerifyAsync(LdapSignIn ldap, string login, string password, CancellationToken ct)
+    {
+        if (LdapSettings.From(ldap.Hosts, ldap.StartTls, ldap.DirectoryType) is not { } server || ldap.BaseDn is null ||
+            (!ldap.DirectBind && ldap.BindUsername is null))
+        {
+            return (null, default, "LDAP sign-in isn't completely set up");
+        }
+
+        string? bindPassword = null;
+        if (!ldap.DirectBind && (bindPassword = BindPassword(ldap, protection)) is null)
+        {
+            return (null, default, "LDAP sign-in isn't completely set up");
+        }
+
+        // A few at a time: a slow directory mustn't tie up every thread.
+        if (!await failures.Gate.WaitAsync(TimeSpan.FromSeconds(5), ct))
+        {
+            return (null, default, "the directory is busy");
+        }
+
+        try
+        {
+            return ldap.DirectBind
+                ? await DirectAsync(ldap, server, login, password)
+                : await SearchAndBindAsync(ldap, server, bindPassword!, login, password);
+        }
+        finally
+        {
+            failures.Gate.Release();
+        }
+    }
+
+    // Not cancelled with the request: the slot is held until the directory has answered.
+    private async Task<(LdapPerson?, Guid, string?)> SearchAndBindAsync(LdapSignIn ldap, LdapSettings server, string bindPassword, string login, string password)
+    {
+        // A refused search password isn't retried by every visitor, which would lock that account.
+        var account = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{string.Join(' ', ldap.Hosts)}\n{ldap.BindUsername}\n{bindPassword}")));
+        if (failures.SearchRefused(account))
+        {
+            return (null, default, "the directory refused the search account's password; fix it in Settings > Sign-in");
+        }
+
+        var found = await gateway.BindAsync(server, ldap.BindUsername!, bindPassword, Lookup(ldap, null, login, null), CancellationToken.None);
+        if (found.Status != LdapBindStatus.Ok)
+        {
+            LogDirectory(logger, found.Status, found.Error);
+            if (found.Status == LdapBindStatus.InvalidCredentials)
+            {
+                failures.RefuseSearch(account);
+            }
+
+            return (null, default, "the directory couldn't be searched");
+        }
+
+        if (found.Person is not { DirectoryObjectId: { } id, Dn.Length: > 0 } person)
+        {
+            return (null, default, "no such directory account");
+        }
+
+        // Kept low, across all addresses, so this form can't lock the account in the domain.
+        if (!failures.TryReserve(id, ldap.MaxFailuresPerName))
+        {
+            return (null, default, $"directory account {id}: too many wrong passwords");
+        }
+
+        var bound = await gateway.BindAsync(server, person.Dn, password, null, CancellationToken.None);
+        if (bound.Status != LdapBindStatus.Ok)
+        {
+            LogDirectory(logger, bound.Status, bound.Error);
+            return (null, default, $"directory account {id}: the directory didn't accept the password");
+        }
+
+        failures.Release(id);
+        return (person, id, null);
+    }
+
+    // HomePort's direct bind. The entry read is the very one that was bound: by its DN, else by the bound UPN or name.
+    private async Task<(LdapPerson?, Guid, string?)> DirectAsync(LdapSignIn ldap, LdapSettings server, string login, string password)
+    {
+        // A name with its own domain or DN parts could bind as one account and read another.
+        if (login.IndexOfAny(['@', '\\', ',', '=', '+', '"', '<', '>', ';', '*', '(', ')', '\0']) >= 0 || login.StartsWith('#'))
+        {
+            return (null, default, "not a directory user name");
+        }
+
+        var bindName = (ldap.UserPrefix ?? string.Empty) + login + (ldap.UserSuffix ?? string.Empty);
+        var key = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(login.ToLowerInvariant())).AsSpan(0, 16));
+        if (!failures.TryReserve(key, ldap.MaxFailuresPerName))
+        {
+            return (null, default, "too many wrong passwords for this name");
+        }
+
+        // The account name in the very name that was bound, so a prefix can't point the groups at somebody else.
+        var account = bindName[(bindName.IndexOf('\\', StringComparison.Ordinal) + 1)..];
+        var lookup = bindName.Contains('=', StringComparison.Ordinal) ? Lookup(ldap, bindName, login, null)
+            : bindName.Contains('@', StringComparison.Ordinal) ? Lookup(ldap, null, login, $"(userPrincipalName={LdapFilter.Escape(bindName)})")
+            : Lookup(ldap, null, login, $"(sAMAccountName={LdapFilter.Escape(account)})");
+        var bound = await gateway.BindAsync(server, bindName, password, lookup, CancellationToken.None);
+        if (bound.Status != LdapBindStatus.Ok)
+        {
+            LogDirectory(logger, bound.Status, bound.Error);
+            return (null, default, "the directory didn't accept the password");
+        }
+
+        failures.Release(key);
+        return bound.Person is { DirectoryObjectId: { } id } person ? (person, id, null) : (null, default, "the account couldn't be read");
+    }
+
+    private static LdapLookup Lookup(LdapSignIn ldap, string? dn, string login, string? filter) =>
+        new(dn, login, ldap.BaseDn!, IncludePhoto: true, ["sAMAccountName", "uid"], new LdapGroupQuery(Nested: true), filter);
+
+    // One probe at a time, remembered briefly, and apart from the sign-in slots, so a busy form can't look like an outage.
+    private async Task<bool> ReachableAsync(LdapSignIn ldap, CancellationToken ct)
+    {
+        if (LdapSettings.From(ldap.Hosts, ldap.StartTls, ldap.DirectoryType) is not { } server)
+        {
+            return false;
+        }
+
+        await failures.Probe.WaitAsync(ct);
+        try
+        {
+            var key = $"{string.Join(' ', ldap.Hosts)}\n{ldap.StartTls}";
+            if (failures.Probed is { } last && last.Key == key && time.GetUtcNow() - last.At < TimeSpan.FromSeconds(10))
+            {
+                return last.Reachable;
+            }
+
+            // No server in the answer: the directory was never tried (its CA can't be read), so it can't sign anyone in.
+            var answer = await gateway.BindAsync(server, string.Empty, string.Empty, null, CancellationToken.None);
+            var reachable = answer.Status != LdapBindStatus.Unreachable && answer.Server is not null;
+            failures.Probed = (key, time.GetUtcNow(), reachable);
+            return reachable;
+        }
+        finally
+        {
+            failures.Probe.Release();
+        }
+    }
+
+    public static GroupList GroupsOf(LdapPerson person) => person.Groups is { Truncated: false } read
+        ? new GroupList([.. read.Items.SelectMany(g => g.Names.Append(LdapNames.NormalizeDn(g.Dn)))], false)
+        : new GroupList([], true);
+
+    private static string NameOf(LdapPerson person, string login) =>
+        person.Values?.GetValueOrDefault("sAMAccountName") is [var sam, ..] ? sam
+        : person.Values?.GetValueOrDefault("uid") is [var uid, ..] ? uid
+        : login;
 
     /// <summary>The search account's password: the one saved in Settings, else <c>BindPasswordFile</c>; null when neither reads.</summary>
     public static string? BindPassword(LdapSignIn ldap, IDataProtectionProvider protection)
@@ -168,6 +269,11 @@ internal sealed class LdapFailures(TimeProvider time) : IDisposable
     private (string Account, DateTimeOffset At)? _refusedSearch;
 
     public SemaphoreSlim Gate { get; } = new(4, 4);
+
+    public SemaphoreSlim Probe { get; } = new(1, 1);
+
+    /// <summary>The last "directory only" reachability probe.</summary>
+    public (string Key, DateTimeOffset At, bool Reachable)? Probed { get; set; }
 
     public bool SearchRefused(string account)
     {
@@ -223,5 +329,9 @@ internal sealed class LdapFailures(TimeProvider time) : IDisposable
         }
     }
 
-    public void Dispose() => Gate.Dispose();
+    public void Dispose()
+    {
+        Gate.Dispose();
+        Probe.Dispose();
+    }
 }

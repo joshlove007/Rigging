@@ -72,7 +72,7 @@ public sealed class SessionTests(RiggingFactory factory) : IClassFixture<Rigging
     }
 
     [Fact]
-    public async Task Home_goes_to_apps_with_a_relative_redirect()
+    public async Task Home_is_the_overview()
     {
         var (admin, _) = await CreateAdminAsync(factory, "home");
         var token = await AddSessionAsync(factory, admin.Id);
@@ -80,8 +80,8 @@ public sealed class SessionTests(RiggingFactory factory) : IClassFixture<Rigging
 
         using var response = await GetWithSessionAsync(client, "/", token);
 
-        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
-        Assert.Equal("/apps", response.Headers.Location?.OriginalString);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(">Overview</", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
     }
 
     public static TheoryData<string> EndedSessions => ["expired", "too old", "revoked", "disabled"];

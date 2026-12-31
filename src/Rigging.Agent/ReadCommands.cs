@@ -47,6 +47,10 @@ internal static class ReadCommands
             ["docker", facts.DockerVersion],
             ["compose", facts.ComposeVersion ?? "unknown"],
             ["disk free", facts.DiskFreeBytes is { } free ? FormatBytes(free) : "unknown"],
+            ["memory", facts.Health is { MemoryAvailableBytes: { } available, MemoryTotalBytes: { } total }
+                ? $"{FormatBytes(available)} free of {FormatBytes(total)}" : "unknown"],
+            .. (facts.Health?.Disks ?? []).Select(d => (string[])[$"disk {d.HostPath ?? d.Path}",
+                $"{FormatBytes(d.FreeBytes)} free of {FormatBytes(d.TotalBytes)}"]),
         ]);
         return 0;
     }

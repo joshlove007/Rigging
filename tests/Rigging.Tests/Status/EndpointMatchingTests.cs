@@ -91,6 +91,11 @@ public sealed class EndpointMatchingTests
         Assert.Contains("isn't on the host network", bridged.Address.Text, StringComparison.Ordinal);
         Assert.Equal(AddressState.Unknown, noEdgeContainer.Address.State);
         Assert.Equal(AddressState.Unknown, noEdgeHost.Address.State);
+
+        // Another HomePort runs somewhere Rigging doesn't know, so this host's edge says nothing about its routes.
+        var elsewhere = HomePort(Gate("photos.example.com", "http://127.0.0.1:2283") with { OtherPortal = true });
+        Assert.Equal(AddressState.Unknown,
+            Compute(elsewhere, Host("h1", Snapshot(app, EdgeOnHostNetwork()), Lan, edge: true)).App("container:immich").Address.State);
     }
 
     [Theory]
@@ -323,10 +328,10 @@ public sealed class EndpointMatchingTests
         // Rigging's own container on HomePort's network, reached by its address there rather than its name.
         var host = Host("h1", Snapshot(
             Container("rigging", "ghcr.io/joshlove007/rigging:0", exposed: [new ExposedPort(8080, "tcp")],
-                networks: [Net("homeport") with { IpAddress = "10.250.80.11", Ipv6Address = "fd00:80::11" }]),
+                networks: [Net("homeport") with { IpAddress = "10.20.80.11", Ipv6Address = "fd00:80::11" }]),
             Edge("homeport")), Lan, edge: true);
 
-        foreach (var upstream in new[] { "http://10.250.80.11:8080", "http://[::ffff:10.250.80.11]:8080", "http://[fd00:80::11]:8080" })
+        foreach (var upstream in new[] { "http://10.20.80.11:8080", "http://[::ffff:10.20.80.11]:8080", "http://[fd00:80::11]:8080" })
         {
             var rigging = Compute(HomePort(Gate("rigging.example.com", upstream)), host).App("container:rigging");
             Assert.Equal(AddressState.Known, rigging.Address.State);
@@ -341,10 +346,10 @@ public sealed class EndpointMatchingTests
     public void A_container_address_the_edge_may_not_reach_is_unknown(string network, int port, string reason)
     {
         var host = Host("h1", Snapshot(
-            Container("app", exposed: [new ExposedPort(8080, "tcp")], networks: [Net(network) with { IpAddress = "10.250.80.11" }]),
+            Container("app", exposed: [new ExposedPort(8080, "tcp")], networks: [Net(network) with { IpAddress = "10.20.80.11" }]),
             Edge("homeport", "bridge")), edge: true);
 
-        var app = Compute(HomePort(Gate("a.example.com", $"http://10.250.80.11:{port}")), host).App("container:app");
+        var app = Compute(HomePort(Gate("a.example.com", $"http://10.20.80.11:{port}")), host).App("container:app");
 
         Assert.Equal(AddressState.Unknown, app.Address.State);
         Assert.Contains(reason, app.Address.Text, StringComparison.Ordinal);

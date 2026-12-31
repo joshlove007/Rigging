@@ -1,0 +1,87 @@
+@page "/signin/reset"
+@using Rigging.Web.Data
+@inject PasswordRecovery Recovery
+@inject SignInSettings Settings
+@inject NavigationManager Navigation
+@inject RiggingDb Db
+
+<PageTitle>New password · Rigging</PageTitle>
+
+<section class="rg-card rg-signin">
+    <h1>New password</h1>
+    @if (_done)
+    {
+        <p>Your password is changed and you're signed out everywhere. Your authenticator app works as before.</p>
+    }
+    else if (_user is null)
+    {
+        <p class="rg-signin-error" role="alert">That link has expired or was used already.</p>
+    }
+    else
+    {
+        @if (_error is not null)
+        {
+            <p class="rg-signin-error" role="alert">@_error</p>
+        }
+        <form method="post" @formname="reset" @onsubmit="ResetAsync" class="rg-signin-form">
+            <AntiforgeryToken />
+            <input type="hidden" name="Token" value="@_token" />
+            <p>For @_user</p>
+            <label for="reset-password">New password (at least @AdminPasswords.MinLength characters)</label>
+            <input id="reset-password" name="Password" type="password" autocomplete="new-password" maxlength="@AdminPasswords.MaxLength" required autofocus />
+            <label for="reset-again">Again</label>
+            <input id="reset-again" name="Again" type="password" autocomplete="new-password" maxlength="@AdminPasswords.MaxLength" required />
+            <button type="submit" class="rg-button">Change password</button>
+        </form>
+    }
+    <p class="rg-signin-links"><a href="@SignInPaths.SignIn?local=1">Sign in</a></p>
+</section>
+
+@code {
+    [CascadingParameter]
+    private HttpContext HttpContext { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = "token")]
+    private string? QueryToken { get; set; }
+
+    [SupplyParameterFromForm(FormName = "reset", Name = "Token")]
+    private string? FormToken { get; set; }
+
+    [SupplyParameterFromForm(FormName = "reset")]
+    private string? Password { get; set; }
+
+    [SupplyParameterFromForm(FormName = "reset")]
+    private string? Again { get; set; }
+
+    private string? _token;
+    private string? _user;
+    private string? _error;
+    private bool _done;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _token = FormToken ?? QueryToken;
+        if (!LocalAccess.Allows(HttpContext, Settings))
+        {
+            Navigation.NavigateTo(SignInPaths.SignIn);
+            return;
+        }
+
+        _user = (await Recovery.ReadAsync(Db, _token, HttpContext.RequestAborted))?.UserName;
+    }
+
+    private async Task ResetAsync()
+    {
+        if (_user is null || !LocalAccess.Allows(HttpContext, Settings))
+        {
+            return;
+        }
+
+        _error = AdminPasswords.Problem(Password) ?? (Password != Again ? "The two passwords don't match." : null);
+        if (_error is null)
+        {
+            _done = await Recovery.ResetAsync(Db, _token, Password!, HttpContext.Connection.RemoteIpAddress?.ToString(), HttpContext.RequestAborted);
+            _user = _done ? _user : null;
+        }
+    }
+}

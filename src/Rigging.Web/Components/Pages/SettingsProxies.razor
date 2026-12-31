@@ -1,0 +1,26 @@
+@page "/settings/proxies"
+@attribute [SettingsNav("Reverse proxies", Order = 40, Icon = Icons.Material.Outlined.AltRoute)]
+@using Rigging.Web.Components.Setup
+@inherits ReportPage
+
+<PageTitle>Reverse proxies · Rigging</PageTitle>
+
+<PageHeader Title="Reverse proxies" Subtitle="What sends a web address to the right container and asks people to sign in." />
+
+@if (Report?.HomePort.Problem is { } problem)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@problem <a href="/settings/portals">Check the portal connection</a></MudAlert>
+}
+else if (Report is { HomePort.Configured: true })
+{
+    <p class="mb-3">
+        HomePort's gate has <strong>@GateRouteText.Summary(Report)</strong>.
+        @if (GateRouteText.Unmatched(Report) is > 0)
+        {
+            <span class="rg-muted rg-small">@GateRouteText.WhyUnmatched <a href="@GateRouteText.RoutesPage">See where each one leads</a></span>
+        }
+    </p>
+}
+
+<ConnectionsPanel Kind="ConnectionKind.ReverseProxy" Icon="@Icons.Material.Outlined.AltRoute"
+                  Empty="Connect HomePort under Portals: its gate is your first reverse proxy." />

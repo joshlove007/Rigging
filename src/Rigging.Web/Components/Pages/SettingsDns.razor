@@ -1,0 +1,26 @@
+@page "/settings/dns"
+@attribute [SettingsNav("DNS providers", Order = 10, Icon = Icons.Material.Outlined.Public)]
+@using Rigging.Web.Components.Setup
+
+<PageTitle>DNS providers · Rigging</PageTitle>
+
+<PageHeader Title="DNS providers" Subtitle="Where Rigging makes and checks the DNS records for your apps.">
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/dns" StartIcon="@Icons.Material.Outlined.List">See the records</MudButton>
+</PageHeader>
+
+<AzureSignInPanel OnCreated="ReloadAsync" />
+
+<DuckDnsSetupPanel OnCreated="ReloadAsync" />
+
+<ConnectionsPanel @ref="_panel" Kind="ConnectionKind.Dns" Icon="@Icons.Material.Outlined.Public" Empty="No DNS provider yet. Sign in with Azure above, or add one by hand. No domain? DuckDNS is free." />
+
+<div class="rg-grid-half mt-4">
+    <PublicAddressCard />
+    <DynamicDnsCard />
+</div>
+
+@code {
+    private ConnectionsPanel? _panel;
+
+    private Task ReloadAsync() => _panel?.ReloadAsync() ?? Task.CompletedTask;
+}

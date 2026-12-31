@@ -1,0 +1,276 @@
+@page "/settings/users"
+@attribute [Authorize]
+@using System.Globalization
+@using Microsoft.EntityFrameworkCore
+@inject IServiceScopeFactory Scopes
+@inject SignInSettings Settings
+@inject ISnackbar Snackbar
+@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+
+<PageTitle>Users · Rigging</PageTitle>
+
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Users</MudText>
+
+@* Inside a frame only where everything works inside (Dock §12.2): SecurityHeaders.FullAppPaths and TopLevelOnly FullApp. *@
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+    <ChildContent>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudSimpleTable Dense="true">
+                <thead>
+                    <tr><th></th><th>Name</th><th>Signs in with</th><th>Last sign-in</th><th>State</th><th></th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var user in _users)
+                    {
+                        <tr>
+                            <td><UserAvatar Picture="@user.Admin.Picture" Name="@user.Name" Size="Size.Small" /></td>
+                            <td>
+                                @user.Name
+                                <div class="rg-muted">@user.Admin.UserName@(user.Admin.Email is { } email ? $" · {email}" : "")</div>
+                            </td>
+                            <td>@user.Methods</td>
+                            <td class="rg-nowrap">@if (user.Admin.LastSignInAt is { } last)
+                                {
+                                    <LocalTime Value="@last.UtcDateTime" Focusable="false" />
+                                }
+                                else
+                                {
+                                    <span>Never</span>
+                                }</td>
+                            <td>
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(user.Admin)">@State(user.Admin)</MudChip>
+                            </td>
+                            <td>
+                                @if (user.Admin.Id != _me)
+                                {
+                                    <MudMenu Icon="@Icons.Material.Filled.MoreVert" AriaLabel="@($"Actions for {user.Admin.UserName}")">
+                                        @if (user.Admin.Status == AdminStatuses.Pending || user.Admin.TotpSecretProtected is null)
+                                        {
+                                            <MudMenuItem OnClick="() => ChangeAsync(user, Approve)">@(user.Admin.Status == AdminStatuses.Pending ? "Approve" : "New enrollment code")</MudMenuItem>
+                                        }
+                                        @if (user.Admin.Disabled)
+                                        {
+                                            <MudMenuItem OnClick="() => ChangeAsync(user, Enable)">Enable</MudMenuItem>
+                                        }
+                                        else
+                                        {
+                                            <MudMenuItem OnClick="() => ChangeAsync(user, Disable)">Disable</MudMenuItem>
+                                        }
+                                        @if (user.Admin.TotpSecretProtected is not null)
+                                        {
+                                            <MudMenuItem OnClick="() => ChangeAsync(user, ResetTotp)">Reset two-factor</MudMenuItem>
+                                        }
+                                        <MudMenuItem OnClick="() => SignOutAsync(user)">Sign out everywhere</MudMenuItem>
+                                        @foreach (var provider in user.Providers)
+                                        {
+                                            <MudMenuItem OnClick="() => UnlinkAsync(user, provider)">Unlink @ProviderName(provider)</MudMenuItem>
+                                        }
+                                    </MudMenu>
+                                }
+                                else
+                                {
+                                    <MudButton Variant="Variant.Text" Size="Size.Small" Href="/account">Your account</MudButton>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </MudSimpleTable>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Add a local admin</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                A local admin signs in with a password and a two-factor code. Admins from a sign-in provider appear here
+                after their first sign-in.
+            </MudText>
+            <div class="rg-field-row">
+                <MudTextField @bind-Value="_newName" Label="User name" Variant="Variant.Outlined" autocomplete="off" />
+                <MudTextField @bind-Value="_newPassword" Label="Password" InputType="InputType.Password" Variant="Variant.Outlined"
+                              HelperText="@($"At least {AdminPasswords.MinLength} characters.")" autocomplete="new-password" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="CreateAsync">Add admin</MudButton>
+            </div>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Link an account</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">
+                Link an admin (new or existing) to someone at a provider before they sign in, as <code>admin link</code> does.
+            </MudText>
+            <div class="rg-field-row">
+                <MudTextField @bind-Value="_linkName" Label="User name" Variant="Variant.Outlined" autocomplete="off" />
+                <MudSelect T="string" @bind-Value="_linkProvider" Label="Provider" Variant="Variant.Outlined">
+                    @foreach (var provider in Settings.Providers.Values.OrderBy(p => p.Name, StringComparer.Ordinal))
+                    {
+                        <MudSelectItem Value="@provider.Id">@provider.Name</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudTextField @bind-Value="_linkSubject" Label="Subject" HelperText="Entra: the user's object ID. Others: their sub claim." Variant="Variant.Outlined" autocomplete="off" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LinkAsync">Link</MudButton>
+            </div>
+        </MudPaper>
+    </ChildContent>
+    <Otherwise>
+        <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
+
+@code {
+    public const string Path = "/settings/users";
+    public const string NewTabText = "Open users in a new tab";
+    private const string Approve = "approve";
+    private const string Enable = "enable";
+    private const string Disable = "disable";
+    private const string ResetTotp = "reset-totp";
+
+    private sealed record Row(Admin Admin, string Name, string Methods, List<string> Providers);
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private List<Row> _users = [];
+    private int? _me;
+    private string? _newName;
+    private string? _newPassword;
+    private string? _linkName;
+    private string? _linkProvider;
+    private string? _linkSubject;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _me = (await AuthenticationState).User.AdminId();
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var admins = await db.Admins.AsNoTracking().OrderBy(a => a.UserName).ToListAsync();
+        var links = await db.AdminLinks.AsNoTracking().ToListAsync();
+        _users = [.. admins.Select(a =>
+        {
+            var providers = links.Where(l => l.AdminId == a.Id).Select(l => l.Provider).Distinct().ToList();
+            var methods = providers.Count > 0 ? string.Join(", ", providers.Select(ProviderName))
+                : a.PasswordHash is not null ? "Password and authenticator" : "Nothing";
+            return new Row(a, a.DisplayName ?? a.UserName, methods, providers);
+        })];
+    }
+
+    private string ProviderName(string id) => id == AdminOrigins.Ldap ? "LDAP" : Settings.Provider(id)?.Name ?? id;
+
+    private static string State(Admin admin) =>
+        admin.Disabled ? "Disabled" : admin.Status == AdminStatuses.Pending ? "Waiting for approval" : "Active";
+
+    private static Color StateColor(Admin admin) =>
+        admin.Disabled ? Color.Default : admin.Status == AdminStatuses.Pending ? Color.Warning : Color.Success;
+
+    // Runs one account change with the admin command's own rules, as the signed-in admin, after checking the session.
+    private async Task<bool> RunAsync(Func<AdminCli.Session, RiggingDb, Task<int>> change)
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        if (await LiveSession.ActorAsync(db, (await AuthenticationState).User) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor(Path), forceLoad: true);
+            return false;
+        }
+
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var code = await change(new AdminCli.Session(db, Settings, output, error, actor), db);
+        var message = (code == 0 ? output : error).ToString().Trim();
+        if (message.Contains("enrollment code", StringComparison.Ordinal))
+        {
+            // Shown once, so in a dialog that stays until it's read: no Escape, no click outside.
+            await Dialogs.ShowMessageBoxAsync("Done", message, yesText: "I've noted it", options: OneTimeSecret);
+        }
+        else
+        {
+            Snackbar.Add(message, code == 0 ? Severity.Success : Severity.Error);
+        }
+
+        await LoadAsync();
+        return code == 0;
+    }
+
+    /// <summary>A dialog with something shown only once in it: only its own button closes it.</summary>
+    internal static readonly DialogOptions OneTimeSecret = new() { CloseOnEscapeKey = false, BackdropClick = false };
+
+    private async Task<bool> ConfirmAsync(string title, string text, string yes) =>
+        await Confirm.AskAsync(title, text, yes);
+
+    private async Task ChangeAsync(Row user, string command)
+    {
+        var name = user.Admin.UserName;
+        if (command is Disable or ResetTotp &&
+            !await ConfirmAsync(command == Disable ? "Disable this admin?" : "Reset two-factor?", $"{name} is signed out everywhere.", command == Disable ? "Disable" : "Reset"))
+        {
+            return;
+        }
+
+        await RunAsync((session, _) => session.ChangeAsync(name, command));
+    }
+
+    private async Task UnlinkAsync(Row user, string provider)
+    {
+        var last = user.Providers.Count == 1 && user.Admin.PasswordHash is null;
+        var text = last
+            ? $"That's their only way in, so {user.Admin.UserName} is also disabled and their API tokens revoked."
+            : $"{user.Admin.UserName} is signed out everywhere.";
+        if (await ConfirmAsync($"Unlink {ProviderName(provider)}?", text, "Unlink"))
+        {
+            await RunAsync((session, _) => session.UnlinkAsync(user.Admin.UserName, provider, force: last));
+        }
+    }
+
+    private async Task SignOutAsync(Row user)
+    {
+        await RunAsync(async (_, db) =>
+        {
+            await AdminSessions.RevokeAllAsync(db, user.Admin.Id, CancellationToken.None);
+            Rigging.Web.Audit.AuditLog.Add(db, (await AuthenticationState).User.AuditActor(), "admin.signout", $"admin {user.Admin.UserName}, everywhere", Client.Address);
+            await db.SaveChangesAsync();
+            Snackbar.Add($"{user.Admin.UserName} is signed out everywhere.", Severity.Success);
+            return 0;
+        });
+    }
+
+    private async Task LinkAsync()
+    {
+        if (AdminNames.Normalize(_linkName) is not { } name || _linkProvider is null || _linkSubject?.Trim() is not { Length: > 0 } subject)
+        {
+            Snackbar.Add("Give a user name, a provider and the subject.", Severity.Error);
+            return;
+        }
+
+        if (!await ConfirmAsync("Link this account?", $"{name} will sign in with {ProviderName(_linkProvider)} only; a password is removed.", "Link"))
+        {
+            return;
+        }
+
+        var provider = _linkProvider;
+        if (await RunAsync((session, _) => session.LinkAsync(name, provider, subject, null, replace: true)))
+        {
+            (_linkName, _linkSubject) = (null, null);
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (AdminNames.Normalize(_newName) is not { } name)
+        {
+            Snackbar.Add("A user name is 1 to 64 of a-z, 0-9, '.', '_' and '-'.", Severity.Error);
+            return;
+        }
+
+        var password = _newPassword ?? string.Empty;
+        if (await RunAsync((session, _) => session.CreateAsync(name, new StringReader(password), readHidden: null)))
+        {
+            (_newName, _newPassword) = (null, null);
+        }
+    }
+}

@@ -2,6 +2,10 @@
 @implements IAsyncDisposable
 @inject IJSRuntime JS
 @inject IConfiguration Configuration
+@inject Rigging.Web.Hosting.HostingSettings Hosting
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@using Microsoft.EntityFrameworkCore
 
 @* Every admin page: the 64px header with the logo and the theme and account menus, the menu on the left. Live
    (interactive), so MudBlazor works; light or dark follows the system until the person picks one. *@
@@ -16,59 +20,110 @@
 
 <MudLayout>
     <MudAppBar Elevation="0" Fixed="true" Class="rg-header">
-        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer"
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="ToggleDrawer" Class="rg-menu-toggle"
                        aria-label="Menu" aria-expanded="@(_drawerOpen ? "true" : "false")" />
-        <a href="/apps" class="rg-brand">
+        @if (InSettings)
+        {
+            <a href="/" class="rg-back-pill"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Overview</a>
+        }
+        <a href="/" class="rg-brand">
             <img src="@Assets["rigging-logo.svg"]" alt="" width="32" height="32" />
             <span>Rigging</span>
         </a>
         <MudSpacer />
+        @* Opens the quick switcher (QuickSwitcher.razor, js/palette.js), as HomePort's header does. *@
+        <button type="button" class="rg-search-pill" data-rg-palette-open aria-haspopup="dialog" aria-controls="rg-palette" aria-expanded="false"
+                aria-keyshortcuts="Control+K Meta+K" aria-label="Search" title="Search">
+            @QuickSwitcher.Svg(Icons.Material.Filled.Search)
+            <span class="rg-search-pill-text">Search</span>
+            <kbd><span class="rg-key-ctrl">Ctrl K</span><span class="rg-key-cmd">⌘K</span></kbd>
+        </button>
         <MudMenu Icon="@ThemeIcon" Color="Color.Inherit" AriaLabel="Light or dark" title="Light or dark"
                  AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
             <MudMenuItem Icon="@Icons.Material.Outlined.BrightnessAuto" OnClick="() => ChooseThemeAsync(ThemeChoice.System)">Follow the system</MudMenuItem>
             <MudMenuItem Icon="@Icons.Material.Outlined.LightMode" OnClick="() => ChooseThemeAsync(ThemeChoice.Light)">Light</MudMenuItem>
             <MudMenuItem Icon="@Icons.Material.Outlined.DarkMode" OnClick="() => ChooseThemeAsync(ThemeChoice.Dark)">Dark</MudMenuItem>
         </MudMenu>
-        <MudMenu StartIcon="@Icons.Material.Outlined.AccountCircle" Label="@_userName" Color="Color.Inherit" AriaLabel="Account"
-                 AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
-            @* Plain form posts, so signing out works the same with or without the live connection. *@
-            <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
-                <AntiforgeryToken />
-                <button type="submit" class="rg-menu-button">Sign out</button>
-            </form>
-            <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form">
-                <AntiforgeryToken />
-                <button type="submit" class="rg-menu-button">Sign out everywhere</button>
-            </form>
+        <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+            <ActivatorContent>
+                <MudButton Color="Color.Inherit" aria-label="Account" OnClick="@context.ToggleAsync">
+                    <UserAvatar Picture="@_picture" Name="@_userName" Size="Size.Small" Class="mr-2" />
+                    @_userName
+                </MudButton>
+            </ActivatorContent>
+            <ChildContent>
+                @if (_local)
+                {
+                    <div class="rg-menu-note">Local account</div>
+                }
+                <MudMenuItem Href="/account">Your account</MudMenuItem>
+                @* Plain form posts, so signing out works the same with or without the live connection. *@
+                <form method="post" action="@SignInPaths.SignOut" class="rg-menu-form">
+                    <AntiforgeryToken />
+                    <button type="submit" class="rg-menu-button">Sign out</button>
+                </form>
+                <form method="post" action="@SignInPaths.SignOutEverywhere" class="rg-menu-form">
+                    <AntiforgeryToken />
+                    <button type="submit" class="rg-menu-button">Sign out everywhere</button>
+                </form>
+            </ChildContent>
         </MudMenu>
     </MudAppBar>
-    <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0" Class="rg-drawer">
-        <MudNavMenu aria-label="Main">
-            <MudNavLink Href="/apps" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Apps">Apps</MudNavLink>
-            <MudNavLink Href="/hosts" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Dns">Hosts</MudNavLink>
-            <MudNavLink Href="/library" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.LibraryAdd">Library</MudNavLink>
-            <MudNavLink Disabled="true" Icon="@Icons.Material.Outlined.FactCheck">
-                Plans <span class="rg-nav-soon">coming in v1</span>
-            </MudNavLink>
-            <MudNavLink Href="/settings" Match="NavLinkMatch.All" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
-            @* Token management only ever opens at the top level: inside a frame (a Dock host) this link opens a new tab. *@
-            <Rigging.Web.Components.Tokens.TopLevelOnly>
-                <ChildContent>
-                    <MudNavLink Href="@Rigging.Web.Components.Tokens.ApiTokensPage.Path" Match="NavLinkMatch.All"
-                                Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
-                </ChildContent>
-                <Otherwise>
-                    <MudNavLink Href="@Rigging.Web.Components.Tokens.ApiTokensPage.Path" Target="_blank"
-                                Icon="@Icons.Material.Outlined.Key">API tokens</MudNavLink>
-                </Otherwise>
-            </Rigging.Web.Components.Tokens.TopLevelOnly>
-            <MudNavLink Href="/audit" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.History">Audit</MudNavLink>
-        </MudNavMenu>
+    <MudDrawer @bind-Open="_drawerOpen" ClipMode="DrawerClipMode.Always" Variant="DrawerVariant.Responsive" Elevation="0"
+               Class="@(InSettings ? "rg-drawer rg-drawer-settings" : "rg-drawer")">
+        @if (InSettings)
+        {
+            @* Shown only when docked: the header, which has its own, is gone then. *@
+            <a href="/" class="rg-drawer-back"><MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" /> Back</a>
+            <MudNavMenu aria-label="Settings" Class="rg-settings-nav">
+                @foreach (var group in Nav.Settings.GroupBy(e => e.Group))
+                {
+                    @if (group.Key.Length > 0)
+                    {
+                        <span class="rg-nav-heading">@group.Key</span>
+                    }
+                    @foreach (var entry in group)
+                    {
+                        @if (entry.TopLevelOnly)
+                        {
+                            <Rigging.Web.Components.Tokens.TopLevelOnly @key="entry.Href">
+                                <ChildContent>
+                                    <MudNavLink Href="@entry.Href" Match="NavLinkMatch.Prefix" Icon="@entry.Icon">@entry.Label</MudNavLink>
+                                </ChildContent>
+                                <Otherwise>
+                                    <MudNavLink Href="@entry.Href" Target="_blank" Icon="@entry.Icon">@entry.Label</MudNavLink>
+                                </Otherwise>
+                            </Rigging.Web.Components.Tokens.TopLevelOnly>
+                        }
+                        else
+                        {
+                            <MudNavLink @key="entry.Href" Href="@entry.Href" Match="@(entry.Href == "/settings" ? NavLinkMatch.All : NavLinkMatch.Prefix)"
+                                        Icon="@entry.Icon">@entry.Label</MudNavLink>
+                        }
+                    }
+                }
+            </MudNavMenu>
+        }
+        else
+        {
+            <MudNavMenu aria-label="Main">
+                @foreach (var entry in Nav.Main)
+                {
+                    <MudNavLink @key="entry.Href" Href="@entry.Href" Match="@(entry.Href == "/" ? NavLinkMatch.All : NavLinkMatch.Prefix)"
+                                Icon="@entry.Icon">@entry.Label</MudNavLink>
+                }
+                <MudNavLink Href="/settings" Match="NavLinkMatch.Prefix" Icon="@Icons.Material.Outlined.Settings">Settings</MudNavLink>
+            </MudNavMenu>
+        }
     </MudDrawer>
     <MudMainContent>
-        <MudContainer MaxWidth="MaxWidth.False" Class="py-8">
+        <MudContainer MaxWidth="MaxWidth.False" Class="py-6 rg-content">
             <SignInBanners />
-            @Body
+            @* Only shown docked on a narrow screen, where the header that opens the menu is gone. *@
+            <MudButton Class="rg-dock-menu" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Menu"
+                       OnClick="ToggleDrawer">Menu</MudButton>
+            @* Times on every page in the viewer's own time zone (UX-016). *@
+            <BrowserZone>@Body</BrowserZone>
         </MudContainer>
     </MudMainContent>
 </MudLayout>
@@ -100,6 +155,10 @@
     private bool _isDark;
     private bool _systemKnown;
     private string _userName = string.Empty;
+    private string? _picture;
+    private bool _local;
+
+    private bool InSettings => Nav.InSettings(Navigation.ToBaseRelativePath(Navigation.Uri));
 
     private bool FollowsSystem => ThemeChoice.From(Theme) == ThemeChoice.System;
 
@@ -121,7 +180,15 @@
         }
 
         _isDark = ThemeChoice.From(Theme) == ThemeChoice.Dark;
-        _userName = (await AuthenticationState).User.AdminName() ?? string.Empty;
+        var user = (await AuthenticationState).User;
+        _userName = user.AdminName() ?? string.Empty;
+        _local = user.IsBreakGlass();
+        var id = user.AdminId();
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
+        var profile = await db.Admins.Where(a => a.Id == id).Select(a => new { a.DisplayName, a.Picture }).FirstOrDefaultAsync();
+        _userName = profile?.DisplayName ?? _userName;
+        _picture = profile?.Picture;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -145,7 +212,7 @@
     // Only when a host may frame Rigging (Rigging:FrameAncestors), like DockHead.
     private async Task WatchDockThemeAsync()
     {
-        if (Rigging.Web.Dock.DockScript.HostOrigins(Configuration).Length == 0)
+        if (Rigging.Web.Dock.DockScript.HostOrigins(Hosting).Length == 0)
         {
             return;
         }

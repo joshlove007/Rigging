@@ -1,0 +1,142 @@
+@page "/settings/system"
+@page "/system"
+@attribute [SettingsNav("System settings", Group = SettingsGroups.System, Order = 10, Icon = Icons.Material.Outlined.Tune)]
+@using Rigging.Web.Api
+@using Rigging.Web.Connections
+@using Rigging.Web.HomePort
+@implements IDisposable
+@inject IConfiguration Configuration
+@inject ConnectionsService Connections
+
+<PageTitle>System settings · Rigging</PageTitle>
+
+<PageHeader Title="System settings" Subtitle="Everything Rigging is configured with and where each value comes from. Secrets are never shown." />
+
+<section class="rg-panel mb-4" aria-labelledby="does">
+    <h2 id="does" class="rg-panel-title">What Rigging does on its own</h2>
+    <ul class="rg-plain-list">
+        <li><strong>Asks each agent what's running</strong>: containers, images, ports, networks, mounts. Never environment variables or file contents.</li>
+        <li><strong>While a page is open, checks every minute</strong>: HomePort's gate routes and tabs, DNS for each web address, and the certificate it serves.</li>
+        <li><strong>Every hour, checks what expires</strong>: the certificate on each web address and Rigging's own, and the dates of its secrets and tokens. It warns at 30, 14 and 3 days in <a href="/settings/expiring">Expiring</a>.</li>
+        <li><strong>Backs up its own database</strong>, every day unless changed, in <a href="/settings/backups">Backups</a>.</li>
+        <li><strong>Changes nothing by itself.</strong> Rigging apps, DNS records and installs happen only when you click, and each one is recorded in the <a href="/settings/audit">Audit log</a>.</li>
+    </ul>
+</section>
+
+<section class="rg-panel mb-4" aria-labelledby="server">
+    <h2 id="server" class="rg-panel-title">Rigging server <span class="rg-muted rg-small">version @RiggingVersion.Current</span></h2>
+    <div class="rg-table-scroll">
+        <table class="rg-table rg-table-cards">
+            <thead><tr><th>Setting</th><th>Value in effect</th><th>From</th><th>Set it with</th></tr></thead>
+            <tbody>
+                @foreach (var setting in _server)
+                {
+                    <tr>
+                        <td data-label="Setting"><span class="rg-strong" title="@setting.What">@setting.Name</span><div class="rg-muted rg-small">@setting.What</div></td>
+                        <td data-label="Value" class="rg-wrap"><code>@setting.Value</code></td>
+                        <td data-label="From">@setting.Source</td>
+                        <td data-label="Variable"><code class="rg-small">@setting.Variable</code></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <div class="rg-muted rg-small mt-2">These come from the server's compose file or settings files and need a restart to change. Connections are set on their <a href="/settings">Settings tabs</a>.</div>
+</section>
+
+<section class="rg-panel" aria-labelledby="agents">
+    <h2 id="agents" class="rg-panel-title">Connections held by agents</h2>
+    @if (_overview is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+    else
+    {
+        <p class="rg-small">
+            <span class="rg-strong">HomePort</span> (kept by Rigging): @(_overview.HomePort.Url ?? "no address"), token
+            @(_overview.HomePort.TokenSet ? SettingValue.Masked : "not set").
+        </p>
+        @if (_overview.Hosts.Count == 0)
+        {
+            <div class="rg-muted">No hosts yet.</div>
+        }
+        @foreach (var host in _overview.Hosts)
+        {
+            <h3 class="rg-subtitle"><a href="@Links.Host(host.HostId)">@host.HostName</a></h3>
+            @if (host.Settings is not { } settings)
+            {
+                <div class="rg-muted">@host.Problem</div>
+            }
+            else
+            {
+                <div class="rg-table-scroll">
+                    <table class="rg-table rg-table-cards">
+                        <thead><tr><th>Setting</th><th>Value in effect</th><th>From</th></tr></thead>
+                        <tbody>
+                            @foreach (var (name, value) in Rows(settings))
+                            {
+                                <tr>
+                                    <td data-label="Setting">@name</td>
+                                    <td data-label="Value" class="rg-wrap"><code>@(value.Value ?? "not set")</code></td>
+                                    <td data-label="From">@From(value.Source)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        }
+    }
+</section>
+
+@code {
+    private readonly CancellationTokenSource _cts = new();
+    private IReadOnlyList<EffectiveSetting> _server = [];
+    private ConnectionsOverview? _overview;
+
+    protected override void OnInitialized() => _server = EffectiveSettings.Read(Configuration);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            _overview = await Connections.GetAsync(_cts.Token);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private static IEnumerable<(string Name, SettingValue Value)> Rows(AgentSettingsView s) =>
+    [
+        ("Azure DNS zone", s.Dns.Zone),
+        ("Azure resource group", s.Dns.ResourceGroup),
+        ("Azure subscription ID", s.Dns.SubscriptionId),
+        ("Azure tenant ID", s.Dns.TenantId),
+        ("Azure app (client) ID", s.Dns.ClientId),
+        ("Azure client secret", s.Dns.ClientSecret),
+        ("Azure certificate file", s.Dns.CertificateFile),
+        ("DNS record TTL", s.Dns.Ttl),
+        ("Arcane address", s.Arcane.Url),
+        ("Arcane environment", s.Arcane.Environment),
+        ("Arcane API key", s.Arcane.ApiKey),
+    ];
+
+    private static string From(SettingSource source) => source switch
+    {
+        SettingSource.Ui => "Saved in Settings",
+        SettingSource.Environment => "Agent's compose file",
+        SettingSource.Default => "Default",
+        _ => "–",
+    };
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

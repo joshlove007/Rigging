@@ -1,13 +1,16 @@
 @using Rigging.Web.Data
 @inject IServiceScopeFactory Scopes
+@inject SignInSettings SignIn
 
-@* On every page: a local (break-glass) admin is signed in, and external sign-in is switched off (docs/design-signin.md §7). *@
+@* On every page: a local (break-glass) admin is signed in while there's a sign-in provider they could use instead, and
+   external sign-in is switched off (docs/design-signin.md §7). Without any provider a local account is the only kind,
+   so there's nothing to warn about; the account menu still says it's a local one. *@
 @if (_breakGlass)
 {
-    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-4" role="status">
-        You're signed in with a local break-glass account. It's for when sign-in through your provider doesn't work;
-        every use is recorded in the audit trail.
-    </MudAlert>
+    <div class="rg-breakglass" role="status">
+        <MudIcon Icon="@Icons.Material.Outlined.Key" Size="Size.Small" />
+        You're signed in with a local account. It's for when your sign-in provider doesn't work; every use is recorded in the audit log.
+    </div>
 }
 @if (_ssoOff)
 {
@@ -25,8 +28,12 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _breakGlass = (await AuthenticationState).User.IsBreakGlass();
+        _breakGlass = (await AuthenticationState).User.IsBreakGlass() && HasProvider(SignIn);
         await using var scope = Scopes.CreateAsyncScope();
         _ssoOff = (await SsoSwitch.ReadAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None)).Off;
     }
+
+    /// <summary>Whether any sign-in provider (OIDC or LDAP) is switched on.</summary>
+    internal static bool HasProvider(SignInSettings settings) =>
+        settings.Providers.Values.Any(p => p.Enabled) || settings.Ldap.Enabled;
 }

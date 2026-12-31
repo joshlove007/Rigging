@@ -1,33 +1,42 @@
 namespace Rigging.Agent.Library;
 
 /// <summary>
-/// Where Arcane is and the file holding its API key: <c>RIGGING_ARCANE_URL</c>, <c>RIGGING_ARCANE_API_KEY_FILE</c> and
-/// <c>RIGGING_ARCANE_ENVIRONMENT</c>. The key stays on this host; nothing sends it to the control plane.
+/// Where Arcane is and its API key: saved from the UI, or <c>RIGGING_ARCANE_URL</c>,
+/// <c>RIGGING_ARCANE_API_KEY_FILE</c> and <c>RIGGING_ARCANE_ENVIRONMENT</c>. The key stays on this host.
+/// <see cref="ApiKey"/> is only set to try a key before saving it.
 /// </summary>
-internal sealed record ArcaneSettings(string? Url, string? ApiKeyFile, string Environment = "0")
+internal sealed record ArcaneSettings(string? Url, string? ApiKeyFile, string Environment = "0", string? ApiKey = null)
 {
-    public static ArcaneSettings FromEnvironment() => new(
-        Read("RIGGING_ARCANE_URL"), Read("RIGGING_ARCANE_API_KEY_FILE"), Read("RIGGING_ARCANE_ENVIRONMENT") ?? "0");
+    /// <summary>Where people open Arcane, for links; the API address when not set.</summary>
+    public string? WebUrl { get; init; }
+
+    // A record would print the key; never let it reach a log line.
+    public override string ToString() => $"ArcaneSettings {{ Url = {Url} }}";
 
     /// <summary>Null when Arcane can be called, otherwise what's missing.</summary>
     public string? Problem()
     {
-        if (Url is null || ApiKeyFile is null)
+        if (Url is null || (ApiKeyFile is null && ApiKey is null))
         {
-            return "Set RIGGING_ARCANE_URL and RIGGING_ARCANE_API_KEY_FILE on the agent.";
+            return "Arcane isn't set up: enter its address and an API key.";
         }
 
-        if (!Uri.TryCreate(Url, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https")
-            || url.UserInfo.Length > 0 || url.Query.Length > 0 || url.Fragment.Length > 0)
-        {
-            return "RIGGING_ARCANE_URL must be Arcane's http or https address.";
-        }
-
-        return ReadApiKey() is null ? "The agent can't read an API key from RIGGING_ARCANE_API_KEY_FILE." : null;
+        return UrlProblem(Url) ?? (ReadApiKey() is null ? "The agent can't read the Arcane API key." : null);
     }
+
+    public static string? UrlProblem(string url) =>
+        !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
+            || uri.UserInfo.Length > 0 || uri.Query.Length > 0 || uri.Fragment.Length > 0
+            ? "Arcane's address must be an http or https address, such as http://192.168.1.10:3552."
+            : null;
 
     public string? ReadApiKey()
     {
+        if (ApiKey is not null)
+        {
+            return ApiKey;
+        }
+
         try
         {
             if (ApiKeyFile is null || new FileInfo(ApiKeyFile) is not { Exists: true, Length: <= 1024 })
@@ -43,7 +52,4 @@ internal sealed record ArcaneSettings(string? Url, string? ApiKeyFile, string En
             return null;
         }
     }
-
-    private static string? Read(string name) =>
-        System.Environment.GetEnvironmentVariable(name) is { } value && !string.IsNullOrWhiteSpace(value) ? value.Trim() : null;
 }

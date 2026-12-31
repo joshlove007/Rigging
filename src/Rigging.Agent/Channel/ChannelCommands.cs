@@ -1,8 +1,17 @@
 using System.Net.WebSockets;
 using System.Runtime.InteropServices;
-using Rigging.Agent.Approvals;
+using Rigging.Agent.Acme;
+using Rigging.Agent.Alerts;
+using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
+using Rigging.Agent.Docker;
+using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
+using Rigging.Agent.Network;
+using Rigging.Agent.Proxy;
+using Rigging.Agent.Secrets;
+using Rigging.Agent.Settings;
+using Rigging.Agent.Stacks;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 
@@ -11,6 +20,21 @@ namespace Rigging.Agent.Channel;
 /// <summary>The <c>pair</c> and <c>run</c> commands.</summary>
 internal static class ChannelCommands
 {
+    /// <summary>Set to <c>staging</c> for Let's Encrypt's staging directory, to try certificates out; production otherwise.</summary>
+    internal const string AcmeDirectorySetting = "RIGGING_ACME_DIRECTORY";
+
+    /// <summary>
+    /// The agent's <c>cert.issue</c>, as <c>run</c> builds it: the ACME client with its account key in the secret store,
+    /// the agent's own DNS for the challenges, and the directory <see cref="AcmeDirectorySetting"/> picks. Dispose the
+    /// handler with the agent.
+    /// </summary>
+    internal static (CertIssueOperation Operation, HttpMessageHandler Handler) CertIssueFor(
+        SecretStore secrets, DnsRecords dns, Func<string, string?> environment, TextWriter log)
+    {
+        var (acme, handler) = AcmeClient.Live(secrets, log);
+        return (new CertIssueOperation(acme, (_, _) => dns.AcmeSolver(), AcmeDirectories.For(environment(AcmeDirectorySetting))), handler);
+    }
+
     /// <summary><c>pair --url &lt;url&gt; --code &lt;code&gt; [--state &lt;folder&gt;]</c></summary>
     public static async Task<int> PairAsync(string[] args, CancellationToken ct)
     {
@@ -75,17 +99,74 @@ internal static class ChannelCommands
         using (controlPlane)
         using (var key = state.LoadSigningKey())
         {
-            var store = new PlanStore(state.Directory, TimeProvider.System);
-            using var dns = DnsPlans.FromEnvironment(store, TimeProvider.System);
-            using var library = new LibraryPlans(
-                ArcaneSettings.FromEnvironment(), store, () => operations, ArcaneClient.CreateHandler(), Console.Out,
-                TimeProvider.System);
+            var secrets = StoreCommands.For(state.Directory);
+            var settings = new AgentSettings(state.Directory, Environment.GetEnvironmentVariable, secrets);
+            using var jobs = new AgentJobs(Console.Out, TimeProvider.System);
+            var connections = new ConnectionStore(state.Directory, settings);
+            try
+            {
+                SecretMigration.Run(settings, connections, state.Directory, Console.Out);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or AgentRefusal)
+            {
+                // The agent still runs: until the move works, its old secret files are used as before.
+                await Console.Out.WriteLineAsync("The agent couldn't move its secrets into the secret store this time.");
+            }
+            using var duckHandler = DnsRecords.CreateHandler();
+            var duck = new DuckDns(duckHandler, System.Net.Dns.GetHostAddressesAsync);
+            using var dns = new DnsRecords(settings, state.Directory, DnsRecords.CreateHandler(), TimeProvider.System)
+            {
+                Connections = connections,
+                Duck = duck,
+                // The challenge records it sets and removes for an ACME order go to the agent's log.
+                Log = Console.Out,
+            };
+            var (certs, acmeHandler) = CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable, Console.Out);
+            using var acmeHttp = acmeHandler;
+            using var settingsOps = new SettingsOperations(
+                settings, dns, ArcaneClient.CreateHandler(), pairing.HostId, state.SealingKeyPath);
+            using var arcaneHandler = ArcaneClient.CreateHandler();
+            using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
+            var connectionOps = new ConnectionOperations(connections, settings,
+                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+            using var azureHandler = DnsRecords.CreateHandler();
+            using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
+                Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
+            using var library = new LibraryInstaller(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var apps = new AppActions(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var alertTransport = new AlertTransport(TimeProvider.System);
+            using var alerts = new AgentAlerts(secrets, alertTransport, pairing.HostId, state.SealingKeyPath, TimeProvider.System, Console.Out);
+            var alertLoop = alerts.RunAsync(stop.Token);
+            dns.AlertsWorking = () => alerts.IsWorking;
+            dns.Alert = alerts.Send;
+            using var dockerWrites = DockerWriteClient.FromEnvironment();
+            var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
+                new HostControlSettings(secrets, alerts, TimeProvider.System), secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System);
+            using var router = new RouterOperations(
+                () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
+            using var registryHandler = Inventory.RegistryChecker.CreateHandler();
+            using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
+                Certs = certs,
+                Images = images,
+                Settings = settingsOps,
+                Connections = connectionOps,
+                Azure = azure,
+                Proxy = proxy,
                 Library = library,
+                Apps = apps,
+                Jobs = jobs,
+                Router = router,
+                Store = new StoreOperations(secrets, pairing.HostId, state.SealingKeyPath),
+                Alerts = alerts,
+                Stacks = stacks,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
+            await alertLoop;
         }
 
         return 0;

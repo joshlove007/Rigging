@@ -17,6 +17,9 @@ internal sealed class DockerSystemInfo
 {
     public string? OperatingSystem { get; init; }
     public string? Architecture { get; init; }
+    public string? DockerRootDir { get; init; }
+    public long? MemTotal { get; init; }
+    public string? SystemTime { get; init; }
 }
 
 internal sealed class DockerContainerSummary
@@ -45,6 +48,15 @@ internal sealed class DockerContainer
     public DockerHostConfig? HostConfig { get; init; }
     public DockerNetworkSettings? NetworkSettings { get; init; }
     public IReadOnlyList<DockerMount>? Mounts { get; init; }
+}
+
+/// <summary>One entry of <c>/containers/{id}/changes</c> (<c>docker diff</c>).</summary>
+internal sealed class DockerChange
+{
+    public string Path { get; init; } = "";
+
+    /// <summary>0 changed, 1 added, 2 deleted.</summary>
+    public int Kind { get; init; }
 }
 
 internal sealed class DockerState
@@ -299,6 +311,7 @@ internal sealed class PropertyNamesConverter : JsonConverter<IReadOnlyList<strin
 [JsonSerializable(typeof(DockerSystemInfo))]
 [JsonSerializable(typeof(IReadOnlyList<DockerContainerSummary>))]
 [JsonSerializable(typeof(DockerContainer))]
+[JsonSerializable(typeof(IReadOnlyList<DockerChange>))]
 [JsonSerializable(typeof(DockerVolume))]
 [JsonSerializable(typeof(DockerImage))]
 [JsonSerializable(typeof(IReadOnlyList<DockerNetwork>))]

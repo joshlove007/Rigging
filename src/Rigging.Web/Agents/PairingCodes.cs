@@ -23,7 +23,7 @@ public sealed record NewPairingCode(string Code, string Command, DateTimeOffset 
 /// <see cref="MaxFailedAttempts"/>. A submission with an unknown id burns nothing, so junk can't use up live codes;
 /// the pair endpoint's per-address rate limit covers those.
 /// </summary>
-public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOptions> options)
+public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOptions> options, Hosting.PublicUrl? riggingUrl = null)
 {
     public const int MaxFailedAttempts = 5;
 
@@ -39,6 +39,13 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
     private const int IdLength = 4;
     private const int SecretLength = 8;
     private const int MaxIdAttempts = 8;
+
+    /// <summary>
+    /// The address agents are told to use: <c>Rigging:Agents:PublicUrl</c> when set, else Rigging's public address in
+    /// effect (Compose's, or the one saved in Rigging). Null when neither is known.
+    /// </summary>
+    public static Uri? AgentUrl(AgentOptions options, Hosting.PublicUrl? riggingUrl) =>
+        options?.PublicUrl is { Length: > 0 } configured ? new Uri(configured, UriKind.Absolute) : riggingUrl?.Base;
 
     /// <summary>Picks a public id. Replaceable so tests can force a clash.</summary>
     internal Func<string> NewPublicId { get; set; } = () => RandomNumberGenerator.GetString(Alphabet, IdLength);
@@ -68,9 +75,8 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
                 nameof(hostName));
         }
 
-        var url = CommandUrl(publicUrl ?? (options.Value.PublicUrl is { Length: > 0 } configured
-            ? new Uri(configured, UriKind.Absolute)
-            : throw new InvalidOperationException("Set Rigging:PublicUrl to the address agents use to reach Rigging.")));
+        var url = CommandUrl(publicUrl ?? AgentUrl(options.Value, riggingUrl)
+            ?? throw new InvalidOperationException("Set Rigging:PublicUrl to the address agents use to reach Rigging."));
 
         var existing = await db.Hosts.Where(h => h.Name == hostName && !h.Removed).Select(h => h.Id).FirstOrDefaultAsync(ct);
         var now = time.GetUtcNow();

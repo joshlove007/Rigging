@@ -32,9 +32,11 @@ internal static partial class OidcSetup
         services.TryAddSingleton<ConsumedStates>();
         services.TryAddSingleton<OidcKeyNotes>();
         services.AddScoped<OidcEvents>();
+        services.AddScoped<AccountLinker>();
         services.AddRateLimiter(limiter => limiter.AddPolicy(ChallengePolicy, http => RateLimitPartition.GetFixedWindowLimiter(
             "oidc:" + ClientAddress.Key(http.Connection.RemoteIpAddress),
             _ => new FixedWindowRateLimiterOptions { PermitLimit = AttemptsPerMinute, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 })));
+        services.AddRateLimiter(OidcBackChannelLogout.AddLimit);
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IPostConfigureOptions<OpenIdConnectOptions>, OpenIdConnectPostConfigureOptions>());
         services.AddSingleton<IConfigureOptions<OpenIdConnectOptions>, OidcOptionsSetup>();
         // One scheme per enabled provider, added and removed by the store as providers change.
@@ -42,8 +44,10 @@ internal static partial class OidcSetup
     }
 
     /// <summary><c>GET /signin/oidc/&lt;id&gt;?returnUrl=</c> starts a sign-in with that provider; anyone may open it.</summary>
-    public static void MapRiggingOidc(this IEndpointRouteBuilder app) =>
-        app.MapGet(ChallengePath, async (string provider, string? returnUrl, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers) =>
+    public static void MapRiggingOidc(this IEndpointRouteBuilder app)
+    {
+        OidcBackChannelLogout.Map(app);
+        app.MapGet(ChallengePath, async (string provider, string? returnUrl, string? link, string? stepup, StepUp stepUp, HttpContext http, SignInSettings settings, Data.RiggingDb db, TimeProvider time, ILoggerFactory loggers, Microsoft.AspNetCore.DataProtection.IDataProtectionProvider protection) =>
         {
             if (settings.Provider(provider) is not { Enabled: true } found)
             {
@@ -63,6 +67,27 @@ internal static partial class OidcSetup
             properties.Items[OidcEvents.StartedItem] = time.GetUtcNow().UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture);
             properties.Items[OidcEvents.GenerationItem] = sso.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
             properties.Items[OidcEvents.AttemptItem] = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+            if (link is not null)
+            {
+                var session = http.User.FindFirst(AdminClaims.SessionId)?.Value;
+                if (!AccountLinker.IntentMatches(protection, link, session))
+                {
+                    return Results.Redirect("/account?result=expired");
+                }
+
+                properties.Items[OidcEvents.LinkItem] = session;
+            }
+            else if (stepup is not null)
+            {
+                // Confirming it's them before a sensitive action, for this session only (StepUp).
+                var session = http.User.FindFirst(AdminClaims.SessionId)?.Value;
+                if (!stepUp.IntentMatches(stepup, session))
+                {
+                    return Results.Redirect(SignInPaths.LocalOrHome(returnUrl));
+                }
+
+                properties.Items[OidcEvents.StepUpItem] = session;
+            }
             try
             {
                 await http.ChallengeAsync(found.Scheme, properties);
@@ -77,6 +102,7 @@ internal static partial class OidcSetup
                 return Results.Redirect(SignInPaths.SignIn + "?" + SignInStatus.Parameter + "=" + SignInStatus.Failed);
             }
         }).AllowAnonymous().RequireRateLimiting(ChallengePolicy);
+    }
 
     [LoggerMessage(LogLevel.Warning, "Sign-in provider {Provider} couldn't be reached")]
     private static partial void LogUnreachable(ILogger logger, string provider, Exception exception);

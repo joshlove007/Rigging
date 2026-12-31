@@ -1,0 +1,295 @@
+@page "/settings/alerts"
+@attribute [SettingsNav("Alerts", Group = SettingsGroups.General, Order = 20, Icon = Icons.Material.Outlined.NotificationsActive)]
+@using System.Globalization
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Alerts
+@inject AlertSettingsStore Store
+@inject AlertsAdmin Admin
+@inject AlertSender Sender
+@inject AlertChannels Channels
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Alerts · Rigging</PageTitle>
+
+<PageHeader Title="Alerts" Subtitle="Email, a webhook or ntfy when something changes Rigging's trust or needs a look." />
+
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+    <ChildContent>
+        @if (_settings is null)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else
+        {
+            <MudPaper Outlined="true" Class="pa-6 rg-settings">
+                <MudText Typo="Typo.h6" HtmlTag="h2">What alerts</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+                    These always go out, straight from Rigging, ahead of anything else: @string.Join(", ", Tier0.Select(e => Alert.Words(e).ToLowerInvariant())).
+                </MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">A failed backup of Rigging's database always alerts too, at most once a day.</MudText>
+                <MudSwitch @bind-Value="_expiry" Color="Color.Primary" Label="@Alert.Words(AlertEvent.ExpiryWarning)" />
+            </MudPaper>
+
+            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Email</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+                    Sent through the mail server on <a href="/settings/sign-in/local">Local accounts</a>@(Channels.MailReady ? "." : ", which isn't set up yet.")
+                    Each chosen admin gets their own email, at the address on their account.
+                </MudText>
+                <MudSwitch @bind-Value="_emailOn" Color="Color.Primary" Label="Email alerts" />
+                @foreach (var admin in _admins)
+                {
+                    <MudCheckBox T="bool" Value="@_chosen.Contains(admin.Id)" ValueChanged="on => Choose(admin.Id, on)" Color="Color.Primary"
+                                 Disabled="admin.Email is null" Label="@(admin.Email is null ? $"{admin.UserName} (no email address)" : admin.UserName)" />
+                }
+                <TestButton Channel="AlertChannel.Email" Saved="@(_settings.Email.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
+            </MudPaper>
+
+            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+                <MudText Typo="Typo.h6" HtmlTag="h2">Webhook</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+                    A JSON post to any https address, signed with HMAC-SHA256 in the @AlertPayload.SignatureHeader header.
+                </MudText>
+                <MudSwitch @bind-Value="_webhookOn" Color="Color.Primary" Label="Webhook alerts" />
+                <MudTextField @bind-Value="_webhookUrl" Label="Webhook address" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="off"
+                              HelperText="@(_stored.Contains(AlertSettingsStore.WebhookUrlKey) ? $"Stored encrypted (to {_settings.Webhook.Host}). Leave empty to keep it." : "For example https://hooks.example.com/rigging. Stored encrypted.")" />
+                <MudTextField @bind-Value="_webhookSecret" Label="Signing secret" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="new-password"
+                              HelperText="@(_stored.Contains(AlertSettingsStore.WebhookSecretKey) ? "Stored encrypted. Leave empty to keep it." : "At least 16 characters. Stored encrypted.")" />
+                <MudSwitch @bind-Value="_webhookLan" Color="Color.Primary" Label="Allow LAN addresses" />
+                <TestButton Channel="AlertChannel.Webhook" Saved="@(_settings.Webhook.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
+            </MudPaper>
+
+            <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+                <MudText Typo="Typo.h6" HtmlTag="h2">ntfy</MudText>
+                <MudText Typo="Typo.body2" Class="rg-muted mb-2">
+                    Push notifications to your phone through ntfy.sh or your own ntfy server. On ntfy.sh, anyone who knows the topic can read it, so pick a long random one.
+                </MudText>
+                <MudSwitch @bind-Value="_ntfyOn" Color="Color.Primary" Label="ntfy alerts" />
+                <MudTextField @bind-Value="_ntfyServer" Label="Server" Variant="Variant.Outlined" Immediate="true" Class="mt-4" />
+                <MudTextField @bind-Value="_ntfyTopic" Label="Topic" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="off"
+                              HelperText="@(_stored.Contains(AlertSettingsStore.NtfyTopicKey) ? "Stored encrypted. Leave empty to keep it." : "Letters, digits, dashes and underscores. Stored encrypted.")" />
+                <MudTextField @bind-Value="_ntfyToken" Label="Access token (optional)" InputType="InputType.Password" Variant="Variant.Outlined" Immediate="true" Class="mt-4" autocomplete="new-password"
+                              HelperText="@(_stored.Contains(AlertSettingsStore.NtfyTokenKey) ? "Stored encrypted. Leave empty to keep it, or tick below to remove it." : "For a server that needs one. Stored encrypted.")" />
+                @if (_stored.Contains(AlertSettingsStore.NtfyTokenKey))
+                {
+                    <MudCheckBox T="bool" @bind-Value="_clearNtfyToken" Color="Color.Primary" Label="Remove the stored token" />
+                }
+                <MudSwitch @bind-Value="_ntfyLan" Color="Color.Primary" Label="Allow LAN addresses" />
+                <TestButton Channel="AlertChannel.Ntfy" Saved="@(_settings.Ntfy.Enabled && !_saved.IsDirty(Snapshot))" OnTest="TestAsync" Busy="_busy" />
+            </MudPaper>
+
+            @if (_message is { } message)
+            {
+                <MudAlert Severity="@(message.Ok ? Severity.Success : Severity.Error)" Class="mt-4 rg-settings">@message.Text</MudAlert>
+            }
+            <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="SaveAsync" OnDiscard="DiscardAsync" />
+
+            <AgentAlertsPanel />
+
+            <MudText Typo="Typo.h6" HtmlTag="h2" Class="mt-8 mb-2">Latest deliveries</MudText>
+            @if (Sender.Recent() is { Count: > 0 } recent)
+            {
+                <MudSimpleTable Dense="true" Class="mb-4">
+                    <thead><tr><th>When</th><th>Alert</th><th>Delivered by</th><th>Result</th></tr></thead>
+                    <tbody>
+                        @foreach (var d in recent)
+                        {
+                            <tr>
+                                <td>@d.At.ToLocalTime().ToString("g", CultureInfo.CurrentCulture)</td>
+                                <td>@d.Title</td>
+                                <td>Rigging, @AlertChannels.Words(d.Channel)</td>
+                                <td><StatusBadge Label="@(d.Delivered ? "Delivered" : "Failed")" Status="@(d.Delivered ? Tone.Good : Tone.Bad)" /> <span class="rg-muted rg-small">@d.Detail</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            else
+            {
+                <p class="rg-muted rg-small">Nothing sent since Rigging started.</p>
+            }
+            @if (Sender.HeldBack > 0)
+            {
+                <p class="rg-muted rg-small">@Sender.HeldBack.ToString(CultureInfo.CurrentCulture) repeated alerts were held back since Rigging started (at most one per thing every 10 minutes).</p>
+            }
+        }
+    </ChildContent>
+    <Otherwise>
+        <a class="rg-button rg-button-link" href="/settings/alerts" target="_blank" rel="noopener">Open Alerts in a new tab</a>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
+
+@code {
+    private static readonly AlertEvent[] Tier0 = [.. Enum.GetValues<AlertEvent>().Where(e => Alert.IsTier0(e) && e != AlertEvent.Missed)];
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private sealed record AdminChoice(int Id, string UserName, string? Email);
+
+    private AlertSettings? _settings;
+    private IReadOnlySet<string> _stored = new HashSet<string>();
+    private List<AdminChoice> _admins = [];
+    private HashSet<int> _chosen = [];
+    private bool _expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _clearNtfyToken, _busy;
+    private string? _webhookUrl, _webhookSecret, _ntfyServer, _ntfyTopic, _ntfyToken;
+    private (bool Ok, string Text)? _message;
+    private readonly FormSnapshot _saved = new();
+
+    // What the bar saves. Typed secrets count as a change without being copied anywhere.
+    private object Snapshot => Form(typedSecrets: true);
+
+    // With typedSecrets false: the form as it is once saved, when the typed secrets are stored and their fields empty.
+    private object Form(bool typedSecrets) => new
+    {
+        _expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer,
+        ClearNtfyToken = typedSecrets && _clearNtfyToken,
+        Chosen = _chosen.Order().ToArray(),
+        WebhookUrl = typedSecrets && !string.IsNullOrEmpty(_webhookUrl),
+        WebhookSecret = typedSecrets && !string.IsNullOrEmpty(_webhookSecret),
+        NtfyTopic = typedSecrets && !string.IsNullOrEmpty(_ntfyTopic),
+        NtfyToken = typedSecrets && !string.IsNullOrEmpty(_ntfyToken),
+    };
+
+    private Task DiscardAsync()
+    {
+        _message = null;
+        return LoadAsync();
+    }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        var config = await Store.ReadAsync(CancellationToken.None);
+        _stored = await Store.StoredSecretsAsync(CancellationToken.None);
+        await using (var scope = Scopes.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var admins = await db.Admins.AsNoTracking().Where(a => !a.Disabled && a.Status == AdminStatuses.Active)
+                .OrderBy(a => a.UserName).Select(a => new { a.Id, a.UserName, a.Email }).ToListAsync();
+            _admins = [.. admins.Select(a => new AdminChoice(a.Id, a.UserName, Rigging.Contracts.Mail.MailAddresses.IsUsable(a.Email) ? a.Email : null))];
+        }
+
+        var s = _settings = config.Settings;
+        (_expiry, _emailOn, _webhookOn, _webhookLan, _ntfyOn, _ntfyLan, _ntfyServer) =
+            (s.ExpiryWarning, s.Email.Enabled, s.Webhook.Enabled, s.Webhook.AllowLan, s.Ntfy.Enabled, s.Ntfy.AllowLan, s.Ntfy.Server);
+        _chosen = [.. s.Email.AdminIds];
+        _webhookUrl = _webhookSecret = _ntfyTopic = _ntfyToken = null;
+        _clearNtfyToken = false;
+        _saved.Take(Snapshot);
+    }
+
+    private void Choose(int id, bool on)
+    {
+        if (on)
+        {
+            _chosen.Add(id);
+        }
+        else
+        {
+            _chosen.Remove(id);
+        }
+    }
+
+    private async Task<string?> ActorAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        if (await Rigging.Web.Auth.LiveSession.ActorAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), (await AuthenticationState).User) is { } actor)
+        {
+            return actor;
+        }
+
+        Navigation.NavigateTo(Rigging.Web.Auth.SignInPaths.SignInFor("/settings/alerts"), forceLoad: true);
+        return null;
+    }
+
+    // Empty fields keep what's stored; null in the input means "keep".
+    private static string? Typed(string? value) => string.IsNullOrEmpty(value) ? null : value;
+
+    private async Task SaveAsync()
+    {
+        // Copy the form before anything waits, save the copy, then take it as saved (HomePort's copy-then-take): what's
+        // typed while the save runs stays, and still counts as unsaved.
+        var draft = _settings! with
+        {
+            ExpiryWarning = _expiry,
+            Email = new AlertSettings.EmailChannel { Enabled = _emailOn, AdminIds = [.. _chosen.Where(id => _admins.Any(a => a.Id == id && a.Email is not null))] },
+            Webhook = _settings!.Webhook with { Enabled = _webhookOn, AllowLan = _webhookLan },
+            Ntfy = new AlertSettings.NtfyChannel { Enabled = _ntfyOn, AllowLan = _ntfyLan, Server = _ntfyServer?.Trim() ?? "" },
+        };
+        var (webhookUrl, webhookSecret, ntfyTopic, ntfyToken, clearNtfyToken) = (_webhookUrl, _webhookSecret, _ntfyTopic, _ntfyToken, _clearNtfyToken);
+        var input = new AlertSecretsInput
+        {
+            WebhookUrl = Typed(webhookUrl),
+            WebhookSecret = Typed(webhookSecret),
+            NtfyTopic = Typed(ntfyTopic),
+            NtfyToken = clearNtfyToken ? "" : Typed(ntfyToken),
+        };
+        var sent = Form(typedSecrets: false);
+        if (draft.Email.Enabled && draft.Email.AdminIds.Count == 0)
+        {
+            _message = (false, "Choose at least one admin with an email address, or turn email alerts off.");
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is not { } actor)
+            {
+                return;
+            }
+
+            if (await Admin.SaveAsync(draft, input, actor, Client.Address, CancellationToken.None) is { } refused)
+            {
+                _message = (false, refused);
+                return;
+            }
+
+            _message = null;
+            _settings = draft;
+            _stored = await Store.StoredSecretsAsync(CancellationToken.None);
+            // A stored secret isn't shown again; one typed meanwhile stays.
+            _webhookUrl = _webhookUrl == webhookUrl ? null : _webhookUrl;
+            _webhookSecret = _webhookSecret == webhookSecret ? null : _webhookSecret;
+            _ntfyTopic = _ntfyTopic == ntfyTopic ? null : _ntfyTopic;
+            _ntfyToken = _ntfyToken == ntfyToken ? null : _ntfyToken;
+            _clearNtfyToken = _clearNtfyToken != clearNtfyToken && _clearNtfyToken;
+            _saved.Take(sent);
+            Snackbar.Add("Saved.", Severity.Success);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task TestAsync(AlertChannel channel)
+    {
+        _busy = true;
+        try
+        {
+            if (await ActorAsync() is null)
+            {
+                return;
+            }
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var results = await Admin.TestAsync(channel, timeout.Token);
+            var ok = results.Count > 0 && results.All(r => r.Delivered);
+            _message = (ok, $"{AlertChannels.Words(channel)} test: {string.Join("; ", results.Select(r => r.Detail))}");
+        }
+        catch (OperationCanceledException)
+        {
+            _message = (false, $"{AlertChannels.Words(channel)} test: no answer within a minute.");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

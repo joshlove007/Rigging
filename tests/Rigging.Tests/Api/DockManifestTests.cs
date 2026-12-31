@@ -2,6 +2,8 @@ using System.Net;
 using System.Text.Json;
 using Json.Schema;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Rigging.Web.Dock;
 using Rigging.Web.Hosting;
 using static Rigging.Tests.Api.ApiSupport;
@@ -37,9 +39,10 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.Equal(DockScript.Capabilities, root.GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()));
         Assert.Equal("/dock/start", root.GetProperty("embed").GetProperty("url").GetString());
         Assert.True(root.GetProperty("embed").GetProperty("sameSiteRequired").GetBoolean());
-        Assert.Equal(["apps", "hosts", "settings", "audit"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
-        Assert.All(root.GetProperty("sections").EnumerateArray().Where(s => s.GetProperty("id").GetString() is "settings" or "audit"),
-            s => Assert.Equal("admin", s.GetProperty("requires").GetString()));
+        Assert.Equal(["overview", "apps", "containers", "hosts", "dns", "proxy", "network", "settings"], root.GetProperty("sections").EnumerateArray().Select(s => s.GetProperty("id").GetString()));
+        Assert.All(root.GetProperty("sections").EnumerateArray(), s => Assert.Equal("admin", s.GetProperty("requires").GetString()));
+        // HomePort's gate serves Rigging, so it only docks it when the manifest says so (protocol §13.7).
+        Assert.Equal("allowed", root.GetProperty("embed").GetProperty("hostGate").GetString());
         Assert.Contains(root.GetProperty("links").EnumerateArray(),
             l => l.GetProperty("rel").GetString() == "status" && l.GetProperty("path").GetString() == "/apps");
 
@@ -112,7 +115,7 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         var html = await final.Content.ReadAsStringAsync(Ct);
         if (signedIn)
         {
-            Assert.Equal("/apps", path);
+            Assert.Equal("/", path);
         }
         else
         {
@@ -132,6 +135,23 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.Equal("image/svg+xml", response.Content.Headers.ContentType?.MediaType);
         Assert.Equal("same-site", response.Headers.GetValues("Cross-Origin-Resource-Policy").Single());
         Assert.Contains("<svg", await response.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Each_section_icon_is_a_public_svg_a_same_site_host_may_load()
+    {
+        using var client = Client(fixture.App);
+
+        foreach (var section in DockEndpoints.Manifest.Sections)
+        {
+            using var response = await client.GetAsync(new Uri(section.Icon!, UriKind.Relative), Ct);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("image/svg+xml", response.Content.Headers.ContentType?.MediaType);
+            Assert.Equal("same-site", response.Headers.GetValues("Cross-Origin-Resource-Policy").Single());
+            var svg = System.Xml.Linq.XDocument.Parse(await response.Content.ReadAsStringAsync(Ct));
+            Assert.Contains(svg.Root!.Descendants(), e => e.Name.LocalName == "path");
+        }
     }
 
     [Fact]
@@ -170,19 +190,66 @@ public sealed class DockManifestTests(ApiFixture fixture) : IClassFixture<ApiFix
         Assert.NotNull(typeof(Rigging.Web.Components.Layout.MainLayout).GetMethod("OnDockTheme"));
 
         // The live sections dock.js sends are the manifest's sections.
-        var liveSections = System.Text.RegularExpressions.Regex.Matches(code, @"\{ id: '([a-z]+)', label: '[^']+', path: '(/[a-z]+)' \}")
-            .Select(m => (m.Groups[1].Value, m.Groups[2].Value));
-        Assert.Equal(DockEndpoints.Manifest.Sections.Select(s => (s.Id, s.Path)), liveSections);
+        var liveSections = System.Text.RegularExpressions.Regex.Matches(code, @"\{ id: '([a-z]+)', label: '[^']+', path: '(/[a-z]*)', icon: '([^']+)' \}")
+            .Select(m => (m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value));
+        Assert.Equal(DockEndpoints.Manifest.Sections.Select(s => (s.Id, s.Path, s.Icon!)), liveSections);
 
-        // Docked, the navigation goes but the header with the theme and account (sign-out) menus stays.
+        // Docked, the host's top bar is the only one; the side menu goes only when it's moved into that bar.
         using var css = await client.GetAsync(new Uri(DockScript.ThemeCssPath, UriKind.Relative), Ct);
         var rules = await css.Content.ReadAsStringAsync(Ct);
         Assert.Contains("html[data-dock-theme=\"dark\"]", rules, StringComparison.Ordinal);
-        var hidden = rules.Split('\n').Single(r => r.Contains("display: none", StringComparison.Ordinal));
-        Assert.Contains(".rg-drawer", hidden, StringComparison.Ordinal);
-        Assert.Contains(".rg-brand", hidden, StringComparison.Ordinal);
-        Assert.DoesNotContain(".rg-header,", hidden, StringComparison.Ordinal);
-        Assert.DoesNotContain(".rg-header {", hidden, StringComparison.Ordinal);
-        Assert.DoesNotContain("padding-top", rules, StringComparison.Ordinal);
+        Assert.Contains("html[data-docked] .rg-header { display: none", rules, StringComparison.Ordinal);
+        Assert.Contains("html[data-dock-sections] .rg-drawer:not(.rg-drawer-settings) { display: none", rules, StringComparison.Ordinal);
+        Assert.DoesNotContain("html[data-docked] .rg-drawer { display", rules, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_page_tells_dock_js_to_move_the_menu_into_the_host_unless_the_side_menu_is_kept()
+    {
+        await using var framed = fixture.App.WithWebHostBuilder(b => b.UseSetting(SecurityHeaders.FrameAncestorsSetting, "https://homeport.example.com"));
+        var session = await SessionAsync(framed, await AddAdminAsync(framed, "dock-nav"));
+        using var client = Client(framed);
+
+        async Task<string> PageAsync()
+        {
+            using var page = await GetWithSessionAsync(client, "/apps", session);
+            return await page.Content.ReadAsStringAsync(Ct);
+        }
+
+        async Task SetAsync(bool inHost)
+        {
+            await using var scope = framed.Services.CreateAsyncScope();
+            await Rigging.Web.Settings.DockSettings.SetNavigationInHostAsync(
+                scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>(), inHost, "admin test", null, Ct);
+        }
+
+        // By default the menu goes into the host's bar (cohesion item 4).
+        Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
+        await SetAsync(false);
+        Assert.DoesNotContain("rigging-dock-nav", await PageAsync(), StringComparison.Ordinal);
+        await SetAsync(true);
+        Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
+
+        async Task StoreRawAsync(string? value)
+        {
+            await using var scope = framed.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<Rigging.Web.Data.RiggingDb>();
+            var row = await db.Settings.AsTracking().SingleOrDefaultAsync(s => s.Key == Rigging.Web.Settings.DockSettings.Key, Ct);
+            if (row is null)
+            {
+                row = new Rigging.Web.Data.Setting { Key = Rigging.Web.Settings.DockSettings.Key };
+                db.Settings.Add(row);
+            }
+
+            row.Value = value;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        // Rows the old switch left: on stored "true", which still means HomePort's bar.
+        await StoreRawAsync("true");
+        Assert.Contains("<meta name=\"rigging-dock-nav\" content=\"host\"", await PageAsync(), StringComparison.Ordinal);
+        // Turned on and then off again, the old switch left the row with a null value: that admin chose the side menu.
+        await StoreRawAsync(null);
+        Assert.DoesNotContain("rigging-dock-nav", await PageAsync(), StringComparison.Ordinal);
     }
 }

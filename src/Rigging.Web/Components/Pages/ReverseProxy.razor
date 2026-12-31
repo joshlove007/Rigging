@@ -1,0 +1,278 @@
+@page "/proxy"
+@attribute [MainNav("Reverse proxy", Order = 60, Icon = Icons.Material.Outlined.AltRoute)]
+@using Rigging.Web.Connections
+@using Rigging.Web.ReverseProxies
+@implements IDisposable
+@inject RoutesService Routes
+@inject ConnectionsService Connections
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Reverse proxy · Rigging</PageTitle>
+
+@* Names, records and addresses are untrusted text: shown as text only. *@
+<PageHeader Title="Reverse proxy" Subtitle="Every web name and the way a visitor reaches it: DNS, then each proxy, then the container.">
+    <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/settings/proxies">Proxy connections</MudButton>
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh" Disabled="_loading" OnClick="LoadAsync">
+        @(_loading ? "Checking…" : "Check again")
+    </MudButton>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@_error</MudAlert>
+}
+
+@if (_routes is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    <MudText Typo="Typo.body2" Class="rg-muted mt-2">Reading DNS, proxies and containers…</MudText>
+}
+else
+{
+    @foreach (var note in _routes.Notes)
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@note</MudAlert>
+    }
+
+    @if (_routes.Routes.Count == 0)
+    {
+        <EmptyState Icon="@Icons.Material.Outlined.AltRoute" Text="No web names yet. Rig an app, or connect HomePort or Synology DSM to see the ones you have.">
+            <Action><MudButton Href="/apps" Variant="Variant.Filled" Color="Color.Primary">Choose an app</MudButton></Action>
+        </EmptyState>
+    }
+    else
+    {
+        <MudTextField T="string" @bind-Value="_filter" Immediate="true" DebounceInterval="150" Placeholder="Search names or apps"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Outlined.Search" Variant="Variant.Outlined"
+                      Margin="Margin.Dense" Clearable="true" aria-label="Search" Class="rg-filter mb-3" />
+        <section class="rg-panel" aria-label="Names">
+            <ul class="rg-list rg-routes">
+                @foreach (var route in Shown())
+                {
+                    <li class="rg-route" @key="route.Name">
+                        <div class="rg-route-head">
+                            <a class="rg-strong" href="@RouteChain.Address(route)" target="_blank" rel="noopener noreferrer">@route.Name</a>
+                            @if (route.HostId is not null && route.AppId is not null)
+                            {
+                                <a class="rg-row-link rg-small" href="@Links.App(route.HostId, route.AppId)">@route.AppName</a>
+                            }
+                        </div>
+                        <RouteChain Route="route" />
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    @if (_proxies.Count > 0)
+    {
+        <section class="rg-panel mt-4" aria-labelledby="rules">
+            <header class="rg-card-head">
+                <h2 id="rules" class="rg-panel-title">Synology DSM rules <span class="rg-count">@(_rules?.Rules.Count ?? 0)</span></h2>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Outlined.Add" Disabled="_busy" OnClick="() => Add()">Add rule</MudButton>
+            </header>
+            @foreach (var problem in _rules?.Problems ?? [])
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">@problem</MudAlert>
+            }
+            @if (_form is { } form)
+            {
+                <div class="rg-rule-form">
+                    <MudSelect T="string" @bind-Value="form.Proxy" Label="Reverse proxy" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="form.Editing">
+                        @foreach (var proxy in _proxies)
+                        {
+                            <MudSelectItem T="string" Value="@proxy.Key">@proxy.Name (@proxy.HostName)</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudTextField T="string" @bind-Value="form.Source" Label="Web name" Placeholder="photos.example.com" Variant="Variant.Outlined" Margin="Margin.Dense" Disabled="form.Editing" autocomplete="off" />
+                    <MudSelect T="string" @bind-Value="form.Scheme" Label="Sends to" Variant="Variant.Outlined" Margin="Margin.Dense">
+                        <MudSelectItem T="string" Value="@("http")">http</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("https")">https</MudSelectItem>
+                    </MudSelect>
+                    <MudTextField T="string" @bind-Value="form.Target" Label="Host or IP" Placeholder="192.168.1.10" Variant="Variant.Outlined" Margin="Margin.Dense" autocomplete="off" />
+                    <MudNumericField T="int?" @bind-Value="form.Port" Label="Port" Min="1" Max="65535" HideSpinButtons="true" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                </div>
+                <div class="rg-actions mb-3">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || !form.Complete)" OnClick="SaveAsync">@(_busy ? "Saving…" : "Save")</MudButton>
+                    <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _form = null">Cancel</MudButton>
+                </div>
+            }
+            @if (_result is { } result)
+            {
+                <MudAlert Severity="@(result.Ok ? Severity.Success : Severity.Warning)" Dense="true" Class="mb-2">@result.Message</MudAlert>
+            }
+            @if (_rules is { Rules.Count: > 0 })
+            {
+                <div class="rg-table-scroll">
+                    <table class="rg-table rg-table-cards">
+                        <thead><tr><th>Web name</th><th>Sends to</th><th>Proxy</th><th>Made by</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+                        <tbody>
+                            @foreach (var item in _rules.Rules.OrderBy(r => r.Rule.SourceHost, StringComparer.OrdinalIgnoreCase))
+                            {
+                                var rule = item.Rule;
+                                <tr @key="@($"{item.HostId}/{rule.ConnectionId}/{rule.Id}")">
+                                    <td data-label="Web name"><span class="rg-strong">@rule.SourceHost</span>@(rule.SourcePort == 443 ? "" : $":{rule.SourcePort}")</td>
+                                    <td data-label="Sends to" class="rg-wrap"><code>@rule.DestinationScheme://@rule.DestinationHost:@rule.DestinationPort</code></td>
+                                    <td data-label="Proxy">@rule.ConnectionName <span class="rg-muted rg-small">on @item.HostName</span></td>
+                                    <td data-label="Made by">@(rule.Owned ? "Rigging" : "You, in DSM")</td>
+                                    <td class="rg-row-actions">
+                                        @if (rule.Owned)
+                                        {
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Edit" Class="rg-row-link" Disabled="_busy" OnClick="() => Edit(item)" aria-label="@($"Change {rule.SourceHost}")" />
+                                            <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Delete" Color="Color.Error" Disabled="_busy" OnClick="() => DeleteAsync(item)" aria-label="@($"Remove {rule.SourceHost}")" />
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    }
+}
+
+@code {
+    private sealed class RuleForm
+    {
+        public bool Editing { get; init; }
+        public string? Proxy { get; set; }
+        public string? Source { get; set; }
+        public int SourcePort { get; init; } = 443;
+        public string Description { get; init; } = "Rigging";
+        public string Scheme { get; set; } = "http";
+        public string? Target { get; set; }
+        public int? Port { get; set; }
+        public bool Complete => Proxy is not null && !string.IsNullOrWhiteSpace(Source) && !string.IsNullOrWhiteSpace(Target) && Port is > 0 and <= 65535;
+    }
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private RouteList? _routes;
+    private ProxyRulesView? _rules;
+    private IReadOnlyList<ConnectionInfo> _proxies = [];
+    private RuleForm? _form;
+    private ProxyChange? _result;
+    private string? _filter, _error;
+    private bool _busy, _loading;
+
+    // DNS zones and agents are asked once the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var connections = await Connections.ListConnectionsAsync(_cts.Token);
+            _proxies = [.. connections.Connections.Where(c => c.Provider == ProviderCatalog.SynologyProxy && c.HostId is not null)];
+            if (_proxies.Count > 0)
+            {
+                _rules = await Routes.ListRulesAsync(_cts.Token);
+            }
+
+            _routes = await Routes.ListRoutesAsync(_cts.Token);
+            _error = null;
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't read the routes. Try again.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private IEnumerable<NameRoute> Shown()
+    {
+        var query = _filter?.Trim() ?? "";
+        return _routes!.Routes.Where(r => query.Length == 0
+            || r.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
+            || r.AppName?.Contains(query, StringComparison.OrdinalIgnoreCase) == true);
+    }
+
+    private void Add() => (_form, _result) = (new RuleForm { Proxy = _proxies.FirstOrDefault()?.Key }, null);
+
+    private void Edit(HostProxyRule item)
+    {
+        var rule = item.Rule;
+        // The agent adds " (Rigging)" itself, so what it added before comes off.
+        var description = rule.Description;
+        while (description.EndsWith(" (Rigging)", StringComparison.Ordinal))
+        {
+            description = description[..^" (Rigging)".Length];
+        }
+
+        (_form, _result) = (new RuleForm
+        {
+            Editing = true, Proxy = $"{item.HostId}/{rule.ConnectionId}", Source = rule.SourceHost, SourcePort = rule.SourcePort,
+            Description = description, Scheme = rule.DestinationScheme.ToLowerInvariant(), Target = rule.DestinationHost, Port = rule.DestinationPort,
+        }, null);
+    }
+
+    private Task SaveAsync()
+    {
+        var form = _form!;
+        var slash = form.Proxy!.IndexOf('/', StringComparison.Ordinal);
+        var (hostId, connectionId) = (form.Proxy[..slash], form.Proxy[(slash + 1)..]);
+        var args = new ProxySaveArgs(connectionId, form.Source!.Trim(), form.Scheme, form.Target!.Trim(), form.Port!.Value,
+            form.Description, form.SourcePort);
+        return ChangeAsync(actor => Routes.SaveRuleAsync(hostId, args, actor, CancellationToken.None));
+    }
+
+    private async Task DeleteAsync(HostProxyRule item)
+    {
+        if (!await Confirm.AskAsync($"Remove the rule for {item.Rule.SourceHost}?",
+                "The name stops reaching its app through this proxy. DNS stays as it is.", "Remove", "Cancel"))
+        {
+            return;
+        }
+
+        await ChangeAsync(actor => Routes.DeleteRuleAsync(item.HostId, item.Rule.ConnectionId, item.Rule.Id, actor, CancellationToken.None));
+    }
+
+    private async Task ChangeAsync(Func<Rigging.Web.Engine.Actor, Task<ProxyChange>> change)
+    {
+        _busy = true;
+        _result = null;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/proxy"), forceLoad: true);
+                return;
+            }
+
+            _result = await change(actor);
+            if (_result.Ok)
+            {
+                _form = null;
+                await LoadAsync();
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

@@ -1,36 +1,136 @@
 namespace Rigging.Contracts;
 
 /// <summary>
-/// The agent's named operations (docs/design.md §4.3). The control plane can read, and can ask for a change that
-/// then waits for approval on the host; no operation changes anything by being called. The agent's Docker client
-/// can't send anything but GET requests.
+/// The agent's named operations (docs/design.md §4.3). There's nothing else: no shell, no Docker passthrough, and the
+/// agent's Docker client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
+/// and only Rigging's own records) and Arcane (bundled recipes and lifecycle actions).
 /// </summary>
 public static class AgentOps
 {
     public const string HostFacts = "host.facts";
     public const string InventoryList = "inventory.list";
     public const string InventoryGet = "inventory.get";
+
+    /// <summary>What an app's containers keep in their writable layers: lost when they're recreated or removed.</summary>
+    public const string InventoryWritable = "inventory.writable";
+
     public const string CertStatus = "cert.status";
-    public const string DnsStatus = "dns.status";
+
+    /// <summary>Gets a certificate for a signing request through ACME DNS-01 (contract C26). The key never comes near it.</summary>
+    public const string CertIssue = "cert.issue";
+    public const string DnsList = "dns.list";
     public const string DnsUpsert = "dns.upsert";
+    public const string DnsDelete = "dns.delete";
+    public const string DnsTxt = "dns.txt";
+
+    /// <summary>Moves one A record (any owner, the apex and wildcards included) from one address to another, only while it is exactly the first (dynamic DNS).</summary>
+    public const string DnsFollow = "dns.follow";
+
+    /// <summary>Adds a record Rigging didn't make to, or takes it off, the agent's own dynamic DNS list.</summary>
+    public const string DnsKeep = "dns.keep";
+
+    /// <summary>Reads the agent's dynamic DNS list and the keeps still waiting.</summary>
+    public const string DnsFollowList = "dns.follow.list";
+    public const string SettingsGet = "settings.get";
+    public const string SettingsSet = "settings.set";
+    public const string SettingsTest = "settings.test";
+    public const string JobStatus = "job.status";
+
+    /// <summary>Installs a bundled recipe through Arcane, or says how an install is doing.</summary>
+    public const string LibraryDeploy = "library.deploy";
+
+    public const string ArcaneProjects = "arcane.projects";
+
+    /// <summary>Starts, stops, restarts or redeploys one app through Arcane.</summary>
+    public const string ArcaneAction = "arcane.action";
+
+    /// <summary>One app's Arcane project, links and masked compose file.</summary>
+    public const string ArcaneApp = "arcane.app";
+
+    /// <summary>The connections this agent holds, without their secrets.</summary>
+    public const string ConnectionsList = "connections.list";
+
+    public const string ConnectionsTest = "connections.test";
+    public const string ConnectionsSave = "connections.save";
+    public const string ConnectionsDelete = "connections.delete";
+
+    /// <summary>Azure sign-in with a device code, kept in the agent's memory.</summary>
+    public const string AzureSignIn = "azure.signin";
+
+    public const string AzureStatus = "azure.status";
+    public const string AzureCancel = "azure.cancel";
+
+    /// <summary>Makes an app registration with a role on the chosen DNS zones and saves it.</summary>
+    public const string AzureCreate = "azure.create";
+
+    /// <summary>The rules of the reverse proxies this agent holds.</summary>
+    public const string ProxyRules = "proxy.rules";
+
+    public const string ProxySave = "proxy.save";
+    public const string ProxyDelete = "proxy.delete";
+
+    /// <summary>The router's status, devices and port forwards.</summary>
+    public const string RouterOverview = "router.overview";
+
+    public const string RouterForwardSave = "router.forward.save";
+    public const string RouterForwardDelete = "router.forward.delete";
 
     /// <summary>
-    /// Asks for a Library install plan, or how one is doing. Only the host's <c>plans approve</c> deploys.
+    /// Hands over the secret store's waiting recovery key, sealed, forgets it once it's saved, or unlocks the store with it.
     /// </summary>
-    public const string LibraryDeploy = "library.deploy";
+    public const string StoreRecovery = "store.recovery";
+
+    /// <summary>The agent's own alert target, without its secrets, and its latest deliveries.</summary>
+    public const string AlertsGet = "alerts.get";
+
+    /// <summary>Saves a new alert target as a pending change (test first, and 15 minutes when one already works).</summary>
+    public const string AlertsSave = "alerts.save";
+
+    /// <summary>Sends a test alert with a code to the pending target, or to the one in effect.</summary>
+    public const string AlertsTest = "alerts.test";
+
+    /// <summary>Takes the test alert's code, which makes the target count as working.</summary>
+    public const string AlertsConfirm = "alerts.confirm";
+
+    /// <summary>Asks to remove the alert target, which takes 15 minutes, with a warning to it.</summary>
+    public const string AlertsRemove = "alerts.remove";
+
+    /// <summary>Drops a pending change to the alert target, at once.</summary>
+    public const string AlertsCancel = "alerts.cancel";
+
+    /// <summary>The compose projects, what's adopted, which write calls the Docker path allows, and the container settings.</summary>
+    public const string StackStatus = "stack.status";
+
+    /// <summary>Records an existing compose project in the agent's registry. No Docker writes.</summary>
+    public const string StackAdopt = "stack.adopt";
+
+    /// <summary>Forgets an adopted project. No Docker writes.</summary>
+    public const string StackRelease = "stack.release";
+
+    /// <summary>Changes the agent's container settings: allowed folders and protected images.</summary>
+    public const string StackSettings = "stack.settings";
+
+    /// <summary>
+    /// Asks each of the host's images' registries, read only and without signing in, which digest its tag points at now.
+    /// </summary>
+    public const string ImageUpdates = "images.updates";
 
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
-        HostFacts, InventoryList, InventoryGet, CertStatus, DnsStatus,
+        HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
+        ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
+        AlertsGet, DnsFollowList, StackStatus,
     };
 
-    /// <summary>Operations that only record a plan for <c>rigging-agent plans approve</c> on the host.</summary>
-    public static readonly IReadOnlySet<string> Requests = new HashSet<string>(StringComparer.Ordinal)
+    /// <summary>Operations that change something. The control plane audits each one.</summary>
+    public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, LibraryDeploy,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
+        AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
     };
 
-    public static bool IsCallable(string op) => ReadOnly.Contains(op) || Requests.Contains(op);
+    public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
 }
 
 /// <summary>
@@ -45,6 +145,9 @@ public interface IAgentOperations
 
     /// <summary>One container by id or name, or null when there's no such container.</summary>
     Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct);
+
+    /// <summary>One container's writable layer by id or name, or null when there's no such container.</summary>
+    Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
 }

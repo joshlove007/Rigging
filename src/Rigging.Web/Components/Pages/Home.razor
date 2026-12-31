@@ -1,6 +1,352 @@
 @page "/"
-@inject NavigationManager Navigation
+@attribute [StreamRendering]
+@attribute [MainNav("Overview", Order = 10, Icon = Icons.Material.Outlined.Dashboard)]
+@inherits ReportPage
+@using Microsoft.AspNetCore.DataProtection
+@using Microsoft.EntityFrameworkCore
+@using Rigging.Web.Agents
+@using Rigging.Web.HomePort
+@inject IServiceScopeFactory Scopes
+@inject IDataProtectionProvider Protection
+@inject HomePortClient HomePort
+@inject Rigging.Web.Agents.Hosts HostList
+@inject AgentConnections Agents
+@inject TimeProvider Time
+@inject Rigging.Web.Expiry.ExpiryService Expiry
+@inject Rigging.Web.Wiring.WirePipeline Pipeline
+
+<PageTitle>Overview · Rigging</PageTitle>
+
+<PageHeader Title="Overview" Subtitle="@(Report is null ? "Your hosts, apps and everything that's reachable." : $"Checked {Format.Ago(Report.ComputedAt, Time.GetUtcNow())}.")">
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
+               Disabled="Refreshing" OnClick="RefreshAsync">@(Refreshing ? "Checking…" : "Check again")</MudButton>
+</PageHeader>
+
+@if (Error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@Error</MudAlert>
+}
+
+@if (Report is null || _hosts is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+}
+else if (_hosts.Count == 0)
+{
+    <MudPaper Outlined="true" Class="rg-card-pad rg-welcome">
+        <MudText Typo="Typo.h6" HtmlTag="h2">Get started</MudText>
+        <ol class="rg-steps">
+            <li><strong>Add a host.</strong> Run one command on your Docker machine; its containers show up here.</li>
+            <li><strong>Connect HomePort.</strong> Rigging then knows each app's web address and who can open it.</li>
+            <li><strong>Rig an app.</strong> One button gives it a web address, a sign-in and a HomePort tab.</li>
+        </ol>
+        <div class="rg-actions">
+            <MudButton Href="/hosts" Variant="Variant.Filled" Color="Color.Primary">Add a host</MudButton>
+            <MudButton Href="/settings/portals" Variant="Variant.Outlined" Color="Color.Primary">Connect HomePort</MudButton>
+        </div>
+    </MudPaper>
+}
+else
+{
+    var apps = Report.Apps;
+    var down = apps.Count(a => AppFacts.State(a.Status).Tone == Tone.Bad);
+    var online = _hosts.Count(h => h.Connected);
+    var published = apps.SelectMany(a => a.Status.Route.Routes.Select(r => (Route: r, Row: a)))
+        .DistinctBy(p => (p.Route.Host, p.Route.PathPrefix))
+        .OrderBy(p => p.Route.Host, StringComparer.Ordinal).ThenBy(p => p.Route.PathPrefix, StringComparer.Ordinal).ToList();
+    // The expiry list also knows Rigging's own name; the live status is fresher where it checked.
+    var nextCertificate = ExpiryView.NextCertificate(_expiry?.Items ?? [], apps.Select(a => a.Status), Time.GetUtcNow());
+    var issues = Issues();
+
+    <div class="rg-stats">
+        <a class="rg-stat" href="/apps">
+            <span class="rg-stat-label">Apps</span>
+            <span class="rg-stat-value">@apps.Count</span>
+            <span class="rg-stat-note @(down > 0 ? "rg-text-bad" : "rg-text-good")">@(down > 0 ? $"{down} stopped or unhealthy" : "all running")</span>
+        </a>
+        <a class="rg-stat" href="/hosts">
+            <span class="rg-stat-label">Hosts online</span>
+            <span class="rg-stat-value">@online<span class="rg-stat-of">/@_hosts.Count</span></span>
+            <span class="rg-stat-note">@(online == _hosts.Count ? "all connected" : $"{_hosts.Count - online} offline")</span>
+        </a>
+        <a class="rg-stat" href="#reachable">
+            <span class="rg-stat-label">Web addresses</span>
+            @if (!Report.HomePort.Configured || Report.GateRoutes is null)
+            {
+                @* Not 0: Rigging can't tell how many there are. *@
+                <span class="rg-stat-value">–</span>
+                <span class="rg-stat-note @(Report.HomePort.Configured ? "rg-text-warn" : "")">@(Report.HomePort.Configured ? "unknown: HomePort can't be read" : "connect HomePort to see")</span>
+            }
+            else
+            {
+                <span class="rg-stat-value">@published.Count</span>
+                <span class="rg-stat-note">behind HomePort's gate@(GateRouteText.Unmatched(Report) is > 0 and var other ? $", {other} more not matched to an app" : "")</span>
+            }
+        </a>
+        <a class="rg-stat" href="@ExpiryView.Path">
+            <span class="rg-stat-label">Next certificate expiry</span>
+            @if (nextCertificate is (var days, var certificateName))
+            {
+                <span class="rg-stat-value">@(days < 0 ? "Expired" : Format.Count(days, "day"))</span>
+                <span class="rg-stat-note @(days < 14 ? "rg-text-warn" : "")">@certificateName</span>
+            }
+            else
+            {
+                <span class="rg-stat-value">–</span>
+                <span class="rg-stat-note">none checked</span>
+            }
+        </a>
+    </div>
+
+    <div class="rg-grid-main">
+        <section class="rg-panel" aria-labelledby="attention">
+            <h2 id="attention" class="rg-panel-title">Needs attention @if (issues.Count > 0) { <span class="rg-count">@issues.Count</span> }</h2>
+            @if (issues.Count == 0)
+            {
+                <div class="rg-all-good">
+                    <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" Color="Color.Success" />
+                    <span>Nothing needs you. Every app Rigging can see is running and its addresses check out.</span>
+                </div>
+            }
+            else
+            {
+                <IssueList Issues="issues" />
+            }
+            @if (Report.Notes.Count > 0)
+            {
+                <details class="rg-notes">
+                    <summary>@Format.Count(Report.Notes.Count, "note") from the last check</summary>
+                    <ul class="rg-reasons">
+                        @foreach (var note in Report.Notes)
+                        {
+                            <li>@note</li>
+                        }
+                    </ul>
+                </details>
+            }
+        </section>
+
+        <section class="rg-panel" aria-labelledby="hosts">
+            <h2 id="hosts" class="rg-panel-title">Hosts</h2>
+            <ul class="rg-list">
+                @foreach (var host in _hosts)
+                {
+                    var hostApps = apps.Where(a => a.Status.HostId == host.Id).ToList();
+                    var broken = hostApps.Count(a => AppFacts.State(a.Status).Tone == Tone.Bad);
+                    var facts = _facts.GetValueOrDefault(host.Id);
+                    <li>
+                        <a class="rg-list-row" href="@Links.Host(host.Id)">
+                            <span aria-hidden="true"><StatusBadge Status="@(host.Connected ? Tone.Good : Tone.Warn)" Label="" /></span>
+                            <span class="rg-grow">
+                                <span class="rg-strong">@host.Name</span>
+                                <span class="rg-muted rg-small rg-block">
+                                    @(!host.Connected ? $"Offline, last seen {(host.LastSeenAt is { } seen ? Format.Ago(seen, Time.GetUtcNow()) : "never")}"
+                                        : facts is null ? "Online" : $"{facts.OperatingSystem} · Docker {facts.DockerVersion}")
+                                </span>
+                            </span>
+                            <span class="rg-small rg-nowrap @(broken > 0 ? "rg-text-bad" : "rg-muted")">
+                                @Format.Count(hostApps.Count, "app")@(broken > 0 ? $", {broken} down" : "")
+                            </span>
+                        </a>
+                    </li>
+                }
+            </ul>
+            <MudButton Href="/hosts" Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Class="mt-2">Manage hosts</MudButton>
+        </section>
+    </div>
+
+    <section class="rg-panel mt-4" aria-labelledby="reachable">
+        <h2 id="reachable" class="rg-panel-title">What's on the web</h2>
+        @if (published.Count == 0 && Report.HomePort.Configured && Report.GateRoutes is null)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.Public" Text="HomePort can't be read just now, so Rigging can't tell which apps have web addresses.">
+                <Action>
+                    <MudButton Href="/settings/portals" Variant="Variant.Outlined" Color="Color.Primary">Check the connection</MudButton>
+                </Action>
+            </EmptyState>
+        }
+        else if (published.Count == 0)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.Public" Text="@(Report.HomePort.Configured
+                ? "No app has a web address yet. Open an app and rig it."
+                : "Connect HomePort to see which apps have web addresses.")">
+                <Action>
+                    <MudButton Href="@(Report.HomePort.Configured ? "/apps" : "/settings/portals")" Variant="Variant.Filled" Color="Color.Primary">
+                        @(Report.HomePort.Configured ? "Choose an app" : "Connect HomePort")
+                    </MudButton>
+                </Action>
+            </EmptyState>
+        }
+        else
+        {
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>Address</th><th>App</th><th>Who gets in</th><th>DNS</th><th>Certificate</th></tr></thead>
+                    <tbody>
+                        @foreach (var (route, row) in published)
+                        {
+                            var name = route.Host;
+                            var dns = row.Status.Dns.FirstOrDefault(d => d.Host == name);
+                            var certificate = row.Status.Certificates.FirstOrDefault(c => c.Host == name);
+                            <tr>
+                                <td data-label="Address"><a href="@AppFacts.RouteUrl(name, route.PathPrefix)" target="_blank" rel="noopener noreferrer">@AppFacts.RouteName(name, route.PathPrefix)</a></td>
+                                <td data-label="App"><span><a class="rg-row-link" href="@Links.App(row.Status.HostId, row.Status.AppId)">@row.Status.Name</a> <span class="rg-muted rg-small">on @row.HostName</span></span></td>
+                                <td data-label="Who gets in">@(!route.Enabled ? "Turned off" : !route.Served ? "Not being served" : route.Summary ?? route.Mode ?? "unknown")</td>
+                                <td data-label="DNS">
+                                    @{ var dnsWords = AppFacts.Dns(dns?.State); }
+                                    <StatusBadge Status="dnsWords.Tone" Label="@dnsWords.Label" Detail="@dnsWords.Detail" Title="@dns?.Text" />
+                                </td>
+                                <td data-label="Certificate">
+                                    @{ var certificateWords = AppFacts.Certificate(certificate); }
+                                    <StatusBadge Status="certificateWords.Tone" Label="@certificateWords.Label" Detail="@certificateWords.Detail" Title="@certificate?.Text" />
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
 
 @code {
-    protected override void OnInitialized() => Navigation.NavigateTo("/apps", replace: true);
+    private IReadOnlyList<HostSummary>? _hosts;
+    private IReadOnlyDictionary<string, HostFacts> _facts = new Dictionary<string, HostFacts>();
+    private IReadOnlyList<Issue> _strays = [];
+    private Rigging.Web.Expiry.ExpiryReport? _expiry;
+    private DateTimeOffset? _extrasFor;
+    private IReadOnlyList<Issue> _stores = [];
+
+    protected override async Task OnReportAsync()
+    {
+        _expiry = Expiry.Latest;
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        _hosts = await HostList.ListAsync(db, Closed);
+        _stores = StoreIssues((await Rigging.Web.Expiry.StoreExpirySource.ReadStoresAsync(db, Closed)).Stores);
+    }
+
+    /// <summary>Rigs and unrigs waiting for approval in HomePort: they wait up to a day, and are easy to forget.</summary>
+    internal static IReadOnlyList<Issue> Waiting(IEnumerable<Rigging.Web.Wiring.WireRun> runs) =>
+    [
+        .. runs.Select(r => new Issue(Tone.Warn,
+            $"{(r.Unwire ? "Unrigging" : "Rigging")} {r.AppName} is waiting for approval in HomePort",
+            $"Approve the plan for {r.Address} in HomePort, and Rigging finishes the rest. To skip this step next time, turn on Apply without approval for Rigging's HomePort token.",
+            Links.Publish(r.HostId, r.AppId), "See it")),
+    ];
+
+    /// <summary>
+    /// A locked or damaged secret store, as a red item: its connections can't use their secrets, and on their own pages
+    /// that would look like a missing key.
+    /// </summary>
+    internal static IReadOnlyList<Issue> StoreIssues(IEnumerable<Rigging.Web.Expiry.HostStore> stores) =>
+    [
+        .. stores.Select(s => s.Store.State switch
+        {
+            Rigging.Contracts.SecretStoreStates.Locked => new Issue(Tone.Bad, $"The secret store on {s.HostName} is locked",
+                "Its connections can't use their secrets until it's unlocked with its recovery key. Don't enter new keys meanwhile.",
+                $"{Links.Host(s.HostId)}#secrets", "Unlock it"),
+            Rigging.Contracts.SecretStoreStates.Damaged => new Issue(Tone.Bad, $"The secret store on {s.HostName} is damaged",
+                "It won't open, so its connections can't use their secrets. Restore the agent's state folder from a backup.",
+                $"{Links.Host(s.HostId)}#secrets", "Open the host"),
+            _ => null,
+        }).OfType<Issue>(),
+    ];
+
+    // Host facts and HomePort's stray routes come from calls that can wait, so only once the page is live, and again
+    // for each new report (the hosts may not be known yet on the first render).
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        await base.OnAfterRenderAsync(firstRender);
+        if (firstRender && Expiry.Latest is null)
+        {
+            // Rigging has only just started: the first list is worked out without holding up the page.
+            _ = LoadExpiryAsync();
+        }
+
+        if (_hosts is null || Report is null || _extrasFor == Report.ComputedAt)
+        {
+            return;
+        }
+
+        _extrasFor = Report.ComputedAt;
+        try
+        {
+            _facts = await Format.HostFactsAsync(Agents, _hosts.Select(h => h.Id), Closed);
+            StateHasChanged();
+            _strays = await FindStraysAsync();
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private IReadOnlyList<Issue> Issues()
+    {
+        var offline = _hosts!.Where(h => !h.Connected).Select(h => (h.Id, h.Name)).ToList();
+        var found = ExpiryView.Combine(Attention.Find(Report!, offline), _expiry?.Items ?? [], Report!.Apps.Select(a => a.Status),
+            Time.GetUtcNow(), fold: true);
+        // Disk, memory, clock and Docker problems from each host's agent (read only).
+        var health = _hosts!.SelectMany(h => HostHealthCheck.Issues(h.Id, h.Name, _facts.GetValueOrDefault(h.Id), Agents.Clock(h.Id), h.Connected));
+        return [.. _stores.Concat(Waiting(Pipeline.Waiting())).Concat(found).Concat(health).Concat(_strays).OrderByDescending(i => i.Tone)];
+    }
+
+    private async Task LoadExpiryAsync()
+    {
+        try
+        {
+            _expiry = await Expiry.GetAsync(Closed);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception)
+        {
+            // The page closed, or the check failed: it's shown once the scheduled check has run.
+        }
+    }
+
+    // Gate routes that are down and point at no app Rigging knows: the leftovers of removed or moved apps.
+    private async Task<IReadOnlyList<Issue>> FindStraysAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var connection = await HomePortSettings.GetAsync(db, Protection, Closed);
+        if (connection is not { Url: { } url, Token: { } token } || Report is null)
+        {
+            return [];
+        }
+
+        var snapshot = await HomePort.FetchAsync(url, token, Closed);
+        return Strays(Report, snapshot.GateApps ?? [], url);
+    }
+
+    /// <summary>
+    /// Gate routes that are down and lead to no app Rigging sees. A route that might lead to an app (Rigging can't tell,
+    /// often because HomePort's container isn't known) says so instead of "points at nothing".
+    /// </summary>
+    internal static IReadOnlyList<Issue> Strays(StatusReport report, IEnumerable<GateApp> gateApps, Uri homePort)
+    {
+        var known = report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).ToHashSet();
+        var maybe = new Dictionary<(string, string?), AppStatus>();
+        foreach (var app in report.Apps.Select(a => a.Status))
+        {
+            foreach (var gate in app.Address.Maybe ?? [])
+            {
+                maybe.TryAdd((gate.Host, gate.PathPrefix), app);
+            }
+        }
+
+        return
+        [
+            .. gateApps
+                .Where(g => g is { Enabled: true, Health: GateHealth.Unhealthy } && !known.Contains((g.Host, g.PathPrefix)))
+                .Select(g => maybe.TryGetValue((g.Host, g.PathPrefix), out var app)
+                    ? new Issue(Tone.Warn, $"Rigging can't tell where {AppFacts.RouteName(g.Host, g.PathPrefix)} leads",
+                        $"HomePort sends it to {g.Upstream}, which doesn't answer. It may be {app.Name}{(app.HostName is { } host ? $" on {host}" : "")}, but Rigging can't confirm it.",
+                        Links.App(app.HostId, app.AppId, "access"), "See why")
+                    : new Issue(Tone.Warn, $"{AppFacts.RouteName(g.Host, g.PathPrefix)} points at nothing that answers",
+                        $"HomePort sends it to {g.Upstream}, which is down and isn't an app Rigging sees.", homePort.AbsoluteUri, "Open HomePort")),
+        ];
+    }
 }

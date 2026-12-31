@@ -1,0 +1,41 @@
+@using Rigging.Web.ReverseProxies
+
+@* DNS, then each proxy, then the container. Names and addresses are untrusted text: shown as text only. *@
+<ol class="rg-chain" aria-label="@($"How {Route.Name} is reached")">
+    @if (!Route.Hops.Any(h => h.Kind == "dns"))
+    {
+        <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">DNS</span><span>No record Rigging can see</span></li>
+    }
+    @foreach (var hop in Route.Hops)
+    {
+        <li class="rg-hop rg-hop-@hop.Kind">
+            <span class="rg-hop-via">@hop.Via</span>
+            <span>@(hop.Kind == "dns" ? hop.Target : hop.Kind == "proxy" ? $"{hop.Label} → {hop.Target}" : hop.Label)</span>
+        </li>
+    }
+    @if (!Route.Hops.Any(h => h.Kind == "container"))
+    {
+        <li class="rg-hop rg-hop-missing"><span class="rg-hop-via">Container</span><span>Not known</span></li>
+    }
+</ol>
+
+@code {
+    [Parameter, EditorRequired]
+    public NameRoute Route { get; set; } = default!;
+
+    /// <summary>Where a visitor opens the name: a DSM frontend's scheme and port (HTTPS first), and the gate's path.</summary>
+    public static string Address(NameRoute route)
+    {
+        var front = route.Hops.Where(h => h.Kind == "proxy")
+            .Select(h => Uri.TryCreate(h.Label, UriKind.Absolute, out var u) && u.Scheme.StartsWith("http", StringComparison.Ordinal) ? u : null)
+            .OfType<Uri>()
+            .OrderByDescending(u => u.Scheme == Uri.UriSchemeHttps)
+            .ThenByDescending(u => u.IsDefaultPort)
+            .FirstOrDefault();
+        // The gate's hop is the name followed by its path.
+        var path = route.Hops.Where(h => h.Kind == "proxy" && h.Label.StartsWith(route.Name + "/", StringComparison.OrdinalIgnoreCase))
+            .Select(h => h.Label[route.Name.Length..])
+            .FirstOrDefault() ?? "/";
+        return (front?.GetLeftPart(UriPartial.Authority) ?? $"https://{route.Name}") + path;
+    }
+}

@@ -81,6 +81,14 @@ code, .rg-secret {
   outline-offset: 2px;
 }
 
+/* MudBlazor's own CSS takes the ring away (a:focus-visible and button:focus set outline: none), so the keyboard ring
+   needs a more specific rule for links, buttons and anything else people can Tab to. Its table rows already draw their
+   own ring around the row. */
+html :is(a, button, summary, [role="button"], [tabindex]:not([tabindex="-1"])):not(.mud-table-row-link-anchor):focus-visible {
+  outline: 2px solid var(--rg-focus, var(--mud-palette-primary));
+  outline-offset: 2px;
+}
+
 /* Sign-in pages */
 
 .rg-signin-page {
@@ -108,6 +116,10 @@ code, .rg-secret {
   font-size: 1.5rem;
   font-weight: 650;
   letter-spacing: -.01em;
+}
+
+.rg-signin-photo .rg-signin-brand {
+  color: #fff;
 }
 
 .rg-card {
@@ -189,6 +201,16 @@ code, .rg-secret {
   border: 1px solid var(--rg-danger);
 }
 
+.rg-signin-remember {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.rg-signin-form .rg-signin-remember input {
+    width: auto;
+}
+
 .rg-signin-links {
   margin: 16px 0 0;
   font-size: .875rem;
@@ -251,10 +273,299 @@ code, .rg-secret {
   border-right: 1px solid var(--mud-palette-divider);
 }
 
-.rg-nav-soon {
-  margin-left: 8px;
-  font-size: .75rem;
+/* Room for the side menu: it's always there, so the button that opens it goes. */
+@media (min-width: 960px) {
+  .rg-header .rg-menu-toggle.mud-button-root {
+    display: none;
+  }
+}
+
+/* Settings (Nav.InSettings): a way back in the header, and the sidebar grouped by heading. */
+.rg-back-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  margin: 0 4px 0 8px;
+  padding: 0 14px 0 10px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 999px;
+  color: inherit;
+  font-weight: 600;
+  font-size: .875rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.rg-back-pill:hover {
+  background: var(--mud-palette-action-default-hover);
+}
+
+/* The dock stylesheet shows this one instead, when the header is hidden. */
+.rg-drawer-back {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.rg-nav-heading {
+  display: block;
+  margin: 14px 16px 4px;
   color: var(--mud-palette-text-secondary);
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.rg-dock-menu.mud-button-root {
+  display: none;
+  margin-bottom: 12px;
+}
+
+.rg-device-code {
+  font: 700 2rem/1.2 ui-monospace, monospace;
+  letter-spacing: .12em;
+  user-select: all;
+}
+
+/* Containers: a panel per host, containers indented under their project. */
+.rg-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 12px;
+  padding: 14px 12px 4px;
+}
+
+.rg-group-head .rg-panel-title {
+  margin: 0;
+}
+
+.rg-group-head .rg-panel-title a {
+  color: inherit;
+}
+
+.rg-toggle-space {
+  width: 30px;
+  flex: none;
+}
+
+.rg-subrow td {
+  background: var(--mud-palette-background);
+}
+
+.rg-sub-name {
+  display: inline-block;
+  padding-left: 40px;
+}
+
+/* Reverse proxy: each name and the steps behind it. */
+.rg-route {
+  padding: 12px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+}
+
+.rg-route:first-child {
+  border-top: 0;
+}
+
+.rg-route-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: baseline;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+
+.rg-chain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rg-hop {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 8px;
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+
+.rg-hop + .rg-hop::before {
+  content: "";
+}
+
+.rg-hop:not(:last-child) {
+  margin-right: 26px;
+  position: relative;
+}
+
+.rg-hop:not(:last-child)::after {
+  content: "→";
+  position: absolute;
+  right: -20px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-hop-via {
+  font-size: .6875rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-hop-container {
+  border-color: var(--mud-palette-success);
+}
+
+.rg-hop-missing {
+  border-style: dashed;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-chain-down {
+  flex-direction: column;
+  gap: 24px;
+}
+
+.rg-chain-down .rg-hop:not(:last-child) {
+  margin-right: 0;
+}
+
+.rg-chain-down .rg-hop:not(:last-child)::after {
+  content: "↓";
+  right: auto;
+  left: 14px;
+  top: auto;
+  bottom: -22px;
+  transform: none;
+}
+
+.rg-rig-plan {
+  position: sticky;
+  top: 16px;
+}
+
+@media (max-width: 1100px) {
+  .rg-rig-plan {
+    position: static;
+  }
+}
+
+.rg-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--mud-palette-lines-default);
+  margin-bottom: 16px;
+}
+
+.rg-tab {
+  padding: 8px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--mud-palette-text-secondary);
+  font-weight: 600;
+  font-size: .875rem;
+}
+
+.rg-tab:hover {
+  color: var(--mud-palette-text-primary);
+  text-decoration: none;
+}
+
+.rg-tab-on {
+  color: var(--mud-palette-primary);
+  border-bottom-color: var(--mud-palette-primary);
+}
+
+.rg-code {
+  max-height: 60vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 8px;
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+
+.rg-rule-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0 10px;
+}
+
+.rg-section-title {
+  font-size: 1.05rem;
+  font-weight: 650;
+  margin: 0 0 10px;
+}
+
+.rg-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.rg-tile {
+  display: block;
+  padding: 16px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 12px;
+  background: var(--mud-palette-surface);
+  color: inherit;
+  text-decoration: none;
+}
+
+.rg-tile:hover {
+  border-color: var(--mud-palette-primary);
+}
+
+.rg-tile header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rg-tile h3 {
+  font-size: 1rem;
+  font-weight: 650;
+  margin: 0;
+}
+
+.rg-tile p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Rows that open on click (rows.js). */
+.rg-table tbody tr:has(.rg-row-link),
+.rg-table tbody tr:has(> td:first-child a[href]),
+.mud-table-row:has(.rg-row-link),
+.rg-clickable,
+.rg-issue:has(.rg-row-link),
+.rg-list li:has(.rg-row-link) {
+  cursor: pointer;
+}
+
+.rg-issue:has(.rg-row-link):hover,
+.rg-list li:has(.rg-row-link):hover {
+  background: rgba(var(--mud-palette-primary-rgb), .04);
 }
 
 .rg-menu-form {
@@ -341,6 +652,659 @@ code, .rg-secret {
   color: inherit;
 }
 
+/* Pages: header, cards, lists and tables. */
+
+.rg-content h1:focus {
+  outline: none;
+}
+
+.rg-menu-note {
+  padding: 6px 16px;
+  font-size: .8125rem;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-breakglass {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: -8px 0 16px;
+  padding: 6px 12px;
+  border-radius: var(--rg-radius-md);
+  border: 1px solid var(--mud-palette-warning);
+  color: var(--mud-palette-warning);
+  font-size: .8125rem;
+}
+
+.rg-page-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  justify-content: space-between;
+  align-items: flex-end;
+  margin-bottom: 20px;
+}
+
+.rg-back {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-bottom: 4px;
+  font-size: .875rem;
+  color: var(--mud-palette-text-secondary);
+  text-decoration: none;
+}
+
+.rg-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.rg-panel {
+  background: var(--mud-palette-surface);
+  border: 1px solid var(--mud-palette-divider);
+  border-radius: var(--rg-radius-lg);
+  padding: 20px;
+  min-width: 0;
+}
+
+.rg-panel-flush {
+  padding: 0;
+  overflow: hidden;
+}
+
+.rg-panel-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 12px;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  scroll-margin-top: 80px;
+}
+
+.rg-subtitle {
+  margin: 20px 0 4px;
+  font-size: .9375rem;
+  font-weight: 600;
+}
+
+.rg-card-pad {
+  padding: 24px;
+}
+
+.rg-welcome {
+  max-width: 640px;
+}
+
+.rg-steps li {
+  margin-bottom: 8px;
+}
+
+.rg-app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  margin-bottom: 16px;
+}
+
+.rg-run {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.rg-run-step {
+  display: flex;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+}
+
+.rg-run-step:first-child {
+  border-top: 0;
+}
+
+.rg-run-icon {
+  flex: none;
+  width: 24px;
+  color: var(--mud-palette-text-disabled);
+}
+
+.rg-run-ok .rg-run-icon { color: var(--mud-palette-success); }
+.rg-run-failed .rg-run-icon { color: var(--mud-palette-error); }
+.rg-run-waiting .rg-run-icon { color: var(--mud-palette-warning); }
+.rg-run-warning .rg-run-icon { color: var(--mud-palette-warning); }
+.rg-run-skipped .rg-run-icon { color: var(--mud-palette-text-secondary); }
+
+.rg-card-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.rg-card-head .rg-panel-title {
+  margin: 0;
+}
+
+.rg-uses {
+  margin: 6px 0 12px;
+  font-size: .875rem;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  column-gap: 12px;
+}
+
+.rg-code-block {
+  margin: 8px 0;
+  padding: 10px;
+  overflow-x: auto;
+  border-radius: var(--rg-radius-md);
+  border: 1px solid var(--mud-palette-divider);
+  background: var(--mud-palette-background);
+}
+
+.rg-plain-list {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.rg-plain-list li {
+  margin-bottom: 4px;
+}
+
+.rg-wrap {
+  overflow-wrap: anywhere;
+}
+
+/* On a phone a table's rows stack as cards, each value after its column's name; a long value mustn't break that name
+   mid-word. */
+.mud-table-cell::before {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  flex-shrink: 0;
+}
+
+/* A time in words, with the full local time on hover and focus (Components/Parts/LocalTime.razor). */
+.rg-time {
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.rg-field-row {
+  flex-wrap: wrap;
+}
+
+.rg-field-row > .mud-input-control {
+  flex: 1 1 220px;
+}
+
+.rg-subtitle a {
+  color: inherit;
+}
+
+.rg-count {
+  display: inline-block;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--mud-palette-action-default-hover);
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: center;
+}
+
+.rg-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.rg-stat {
+  display: flex;
+  flex-direction: column;
+  padding: 16px 20px;
+  background: var(--mud-palette-surface);
+  border: 1px solid var(--mud-palette-divider);
+  border-radius: var(--rg-radius-lg);
+  color: inherit;
+  text-decoration: none;
+}
+
+.rg-stat:hover, .rg-host-card:hover {
+  border-color: var(--mud-palette-primary);
+}
+
+.rg-stat-label {
+  font-size: .8125rem;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-stat-value {
+  font-size: 1.75rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.rg-stat-of {
+  font-size: 1.125rem;
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-stat-note {
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+
+.rg-grid-main {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.rg-grid-half {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .rg-grid-main, .rg-grid-half {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.rg-text-bad { color: var(--mud-palette-error); }
+.rg-text-warn { color: var(--mud-palette-warning); }
+.rg-text-good { color: var(--mud-palette-success); }
+
+/* Status (Components/Parts/StatusBadge.razor): the word in its colour after a dot. Ported from HomePort's
+   wwwroot/css/admin-pages.css at ae4644a4. Off is muted, Needs setup amber, OK green, Problem red. */
+.rg-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: .8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rg-status::before {
+  content: "";
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.rg-status-off {
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-status-setup {
+  color: var(--mud-palette-warning);
+}
+
+.rg-status-ok {
+  color: var(--mud-palette-success);
+}
+
+.rg-status-problem {
+  color: var(--mud-palette-error);
+}
+
+.rg-status-detail {
+  color: var(--mud-palette-text-secondary);
+  font-weight: 400;
+}
+
+.rg-issues {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rg-issue {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 10px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+}
+
+.rg-issue:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.rg-issue-icon { color: var(--mud-palette-text-secondary); }
+.rg-issue.rg-tone-bad .rg-issue-icon { color: var(--mud-palette-error); }
+.rg-issue.rg-tone-warn .rg-issue-icon { color: var(--mud-palette-warning); }
+
+.rg-issue-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rg-all-good {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.rg-notes summary {
+  cursor: pointer;
+  margin-top: 12px;
+  color: var(--mud-palette-text-secondary);
+  font-size: .875rem;
+}
+
+.rg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.rg-list-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--mud-palette-divider);
+  color: inherit;
+  text-decoration: none;
+}
+
+.rg-list li:first-child .rg-list-row, li.rg-list-row:first-child {
+  border-top: 0;
+}
+
+a.rg-list-row:hover {
+  background: var(--mud-palette-action-default-hover);
+}
+
+.rg-grow {
+  flex: 1;
+  min-width: 0;
+}
+
+.rg-block {
+  display: block;
+}
+
+
+
+.rg-table-scroll {
+  overflow-x: auto;
+}
+
+.rg-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .875rem;
+}
+
+.rg-table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: .75rem;
+  color: var(--mud-palette-text-secondary);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--mud-palette-divider);
+}
+
+.rg-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--mud-palette-divider);
+  vertical-align: middle;
+}
+
+.rg-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.rg-table tbody tr:hover {
+  background: rgba(var(--mud-palette-primary-rgb), .04);
+}
+
+.rg-table a, .rg-facts a, .rg-panel a:not([class]) {
+  color: var(--mud-palette-primary);
+}
+
+.rg-app-link {
+  text-decoration: none;
+  color: var(--mud-palette-text-primary) !important;
+}
+
+.rg-app-link:hover {
+  text-decoration: underline;
+}
+
+.rg-row-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rg-inline-icon {
+  font-size: .875rem !important;
+  margin-left: 4px;
+  vertical-align: -2px;
+}
+
+@media (max-width: 700px) {
+  .rg-table-cards thead {
+    display: none;
+  }
+
+  .rg-table-cards tr {
+    display: block;
+    padding: 12px;
+    border-bottom: 1px solid var(--mud-palette-divider);
+  }
+
+  .rg-table-cards td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 4px 0;
+    border-bottom: 0;
+  }
+
+  .rg-table-cards td[data-label]:not([data-label="App"])::before {
+    content: attr(data-label);
+    color: var(--mud-palette-text-secondary);
+    font-size: .75rem;
+    white-space: nowrap;
+  }
+
+  .rg-table-cards td.rg-row-actions {
+    justify-content: flex-end;
+  }
+}
+
+.rg-segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.rg-segment {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--mud-palette-divider);
+  background: var(--mud-palette-surface);
+  color: inherit;
+  font-size: .875rem;
+  text-decoration: none;
+}
+
+.rg-segment.rg-selected {
+  border-color: var(--mud-palette-primary);
+  background: rgba(var(--mud-palette-primary-rgb), .14);
+  font-weight: 600;
+}
+
+.rg-host-select {
+  max-width: 220px;
+}
+
+.rg-app-hero {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.rg-app-hero .rg-page-header {
+  flex: 1;
+  margin-bottom: 12px;
+}
+
+.rg-icon-box.rg-icon-large {
+  width: 56px;
+  height: 56px;
+  margin-bottom: 12px;
+}
+
+.rg-icon-large .rg-app-icon {
+  width: 52px;
+  height: 52px;
+}
+
+.rg-icon-large .rg-app-letter {
+  font-size: 1.5rem;
+}
+
+@media (max-width: 700px) {
+  .rg-app-hero > .rg-icon-box {
+    display: none;
+  }
+}
+
+.rg-facts-strip {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.rg-facts {
+  display: grid;
+  grid-template-columns: minmax(110px, max-content) minmax(0, 1fr);
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.rg-facts dt {
+  color: var(--mud-palette-text-secondary);
+  font-size: .8125rem;
+  padding-top: 2px;
+}
+
+.rg-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rg-facts-tight {
+  gap: 4px 12px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  font-size: .875rem;
+}
+
+.rg-mounts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .8125rem;
+}
+
+.rg-containers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr));
+  gap: 12px;
+}
+
+.rg-container-card {
+  border: 1px solid var(--mud-palette-divider);
+  border-radius: var(--rg-radius-md);
+  padding: 14px;
+  min-width: 0;
+}
+
+.rg-container-card header, .rg-host-card header {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.rg-container-card h3, .rg-host-card h2 {
+  margin: 0;
+  font-size: 1rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rg-container-card header .rg-status, .rg-host-card header .rg-status {
+  flex: none;
+}
+
+@media (max-width: 700px) {
+  .rg-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .rg-issue {
+    flex-wrap: wrap;
+  }
+
+  .rg-issue-text {
+    flex-basis: calc(100% - 40px);
+  }
+
+  .rg-issue > a {
+    margin-left: 36px;
+  }
+}
+
+.rg-host-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  gap: 16px;
+}
+
+.rg-host-card {
+  display: block;
+  background: var(--mud-palette-surface);
+  border: 1px solid var(--mud-palette-divider);
+  border-radius: var(--rg-radius-lg);
+  padding: 20px;
+  color: inherit;
+  text-decoration: none;
+}
+
 /* MudBlazor, adjusted to the shared tokens: the action gradient on filled main buttons in both modes, and the
    primary tint behind the selected menu item. */
 .mud-button-filled.mud-button-filled-primary:not(.mud-button-disabled) {
@@ -381,66 +1345,6 @@ code, .rg-secret {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
-}
-
-/* The table uses the whole content width; the app column stays in view while the rest scrolls sideways. Where the
-   table is narrower than all its columns, the less important ones live only in each row's details. */
-.rg-apps-wrap {
-  container-type: inline-size;
-}
-
-.rg-optional-note {
-  display: none;
-  margin: 0 0 8px;
-}
-
-@container (max-width: 1500px) {
-  .rg-apps .rg-optional {
-    display: none;
-  }
-
-  .rg-optional-note {
-    display: block;
-  }
-}
-
-/* The Apps page is a column as tall as the window below the app bar (64px) and the page's padding (2 x 32px). The
-   table takes whatever height is left: it doesn't grow past its rows, and scrolls (header fixed) only when they don't
-   fit, so its sideways scrollbar is always in reach. */
-.rg-apps-page {
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 128px);
-}
-
-.rg-apps-wrap,
-.rg-apps-wrap .rg-apps {
-  display: flex;
-  flex-direction: column;
-  flex: 0 1 auto;
-  min-height: 0;
-}
-
-.rg-apps .mud-table-container {
-  flex: 0 1 auto;
-  min-height: 0;
-}
-
-.rg-apps .rg-app-cell {
-  position: sticky;
-  left: 0;
-  z-index: 1;
-  background: var(--mud-palette-surface);
-  border-right: 1px solid var(--mud-palette-table-lines);
-}
-
-.rg-apps th.rg-app-cell {
-  z-index: 3;
-}
-
-.rg-apps .rg-exposure {
-  min-width: 160px;
-  max-width: 320px;
 }
 
 .rg-app-name {
@@ -495,26 +1399,6 @@ code, .rg-secret {
   gap: 4px;
 }
 
-.rg-chip.mud-chip {
-  margin: 0;
-  max-width: 260px;
-}
-
-.rg-chip .mud-chip-content {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rg-details {
-  padding: 12px 16px 20px 56px;
-  background: rgba(var(--mud-palette-primary-rgb), .04);
-}
-
-.rg-containers {
-  max-width: 100%;
-}
-
 .rg-reasons {
   margin: 4px 0 0;
   padding-left: 20px;
@@ -551,18 +1435,7 @@ code, .rg-secret {
   align-items: center;
 }
 
-.rg-dot {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--mud-palette-text-disabled, #94a3b8);
-}
 
-.rg-dot-on {
-  background: var(--mud-palette-success);
-}
 
 .rg-narrow-field {
   max-width: 480px;
@@ -593,4 +1466,421 @@ code, .rg-secret {
   background: var(--mud-palette-surface);
   border: 1px solid var(--mud-palette-lines-inputs);
   border-radius: var(--rg-radius-md);
+}
+
+/* The quick switcher and the header's Search pill (Components/Layout/QuickSwitcher.razor, js/palette.js). Ported from
+   HomePort's wwwroot/app.css at ae4644a4, with its colour tokens mapped to MudBlazor's palette variables. */
+.rg-search-pill {
+  display: inline-flex;
+  flex: 0 1 220px;
+  align-items: center;
+  gap: 8px;
+  min-width: 120px;
+  height: 40px;
+  margin: 0 .25rem 0 .5rem;
+  padding: 0 8px 0 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 999px;
+  background: var(--mud-palette-background);
+  color: var(--mud-palette-text-secondary);
+  font: inherit;
+  font-size: .875rem;
+  cursor: pointer;
+}
+
+.rg-search-pill:hover {
+  background: var(--mud-palette-action-default-hover);
+  color: var(--mud-palette-text-primary);
+}
+
+.rg-search-pill svg {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+}
+
+.rg-search-pill kbd {
+  margin-left: auto;
+}
+
+.rg-search-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Narrower screens: the header is crowded, so the pill becomes a 40px round search button (phones too, where it opens
+   the switcher full screen). */
+@media (max-width: 900px) {
+  .rg-search-pill {
+    flex: 0 0 auto;
+    justify-content: center;
+    width: 40px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border-color: transparent;
+    background: none;
+    color: inherit;
+  }
+
+  .rg-search-pill svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .rg-search-pill-text,
+  .rg-search-pill kbd {
+    display: none;
+  }
+}
+
+
+/* Quick switcher (QuickSwitcher.razor, js/palette.js): a centred search box over a dimmed page. */
+.rg-palette {
+  position: fixed;
+  inset: 0;
+  /* Over MudBlazor's app bar (1300), under its dialogs (1400). */
+  z-index: 1350;
+  color: var(--mud-palette-text-primary);
+  font-family: inherit;
+  line-height: 1.5;
+}
+
+.rg-palette[hidden] {
+  display: none;
+}
+
+.rg-palette-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, .45);
+}
+
+.rg-palette-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(640px, calc(100vw - 32px));
+  max-height: min(560px, 76vh);
+  margin: 12vh auto 0;
+  overflow: hidden;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 16px;
+  background: var(--mud-palette-surface);
+  box-shadow: 0 16px 48px rgba(15, 23, 42, .28);
+}
+
+.rg-palette-field {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--mud-palette-lines-default);
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-palette-field:has(input:focus) {
+  box-shadow: inset 0 -2px 0 var(--mud-palette-primary);
+}
+
+/* Close (Escape does the same), on every screen size. */
+.rg-palette-close {
+  margin-right: -8px;
+}
+
+.rg-palette-close:hover {
+  color: var(--mud-palette-text-primary);
+}
+
+.rg-palette-field svg {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+
+.rg-palette-field input {
+  flex: 1;
+  min-width: 0;
+  height: 56px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--mud-palette-text-primary);
+  font: inherit;
+  font-size: 1rem;
+}
+
+.rg-palette-field input::placeholder {
+  color: var(--mud-palette-text-secondary);
+  opacity: 1;
+}
+
+.rg-palette kbd,
+.rg-search-pill kbd {
+  padding: 0 6px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 6px;
+  background: var(--mud-palette-surface);
+  color: var(--mud-palette-text-secondary);
+  font: 500 .75rem/1.5 inherit;
+  white-space: nowrap;
+}
+
+.rg-palette-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 8px 0 8px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.rg-palette-list > li[hidden] {
+  display: none;
+}
+
+.rg-palette-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 12px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  color: var(--mud-palette-text-primary);
+  font-size: .9375rem;
+  text-decoration: none;
+}
+
+.rg-palette-option[aria-selected="true"] {
+  background: rgba(var(--mud-palette-primary-rgb), .12);
+  color: var(--mud-palette-primary);
+}
+
+.rg-palette-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rg-palette-detail {
+  flex-shrink: 0;
+  max-width: 45%;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--mud-palette-text-secondary);
+  font-size: .8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rg-palette-name + .rg-newwindow {
+  margin-left: auto;
+}
+
+.rg-palette-glyph {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--mud-palette-action-default-hover);
+  color: var(--mud-palette-text-secondary);
+}
+
+.rg-palette-glyph svg {
+  width: 18px;
+  height: 18px;
+}
+
+.rg-palette-empty {
+  margin: 0;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.rg-palette-hint {
+  display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 8px 16px;
+  border-top: 1px solid var(--mud-palette-lines-default);
+  color: var(--mud-palette-text-secondary);
+  font-size: .75rem;
+}
+
+.rg-palette-hint kbd {
+  margin-right: 4px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rg-palette:not([hidden]) .rg-palette-box {
+    animation: rg-palette-pop .12s ease-out;
+  }
+}
+
+/* Touch screens: no keyboard hints; the box sits near the top, above an on-screen keyboard. */
+@media (hover: none), (max-width: 700px) {
+  .rg-palette-hint {
+    display: none;
+  }
+
+  .rg-palette-box {
+    width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+    margin-top: 8px;
+  }
+}
+
+.rg-palette-cancel {
+  display: none;
+}
+
+/* Phones: the switcher fills the screen, the search box at the top with Cancel beside it, results below. */
+@media (max-width: 700px) {
+  .rg-palette-box {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-height: none;
+    margin: 0;
+    padding-top: env(safe-area-inset-top);
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .rg-palette-close {
+    display: none;
+  }
+
+  .rg-palette-cancel {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 40px;
+    margin-right: -8px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--mud-palette-primary);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .rg-palette-cancel:hover {
+    background: var(--mud-palette-action-default-hover);
+  }
+}
+
+@keyframes rg-palette-pop {
+  from {
+    opacity: 0;
+    transform: scale(.98);
+  }
+}
+
+.rg-palette-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.rg-palette-icon-button:hover {
+  background: var(--mud-palette-action-default-hover);
+}
+
+/* The header is MudBlazor's app bar: the pill takes its text colour. */
+.rg-header .rg-search-pill {
+  color: inherit;
+}
+
+.rg-key-cmd,
+html[data-rg-apple] .rg-key-ctrl {
+  display: none;
+}
+
+html[data-rg-apple] .rg-key-cmd {
+  display: inline;
+}
+
+/* The unsaved-changes bar (Components/Parts/UnsavedChangesBar.razor): sticks to the bottom of the window while the form
+   has changes. Ported from HomePort's wwwroot/css/admin-pages.css at ae4644a4. */
+.rg-unsaved {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 24px;
+  padding: 10px 12px 10px 20px;
+  border: 1px solid var(--mud-palette-lines-default);
+  border-radius: 12px;
+  background: var(--mud-palette-surface);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .18);
+  animation: rg-unsaved-in 160ms cubic-bezier(.2, 0, 0, 1);
+}
+
+.rg-unsaved-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.rg-unsaved-text .mud-icon-root {
+  color: var(--mud-palette-primary);
+}
+
+.rg-unsaved-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+@keyframes rg-unsaved-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@media (max-width: 599.98px) {
+  .rg-unsaved {
+    bottom: 8px;
+    padding: 8px 8px 8px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rg-unsaved {
+    animation: none;
+  }
 }

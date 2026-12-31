@@ -54,7 +54,11 @@ internal sealed record SignInProvider(
     bool DeniedMeansDeprovision,
     string? CertificatePasswordFile = null,
     string? SecretProtected = null,
-    string? CertificateProtected = null)
+    string? CertificateProtected = null,
+    string? DiscoveryUrl = null,
+    bool LinkByUserName = false,
+    bool AutoCreate = true,
+    DateOnly? SecretExpires = null)
 {
     /// <summary>The ASP.NET authentication scheme that signs in with this provider.</summary>
     public string Scheme => "oidc-" + Id;
@@ -62,8 +66,16 @@ internal sealed record SignInProvider(
     /// <summary>Where the provider sends the browser back: <c>/signin/oidc/&lt;id&gt;/callback</c>.</summary>
     public string CallbackPath => $"/signin/oidc/{Id}/callback";
 
-    /// <summary>The provider's discovery document, from its issuer.</summary>
-    public string? MetadataAddress => Issuer is null ? null : Issuer.TrimEnd('/') + "/.well-known/openid-configuration";
+    /// <summary>
+    /// The provider's discovery document: <see cref="DiscoveryUrl"/>, else from its issuer. Entra gets the app's id too
+    /// (HomePort): an app with its own signing key is signed with a key the tenant-wide list doesn't have.
+    /// </summary>
+    public string? MetadataAddress => DiscoveryUrl ?? (Issuer is null ? null
+        : Issuer.TrimEnd('/') + "/.well-known/openid-configuration" +
+          (Preset == "entra" && ClientId is not null ? "?appid=" + Uri.EscapeDataString(ClientId) : string.Empty));
+
+    /// <summary>Whether Rigging proves itself with a certificate's key.</summary>
+    public bool UsesCertificate => ClientAuth is "certificate" or "private_key_jwt";
 
     /// <summary>Entra links a person by tenant and object id (<c>oid</c>), since its <c>sub</c> differs per application.</summary>
     public bool LinksByObjectId => Preset == "entra";
@@ -91,8 +103,17 @@ internal sealed record LdapSignIn(
     string? BindPasswordFile,
     IReadOnlyDictionary<string, string> GroupMappings,
     int MaxFailuresPerName,
-    string? BindPasswordProtected = null)
+    string? BindPasswordProtected = null,
+    string DirectoryType = "activeDirectory",
+    bool StartTls = false,
+    string? UserPrefix = null,
+    string? UserSuffix = null,
+    bool DirectoryOnly = false,
+    bool AutoCreate = true)
 {
+    /// <summary>No search account: the person is bound as <c>prefix + name + suffix</c> (HomePort's way).</summary>
+    public bool DirectBind => BindUsername is null && (UserPrefix is not null || UserSuffix is not null);
+
     /// <summary>How long a sign-in lasts. Like OIDC while there's no background recheck.</summary>
     public static readonly TimeSpan Window = TimeSpan.FromHours(SignInSettings.MaxRecheckHours);
 }
@@ -146,9 +167,9 @@ internal sealed partial class SignInSettings
     public string PolicyFor(string provider)
     {
         var text = provider == Data.AdminOrigins.Ldap
-            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}|{string.Join(' ', Ldap.Hosts)}"
+            ? $"ldap|{Ldap.Enabled}|{Ldap.BaseDn}|{string.Join(' ', Ldap.Hosts)}|{Ldap.DirectoryType}|{Ldap.StartTls}|{Ldap.UserPrefix}|{Ldap.UserSuffix}"
             : Provider(provider) is { } p
-                ? $"{p.Id}|{p.Enabled}|{p.Issuer}|{p.TenantId}|{p.ClientId}|{p.GroupClaim}|{p.TwoFactor}|{p.TwoFactorAcr}"
+                ? $"{p.Id}|{p.Enabled}|{p.Issuer}|{p.TenantId}|{p.ClientId}|{p.GroupClaim}|{p.TwoFactor}|{p.TwoFactorAcr}|{p.DiscoveryUrl}"
                 : "none";
         text += string.Concat(MappingFor(provider).OrderBy(m => m.Key, StringComparer.Ordinal).Select(m => $"|{m.Key}={m.Value}"));
         return System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text)))[..16];
@@ -287,10 +308,11 @@ internal sealed partial class SignInSettings
         var preset = section["Preset"]?.Trim().ToLowerInvariant() switch
         {
             null or "" => null,
-            "entra" => "entra",
-            "ship" => "ship",
-            var other => throw new InvalidOperationException($"{where}:Preset is '{other}'. Use 'entra', 'ship' or leave it out."),
+            var given when ProviderPreset.Find(given) is not null => given,
+            var other => throw new InvalidOperationException(
+                $"{where}:Preset is '{other}'. Use {string.Join(", ", ProviderPreset.All.Select(p => p.Id))} or leave it out."),
         };
+        var known = ProviderPreset.Find(preset);
 
         var twoFactor = section["TwoFactor"]?.Trim().ToLowerInvariant() switch
         {
@@ -310,9 +332,9 @@ internal sealed partial class SignInSettings
         }
 
         var clientAuth = (Text(section, "ClientAuth") ?? (preset == "entra" ? "certificate" : "secret")).ToLowerInvariant();
-        if (clientAuth is not ("secret" or "certificate" or "private_key_jwt"))
+        if (clientAuth is not ("secret" or "certificate" or "private_key_jwt" or "none"))
         {
-            throw new InvalidOperationException($"{where}:ClientAuth is '{clientAuth}'. Use 'secret', 'certificate' or 'private_key_jwt'.");
+            throw new InvalidOperationException($"{where}:ClientAuth is '{clientAuth}'. Use 'secret', 'certificate', 'private_key_jwt' or 'none'.");
         }
 
         var provider = new SignInProvider(
@@ -326,8 +348,10 @@ internal sealed partial class SignInSettings
             ClientAuth: clientAuth,
             ClientSecretFile: Text(section, "ClientSecretFile"),
             CertificateFile: Text(section, "CertificateFile"),
-            Scopes: Entries(section.GetSection("Scopes")) is { Count: > 0 } scopes ? scopes : ["openid", "profile", "email"],
-            GroupClaim: Text(section, "GroupClaim") ?? (preset == "entra" ? "roles" : "groups"),
+            // Entra and SHIP keep their settings' defaults as they were; the others ask for what their preset says.
+            Scopes: Entries(section.GetSection("Scopes")) is { Count: > 0 } scopes ? scopes
+                : known is null or { Id: "entra" or "ship" } ? ["openid", "profile", "email"] : known.DefaultScopes.Split(' '),
+            GroupClaim: Text(section, "GroupClaim") ?? known?.DefaultGroupClaim ?? "groups",
             GroupMappings: ReadMappings(section.GetSection("GroupMappings"), where),
             TwoFactor: twoFactor,
             TwoFactorAcr: Text(section, "TwoFactorAcr") ?? (preset == "ship" ? "mfa" : null),
@@ -338,7 +362,10 @@ internal sealed partial class SignInSettings
             BackChannelLogout: Bool(section, "BackChannelLogout", false),
             // Only R5 may turn this on, once the provider proves it answers about the hinted person only.
             DeniedMeansDeprovision: Bool(section, "DeniedMeansDeprovision", false),
-            CertificatePasswordFile: Text(section, "CertificatePasswordFile"));
+            CertificatePasswordFile: Text(section, "CertificatePasswordFile"),
+            DiscoveryUrl: Text(section, "DiscoveryUrl"),
+            LinkByUserName: Bool(section, "LinkByUserName", false),
+            AutoCreate: Bool(section, "AutoCreate", true));
 
         try
         {
@@ -378,7 +405,7 @@ internal sealed partial class SignInSettings
 
         var issuer = provider.Issuer ?? (provider.Preset == "entra" && tenant is not null
             ? $"https://login.microsoftonline.com/{tenant}/v2.0"
-            : null);
+            : ProviderPreset.Find(provider.Preset)?.FixedIssuer);
         return provider with { TenantId = tenant, Issuer = CanonicalIssuer(provider.Preset, issuer) };
     }
 
@@ -390,28 +417,39 @@ internal sealed partial class SignInSettings
         // Spelled out too: Uri reads "https:\\host" as https, but the OpenIdConnect handler refuses it on every request.
         : !provider.Issuer.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
           !Uri.TryCreate(provider.Issuer, UriKind.Absolute, out var issuer) || issuer.Scheme != Uri.UriSchemeHttps ? "Issuer must be an https address"
+        : provider.DiscoveryUrl is { } discovery &&
+          (!discovery.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || !Uri.TryCreate(discovery, UriKind.Absolute, out var discoveryUri) ||
+           discoveryUri.Host.Length == 0) ? "DiscoveryUrl must be an https address"
         : provider.ClientAuth == "secret" && provider.ClientSecretFile is null && provider.SecretProtected is null ? "ClientSecretFile is missing"
-        : provider.ClientAuth != "secret" && provider.CertificateFile is null && provider.CertificateProtected is null ? "CertificateFile is missing"
+        : provider.UsesCertificate && provider.CertificateFile is null && provider.CertificateProtected is null ? "CertificateFile is missing"
         : provider.PinnedKeys.FirstOrDefault(p => !PinFormat().IsMatch(p)) is { } pin ? $"PinnedKeys has '{pin}', which isn't an RFC 7638 SHA-256 thumbprint (43 base64url characters)"
         : null;
 
     /// <summary>A new, switched-off provider with its preset's defaults, as Settings adds it.</summary>
-    public static SignInProvider NewProvider(string id, string? preset) => new(
-        Id: id, Enabled: false, Preset: preset,
-        Name: preset switch { "entra" => "Microsoft", "ship" => "SHIP", _ => id },
-        Issuer: null, TenantId: null, ClientId: null,
-        ClientAuth: preset == "entra" ? "certificate" : "secret",
-        ClientSecretFile: null, CertificateFile: null,
-        Scopes: ["openid", "profile", "email"],
-        GroupClaim: preset == "entra" ? "roles" : "groups",
-        GroupMappings: new Dictionary<string, string>(),
-        TwoFactor: preset == "entra" ? TwoFactorRule.ProviderOrTotp : TwoFactorRule.Provider,
-        TwoFactorAcr: preset == "ship" ? "mfa" : null,
-        PinnedKeys: [], TrustedAudiences: [], RecheckHours: MaxRecheckHours,
-        SignOutAtProvider: true, BackChannelLogout: false, DeniedMeansDeprovision: false);
+    public static SignInProvider NewProvider(string id, string? preset)
+    {
+        var known = ProviderPreset.Find(preset);
+        return new(
+            Id: id, Enabled: false, Preset: preset,
+            Name: known?.DefaultName ?? id,
+            Issuer: null, TenantId: null, ClientId: null,
+            ClientAuth: preset == "entra" ? "certificate" : "secret",
+            ClientSecretFile: null, CertificateFile: null,
+            Scopes: (known?.DefaultScopes ?? "openid profile email").Split(' '),
+            GroupClaim: known?.DefaultGroupClaim ?? "groups",
+            GroupMappings: new Dictionary<string, string>(),
+            // Homelab providers often prove no second factor, so Rigging's own code stands in for them.
+            TwoFactor: preset is null or "ship" ? TwoFactorRule.Provider : TwoFactorRule.ProviderOrTotp,
+            TwoFactorAcr: preset == "ship" ? "mfa" : null,
+            PinnedKeys: [], TrustedAudiences: [], RecheckHours: MaxRecheckHours,
+            SignOutAtProvider: true, BackChannelLogout: false, DeniedMeansDeprovision: false);
+    }
 
-    /// <summary>Whether <paramref name="id"/> can name a provider: it's part of its callback address.</summary>
-    public static bool IsProviderId(string id) => ProviderId().IsMatch(id) && id != Data.AdminOrigins.Ldap;
+    /// <summary>
+    /// Whether <paramref name="id"/> can name a provider: it's part of its callback address. <c>ldap</c>, <c>local</c> and
+    /// <c>page</c> are Settings pages of their own.
+    /// </summary>
+    public static bool IsProviderId(string id) => ProviderId().IsMatch(id) && id is not (Data.AdminOrigins.Ldap or "local" or "page");
 
     /// <summary>
     /// An issuer the way it's compared and stored: Entra writes its own in lower case, with the tenant as a dashed GUID,

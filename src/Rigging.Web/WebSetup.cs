@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using MudBlazor.Services;
 using Rigging.Web.Auth;
 using Rigging.Web.Auth.Ldap;
+using Profiles = Rigging.Web.Auth.Profiles;
 using Rigging.Web.Components;
 using Rigging.Web.Hosting;
 
@@ -16,7 +17,7 @@ namespace Rigging.Web;
 /// <c>.AllowAnonymous()</c> (endpoints) or <c>[AllowAnonymous]</c> (components); <c>/healthz</c>, the sign-in pages and
 /// static files do.
 /// </summary>
-internal static class WebSetup
+internal static partial class WebSetup
 {
     public static void AddRiggingWeb(this WebApplicationBuilder builder)
     {
@@ -28,6 +29,7 @@ internal static class WebSetup
             mud.SnackbarConfiguration.VisibleStateDuration = 4000;
             mud.SnackbarConfiguration.PreventDuplicates = true;
         });
+        services.AddScoped<Components.Parts.ConfirmDialogs>();
 
         services.AddAuthentication(AdminSessionHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, AdminSessionHandler>(AdminSessionHandler.SchemeName, null);
@@ -49,9 +51,21 @@ internal static class WebSetup
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton(sp => SignInSettings.Read(sp.GetRequiredService<IConfiguration>(), deferProviderErrors: true));
         services.AddSingleton<SignInThrottle>();
+        services.AddSingleton<StepUp>();
+        services.AddSingleton<LocalSignInStore>();
+        services.AddSingleton(sp => new SignInPageStore(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>()),
+            sp.GetRequiredService<TimeProvider>()));
+        services.AddSingleton<PasswordRecovery>();
         services.AddSingleton<ProviderSessionStash>();
         services.AddScoped<SignInFlow>();
         services.AddScoped<ExternalSignIn>();
+        services.AddSingleton(sp => new Profiles.AvatarFiles(
+            Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>())));
+        services.AddHttpClient<Profiles.AvatarHttp>(client => client.Timeout = Profiles.AvatarHttp.Timeout)
+            .ConfigurePrimaryHttpMessageHandler(Profiles.AvatarHttp.CreateHandler);
+        services.AddSingleton<Profiles.ProfileSync>();
         services.AddSingleton(sp => LdapCertificateAuthority.ForDataPath(
             Data.DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>())));
         services.TryAddSingleton(sp => new LdapGateway(sp.GetRequiredService<LdapCertificateAuthority>()));
@@ -59,17 +73,30 @@ internal static class WebSetup
         services.AddScoped<DirectorySignIn>();
         services.AddRiggingOidc();
         services.AddSingleton<PublicUrl>();
+        services.TryAddSingleton<ISecurityAlerts, NoSecurityAlerts>();
+        services.AddSingleton(sp => new HostingSettings(
+            sp.GetRequiredService<IServiceScopeFactory>(), sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<PublicUrl>(),
+            sp.GetRequiredService<StepUp>(), sp.GetRequiredService<ISecurityAlerts>(), sp.GetRequiredService<SignInSettings>(),
+            sp.GetRequiredService<ILogger<HostingSettings>>()));
     }
 
+    /// <summary>The public address, frame ancestors and trusted proxies saved in Rigging (needs the database migrated).</summary>
+    public static Task LoadHostingSettingsAsync(this WebApplication app) =>
+        app.Services.GetRequiredService<HostingSettings>().LoadAsync(app.Lifetime.ApplicationStopping);
+
     /// <summary>The providers from the database, imported from the settings the first time (needs the database migrated).</summary>
-    public static Task LoadSignInProvidersAsync(this WebApplication app) =>
-        app.Services.GetRequiredService<SignInProviderStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+    public static async Task LoadSignInProvidersAsync(this WebApplication app)
+    {
+        await app.Services.GetRequiredService<SignInProviderStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<LocalSignInStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<SignInPageStore>().LoadAsync(app.Lifetime.ApplicationStopping);
+    }
 
     /// <summary>The public certificate of a provider that signs in with one, to upload to it. Signed-in admins only.</summary>
     public static void MapSignInCertificate(this IEndpointRouteBuilder app) =>
         app.MapGet("/settings/sign-in/{id}/certificate.cer", (string id, SignInSettings settings, SignInProviderStore store) =>
         {
-            using var certificate = settings.Provider(id) is { ClientAuth: not "secret" } provider ? store.Certificate(provider) : null;
+            using var certificate = settings.Provider(id) is { UsesCertificate: true } provider ? store.Certificate(provider) : null;
             return certificate is null
                 ? Results.NotFound()
                 : Results.File(EntraCertificate.PublicCertificate(certificate), "application/pkix-cert", $"rigging-{id}.cer");
@@ -80,17 +107,19 @@ internal static class WebSetup
         // Read the settings now, so a mistake in them stops the start instead of the first request.
         var publicUrl = app.Services.GetRequiredService<PublicUrl>();
         var signIn = app.Services.GetRequiredService<SignInSettings>();
-        if (!publicUrl.IsConfigured && signIn.Providers.Values.FirstOrDefault(p => p.Enabled) is { } provider)
+        // A provider sends people back to the public address. Without one Rigging still starts, so a bad value can't
+        // keep it down: the providers stay off until an address is set, and the local account signs in meanwhile.
+        if (!publicUrl.IsConfigured && signIn.Providers.Values.Where(p => p.Enabled).Select(p => p.Id).ToList() is { Count: > 0 } on)
         {
-            throw new InvalidOperationException(
-                $"Sign-in provider {provider.Id} is on, but {PublicUrl.Setting} isn't set. Sign-in through a provider sends it Rigging's callback address, which comes from {PublicUrl.Setting}.");
+            LogProvidersOff(app.Logger, string.Join(", ", on), PublicUrl.Setting);
+            signIn.UseProviders(signIn.Providers.ToDictionary(p => p.Key, p => p.Value with { Enabled = false }));
         }
 
-        var frameAncestors = SecurityHeaders.FrameAncestors(app.Configuration);
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
         app.UseTrustedProxies();
 
-        app.UseSecurityHeaders(frameAncestors);
-        app.UseFramedSignInNotice(frameAncestors);
+        app.UseSecurityHeaders(() => hosting.FrameAncestors, () => hosting.FullAppAncestors);
+        app.UseFramedSignInNotice(() => hosting.FrameAncestors);
         app.UseRelativeRedirects();
         app.UseNotFoundPage();
         app.UseAuthentication();
@@ -104,5 +133,35 @@ internal static class WebSetup
         app.MapSignOut();
         app.MapRiggingOidc();
         app.MapSignInCertificate();
+        app.MapAvatars();
+        // The page was /wire before the suite settled on "rig" (OwnWaters docs/glossary.md); old links still work.
+        app.MapGet("/wire", (HttpContext http) => Results.Redirect("/rig" + http.Request.QueryString.Value, permanent: true))
+            .ExcludeFromDescription();
+        app.MapGet(SignInPageStore.BackgroundPath + "{file}", (string file, SignInPageStore page, HttpContext http) =>
+        {
+            if (page.Find(file) is not { } found)
+            {
+                return Results.NotFound();
+            }
+
+            http.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            return Results.File(found.Path, found.ContentType);
+        }).AllowAnonymous();
     }
+
+    /// <summary>Profile pictures, for signed-in admins only (the fallback policy). A picture's name never gets other bytes.</summary>
+    private static void MapAvatars(this IEndpointRouteBuilder app) =>
+        app.MapGet("/avatars/{file}", (string file, Profiles.AvatarFiles files, HttpContext http) =>
+        {
+            if (files.Find(file) is not { } found)
+            {
+                return Results.NotFound();
+            }
+
+            http.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
+            return Results.File(found.Path, found.ContentType);
+        });
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Sign-in providers {Providers} are on, but Rigging has no public address ({Setting}, or Settings > Address and framing), and a provider sends people back to it. They're off until an address is set; sign in with a local account meanwhile.")]
+    private static partial void LogProvidersOff(ILogger logger, string providers, string setting);
 }

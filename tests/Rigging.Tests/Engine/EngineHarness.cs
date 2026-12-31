@@ -1,0 +1,155 @@
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Rigging.Agent.Azure;
+using Rigging.Agent.Channel;
+using Rigging.Agent.Dns;
+using Rigging.Agent.Jobs;
+using Rigging.Agent.Library;
+using Rigging.Agent.Network;
+using Rigging.Agent.Proxy;
+using Rigging.Agent.Settings;
+using Rigging.Contracts.Channel;
+using Rigging.Tests.Channel;
+using Rigging.Tests.Network;
+using Rigging.Web.Agents;
+using Rigging.Web.Engine;
+
+namespace Rigging.Tests.Engine;
+
+/// <summary>A control plane with one paired, connected agent whose Azure, Arcane and Docker are fakes.</summary>
+internal sealed class EngineHarness : IAsyncDisposable
+{
+    private readonly RiggingFactory _factory = new();
+    private readonly CancellationTokenSource _stop = new(TimeSpan.FromSeconds(60));
+    private readonly List<IDisposable> _owned = [];
+    private Task _session = Task.CompletedTask;
+
+    public WebApplicationFactory<Program> App { get; private set; } = null!;
+
+    public FakeAzure Azure { get; } = new();
+
+    public FakeArcane Arcane { get; } = new();
+
+    public FakeSynology Synology { get; } = new();
+
+    public FakeDuckDns DuckDns { get; } = new();
+
+    public FakeDocker Docker { get; } = new();
+
+    public FakeUniFi UniFi { get; } = new();
+
+    /// <summary>Registries as the agent's update check sees them: every manifest HEAD answers with <see cref="FakeRegistry.Digest"/>.</summary>
+    public FakeRegistry Registry { get; } = new();
+
+    public StringWriter AgentLog { get; } = new();
+
+    /// <summary>The agent's DNS records, for what only runs inside an operation (ACME challenges).</summary>
+    public DnsRecords Dns { get; private set; } = null!;
+
+    public string HostId { get; private set; } = "";
+
+    /// <summary>The agent's state folder.</summary>
+    public string StateDirectory { get; private set; } = "";
+
+    /// <summary>The agent's DNS operations, for tests that change its dynamic DNS wait.</summary>
+    internal Rigging.Agent.Dns.DnsRecords AgentDns { get; private set; } = null!;
+
+    /// <summary>Whether the agent counts its own alerts as working (on by default here).</summary>
+    public bool AgentAlertsWorking { get; set; } = true;
+
+    /// <summary>What the agent sent to its own alert target.</summary>
+    internal System.Collections.Concurrent.ConcurrentQueue<Rigging.Agent.Alerts.AgentAlert> AgentAlerts { get; } = new();
+
+    public Dictionary<string, string> AgentEnvironment { get; } = new(StringComparer.Ordinal);
+
+    public CancellationToken Ct => _stop.Token;
+
+    public static Actor Admin { get; } = new("admin alex", "192.168.1.5");
+
+    public T Get<T>() where T : notnull => App.Services.GetRequiredService<T>();
+
+    public static async Task<EngineHarness> StartAsync(Action<IServiceCollection>? services = null)
+    {
+        var h = new EngineHarness();
+        h.App = AgentTestHost.Create(h._factory).WithWebHostBuilder(b =>
+        {
+            if (services is not null)
+            {
+                b.ConfigureTestServices(services);
+            }
+        });
+
+        var code = await AgentTestHost.NewCodeAsync(h.App);
+        var state = new AgentState(Path.Combine(h._factory.DataPath, "agent-state"));
+        using var output = new StringWriter();
+        Assert.Equal(0, await AgentPairing.PairAsync(
+            h.App.CreateClient(), new Uri("http://localhost"), code.Code, state, TimeProvider.System, output, h.Ct));
+        var pairing = state.ReadPairing()!;
+        h.HostId = pairing.HostId;
+        h.StateDirectory = state.Directory;
+        Assert.True(PeerKey.TryImport(pairing.ControlPlaneKey, out var controlPlane));
+        var log = TextWriter.Synchronized(h.AgentLog);
+        var settings = new AgentSettings(state.Directory, name => h.AgentEnvironment.GetValueOrDefault(name));
+        var jobs = new AgentJobs(log, TimeProvider.System);
+        var store = new ConnectionStore(state.Directory, settings);
+        var duck = new DuckDns(h.DuckDns, h.DuckDns.ResolveAsync);
+        var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System)
+        {
+            Connections = store, Duck = duck, AlertsWorking = () => h.AgentAlertsWorking, Alert = h.AgentAlerts.Enqueue, KeepDelay = TimeSpan.Zero,
+        };
+        h.AgentDns = dns;
+        h.Dns = dns;
+        var settingsOps = new SettingsOperations(settings, dns, h.Arcane, pairing.HostId, state.SealingKeyPath);
+        var proxy = new ProxyOperations(store, state.Directory, _ => h.Synology);
+        var connectionOps = new ConnectionOperations(store, settings,
+            [new AzureDnsTest(dns), duck, new ArcaneTest(h.Arcane), proxy, new UniFiTest()], pairing.HostId, state.SealingKeyPath);
+        var library = new LibraryInstaller(store.Arcane, () => h.Docker, h.Arcane, jobs, log)
+        {
+            VerifyDelay = TimeSpan.Zero,
+        };
+        var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
+        var azureSetup = new AzureSetup(h.Azure, store, settings, new AzureDnsTest(dns),
+            name => h.AgentEnvironment.GetValueOrDefault(name), TimeProvider.System, log)
+        {
+            RetryDelay = TimeSpan.Zero,
+        };
+        var key = state.LoadSigningKey();
+        var router = h.UniFi.Operations(store, state.Directory);
+        var images = new Rigging.Agent.Inventory.RegistryChecker(h.Registry, TimeProvider.System);
+        var channel = new AgentChannel(pairing, key, controlPlane!, h.Docker, TimeProvider.System, log)
+        {
+            Dns = dns,
+            Settings = settingsOps,
+            Connections = connectionOps,
+            Azure = azureSetup,
+            Proxy = proxy,
+            Library = library,
+            Apps = apps,
+            Jobs = jobs,
+            Router = router,
+            Images = images,
+            Store = new Rigging.Agent.Secrets.StoreOperations(settings.Secrets, pairing.HostId, state.SealingKeyPath),
+        };
+        h._owned.AddRange([jobs, key, controlPlane!, azureSetup, proxy, router, images]);
+        var client = h.App.Server.CreateWebSocketClient();
+        h._session = channel.RunOnceAsync((uri, ct) => client.ConnectAsync(uri, ct), h.Ct);
+        var connections = h.Get<AgentConnections>();
+        while (!connections.IsConnected(h.HostId))
+        {
+            await Task.Delay(20, h.Ct);
+        }
+
+        return h;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Get<AgentConnections>().Disconnect(HostId);
+        await _session.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        _owned.ForEach(o => o.Dispose());
+        _stop.Dispose();
+        await _factory.DisposeAsync();
+    }
+}

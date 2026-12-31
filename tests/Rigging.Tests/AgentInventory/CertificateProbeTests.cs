@@ -27,6 +27,7 @@ public sealed class CertificateProbeTests
         Assert.Equal("CN=rigging.test", status.Issuer);
         Assert.Equal(["rigging.test", "photos.rigging.test"], status.Names);
         Assert.Equal(certificate.NotAfter.ToUniversalTime(), status.NotAfter!.Value.UtcDateTime);
+        Assert.Equal(certificate.NotBefore.ToUniversalTime(), status.NotBefore!.Value.UtcDateTime);
         Assert.Contains("not valid for 127.0.0.1", status.Problem, StringComparison.Ordinal);
         Assert.Contains("untrusted chain", status.Problem, StringComparison.Ordinal);
     }
@@ -103,8 +104,8 @@ public sealed class CertificateProbeTests
     }
 
     [Theory]
-    [InlineData("photos.josh-nas.com", 443)]
-    [InlineData("192.168.0.113", 8443)]
+    [InlineData("photos.example.com", 443)]
+    [InlineData("192.168.1.10", 8443)]
     [InlineData("::1", 1)]
     [InlineData("localhost", 65535)]
     public void Accepts_names_and_addresses(string host, int port) => Assert.True(CertificateProbe.IsValidTarget(host, port));

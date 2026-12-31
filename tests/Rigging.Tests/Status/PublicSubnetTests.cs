@@ -19,7 +19,7 @@ public sealed class PublicSubnetTests
             [
                 Network("bridge", "172.17.0.0/16"),
                 Network("vpn_bridge", "172.10.0.0/16"),
-                Network("psrunner_bridge", "172.72.0.0/16"),
+                Network("runner_bridge", "172.72.0.0/16"),
                 Network("host"),
                 Network("none"),
             ],
@@ -30,7 +30,7 @@ public sealed class PublicSubnetTests
 
         var warning = Assert.Single(statuses.App("container:gluetun").Exposure, w => w.Kind == ExposureKind.PublicSubnet);
         Assert.Equal(("vpn_bridge", "172.10.0.0/16"), (warning.Network, warning.Subnet));
-        // psrunner_bridge sorts first and takes 172.16.0.0/16; 172.17.0.0/16 is the default bridge's.
+        // runner_bridge sorts first and takes 172.16.0.0/16; 172.17.0.0/16 is the default bridge's.
         Assert.Equal("172.18.0.0/16", warning.SuggestedSubnet);
         Assert.StartsWith("gluetun is on Docker network vpn_bridge, whose subnet 172.10.0.0/16 is public internet address space. ", warning.Text, StringComparison.Ordinal);
         Assert.Contains("can't reach real internet servers in that range", warning.Text, StringComparison.Ordinal);

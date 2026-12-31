@@ -1,0 +1,392 @@
+using System.Net;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Rigging.Web.Auth;
+using Rigging.Web.Data;
+using Rigging.Web.Engine;
+using Rigging.Web.Hosting;
+using static Rigging.Tests.Api.ApiSupport;
+using static Rigging.Tests.WebAuth.WebAuthSupport;
+
+namespace Rigging.Tests.WebAuth;
+
+/// <summary>
+/// Settings in the UI with Compose as the floor (cohesion item 1): Rigging's public address, the sites that may frame
+/// it and the proxies it believes, saved on Settings › Address and framing.
+/// </summary>
+public sealed partial class HostingSettingsTests
+{
+    private static readonly Actor Admin = new("admin alex", "192.0.2.10");
+
+    [Theory]
+    [InlineData("*")]
+    [InlineData("https://*.example.com")]
+    [InlineData("'self'")]
+    [InlineData("self")]
+    [InlineData("data:")]
+    [InlineData("https:")]
+    [InlineData("https://homeport.example.com/tabs")]
+    [InlineData("https://homeport.example.com?x=1")]
+    [InlineData("https://user@homeport.example.com")]
+    [InlineData("http://homeport.example.com")]
+    [InlineData("https://homeport.example.com 'unsafe-inline'")]
+    [InlineData("")]
+    public void Frame_ancestors_refuse_wildcards_keywords_paths_and_plain_http(string value) =>
+        Assert.NotNull(HostingSettings.CheckFrameAncestor(value, out _));
+
+    [Theory]
+    [InlineData("https://HomePort.Example.com:443", "https://homeport.example.com")]
+    [InlineData(" https://homeport.example.com:8443/ ", "https://homeport.example.com:8443")]
+    [InlineData("http://localhost:5000", "http://localhost:5000")]
+    public void Frame_ancestors_are_stored_the_way_the_CSP_compares_them(string value, string stored)
+    {
+        Assert.Null(HostingSettings.CheckFrameAncestor(value, out var origin));
+        Assert.Equal(stored, origin);
+        Assert.Equal(SecurityHeaders.NormalizeOrigin(origin), origin);
+    }
+
+    [Theory]
+    [InlineData("0.0.0.0/0", false)]
+    [InlineData("::/0", false)]
+    [InlineData("10.0.0.0/7", false)]
+    [InlineData("2001:db8::/31", false)]
+    [InlineData("not-an-address", false)]
+    [InlineData("::ffff:10.0.0.0/104", false)]
+    [InlineData("10.0.0.0/8", true)]
+    [InlineData("172.16.0.0/12", true)]
+    [InlineData("192.168.0.0/16", true)]
+    [InlineData("127.0.0.0/8", true)]
+    [InlineData("fd00::/48", true)]
+    [InlineData("172.18.0.2", true)]
+    [InlineData("198.51.100.0/24", true)]
+    [InlineData("2001:db8::/64", true)]
+    // Wide public ranges: anyone in them could look local and use the local account.
+    [InlineData("203.0.0.0/8", false)]
+    [InlineData("172.0.0.0/8", false)]
+    [InlineData("198.51.0.0/16", false)]
+    [InlineData("100.64.0.0/10", false)]
+    [InlineData("2001:db8::/32", false)]
+    [InlineData("2001:db8::/48", false)]
+    public void Trusted_proxies_refuse_wide_ranges_and_wide_public_ones(string value, bool allowed) =>
+        Assert.Equal(allowed, HostingSettings.CheckProxy(value, out _) is null);
+
+    [Fact]
+    public async Task The_frame_ancestors_in_effect_are_Compose_plus_the_UI_and_apply_on_the_next_request()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b.UseSetting("Rigging:FrameAncestors", "https://compose.example.com"));
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+        using var client = app.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+        Assert.EndsWith("frame-ancestors https://compose.example.com", await CspAsync(client));
+        var added = await hosting.AddFrameAncestorAsync("https://HomePort.example.com", Admin, session, Ct);
+        Assert.Equal(HostingOutcome.Saved, added.Outcome);
+
+        Assert.Equal(
+            [new("https://compose.example.com", true), new("https://homeport.example.com", false)],
+            hosting.FrameAncestorEntries);
+        // No restart: the next response already carries it, and dock.js and the wiring read the same list.
+        Assert.EndsWith("frame-ancestors https://compose.example.com https://homeport.example.com", await CspAsync(client));
+        Assert.Equal("https://compose.example.com https://homeport.example.com", Rigging.Web.Dock.DockScript.HostOrigins(hosting));
+        // Saved again in another form, it's the same site.
+        Assert.Equal(HostingOutcome.Unchanged, (await hosting.AddFrameAncestorAsync("https://homeport.example.com:443/", Admin, session, Ct)).Outcome);
+
+        // Compose's entry can't be removed here; the UI's can, without a fresh confirmation, since that narrows trust.
+        var compose = await hosting.RemoveFrameAncestorAsync("https://compose.example.com", Admin, Ct);
+        Assert.Equal(HostingOutcome.Refused, compose.Outcome);
+        Assert.Contains("Compose", compose.Message, StringComparison.Ordinal);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync("https://homeport.example.com", Admin, Ct)).Outcome);
+        Assert.EndsWith("frame-ancestors https://compose.example.com", await CspAsync(client));
+
+        var audit = await AuditAsync(app);
+        Assert.Contains(("settings.hosting.frame-ancestor.added", "admin alex"), audit);
+        Assert.Contains(("settings.hosting.frame-ancestor.removed", "admin alex"), audit);
+    }
+
+    [Fact]
+    public async Task Saved_values_survive_a_restart_and_framing_turns_on_from_none()
+    {
+        await using var factory = new RiggingFactory();
+        var first = factory.WithWebHostBuilder(_ => { });
+        var session = await FreshSessionAsync(first);
+        using (var client = first.CreateClient())
+        {
+            Assert.EndsWith("frame-ancestors 'none'", await CspAsync(client));
+        }
+
+        var hosting = first.Services.GetRequiredService<HostingSettings>();
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("172.18.0.0/16", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct)).Outcome);
+        await first.DisposeAsync();
+
+        await using var second = factory.WithWebHostBuilder(_ => { });
+        var again = second.Services.GetRequiredService<HostingSettings>();
+        Assert.Equal("https://homeport.example.com", again.FrameAncestors);
+        Assert.Equal("172.18.0.0/16", Assert.Single(again.TrustedProxyEntries).Value);
+        Assert.Equal("https://rigging.example.com/", second.Services.GetRequiredService<PublicUrl>().Base?.AbsoluteUri);
+        using var framed = second.CreateClient();
+        Assert.EndsWith("frame-ancestors https://homeport.example.com", await CspAsync(framed));
+    }
+
+    [Fact]
+    public async Task Every_change_that_widens_trust_needs_a_fresh_confirmation_and_raises_an_alert()
+    {
+        var alerts = new CapturedAlerts();
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<ISecurityAlerts>(alerts)));
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var (session, code) = await SessionWithCodeAsync(app);
+
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, null, Ct)).Outcome);
+        Assert.Equal("'none'", hosting.FrameAncestors);
+        Assert.Empty(hosting.Proxies);
+        Assert.Null(hosting.PublicAddress);
+        Assert.Empty(alerts.Raised);
+        Assert.DoesNotContain(await AuditAsync(app), a => a.Action.StartsWith("settings.hosting.", StringComparison.Ordinal));
+
+        // A refused value is refused before anything is asked.
+        Assert.Equal(HostingOutcome.Refused, (await hosting.AddTrustedProxyAsync("0.0.0.0/0", Admin, session, Ct)).Outcome);
+
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, Admin.Address, Ct));
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://homeport.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("172.18.0.2", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://rigging.example.com", Admin, session, Ct)).Outcome);
+        // Another session's confirmation doesn't count.
+        Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.AddTrustedProxyAsync("172.18.0.3", Admin, "another-session", Ct)).Outcome);
+
+        Assert.Equal(["settings.hosting.frame-ancestor.added", "settings.hosting.trusted-proxy.added", "public-url-changed"], alerts.Raised.Select(a => a.Kind));
+        Assert.All(alerts.Raised, a => Assert.Equal("admin alex", a.Actor));
+        Assert.Equal(["172.18.0.2/32"], hosting.TrustedProxyEntries.Select(e => e.Value));
+    }
+
+    [Fact]
+    public async Task A_saved_proxy_is_believed_on_the_next_request()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+        Assert.Empty(hosting.Proxies);
+
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync("10.0.0.0/8", Admin, session, Ct)).Outcome);
+        var network = Assert.Single(hosting.Proxies);
+        Assert.True(network.Contains(IPAddress.Parse("10.1.2.3")));
+        Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveTrustedProxyAsync("10.0.0.0/8", Admin, Ct)).Outcome);
+        Assert.Empty(hosting.Proxies);
+    }
+
+    [Fact]
+    public async Task Proxies_are_refused_when_Compose_says_no_proxy_is_used()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b.UseSetting("Rigging:SignIn:ClientAddressFrom", "connection"));
+        var result = await app.Services.GetRequiredService<HostingSettings>().AddTrustedProxyAsync("172.18.0.2", Admin, await FreshSessionAsync(app), Ct);
+        Assert.Equal(HostingOutcome.Refused, result.Outcome);
+        Assert.Contains("ClientAddressFrom", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_public_address_overrides_Compose_says_what_depends_on_it_and_can_be_undone()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b
+            .UseSetting("Rigging:PublicUrl", "https://old.example.com")
+            .UseSetting("Rigging:SignIn:Providers:entra:Enabled", "true")
+            .UseSetting("Rigging:SignIn:Providers:entra:Preset", "entra")
+            .UseSetting("Rigging:SignIn:Providers:entra:TenantId", "00000000-0000-0000-0000-000000000001")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientId", "entra-client")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientAuth", "secret")
+            .UseSetting("Rigging:SignIn:Providers:entra:ClientSecretFile", "/run/secrets/unused"));
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var publicUrl = app.Services.GetRequiredService<PublicUrl>();
+        var session = await FreshSessionAsync(app);
+
+        Assert.Equal(HostingOutcome.Refused, (await hosting.SetPublicAddressAsync("https://new.example.com/rigging", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Refused, (await hosting.SetPublicAddressAsync("https://me@new.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal(HostingOutcome.Refused, (await hosting.SetPublicAddressAsync("ftp://new.example.com", Admin, session, Ct)).Outcome);
+
+        var effects = await hosting.PublicAddressEffectsAsync(new Uri("https://new.example.com"), Ct);
+        Assert.Contains(effects, e => e.Contains("https://new.example.com/signin/oidc/entra/callback", StringComparison.Ordinal));
+        Assert.Contains(effects, e => e.StartsWith("Pairing commands for new hosts use https://new.example.com/", StringComparison.Ordinal));
+
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://new.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://new.example.com/", publicUrl.Base?.AbsoluteUri);
+        Assert.Equal("https://new.example.com/agent/v1", publicUrl.For("/agent/v1").AbsoluteUri);
+        Assert.Equal("https://old.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
+        Assert.Equal("https://new.example.com/", Rigging.Web.Agents.PairingCodes.AgentUrl(new(), publicUrl)?.AbsoluteUri);
+
+        // Empty goes back to Compose's, and the one before stays one click away.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://old.example.com/", publicUrl.Base?.AbsoluteUri);
+        Assert.False(hosting.PublicAddressSaved);
+        Assert.Equal("https://new.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
+        Assert.Contains(await AuditAsync(app), a => a.Action == "settings.hosting.public-url");
+    }
+
+    private const string ProviderId = "x";
+
+    private static IWebHostBuilder WithProvider(IWebHostBuilder b) => b
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:Enabled", "true")
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:Issuer", "https://idp.example.com")
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:ClientId", "x")
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:ClientSecretFile", "/run/secrets/x");
+
+    /// <summary>Review on #120: clearing the address under a provider would break sign-in and, at the next start, Rigging.</summary>
+    [Fact]
+    public async Task The_address_a_provider_needs_cant_be_cleared()
+    {
+        await using var factory = new RiggingFactory();
+        var first = factory.WithWebHostBuilder(_ => { });
+        Assert.Equal(HostingOutcome.Saved,
+            (await first.Services.GetRequiredService<HostingSettings>().SetPublicAddressAsync("https://rigging.example.com", Admin, await FreshSessionAsync(first), Ct)).Outcome);
+        await first.DisposeAsync();
+
+        // The saved address counts at startup, so the provider is on.
+        await using var app = factory.WithWebHostBuilder(b => WithProvider(b));
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        Assert.True(app.Services.GetRequiredService<SignInSettings>().Providers[ProviderId].Enabled);
+
+        var cleared = await hosting.SetPublicAddressAsync("", Admin, await FreshSessionAsync(app), Ct);
+        Assert.Equal(HostingOutcome.Refused, cleared.Outcome);
+        Assert.Contains("can't be cleared", cleared.Message, StringComparison.Ordinal);
+        Assert.Equal("https://rigging.example.com/", hosting.PublicAddress?.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task A_provider_without_any_address_starts_Rigging_with_providers_off()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => WithProvider(b));
+        using var client = app.CreateClient();
+
+        using var health = await client.GetAsync(new Uri("/healthz", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        Assert.False(app.Services.GetRequiredService<SignInSettings>().Providers[ProviderId].Enabled);
+    }
+
+    /// <summary>Review on #120: an add reads the stored list inside the gate, so a stale copy never drops an entry.</summary>
+    [Fact]
+    public async Task An_add_keeps_entries_saved_since_the_cache_was_read()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://one.example.com", Admin, session, Ct)).Outcome);
+
+        // Saved behind the cache's back, as another process would.
+        await WithDbAsync(app, async db =>
+        {
+            var row = await db.Settings.AsTracking().SingleAsync(s => s.Key == HostingSettings.FrameAncestorsKey, Ct);
+            row.Value += " https://two.example.com";
+            await db.SaveChangesAsync(Ct);
+        });
+
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://three.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://one.example.com https://two.example.com https://three.example.com", hosting.FrameAncestors);
+    }
+
+    [Fact]
+    public async Task Undo_offers_no_stale_address_after_a_change_from_not_set()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://a.example.com", Admin, session, Ct)).Outcome);
+        Assert.Null(hosting.PreviousPublicAddress);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://b.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://a.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://b.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
+
+        // From "not set" there's nothing to go back to: b.example.com isn't offered any more.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://c.example.com", Admin, session, Ct)).Outcome);
+        Assert.Null(hosting.PreviousPublicAddress);
+    }
+
+    [Fact]
+    public async Task The_page_never_shows_in_a_frame()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b.UseSetting("Rigging:FrameAncestors", "https://homeport.example.com"));
+        var session = await SessionAsync(app, await AddAdminAsync(app, "address-page"));
+        using var client = Client(app);
+
+        using var page = await GetWithSessionAsync(client, "/settings/address", session);
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("Address and framing", await page.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        Assert.EndsWith("frame-ancestors 'none'", page.Headers.GetValues("Content-Security-Policy").Single(), StringComparison.Ordinal);
+    }
+
+    private static async Task<string> CspAsync(HttpClient client)
+    {
+        using var response = await client.GetAsync(new Uri("/healthz", UriKind.Relative), Ct);
+        return response.Headers.GetValues("Content-Security-Policy").Single();
+    }
+
+    private static async Task<List<(string Action, string Actor)>> AuditAsync(WebApplicationFactory<Program> app)
+    {
+        List<(string, string)> rows = [];
+        await WithDbAsync(app, async db =>
+            rows = [.. (await db.Audit.AsNoTracking().ToListAsync(Ct)).Select(a => (a.Action, a.Actor))]);
+        return rows;
+    }
+
+    /// <summary>A session that has just confirmed it's the admin.</summary>
+    private static async Task<string> FreshSessionAsync(WebApplicationFactory<Program> app)
+    {
+        var (session, code) = await SessionWithCodeAsync(app);
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, Admin.Address, Ct));
+        return session;
+    }
+
+    private static async Task<(string Session, string Code)> SessionWithCodeAsync(WebApplicationFactory<Program> app)
+    {
+        var secret = Totp.NewSecret();
+        var session = AdminSessions.HashToken(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)));
+        await WithDbAsync(app, async db =>
+        {
+            var protector = app.Services.GetRequiredService<IDataProtectionProvider>().CreateProtector(SignInFlow.TotpPurpose);
+            var admin = new Admin
+            {
+                UserName = $"alex-{Guid.NewGuid():N}"[..20], PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "stamp",
+                TotpSecretProtected = protector.Protect(Totp.ToBase32(secret)),
+            };
+            db.Admins.Add(admin);
+            await db.SaveChangesAsync(Ct);
+            var now = DateTimeOffset.UtcNow;
+            db.AdminSessions.Add(new AdminSession
+            {
+                Id = session, AdminId = admin.Id, CreatedAt = now, LastSeenAt = now, ExpiresAt = now + AdminSessions.IdleTimeout,
+            });
+            await db.SaveChangesAsync(Ct);
+        });
+        return (session, Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow)));
+    }
+
+    private sealed class CapturedAlerts : ISecurityAlerts
+    {
+        public List<SecurityAlert> Raised { get; } = [];
+
+        public Task RaiseAsync(SecurityAlert alert, CancellationToken ct)
+        {
+            lock (Raised)
+            {
+                Raised.Add(alert);
+            }
+
+            return Task.CompletedTask;
+        }
+    }
+}

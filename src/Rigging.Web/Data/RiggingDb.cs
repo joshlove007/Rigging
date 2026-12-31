@@ -64,6 +64,16 @@ public sealed class Admin
 {
     public int Id { get; set; }
     public required string UserName { get; set; }
+    /// <summary>The name shown in the UI, from the sign-in provider or chosen by the admin.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(128)]
+    public string? DisplayName { get; set; }
+    /// <summary>Set once the admin picks their own display name, which providers then leave alone.</summary>
+    public bool DisplayNameChosen { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(254)]
+    public string? Email { get; set; }
+    /// <summary>The profile picture's file name in <c>&lt;data&gt;/avatars</c>, or null.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(64)]
+    public string? Picture { get; set; }
     /// <summary>A password hash (never the password), in the format the auth code chooses. Null for external admins.</summary>
     public string? PasswordHash { get; set; }
     /// <summary>How the account came to be: <c>local</c>, <c>oidc:&lt;provider&gt;</c> or <c>ldap</c>. Display and audit only.</summary>
@@ -86,6 +96,8 @@ public sealed class Admin
     public DateTimeOffset? EnrollmentCodeExpiresAt { get; set; }
     /// <summary>The TOTP secret, encrypted with Data Protection. Null until two-factor is set up.</summary>
     public string? TotpSecretProtected { get; set; }
+    /// <summary>Base64url SHA-256 hashes of the unused recovery codes, space separated, or null.</summary>
+    public string? RecoveryCodes { get; set; }
     /// <summary>The last TOTP time step accepted, so a code can't be used twice.</summary>
     public long? LastTotpStep { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
@@ -111,6 +123,8 @@ public sealed class AdminSession
     public DateTimeOffset LastSeenAt { get; set; }
     public DateTimeOffset ExpiresAt { get; set; }
     public DateTimeOffset? RevokedAt { get; set; }
+    /// <summary>For a "remember me" sign-in, how many days it lasts (idle and at most); null for the usual 12 hours and 7 days.</summary>
+    public int? RememberDays { get; set; }
     public string? UserAgent { get; set; }
     public string? Address { get; set; }
     /// <summary>How the session was signed in: <c>password</c>, <c>oidc:&lt;provider&gt;</c> or <c>ldap</c>.</summary>
@@ -241,7 +255,7 @@ public sealed class AuditEntry
 {
     public long Id { get; set; }
     public DateTimeOffset At { get; set; }
-    /// <summary>"admin josh", "agent nas (host id)", "system".</summary>
+    /// <summary>"admin alex", "agent nas (host id)", "system".</summary>
     public required string Actor { get; set; }
     /// <summary>A stable action name, for example "host.paired", "admin.signin", "pairing.refused".</summary>
     public required string Action { get; set; }

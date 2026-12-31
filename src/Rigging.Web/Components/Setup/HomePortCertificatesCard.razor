@@ -1,0 +1,182 @@
+@* HomePort's certificates (contract C26): the rows HomePort lists, in the suite's status words, with one-click Renew now
+   for Rigging's own. HomePort keeps every key; Rigging only ever sees names, dates and fingerprints. *@
+@using System.Globalization
+@using Microsoft.AspNetCore.DataProtection
+@using Rigging.Web.Certificates
+@inject HomePortCertificates Certificates
+@inject IServiceScopeFactory Scopes
+@inject IDataProtectionProvider Protection
+@inject NavigationManager Navigation
+@inject MudBlazor.ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<section class="rg-panel" aria-labelledby="certificates-title" id="certificates">
+    <h2 id="certificates-title" class="rg-panel-title">HomePort certificates</h2>
+    <p class="rg-uses">HomePort makes and keeps the private key. Rigging gets the certificate from Let's Encrypt through DNS, sends it back, and renews it by itself at about two thirds of its life.</p>
+
+    @if (_views is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+    }
+    else if (_views.Count == 0)
+    {
+        <p class="rg-small rg-muted"><StatusBadge Status="Tone.Warn" /> Connect HomePort with Rigging's token first.</p>
+    }
+    else
+    {
+        @foreach (var view in _views)
+        {
+            <h3 class="rg-small rg-strong mt-3">@view.PortalName</h3>
+            @if (view.Health != CertHealth.Ok)
+            {
+                <p class="rg-small"><StatusBadge Status="@ToneOf(view.Health)" Label="@LabelOf(view.Health)" /> @view.Message</p>
+            }
+            else
+            {
+                @if (view.Rows.Count > 0)
+                {
+                    <div class="rg-table-scroll">
+                        <table class="rg-table rg-table-cards" aria-label="@($"{view.PortalName} certificates")">
+                            <thead><tr><th>Certificate</th><th>Names</th><th>Expires</th><th>Status</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+                            <tbody>
+                                @foreach (var row in view.Rows)
+                                {
+                                    <tr @key="row.Certificate.Id">
+                                        <td data-label="Certificate"><span class="rg-strong">@row.Certificate.Id</span>
+                                            @if (row.Certificate.Issuer is { } issuer)
+                                            {
+                                                <div class="rg-muted rg-small">Issued by @issuer</div>
+                                            }
+                                        </td>
+                                        <td data-label="Names" class="rg-small rg-wrap">@(row.Names.Count > 0 ? string.Join(", ", row.Names) : "–")</td>
+                                        <td data-label="Expires" class="rg-nowrap">@(row.Certificate.NotAfter is { } at ? at.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture) : "–")</td>
+                                        <td data-label="Status">
+                                            <StatusBadge Status="@ToneOf(row.Health)" Label="@row.Label" />
+                                            @if (row.Message.Length > 0)
+                                            {
+                                                <div class="rg-muted rg-small rg-wrap">@row.Message</div>
+                                            }
+                                        </td>
+                                        <td class="rg-row-actions">
+                                            @if (row.CanRenew)
+                                            {
+                                                <div class="rg-actions">
+                                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy"
+                                                               OnClick="() => RenewAsync(view.PortalId, row.Certificate.Id, null, false)">Renew now</MudButton>
+                                                    @if (row.Certificate.Fingerprint is not null)
+                                                    {
+                                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_busy"
+                                                                   title="For a key that may be known to someone else: HomePort makes a new key, and the old one is destroyed once the new certificate is in."
+                                                                   OnClick="() => RenewAsync(view.PortalId, row.Certificate.Id, null, true)">Replace key</MudButton>
+                                                    }
+                                                </div>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+
+                @if (!view.Rows.Any(r => r.Certificate.IsRiggings))
+                {
+                    <p class="rg-small mt-2">Rigging has no certificate in this HomePort yet. Names it's for (each under HomePort's own domain):</p>
+                    <div class="d-flex gap-2 align-center">
+                        <MudTextField T="string" @bind-Value="_names[view.PortalId]" Label="Names, separated by commas" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                                   OnClick="() => RenewAsync(view.PortalId, NewId, Split(_names[view.PortalId]), false)">Get a certificate</MudButton>
+                    </div>
+                }
+            }
+        }
+    }
+</section>
+
+@code {
+    private const string NewId = "wildcard";
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private List<CertificatesView>? _views;
+    private readonly Dictionary<string, string?> _names = new(StringComparer.Ordinal);
+    private bool _busy;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        IReadOnlyList<Portal> portals;
+        await using (var scope = Scopes.CreateAsyncScope())
+        {
+            portals = await Portals.ListAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), Protection, CancellationToken.None);
+        }
+
+        var views = new List<CertificatesView>();
+        foreach (var portal in portals.Where(p => p.TokenSet))
+        {
+            views.Add(await Certificates.ReadAsync(portal.Id, CancellationToken.None));
+            _names.TryAdd(portal.Id, Suggest(portal.Url));
+        }
+
+        _views = views;
+    }
+
+    // A guess from HomePort's address: home.example.com suggests *.example.com and example.com.
+    private static string? Suggest(Uri? url)
+    {
+        if (url?.Host is not { Length: > 0 } host || Uri.CheckHostName(host) != UriHostNameType.Dns)
+        {
+            return null;
+        }
+
+        var labels = host.Split('.');
+        return labels.Length >= 3 ? $"*.{string.Join('.', labels[1..])}, {string.Join('.', labels[1..])}" : host;
+    }
+
+    private static List<string> Split(string? text) =>
+        [.. (text ?? "").Split([',', ' ', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+
+    private async Task RenewAsync(string portalId, string id, IReadOnlyList<string>? names, bool newKey)
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/" + Navigation.ToBaseRelativePath(Navigation.Uri)), forceLoad: true);
+                return;
+            }
+
+            Snackbar.Add("Getting a certificate. Let's Encrypt can take a few minutes.", MudBlazor.Severity.Normal);
+            var result = await Certificates.RenewAsync(portalId, id, names, newKey, actor, CancellationToken.None);
+            Snackbar.Add(result.Message, result.Health switch
+            {
+                CertHealth.Ok => MudBlazor.Severity.Success,
+                CertHealth.Working => MudBlazor.Severity.Info,
+                _ => MudBlazor.Severity.Error,
+            });
+            await LoadAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    internal static Tone ToneOf(CertHealth health) => health switch
+    {
+        CertHealth.Ok => Tone.Good,
+        CertHealth.Working or CertHealth.NeedsSetup => Tone.Warn,
+        _ => Tone.Bad,
+    };
+
+    internal static string LabelOf(CertHealth health) => health switch
+    {
+        CertHealth.Ok => "OK",
+        CertHealth.Working => "Waiting",
+        CertHealth.NeedsSetup => "Needs setup",
+        _ => "Problem",
+    };
+}

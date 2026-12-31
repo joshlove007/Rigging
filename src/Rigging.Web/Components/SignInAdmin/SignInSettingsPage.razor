@@ -4,7 +4,7 @@
 @inject SignInProviderStore Store
 @inject SignInSettings Settings
 @inject ISnackbar Snackbar
-@inject IDialogService Dialogs
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
 @inject NavigationManager Navigation
 @inject CircuitClient Client
 @inject Rigging.Web.Hosting.PublicUrl PublicUrl
@@ -14,13 +14,18 @@
 <MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Sign-in</MudText>
 
 @* Never inside a frame, like API tokens: this decides who can become an admin. *@
-<Rigging.Web.Components.Tokens.TopLevelOnly>
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
     <ChildContent>
         @if (!PublicUrl.IsConfigured)
         {
             <MudAlert Severity="Severity.Warning" Class="mb-4">
                 Set <code>Rigging:PublicUrl</code> on the server before turning a provider on: providers send people back to it.
             </MudAlert>
+        }
+
+        @foreach (var warning in _expiring)
+        {
+            <MudAlert Severity="Severity.Warning" Class="mb-4">@warning</MudAlert>
         }
 
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
@@ -62,9 +67,11 @@
             }
 
             <div class="rg-field-row">
-                <MudSelect T="string" Value="_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
-                    <MudSelectItem Value="@("entra")">Microsoft Entra ID</MudSelectItem>
-                    <MudSelectItem Value="@("ship")">SHIP</MudSelectItem>
+                <MudSelect T="string" Value="@_preset" ValueChanged="PickPreset" Label="Kind" Variant="Variant.Outlined">
+                    @foreach (var preset in ProviderPreset.All)
+                    {
+                        <MudSelectItem Value="@preset.Id">@preset.Kind</MudSelectItem>
+                    }
                     <MudSelectItem Value="@(Generic)">Other OpenID Connect</MudSelectItem>
                 </MudSelect>
                 <MudTextField @bind-Value="_id" Label="Id (part of its redirect address)" Variant="Variant.Outlined" Immediate="true"
@@ -74,9 +81,21 @@
         </MudPaper>
 
         <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Sign-in page</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">Layout, heading, links and background photo.</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/page">Change the sign-in page</MudButton>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
+            <MudText Typo="Typo.h6" HtmlTag="h2">Local accounts</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">Lockout, remember me, registration and password recovery by email.</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/local">Local account options</MudButton>
+        </MudPaper>
+
+        <MudPaper Outlined="true" Class="pa-6 rg-settings mt-6">
             <MudText Typo="Typo.h6" HtmlTag="h2">LDAP / Active Directory</MudText>
             <MudText Typo="Typo.body2" Class="rg-muted mb-4">
-                Sign in with a directory account over LDAPS, followed by Rigging's authenticator code. Currently
+                Sign in with a directory account over LDAPS, followed by Rigging's two-factor code. Currently
                 <strong>@(Settings.Ldap.Enabled ? "on" : "off")</strong>.
             </MudText>
             <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/settings/sign-in/ldap">Set up LDAP</MudButton>
@@ -102,7 +121,7 @@
     </ChildContent>
     <Otherwise>
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
-            <MudText Typo="Typo.body2" Class="rg-muted mb-4">For your safety, sign-in settings are only changed on their own page, never inside another site.</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted mb-4">This page opens in its own tab here. To use it inside this site too, turn on Everything works inside for the site on Settings › Address and framing.</MudText>
             <a class="rg-button rg-button-link" href="@Path" target="_blank" rel="noopener">@NewTabText</a>
         </MudPaper>
     </Otherwise>
@@ -121,21 +140,42 @@
     private string? _id = "entra";
     private string? _idError;
     private string _auto = Off;
+    private List<string> _expiring = [];
+
+    // Secrets (as entered) and certificates that run out within 30 days, so sign-in doesn't just stop one day.
+    private List<string> Expiring()
+    {
+        var soon = DateTime.UtcNow.AddDays(30);
+        List<string> warnings = [];
+        foreach (var provider in Providers.Where(p => p.Enabled))
+        {
+            if (provider.ClientAuth == "secret" && provider.SecretExpires is { } date && date.ToDateTime(TimeOnly.MinValue) <= soon)
+            {
+                warnings.Add($"{provider.Name}: the client secret expires on {date.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)}.");
+            }
+            else if (provider.UsesCertificate)
+            {
+                using var certificate = Store.Certificate(provider);
+                if (certificate is not null && certificate.NotAfter.ToUniversalTime() <= soon)
+                {
+                    warnings.Add($"{provider.Name}: the certificate expires on {certificate.NotAfter.ToUniversalTime().ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture)}.");
+                }
+            }
+        }
+
+        return warnings;
+    }
 
     private List<SignInProvider> Providers => [.. Settings.Providers.Values.OrderBy(p => p.Id, StringComparer.Ordinal)];
 
     public static string EditPath(string id) => $"{Path}/{id}";
 
-    public static string Kind(string? preset) => preset switch
-    {
-        "entra" => "Microsoft Entra ID",
-        "ship" => "SHIP",
-        _ => "OpenID Connect",
-    };
+    public static string Kind(string? preset) => ProviderPreset.Find(preset)?.Kind ?? "OpenID Connect";
 
     protected override async Task OnInitializedAsync()
     {
         _id = NextId(_preset);
+        _expiring = Expiring();
         await using var scope = Scopes.CreateAsyncScope();
         _auto = await Store.AutoProviderAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None) ?? Off;
     }
@@ -188,10 +228,10 @@
 
     private async Task DeleteAsync(SignInProvider provider)
     {
-        if (await Dialogs.ShowMessageBoxAsync(
+        if (!await Confirm.AskAsync(
                 "Delete this provider?",
                 $"Nobody can sign in with {provider.Name} any more, and anyone signed in with it (maybe you) is signed out. Their admin accounts stay.",
-                yesText: "Delete", cancelText: "Cancel") != true || await ActorAsync() is not { } actor)
+                "Delete", "Cancel") || await ActorAsync() is not { } actor)
         {
             return;
         }

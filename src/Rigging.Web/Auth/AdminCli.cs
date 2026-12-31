@@ -18,7 +18,7 @@ namespace Rigging.Web.Auth;
 /// </summary>
 internal static class AdminCli
 {
-    private const string Actor = "system (admin command)";
+    private const string CliActor = "system (admin command)";
 
     private const string Usage =
         "Usage: admin create <name> | admin list | admin reset-password <name> | admin reset-totp <name> | " +
@@ -96,7 +96,7 @@ internal static class AdminCli
             return refused;
         }
 
-        var cli = new Session(db, settings, output, error);
+        var cli = new Session(db, settings, output, error, CliActor);
 
         return command switch
         {
@@ -206,8 +206,11 @@ internal static class AdminCli
                 : null;
         }
     }
-    private sealed class Session(RiggingDb db, SignInSettings settings, TextWriter output, TextWriter error)
+    /// <summary>The account changes, for the command and for Settings &gt; Users (whose admin is the audit actor).</summary>
+    internal sealed class Session(RiggingDb db, SignInSettings settings, TextWriter output, TextWriter error, string actor)
     {
+        private string Actor => actor;
+
         public async Task<int> ChangeAsync(string name, string command)
         {
             string message;
@@ -234,6 +237,7 @@ internal static class AdminCli
                     case "reset-totp":
                         admin.TotpSecretProtected = null;
                         admin.LastTotpStep = null;
+                        admin.RecoveryCodes = null;
                         // External sign-ins already under way (they don't carry the stamp) can't finish after this.
                         admin.DeauthorizedAt = now;
                         AuditLog.Add(db, Actor, "admin.totp.reset", $"admin {name}");
@@ -350,7 +354,9 @@ internal static class AdminCli
             return 0;
         }
 
-        public async Task<int> LinkAsync(string name, string providerId, string subject, string? issuerOption, bool replace)
+        /// <param name="allowed">Checked inside the link's transaction, so nothing that takes access away slips in between.</param>
+        public async Task<int> LinkAsync(
+            string name, string providerId, string subject, string? issuerOption, bool replace, Func<Task<bool>>? allowed = null)
         {
             if (settings.Provider(providerId) is not { } provider)
             {
@@ -388,6 +394,11 @@ internal static class AdminCli
             string message;
             await using (var transaction = await db.Database.BeginTransactionAsync())
             {
+                if (allowed is not null && !await allowed())
+                {
+                    return 1;
+                }
+
                 var holder = await db.AdminLinks.FirstOrDefaultAsync(l => l.Provider == providerId && l.Issuer == issuer && l.Subject == subject);
                 var admin = await db.Admins.FirstOrDefaultAsync(a => a.UserName == name);
                 if (holder is not null && holder.AdminId != admin?.Id)
@@ -421,7 +432,7 @@ internal static class AdminCli
                         return 1;
                     }
 
-                    if (await IsLastLocalAdminAsync(admin))
+                    if (await AdminAccess.IsLastLocalAdminAsync(db, admin))
                     {
                         await error.WriteLineAsync(
                             $"{name} is the last local admin with two-factor set up. Keep one for when the provider is down; create another first.");
@@ -617,13 +628,6 @@ internal static class AdminCli
 
         private async Task<string?> LinkedProviderAsync(int adminId) =>
             await db.AdminLinks.Where(l => l.AdminId == adminId).Select(l => l.Provider).FirstOrDefaultAsync();
-
-        // Whether this is a usable local admin (enabled, with a password and an authenticator, no link) and the only one.
-        private async Task<bool> IsLastLocalAdminAsync(Admin admin) =>
-            !admin.Disabled && admin.PasswordHash is not null && admin.TotpSecretProtected is not null &&
-            !await db.AdminLinks.AnyAsync(l => l.AdminId == admin.Id) &&
-            !await db.Admins.AnyAsync(a => a.Id != admin.Id && !a.Disabled && a.PasswordHash != null && a.TotpSecretProtected != null &&
-                                           !db.AdminLinks.Any(l => l.AdminId == a.Id));
 
         private static string EnrollmentLine(Admin admin, DateTimeOffset now) =>
             $"Their enrollment code for setting up two-factor sign-in (valid 24 hours, shown once): {EnrollmentCodes.Issue(admin, now)}";

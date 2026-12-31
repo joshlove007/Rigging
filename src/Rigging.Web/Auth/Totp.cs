@@ -95,6 +95,39 @@ internal static class Totp
         string.Create(CultureInfo.InvariantCulture,
             $"otpauth://totp/{Uri.EscapeDataString(issuer)}:{Uri.EscapeDataString(account)}?secret={ToBase32(key)}&issuer={Uri.EscapeDataString(issuer)}&algorithm=SHA1&digits={Digits}&period={StepSeconds}");
 
+    /// <summary>Ten random codes like <c>k3m9q-7xw2p</c>, shown once (recovery codes, copied from HomePort).</summary>
+    public static IReadOnlyList<string> NewRecoveryCodes()
+    {
+        const string alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+        return [.. Enumerable.Range(0, 10).Select(_ => RandomNumberGenerator.GetString(alphabet, 5) + "-" + RandomNumberGenerator.GetString(alphabet, 5))];
+    }
+
+    /// <summary>What's stored for a set of recovery codes: their SHA-256 hashes, space separated (the codes are random, so no salt is needed).</summary>
+    public static string HashRecoveryCodes(IEnumerable<string> codes) => string.Join(' ', codes.Select(HashRecoveryCode));
+
+    /// <summary>If <paramref name="code"/> is one of the stored recovery codes, the stored list without it; otherwise null.</summary>
+    public static string? UseRecoveryCode(string? stored, string? code)
+    {
+        var normalized = code?.Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(stored) || normalized is not { Length: 11 } || normalized[5] != '-')
+        {
+            return null;
+        }
+
+        var hash = HashRecoveryCode(normalized);
+        var remaining = stored.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var index = remaining.FindIndex(h => CryptographicOperations.FixedTimeEquals(System.Text.Encoding.ASCII.GetBytes(h), System.Text.Encoding.ASCII.GetBytes(hash)));
+        if (index < 0)
+        {
+            return null;
+        }
+
+        remaining.RemoveAt(index);
+        return string.Join(' ', remaining);
+    }
+
+    private static string HashRecoveryCode(string code) => Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(code)));
+
     public static string ToBase32(ReadOnlySpan<byte> bytes)
     {
         var builder = new StringBuilder((bytes.Length * 8 + 4) / 5);

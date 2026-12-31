@@ -10,10 +10,45 @@ connection, is set in the web UI.
 | `Rigging:PublicUrl` | not set | The address people and agents use, for example `https://rigging.example.com:8443`. Every absolute URL Rigging builds comes from it, port included |
 | `Rigging:TrustedProxies` | none | Proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: addresses or CIDR ranges, comma-separated or as an array (`Rigging__TrustedProxies__0`). With none, the headers are ignored |
 | `Rigging:FrameAncestors` | `'none'` | Origins that may show Rigging in a frame, space-separated, for example `https://homeport.example.com` |
+| `Rigging:FrameAncestorsLimited` | (none) | Of the sites in `Rigging:FrameAncestors`, the ones where not everything works inside (full-app framing off), space-separated. Listing a site that isn't in `Rigging:FrameAncestors` stops Rigging from starting |
 | `Rigging:SignIn:LocalNetworks` | loopback, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | Where local (break-glass) admins may be used: addresses or CIDR ranges, or `any`. Checked at sign-in and on every request of their sessions and API tokens |
 | `Rigging:SignIn:ClientAddressFrom` | `proxy` when `Rigging:TrustedProxies` is set, otherwise `connection` | Where the client address comes from: `connection` (the TCP peer, no proxy) or `proxy` (the forwarded-for chain from the trusted proxies). Startup refuses a setting that doesn't match `Rigging:TrustedProxies` |
 | `Rigging:SignIn:OutageGraceMinutes` | `60` | The one extension an external admin's authorization gets while their provider can't answer, 0 to 60 |
 | `Rigging:SignIn:Providers:<id>:...` | none | Sign-in providers, imported into the database on first start; then set up in Settings > Sign-in. See [Signing in with a provider](#signing-in-with-a-provider-oidc) |
+
+## Address and framing in the UI
+
+**Settings > Address and framing** changes three of these without a restart: the public address, the sites that may
+frame Rigging (`Rigging:FrameAncestors`) and the trusted proxies (`Rigging:TrustedProxies`). The server's settings stay
+the floor:
+
+- Frame ancestors and trusted proxies from the environment always apply. The page lists them as "From Compose" and
+  can't remove them. Entries added on the page apply on top of them.
+- A public address saved on the page replaces `Rigging:PublicUrl`. Clearing it goes back to `Rigging:PublicUrl`. The
+  address in effect before the last change stays on the page as a one-click undo.
+
+Each change is audited (`settings.hosting.*`) and counts from the next request. Adding a site or a proxy, and changing
+the address, widen who Rigging trusts, so they need a fresh second factor first: an authenticator code, or signing in
+again at your provider, as for a host's recovery key. Removing an entry doesn't. Before the address changes, the page
+lists what depends on it, such as the redirect URI to register at each sign-in provider. The page itself never shows
+inside a frame.
+
+The page refuses values that would open things up too far:
+
+- **Sites**: one https origin each (`https://homeport.example.com`, port allowed). No wildcards, paths, `'self'`,
+  `data:` or other keywords. Plain http only for this computer (`http://localhost:5000`). Rigging stores each site in
+  the form the CSP, dock.js and the wiring compare (lower case, default port dropped), so the three always agree.
+- **Proxies**: an address or a range. A range wider than /24 (IPv4) or /64 (IPv6) must lie in private, unique-local or
+  loopback space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, loopback), and no range may be wider than /8 or
+  /32. Anyone in a trusted range can claim any client address, so a wide public range would let them look local and use
+  the local account. If `Rigging:SignIn:ClientAddressFrom` is `connection`, proxies can't be added on the page at all.
+
+Up to 20 sites and 20 proxies can be saved on the page. The address can't be cleared while a sign-in provider is on,
+since the provider sends people back to it. If Rigging ever starts with a provider on and no address at all, it starts
+anyway with the providers off and logs a critical warning, so the local account can get in and set one.
+
+Each Rigging process keeps these values in memory. A second process on the same database (a CLI command, or a second
+container) only sees a change after it restarts.
 
 ## Public address
 
@@ -43,6 +78,7 @@ Rarely needed; the defaults suit a home lab. Times are `hh:mm:ss`.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `Rigging:Agents:InventoryInterval` | `00:01:00` | How often each connected agent is asked for its inventory |
+| `Rigging:Agents:ReconnectingFor` | `01:00:00` | How long a disconnected host shows as Reconnecting before it's Offline (5 minutes to 7 days). The floor: a value saved on **Hosts** (*When a host counts as offline*) wins |
 | `Rigging:Agents:CallTimeout` | `00:00:30` | How long a call to an agent may take; after that Rigging tells the agent to stop it |
 | `Rigging:Agents:HandshakeTimeout` | `00:00:10` | How long a new agent connection may take to say hello and be checked, database writes included |
 | `Rigging:Agents:HelloTimeout` | `00:00:03` | How long a new connection has to send its hello |
@@ -64,13 +100,13 @@ stops that request.
 Admins are created on the server, never in the browser. In the container:
 
 ```sh
-docker exec -it rigging dotnet Rigging.Web.dll admin create josh       # asks for the password twice; prints an enrollment code
+docker exec -it rigging dotnet Rigging.Web.dll admin create alex       # asks for the password twice; prints an enrollment code
 docker exec rigging dotnet Rigging.Web.dll admin list
-docker exec -it rigging dotnet Rigging.Web.dll admin reset-password josh
-docker exec rigging dotnet Rigging.Web.dll admin reset-totp josh       # set up the authenticator again; prints a new enrollment code
-docker exec rigging dotnet Rigging.Web.dll admin approve josh          # a new enrollment code for someone who never set one up
-docker exec rigging dotnet Rigging.Web.dll admin disable josh          # also revokes their API tokens
-docker exec rigging dotnet Rigging.Web.dll admin enable josh
+docker exec -it rigging dotnet Rigging.Web.dll admin reset-password alex
+docker exec rigging dotnet Rigging.Web.dll admin reset-totp alex       # set up the authenticator again; prints a new enrollment code
+docker exec rigging dotnet Rigging.Web.dll admin approve alex          # a new enrollment code for someone who never set one up
+docker exec rigging dotnet Rigging.Web.dll admin disable alex          # also revokes their API tokens
+docker exec rigging dotnet Rigging.Web.dll admin enable alex
 ```
 
 Passwords are never accepted on the command line. Without a terminal (`-i` only), the first line of stdin is the
@@ -94,9 +130,9 @@ they signed in. Then their sessions and API tokens stop until they sign in again
 release).
 
 ```sh
-docker exec rigging dotnet Rigging.Web.dll admin link josh entra <object id>          # issuer from the provider's settings, or --issuer
-docker exec rigging dotnet Rigging.Web.dll admin link josh ship <objectGUID> --replace  # move an admin to another provider
-docker exec rigging dotnet Rigging.Web.dll admin unlink josh entra --force            # the last way in: deprovisions them
+docker exec rigging dotnet Rigging.Web.dll admin link alex entra <object id>          # issuer from the provider's settings, or --issuer
+docker exec rigging dotnet Rigging.Web.dll admin link alex ship <objectGUID> --replace  # move an admin to another provider
+docker exec rigging dotnet Rigging.Web.dll admin unlink alex entra --force            # the last way in: deprovisions them
 docker exec rigging dotnet Rigging.Web.dll admin sso off                              # emergency: external sign-in off
 docker exec rigging dotnet Rigging.Web.dll admin sso on
 ```
@@ -105,24 +141,66 @@ docker exec rigging dotnet Rigging.Web.dll admin sso on
 there's always a way in when the provider is down. `reset-password` refuses a linked account. `admin sso off` signs
 every external admin out, stops their API tokens, and shows a banner on every page until `admin sso on`.
 
+## Users, names and pictures
+
+**Users** lists every admin with their picture, how they sign in and when they last did, and can add a local admin,
+approve, disable, reset two-factor, unlink or sign someone out (the same rules as the `admin` command). **Your
+account** (the menu at the top right) changes your display name and picture.
+
+A display name and picture otherwise come from where you sign in: the `name` claim, the Microsoft Graph photo (Entra;
+add `User.Read` to the provider's scopes, with the delegated permission on the app registration) or the `picture` claim, and
+`displayName` and `thumbnailPhoto` from the directory. Pictures are kept in `<data>/avatars`; one you upload is never
+replaced.
+
+## Local account options
+
+**Sign-in > Local account options** sets the lockout (failed attempts and how long), "Remember me", registration with a
+registration password (accounts wait for approval on Users), and "Forgot password?" by email (SMTP; links work once, for
+30 minutes, and only from the local networks). On **Your account** a local admin changes their password and email and
+makes recovery codes, which stand in for the authenticator once each.
+
+## The sign-in page
+
+**Sign-in > Sign-in page** sets the layout (provider buttons first, form first, or buttons only; `/signin?local=1` still
+shows the form), a heading and text, links to your identity provider's "Forgot password?", "Forgot username?" and
+"Create account" pages, and a background photo (up to 5 MB, shown to anyone who opens the page).
+
 ## Signing in with a directory account (LDAP)
 
-Off by default; set it up in **Settings > Sign-in > Set up LDAP**: the `ldaps://` servers, the base DN, a read-only
-search account, your domain's root CA (when the system doesn't already trust it), and the groups (sAMAccountName or DN,
-nested membership counts) whose members may be admins. Active Directory only.
+Off by default; set it up in **Settings > Sign-in > Set up LDAP**: Active Directory, OpenLDAP (including Synology LDAP
+Server) or FreeIPA; the `ldaps://` servers (or `ldap://` with StartTLS); the base DN; your root CA (when the system
+doesn't already trust it); and the groups (name or DN, nested membership counts) whose members may be admins. Rigging
+never sends a password unencrypted.
+
+It finds people with a read-only search account, or, without one, binds as them with a prefix and suffix around their
+name (for example the suffix `@example.com`, or `uid=` and `,cn=users,dc=example,dc=com`). **Test a sign-in** checks a
+name and password against the saved settings without signing anyone in.
 
 People use the normal sign-in form, then Rigging's authenticator code. A first sign-in by a group member leaves the
-account waiting for `admin approve <name>`, which prints the enrollment code. A sign-in lasts 8 hours. Three wrong
-passwords for one account in 30 minutes stop further tries from Rigging, so the form can't lock the account in the
-domain (keep the domain's lockout threshold above 3).
+account waiting for `admin approve <name>`, which prints the enrollment code (turn off "Create accounts" to allow only
+people already linked). A sign-in lasts 8 hours. Three wrong passwords for one account in 30 minutes stop further tries
+from Rigging, so the form can't lock the account in the domain (keep the domain's lockout threshold above 3).
+
+**Directory only** refuses local admin passwords while the directory answers; they work again when it can't be reached.
+Sign-in through an OIDC provider isn't affected.
 
 ## Signing in with a provider (OIDC)
 
-Admins can sign in with Microsoft Entra ID or another OpenID Connect provider (SHIP joins once its provider is live).
+Admins can sign in with Microsoft Entra ID, SHIP, Synology SSO, Authentik, Keycloak, Pocket ID, Zitadel, Google or
+another OpenID Connect provider.
+
+**Your account** can link you to a provider (from then on you sign in there) and sign out your other sessions. A provider
+can also link an existing local admin with the same user name at their first sign-in: off by default, only with a group
+mapping and the provider's proof of MFA, and never the last local admin.
 
 Providers are set up in **Settings > Sign-in**: add, change, turn on or off and delete them without a restart. Client
 secrets are stored encrypted, and for Entra Rigging can make a certificate and give you its public `.cer` to upload.
 **Sign in automatically with** sends `/signin` straight to a provider; `/signin?local=1` always shows the local form.
+
+A provider's page also has: whether group members get accounts automatically (`AutoCreate`), a client secret expiry date
+(Sign-in warns 30 days before it, or before a certificate runs out), and, except for Entra, back-channel logout
+(`BackChannelLogout`): register the shown `/signin/oidc/<id>/backchannel` address so signing out or deactivating
+someone at the provider ends their Rigging sessions and pauses their API tokens until they sign in again.
 
 The `Rigging:SignIn:Providers:<id>` settings below still work for the first start: they're imported once, and from then
 on the database wins (changing or removing them does nothing). The sign-in page shows a "Sign in with <Name>"
@@ -216,42 +294,52 @@ failed one is audited once, however often its callback is sent again.
 
 ## HomePort connection
 
-With HomePort connected, the Apps page shows for each app:
+With HomePort connected, Rigging shows for each app (on **Overview**, **Apps** and the app's own page):
 
-- its **address**: the public host names of the gate routes that point at exactly this app (anything ambiguous shows
+- its **web address**: the public host names of the gate routes that point at exactly this app (anything ambiguous shows
   as "unknown", never a guess), and for each, a **DNS** lookup and a **certificate** check;
 - its **route**: who gets in, who manages it (in HomePort, by Rigging or by another tool), and whether the gate really
   serves it, or it's turned off, in maintenance, or set up in HomePort but not served;
 - the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own;
-- its **tab**, once HomePort's admin API offers tabs (until then the Tab column says "unknown").
+- its **tab**, once HomePort's admin API offers tabs (until then it says "unknown").
 
-Without HomePort these columns say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
-The only thing it ever asks to change is a wiring you start yourself ([Wiring an app](#wiring-an-app)).
+Without HomePort these say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
+The only thing it ever asks to change is an app you rig yourself ([Rigging an app](#rigging-an-app)).
 
-### Wiring an app
+### Rigging an app
 
-On **Apps**, choose **Wire**. Check the host name, upstream, who gets in, tab name and category, then **Preview** and
-**Create plan**. Rigging makes one HomePort plan (a gate route with identity headers off, a tab and, if needed, a
-category). Open it with **Approve in HomePort**; nothing changes until an Admin approves it there.
+Open **Apps** and choose **Rig** on the app (or **Rig it** on its page). Rigging fills in everything; check the web
+address and who gets in, then press **Rig** with the app's name. It runs four steps and shows each one:
 
-- Rigging writes no DNS: it warns when the name doesn't resolve.
-- The app's own port stays open, so anyone who can reach it directly skips the gate.
-- The upstream is filled in once the host's LAN address is set on **Hosts**.
-- To undo, choose **Wire** on the same app again, then **Unwire**: a second plan deletes the gate app and tab. A
-  category stays.
+1. **Find where the app listens**: its published port on the host's LAN address, else its container name on a network
+   HomePort's container shares. The LAN address comes from the host's page under **Hosts**, or is inferred (for example
+   from Arcane's own address). A port published on `127.0.0.1` only can't be used, and Rigging says so.
+2. **DNS record**: if the name doesn't resolve and Azure DNS is set up, Rigging creates it, pointing at your public IP,
+   else HomePort's host name.
+3. **HomePort gate and tab**: a gate route with identity headers off, a tab and, if needed, a category. Rigging writes
+   them directly if the token may; otherwise it makes a HomePort plan and waits while you approve it in HomePort.
+4. **Check the address**: the name resolves and `https://<name>/` answers.
+
+**Unpublish** reverses what was made: the gate app and tab (a category stays), then the DNS record if Rigging created
+it. The app's own port stays open, so anyone who can reach it directly skips the gate.
 
 Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
-**HomePort service token** field. Never add `config:apply` or `admin:high`.
+**HomePort service token** field. On its own, that token only proposes: every wiring waits for your approval.
+
+**Without approval.** A newer HomePort lets an Admin turn on **Apply without approval** for that token (*Admin > API
+tokens*, confirmed with their two-factor code). Rigging then writes its own gate apps and tabs directly, with no new
+scope. It always tries the direct write first and falls back to a plan when HomePort refuses, for example for a host
+name outside your domain, one a tab already uses, something that isn't Rigging's, or a HomePort without the switch.
 
 You need HomePort's public address (for example `https://home.example.com`) and a HomePort service token for Rigging.
-Enter both on Rigging's **Settings** page, under HomePort (the **HomePort service token** field; Rigging's own API tokens
-are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
+Enter both in Rigging under **Settings > Portals** (the **HomePort service token** field; Rigging's own API
+tokens are a separate section). The token is write-only: Rigging keeps it encrypted with Data Protection, only ever
 shows whether one is set, and lets you replace or remove it.
 
 ### The token: `read` and `gate:read` for status
 
 Make a **service token** for Rigging, owned by `rigging`. For status alone it needs only the two read scopes (add
-`config:plan` and `gate:write` to [wire apps](#wiring-an-app)):
+`config:plan` and `gate:write` to [rig apps](#rigging-an-app)):
 
 ```bash
 (umask 077; docker exec homeport dotnet HomePort.Web.dll admin create-token --for <your admin> \
@@ -267,12 +355,13 @@ Or on *Admin > API tokens > For an AI agent*, choose *A service integration*, ow
   the gate's apps, who gets in and their health.
 - **Add no scopes you don't use.** `config:plan` only proposes changes, which a person approves. `gate:write` (which
   plans with gate steps need) also allows some direct gate writes, such as turning an app off or deleting one of
-  Rigging's, so leave it off if you don't wire apps. `config:apply` and `admin:high` are never needed.
+  Rigging's, so leave it off if you don't wire apps. Rigging never needs `config:apply` or `admin:high`: to skip
+  approvals, use [Apply without approval](#rigging-an-app).
 - **`--from`** limits the token to the network Rigging's control plane calls from. Leave it out only if that address
   isn't stable.
 - The gate's API is for Admins: the token acts for the Admin named in `--for`, who must still be an Admin and able to
   sign in.
-- The token is named after Rigging and you ("Rigging on nas for josh"), so HomePort's audit log shows what it read.
+- The token is named after Rigging and you ("Rigging on nas for alex"), so HomePort's audit log shows what it read.
   Revoke it on *Admin > API tokens* at any time; Rigging then shows "HomePort refused the token".
 
 Rigging sends the token only as `Authorization: Bearer hp_...`, the only form HomePort's admin API takes, never puts it
@@ -297,25 +386,65 @@ repeats HomePort's own text):
 A tab that HomePort links to a gate app (`gatedAppId`, a tab made with "This window, with a HomePort bar") belongs to
 the app behind that gate route, whatever its address says. Any other tab matches an app when its address leads to one
 of the app's gate routes: the same host and, for a path-mode route on HomePort's own host, a path under its prefix
-(`/jellyfin` covers `/jellyfin/web`, not `/jellyfin2` or `/sonarr`). The Tab column also says who manages the tab (Rigging, HomePort or another tool), whether
-it's turned off or docked, and who sees it, from its group levels ("seen by Admins and Co-Admins").
+(`/jellyfin` covers `/jellyfin/web`, not `/jellyfin2` or `/sonarr`). The app's page also says who sees the tab, from its
+group levels ("seen by Admins and Co-Admins"), and whether it's turned off.
 
-A HomePort too old to serve tabs in its admin API answers 404; the Tab column then says "HomePort doesn't offer tabs
+A HomePort too old to serve tabs in its admin API answers 404; the app's page then says "HomePort doesn't offer tabs
 yet", which isn't an error.
 
 ### Test connection
 
-On *Settings*, after saving HomePort's address and the token, use **Test connection**. It reads HomePort once, the way
-the Apps page does, and shows how many gate apps it found (and tabs, once HomePort offers them), or one of the
-sentences above with what to do next. It never shows the token.
+On *Connections*, the HomePort card says whether the saved connection works, and **Test** tries it (or what you've
+typed) again. It reads HomePort once, the way the status check does, and shows how many gate apps it found (and tabs,
+once HomePort offers them), or one of the sentences above with what to do next. It never shows the token.
 
 ### Expected public addresses
 
-Also on *Settings*, under **Public address**, list the public IP addresses your apps' host names should resolve to
-(IPv4, IPv6 or both, separated by commas, at most 16). The DNS column then says **wrong IP** when a name resolves to
+Also on *Connections*, under **Your public IP**, list the public IP addresses your apps' host names should resolve to
+(IPv4, IPv6 or both, separated by commas, at most 16). DNS then says **Wrong address** when a name resolves to
 an address that isn't listed. Each address family is compared on its own: with only an IPv4 address listed, a
 name's AAAA records are never "wrong". Leave it empty and DNS is only checked for resolving. Changes are audited
 (`settings.dns.expected`).
+
+### Dynamic DNS
+
+Also on *Settings > DNS providers*, **Dynamic DNS** keeps your records on your public IP when your internet provider
+changes it (Azure DNS has no dynamic DNS of its own). Switch it on, and pick where Rigging reads the address:
+
+- **Ask my router**: the connected UniFi console's WAN address.
+- **Ask an address service**: an `https` address you choose that answers with your IP as plain text, such as
+  `https://api.ipify.org`. Rigging calls it from the control plane, without cookies, not following redirects and never
+  to a local or private address.
+
+**Also keep these records on my address** lists the A records in Rigging's zones that Rigging didn't make and that
+point at your public IP now, such as a `*` wildcard or the domain itself. Tick one and it moves along with Rigging's
+own records. Ticking asks you to confirm it's you (a two-factor code, or signing in again), and ticking and unticking
+are audited (`settings.dns.dynamic.keep`). Ticking also needs the host's own alerts (on the host's page): the host's agent
+alerts you through them straight away, shows the record as **Waiting** for 15 minutes (with **Cancel**), and alerts you
+again when it starts following. Unticking is immediate. A ticked record that someone points somewhere else is never overwritten: it
+shows **Problem** on the card and is audited once (`dns.public-address.kept-changed`).
+
+Rigging checks every 5 minutes, and at once when you save or press **Check now**. A new address has to be read twice in
+a row, at least 4 minutes apart, before anything happens, so one wrong answer can't move your records. Then Rigging:
+
+1. replaces the IPv4 address in **Your public IP** with the new one (IPv6 addresses stay as they are). The first
+   time, when Your public IP is empty, that's all it does;
+2. moves every A record Rigging made, every ticked record, and each DuckDNS name, that held exactly the old address, to
+   the new one. The host's agent checks each record still holds the old address as it writes it, so an edit made
+   meanwhile wins. CNAMEs, records with several addresses and records pointing anywhere else are never touched;
+3. audits it (`dns.public-address.changed`, as "system (dynamic DNS)") and sends a tier-0 alert, which can't be
+   switched off, naming what moved and what didn't.
+
+Records move at most once an hour. A change sooner than that is held, audited (`dns.public-address.held`) and sent as a
+tier-0 alert, and applied after the hour if the address still reads the same. If **Your public IP** lists more than one
+IPv4 address, an address on the list counts as no change, and a new one moves nothing, since Rigging can't tell which
+it replaces: dynamic DNS follows one address.
+
+A record that couldn't be updated (the agent was offline, say) is tried again on every check until it is
+(`dns.public-address.retried`). An address the internet can't reach (private, carrier-grade NAT like `100.64.0.1`, or a
+documentation range such as `203.0.113.0/24`) or that can't be read leaves everything alone; that's audited once
+(`dns.public-address.unreadable`) and shown on the card. Only IPv4 is followed for now. Changes to the setting are
+audited (`settings.dns.dynamic`). Moving a record needs an agent from this release (`dns.follow`).
 ## Hosts: HomePort's edge and each host's addresses
 
 Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
@@ -325,7 +454,7 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
   be matched to an app, and certificates are checked from this host when its agent is connected. Such a route is
   confirmed when the container publishes or exposes the route's port over TCP (container port 8989, mapped to a host
   port or only exposed by the container or, when the container lists none, its image). A route to a container's own
-  address on a network the edge container shares (`http://10.250.80.11:8080`) is matched the same way; the same
+  address on a network the edge container shares (`http://10.20.80.11:8080`) is matched the same way; the same
   address on another host isn't, since Docker gives out the same private addresses on every host.
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
   `192.168.0.10`), separated by commas.
@@ -340,18 +469,48 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`.
-- Run both on the **same site**: for example `rigging.example.com` inside `homeport.example.com`. Rigging's session
-  cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
+- Pair it from HomePort (Dock section 10): HomePort opens Rigging's pairing page, `/connect/dock` (the manifest names
+  it as `pairing.url`). A Rigging admin who has just confirmed it's them sees HomePort's address, ticks what it may do
+  (follow its light or dark mode, keep its address in step, show Rigging's menu, include Rigging in its search, open
+  its search with Ctrl+K) and whether everything works inside it, then chooses **Allow** or **Cancel**. Allow adds the
+  site to **Settings > Address and framing**, keeps what was ticked, is audited and raises an alert. Pairing again
+  starts from what the site may do now, so it never quietly gets more. A site served through its own gate
+  (`gated=1`) must be https and on the same site as Rigging, or the request is cancelled at once. Removing the site
+  unpairs it.
+- Or add HomePort's origin by hand on **Settings > Address and framing**, for example `https://homeport.example.com`
+  (the page offers your connected HomePort in one click), or put it in `Rigging:FrameAncestors` and restart Rigging.
+  A site added by hand may use everything.
+- Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
+  session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
   confirm this when you dock Rigging.
-- Dock Rigging by a **direct host name**, not through HomePort's gate. HomePort refuses to dock an app on HomePort's
-  own host name or on a host name its gate serves. So if Rigging is reached through HomePort's gate, give it a direct
-  host name instead (for example `rigging.example.com`, pointing at Rigging or your own proxy, not at HomePort's gate),
-  set `Rigging:PublicUrl` to it, and dock that address.
-- Sign-in always happens at the top level, never inside the frame, so a password is only typed on Rigging's own page.
-  When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in there,
-  then reload the tab in HomePort.
+- In HomePort, add or edit the tab for `https://rigging.example.com/` and choose **Docked**. Rigging may be served by
+  HomePort's gate (`embed.hostGate`): HomePort then sees everything Rigging shows, which it already does as its proxy,
+  and asks you to acknowledge that.
+- Docked, HomePort's top bar is the only one: Rigging hides its own and its menu (Overview, Apps, Containers, Hosts,
+  DNS, Reverse proxy, Network, Settings) moves into HomePort's bar, so the frame shows one menu. **Settings > Portals >
+  Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
+- HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, and Ctrl+K inside Rigging opens it. **Settings >
+  Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages.
+- Docked, every page works inside the frame, Alerts, Users, Sign-in settings, API tokens and Your account included,
+  as long as **Everything works inside** is on for that site (Dock section 12.2, full-app framing). It's on for every
+  site unless you turn it off on **Settings > Address and framing**, and Compose's sites take it from
+  `Rigging:FrameAncestorsLimited`. Turning it on asks you to confirm it's you, is audited and raises an alert; turning
+  it off doesn't ask. With it off, those five pages show a link that opens them in a new tab there, while the rest of
+  Rigging still works inside. Rigging tells the site its choice (`fullApp` in `dock:hello`).
+- Pages send the docking list (the sites under **Settings > Address and framing**, plus `Rigging:FrameAncestors`) as
+  `frame-ancestors`, and the five pages above only the sites with everything working inside. It's never a wildcard,
+  so the clickjacking guard still stops any site that isn't on the list. Every
+  "Confirm it's you" step and confirmation stays as it is, and a new API token or new recovery codes still show once,
+  with a Copy button. A step that needs a provider's own sign-in (linking an account, or confirming it's you with
+  the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
+- Three pages stay top-level only: sign-in, **Address and framing** and the pairing page, since those two decide who
+  may frame Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
+  there, then reload the tab in HomePort. HomePort can send the frame to any page (its search, a link in HomePort),
+  except sign-in and its links, sign-out, **Address and framing**, the pairing page, and any link that acts or opens
+  a dialog by itself (such as `?do=`). The account, token, sign-in settings, users and alerts pages are only open to it
+  where everything works inside (Dock protocol sections 8.1 and 12.2). Either way the page checks who you are and asks
+  you to confirm it's you as usual.
 
 ## Web server and health check
 
@@ -367,84 +526,317 @@ address from `ASPNETCORE_URLS`, then `ASPNETCORE_HTTP_PORTS`, then port 8080. If
 ## The agent
 
 The agent (`joshlove007/rigging-agent`) takes these environment variables, plus the [DNS ones](#dns-records-azure-dns)
-and the [Arcane ones](#library-installs-through-arcane); everything else is a command-line argument.
+and the [Arcane ones](#arcane) as fallbacks for what isn't set in the UI; everything else is a command-line argument.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, and `pair.lock`, which stops two `pair` commands writing at once. The `--state <folder>` argument of `pair` and `run` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_STATE` | `/state` | The state folder: `agent.key` (signing), `agent-sealing.key` (sealing), `pairing.json`, `journal/`, `pair.lock`, which stops two `pair` commands writing at once, `settings/`, and the [secret store](#the-agents-secret-store) (`secrets/` and its key, `secret-store.key`). The `--state <folder>` argument of `pair`, `run` and `store` wins over it. It must be writable by the agent's user (uid 1654 in the image) |
+| `RIGGING_ACME_DIRECTORY` | production | Which Let's Encrypt the agent's `cert.issue` orders from. `staging` uses Let's Encrypt's staging directory, to try certificates out without using up the real limits (HomePort refuses staging certificates, so nothing gets installed). Anything else, or unset, is production |
 | `DOCKER_HOST` | `/var/run/docker.sock` (the `docker_engine` pipe on Windows) | Where Docker is. Only local endpoints work: `unix:///path/to/docker.sock` or `npipe:////./pipe/<name>`; anything else (such as `tcp://`) is refused. A `unix://` socket named here also counts as "the Docker socket" when the agent looks for containers that mount it |
 
 | Command | What it does |
 | --- | --- |
 | `pair --url <url> --code <code> [--state <folder>]` | Pairs this host with Rigging and prints the 6-word fingerprint |
 | `run [--state <folder>]` | Connects to the paired control plane and answers its requests |
-| `plans list` | Lists the changes asked for on this host, with their codes |
-| `plans approve <code>` | Shows one change and makes it once you type `approve`. A request waits 30 minutes |
-| `plans reject <code>` | Drops a waiting request |
-| `plans undo <code>` | Shows and, once you type `undo`, takes back a change this agent made |
 | `inventory [--json]` | Lists this host's containers, redacted |
 | `facts` | Shows facts about this host |
 | `cert <host> [port]` | Checks the TLS certificate at `host:port` (port 443 by default) |
+| `store status [--state <folder>]` | Says what the secret store holds: names, kinds and what uses them, never a value |
+| `store restore [--state <folder>]` | Unlocks a restored secret store with its recovery key, read from input (not shown as you type) |
 | `--version` | Prints the agent's version |
 
 How to run it is in [deploy/README.md](../deploy/README.md).
 
+### The agent's secret store
+
+Every secret a host's agent keeps (the Azure DNS client secret, API keys, tokens and passwords of its connections, and
+later its certificates) is in one encrypted store in its state folder: `secrets/store.json`, opened by the key in
+`secret-store.key`. An agent from before the store moves its old secret files into it when it starts, and keeps a copy
+of them until it has checked that everything reads back the same. Nothing changes in the UI. Once that's done, an
+older agent image can't read them: rolled back, it runs without its Azure DNS, Arcane and connection secrets. Nothing is
+lost, as the store stays in the state folder, so update the agent again instead of entering the secrets into the old one.
+
+The store is made with the first secret saved. It then has a one-time **recovery key**. The host's page in Rigging asks
+you to show it: copy it into your password manager or write it down, then click **I've saved it**, and the agent forgets
+it. Lost it, or think someone else has it? **Replace recovery key** on the same page makes a new one and shows it the same way;
+the old one stops working straight away. A backup made before the replace still opens with the old key, and replacing
+the key doesn't change the secrets inside. If the old key may have leaked along with a backup, replace the secrets
+themselves (new API keys, tokens and passwords), and delete or replace those backups.
+
+Before it shows, replaces or uses a recovery key, Rigging asks you to confirm it's you, even though you're signed in:
+with a code from your authenticator app, or, if your second factor comes from your sign-in provider, by signing in
+there again and coming back (in a new tab when Rigging is docked in HomePort). That lasts 5 minutes. Keep it away from the host's backups: the recovery key and a backup of the state folder together open every secret.
+A backup of the whole state folder includes `secret-store.key` and so opens the store by itself; leave that file out
+of backups you keep elsewhere, and keep the recovery key instead.
+
+To bring the agent back on a new machine, or after restoring a backup without `secret-store.key`:
+
+1. Restore the state folder (owned by uid 1654, mode 700) and start the agent as usual. The host's page says the secret
+   store is locked, and its connections can't use their secrets yet.
+2. On the host's page, enter the recovery key and click **Unlock**. Dashes, spaces and lower case are fine. Without
+   Rigging, run `docker exec -it rigging-agent rigging-agent store restore` on the host and enter it there.
+3. The agent writes a new `secret-store.key` and opens the store; the same recovery key keeps working. Check with
+   `docker exec rigging-agent rigging-agent store status`.
+
+If the store can't be opened because it was changed or damaged, the agent says so and never overwrites it. Restore the
+state folder from a backup.
+
+## Connections
+
+Connections are added in Rigging under **Settings** (DNS providers, Container managers, Portals, Reverse proxies), and
+there can be several of each kind:
+
+- **DNS:** Azure DNS (one connection can cover several zones, one per line as `subscription ID/resource group/zone`) and
+  [DuckDNS](#duckdns-free-names).
+- **Container managers:** Arcane. A host's actions use the first one that's set up.
+- **Portals:** HomePort. The first one is the portal Rigging wires apps into; the status page reads all of them.
+- **Reverse proxies:** each portal's HomePort gate, and Synology DSM.
+
+Azure DNS and Arcane connections are kept by a host's agent in its state folder (`settings/`, readable only by the
+agent, with their secrets in its [encrypted secret store](#the-agents-secret-store)); portals are kept by Rigging, with
+the token encrypted. The settings saved before there could be several stay as
+the first connection of their kind. Secrets are **write-only**: Rigging encrypts them to the agent's key and never
+stores or logs them, and the agent only ever says whether one is set. A secret is only sent to the address it was saved
+for. An agent shown as unable to receive secrets needs pairing again. For the first Azure DNS and Arcane connections, a
+value saved in the UI wins over the matching environment variable; clear the field to fall back to it. **Test** checks a
+connection, before or after saving. Every save and every change Rigging makes is audited, and the agent logs each change
+too. There's no approval step on the host.
+
+## Image updates
+
+Rigging checks whether each app's image has a newer version under the same tag, and shows **update available** on
+**Apps** and on the app's **Containers** tab, with how long the update has been there. It doesn't update anything:
+do that in Arcane for now (Rigging's own update policy comes later).
+
+Each host's agent asks its images' registries every 6 hours, and when you press **Check for updates** on an app's
+Containers tab (an image checked in the last 10 minutes isn't asked again). It only asks about the images of its own
+containers, one at a time and at most 100 per host. It sends a manifest `HEAD` over HTTPS, without signing in, which
+doesn't count against Docker Hub's pull limit. If a registry answers "too many requests", the agent doesn't ask it
+again until the registry says it may (an hour if it doesn't say, a day at most).
+One check stops after 2 minutes; images it didn't reach say so and are checked next time. A registry can be on your LAN, but the token address it names can't be a local or private one on another host.
+
+What the Updates line on a container means:
+
+- **Up to date**: the tag points at the image the container runs.
+- **Update available**: the tag points at a newer image.
+- **Pinned to a digest**: the image is named by its digest (`name@sha256:...`), so it only changes when you change it.
+- **The registry wants a sign-in**: private images aren't checked yet; signing in to registries comes later.
+- No registry digest: the image was built on the host, or never pulled from a registry.
+
+An agent from before this feature can't check; the page says so, and updating the agent fixes it.
+
+## Backups of Rigging's database
+
+**Settings > Backups** backs Rigging's database up every day by default (or every week, or only on request), keeps
+the newest 14 (1 to 365), and has **Back up now**. Each backup is a consistent copy made with SQLite's online backup
+while Rigging runs, checked with SQLite's integrity check, and saved as one self-contained file (no `-wal` or `-shm`
+beside it) in `backups` beside the database (`<Rigging:DataPath>/backups/rigging-<UTC time>.db`), readable only by
+the user Rigging runs as. Every backup, failure and settings change is in the audit log, and a failed backup sends
+an alert (see [Alerts](#alerts)), at most one a day, saying how long it's been since the last good one.
+
+Rigging refuses a backup when the disk is nearly full (it needs room for the copy plus 64 MB), and when `backups` is
+a link to somewhere else rather than a plain folder. After a failed scheduled backup it waits an hour before the
+next try. Retention never deletes the backup it just made.
+
+A backup holds exactly what the database holds: hosts, apps, settings, admin accounts with their password hashes,
+the audit log, and the secrets Rigging keeps itself, still encrypted. It doesn't hold the Data Protection keys in
+`<Rigging:DataPath>/keys`, which those secrets need, so keep a copy of that folder somewhere safe too. Nor does it
+hold anything an agent keeps on its host (its secret store and state): back those up with the host.
+
+These backups sit on the same volume as the database and the keys, so they protect against a bad change or a
+damaged database, not against losing the volume or the machine. Copy `backups` and `keys` off the volume too (with
+your NAS's own backup task, for example), and keep those copies private: they hold password hashes and the keys
+that decrypt Rigging's secrets.
+
+Restoring from the page and exports come later (see [plan.md](plan.md)). To restore by hand:
+
+1. Stop Rigging.
+2. Copy the backup over `rigging.db`, and delete any `rigging.db-wal` and `rigging.db-shm` beside it.
+3. Make sure `rigging.db` is owned by the user Rigging runs as, with mode `0600` (for example
+   `chown <rigging user> rigging.db && chmod 600 rigging.db`).
+4. Start Rigging.
+
+Use a backup from the same version of Rigging or an older one. A backup made by a newer version can't be restored
+onto an older one, because its database may already have been upgraded past what the older version knows.
+
+## Certificates and secrets that expire
+
+**Settings > Expiring** lists every certificate and secret Rigging knows about: its name, kind, where it's used, the
+date it expires, the days left and a status (OK, soon, urgent, expired, or unknown when nobody knows the date).
+
+| What | Where the date comes from |
+| --- | --- |
+| The TLS certificate on each app's web address and on Rigging's own (`Rigging:PublicUrl`, when it's `https`) | A connected agent (the edge host's first) opens a TLS connection with the name and reads the certificate's end date and issuer. Names that share a certificate, like a wildcard, are one row |
+| Sign-in providers' client secrets | The end date entered on the provider's page |
+| Sign-in providers' certificates | The certificate's own end date |
+| API tokens | Their end date. Ones that ended more than 30 days ago drop off |
+| Enrollment codes not used yet | Their end date (listed only, no warnings) |
+| Connection secrets (Azure DNS client secret, DuckDNS token, Arcane and UniFi API keys, HomePort service token, DSM password) | Nobody can tell, so **Set date** lets you enter when it expires, or when you want to replace it ("rotate by") |
+| Secrets in a host's secret store | Read from what the host's agent last reported, so they show while it's offline too. A certificate's date comes from the certificate; the rest take **Set date**. A connection's secret is listed once, from the store, with when it was last replaced. A store that's locked, damaged or waiting for its recovery key to be saved gets a row that links to the host |
+
+Rigging checks every hour, also when nobody has a page open, and **Check now** checks at once. It warns once when
+something has **30, 14 or 3 days** left and once when it has expired (a "rotate by" date that's passed shows as
+overdue): on the overview, on the page of each app that uses it, and as an entry in the audit log. For TLS certificates
+the first warning is at **21 days**, or a quarter of the certificate's life if that's sooner (about 11 days for a
+47-day certificate, 40 hours for a 160-hour one): certificates renew themselves at about a third of their life left, so
+a warning earlier would come with every healthy renewal. The app status calls a certificate "expiring" from 14 days
+left, or from a quarter of its life if that's sooner, and on its last day it counts hours. Every threshold compares the
+exact time left: 30.5 days left hasn't reached the 30-day one. (An agent older than this release doesn't report when a certificate
+started, so 21 days is used.) A threshold longer than the whole life of the thing is skipped, so a 7-day API token only
+warns at 3 days. A renewed certificate, or a later date set by hand, starts the warnings over. Setting or clearing a
+date updates the list at once from the last check, without asking the hosts again. Rigging sees only names and dates,
+never a secret's value; a date set by hand is stored with the item's name and kind and nothing else.
+
+Where Rigging can act (a sign-in provider, API tokens, a connection's settings) the row links straight to that page;
+otherwise it gives the steps. Rigging doesn't renew certificates or rotate secrets yet (see [plan.md](plan.md)).
+
+## Alerts
+
+**Settings > Alerts** sends alerts by email, to a webhook or to ntfy, straight from Rigging, so they work without
+HomePort. Changes to Rigging's own trust always go out, ahead of anything else, and can't be switched off or held
+back: admin accounts created, approved, enabled, disabled, linked or reset; sign-in settings and single sign-on; hosts
+paired or removed; connection, DNS, Arcane, portal and HomePort credentials, secret store recovery keys and new API
+tokens; and changes to where alerts go. When alerts are moved elsewhere, the old channels are told too. Expiry
+warnings (see above) can be switched off. A public IP change or a held one (see Dynamic DNS) is tier 0 too. Anything
+else alerts at most once per thing every 10 minutes.
+
+| Channel | What it needs |
+| --- | --- |
+| Email | The mail server on **Settings > Sign-in > Local accounts**, and the admins to send to. Each gets their own email at the address on their account; a disabled admin gets no more |
+| Webhook | An `https` address and a signing secret of at least 16 characters. Rigging posts JSON (`id`, `event`, `title`, `text`, `time`, `tier0`, `test`, `source`) with `X-Rigging-Event` and `X-Rigging-Signature-256: sha256=<hex HMAC-SHA256 of the body>` |
+| ntfy | A server (`https://ntfy.sh` or your own), a topic and, for a server that needs one, an access token. On ntfy.sh anyone who knows the topic can read it, so pick a long random one |
+
+The webhook address, signing secret, ntfy topic and token are stored encrypted in Rigging's database and never shown
+again or written to the audit log; leave a field empty to keep what's stored. Changing the ntfy server drops its token
+unless you type it again. Alerts only go to `https` addresses; never to this computer, link-local or cloud metadata
+addresses; and to private (LAN) addresses only with **Allow LAN addresses** on. Redirects aren't followed. **Send
+test** sends a test alert through a saved channel and shows the result. A failed delivery is retried after 10 seconds
+and a minute, then audited with the channel and reason. The page lists the latest deliveries. Tier-0 alerts are stored
+in the database (encrypted) with the channels and email recipients in effect when they happened, including the admin
+an alert is about even if it disabled them, and stay there until every channel is done with them, so a full queue, a
+restart or switching channels off can't lose one. Rigging also saves how far it got through the audit log, so after a
+restart it sends what was still waiting, and never one it already delivered. A checkpoint that can't be read is
+reported as a tier-0 alert. If more than 200 are waiting, or some are over a day old, those older ones become one alert saying how many
+were missed (switched-off expiry warnings aren't counted), with their audit log entries.
+
+## DuckDNS (free names)
+
+No domain? Add a **DuckDNS (free)** DNS connection under **Connections**: sign in at [duckdns.org](https://www.duckdns.org),
+add a name such as `myhome`, and enter the name and your token. Apps are then published as `app.myhome.duckdns.org`.
+Every name under `myhome.duckdns.org` shares its address, so Rigging sets that address only when the name has none, and
+removing an app leaves it. Forward port 443 on your router to the host that serves your apps. The host's agent keeps the
+token and sends it only to `www.duckdns.org`. Rigging doesn't get certificates yet.
+
 ## DNS records (Azure DNS)
 
-Optional. With these set on the **agent** (never on Rigging), an admin can ask under **Settings > DNS record** for a
-CNAME record, or an A record for an IPv4 target, in one Azure DNS zone. Nothing is written until someone on that host
-runs:
+Optional. With Azure DNS set up on a host (under **Settings > DNS providers**, or with these variables on the **agent**), Rigging
+lists the zone's records and creates, updates and deletes A and CNAME records of its own. With several zones, a name
+goes to the longest zone it ends in.
 
-```sh
-docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>
-```
+**Sign in with Azure.** Instead of typing IDs, sign in from **Connections**: Rigging shows a code to enter at
+Microsoft's device sign-in page, lists the DNS zones your account can see, and for the zones you tick creates an app
+registration with a secret (valid two years) and **DNS Zone Contributor** on those zones only. Your account needs to be
+allowed to register apps and to assign roles on the zones (Owner or User Access Administrator). The host's agent does
+all of it: your tokens stay in its memory until the connection is made (at most 20 minutes), and the new secret is
+stored only on the agent. It signs in with the Azure CLI's public client; set another in the sign-in form or with
+`RIGGING_AZURE_CLIENT_ID` on the agent. Conditional access policies that block device code sign-in will refuse it.
 
-The other `plans` commands are run the same way.
-
-| Variable | What it is |
+| Setting (variable) | What it is |
 | --- | --- |
-| `RIGGING_DNS_TENANT_ID` | The Entra tenant of the app registration |
-| `RIGGING_DNS_SUBSCRIPTION_ID` | The subscription holding the zone |
-| `RIGGING_DNS_RESOURCE_GROUP` | The zone's resource group |
-| `RIGGING_DNS_ZONE` | The one zone Rigging may write, such as `lab.example.com` |
-| `RIGGING_DNS_CLIENT_ID` | The app registration's client id |
-| `RIGGING_DNS_CLIENT_SECRET_FILE` | A file whose first line is the client secret. Or use the next one |
-| `RIGGING_DNS_CERTIFICATE_FILE` | A PEM file with the certificate and its unencrypted RSA key |
-| `RIGGING_DNS_TTL` | Seconds, `3600` by default |
+| Tenant ID (`RIGGING_DNS_TENANT_ID`) | The Entra tenant of the app registration |
+| Subscription ID (`RIGGING_DNS_SUBSCRIPTION_ID`) | The subscription holding the zone |
+| Resource group (`RIGGING_DNS_RESOURCE_GROUP`) | The zone's resource group |
+| DNS zone (`RIGGING_DNS_ZONE`) | The one zone Rigging may write, such as `lab.example.com` |
+| Client ID (`RIGGING_DNS_CLIENT_ID`) | The app registration's client id |
+| Client secret (`RIGGING_DNS_CLIENT_SECRET_FILE`) | The secret itself, or a file whose first line is it. Or use a certificate |
+| (`RIGGING_DNS_CERTIFICATE_FILE`) | A PEM file with the certificate and its unencrypted RSA key (environment only) |
+| TTL (`RIGGING_DNS_TTL`) | Seconds, `3600` by default |
 
-The secret or certificate file must be readable by uid 1654 and by nobody else; mount it read-only.
+Secret or certificate files must be readable by uid 1654 and by nobody else; mount them read-only.
 
 **Azure role.** Assign the app's service principal a role **on the zone only**. The narrowest is a custom role with
-`Microsoft.Network/dnsZones/CNAME/read`, `write` and `delete`, and the same three for `.../A/`. The built-in
-**DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to record names, so use a
-separate subzone that nothing else depends on (design-v1.md §4.2).
+`Microsoft.Network/dnsZones/read`, `.../recordsets/read`, and `read`, `write` and `delete` on `.../CNAME/` and
+`.../A/`. The built-in **DNS Zone Contributor** also works but allows every record type. Azure can't limit a role to
+record names, so use a separate subzone that nothing else depends on (design-v1.md §4.2).
 
-**What Rigging won't do:** write outside the zone, the zone's own name, wildcard or underscore names (such as
-`_acme-challenge`), or over a record it didn't create. It marks its records with `rigging` metadata and keeps the
-matching plan in the state folder (`plans/`); a record changed by hand since is left alone.
+**What Rigging won't do:** write outside its zones, a zone's own name, wildcard or underscore names (such as
+`_acme-challenge`), or over (or delete) a record it didn't create. It marks each record it writes with a `rigging`
+metadata hash of exactly what it wrote; a record changed by hand since is left alone.
 
-## Library installs through Arcane
+## Synology DSM reverse proxy
 
-Optional. The *Library* page installs Uptime Kuma or whoami as a new Arcane project. It needs Arcane 3, and the Arcane
-environment must be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that
-the container runs.
+Optional. Add a **Synology DSM** connection under **Connections** on the host whose agent can reach the NAS: DSM's
+https address (such as `https://192.168.1.10:5001`), an account and its password, and, for a self-signed certificate, the
+certificate's SHA-256 fingerprint. DSM only lets administrators edit the reverse proxy, so make a dedicated account in
+the administrators group, without 2-step verification. Rigging reads the rules (Control Panel > Login Portal >
+Advanced > Reverse Proxy), adds HTTPS rules when asked, and changes or removes only the rules it made and that nobody
+has edited since. DSM picks the certificate by name from its certificate list, so a wildcard certificate is easiest.
+DSM's WebAPI for this isn't published by Synology and may change between DSM versions.
 
-1. In Arcane, make an API key with only `projects:create` and `projects:deploy`, on that one environment (a dedicated
-   user with a custom role is best). Treat it as root on the host: whoever holds it can deploy any compose project.
-2. Save it on the host: `sudo install -o 1654 -m 400 /dev/null /var/lib/rigging-agent/arcane-api-key`, then
-   `sudo nano /var/lib/rigging-agent/arcane-api-key` and paste the key.
-3. Set `RIGGING_ARCANE_URL` and `RIGGING_ARCANE_API_KEY_FILE=/state/arcane-api-key` on the agent (plus
-   `RIGGING_ARCANE_ENVIRONMENT` if it isn't `0`) and recreate its container. Over plain `http` the key crosses the
-   network in clear, so use `https` or a Docker network only the two share.
-4. On *Library*, choose an app, a project name and a port, check the compose text, and send it to the host.
-5. On the host, run `docker exec -it rigging-agent dotnet rigging-agent.dll plans approve <code>`, check the text it
-   shows and type `approve`. A request waits 30 minutes.
+## Arcane
+
+Optional. With Arcane set up on a host (under **Settings > Container managers**, or with the variables below), Rigging installs from the
+*Library* through it and starts, stops, restarts and redeploys apps. It needs Arcane 3, and the Arcane environment must
+be the Docker host the agent runs on: Rigging picks the free port from that host and checks there that the container
+runs.
+
+1. In Arcane, make an API key on that one environment (a dedicated user with a custom role is best) with these
+   permissions. Treat it as root on the host: whoever holds it can deploy any compose project. A missing one is named
+   when it's needed.
+
+   | Permission | For |
+   | --- | --- |
+   | `projects:list`, `projects:read` | Showing each app's Arcane project and compose file (secrets masked) |
+   | `projects:create`, `projects:deploy` | Library installs; redeploying a project |
+   | `containers:start`, `containers:stop`, `containers:restart` | Starting, stopping and restarting an app |
+   | `containers:redeploy` | Redeploying an app that isn't an Arcane project |
+2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
+   the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
+   in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
+   entered for.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `RIGGING_ARCANE_URL` | not set | Arcane's `http` or `https` address. Redirects and proxies aren't followed |
-| `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654. The key stays on the host: Rigging never sees it |
-| `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to deploy to (`0` is Arcane's local one) |
+| `RIGGING_ARCANE_API_KEY_FILE` | not set | A file holding the API key, readable by uid 1654 |
+| `RIGGING_ARCANE_ENVIRONMENT` | `0` | The Arcane environment to use (`0` is Arcane's local one) |
+| `RIGGING_ARCANE_WEB_URL` | the address above | Where people open Arcane, for links |
 
-Rigging can't remove or update what it installed yet (`plans undo` refuses), so use Arcane for that. A failed install
-can leave the project in Arcane: delete it there before trying the same name again.
+The *Library* installs Uptime Kuma or whoami as a new project as soon as you ask. Rigging can't remove what it
+installed yet, so use Arcane for that. A failed install can leave the project in Arcane: delete it there before trying
+the same name again.
+
+**App actions.** Start, stop and restart act on the app's containers (a compose `down` would remove them, and the app
+would vanish from Rigging). Redeploy uses the app's Arcane project when there is one. Rigging refuses to stop itself or
+Arcane.
+
+## Router (UniFi)
+
+Optional. Connect a UniFi console (**Network > Router settings**, through a host's agent on your network) and the
+**Network** page shows the router and its internet link, the public address, UniFi devices, connected clients and port
+forwards.
+It flags risky forwards (a container reachable without your reverse proxy, plain HTTP, admin and database ports, wide
+port ranges), offers to forward port 443 to your reverse proxy when nothing does, and adds, changes and deletes port
+forwards. Changes reach the router right away, with no approval on the host, and every one is audited. Rigging never
+touches firewall, VLAN or DHCP settings.
+
+1. In the UniFi Network app, sign in as an admin that can change settings, then open **Settings > Control Plane >
+   Integrations** and create an API key (name it `Rigging`). UniFi shows it once. The key is as powerful as that admin.
+2. In Rigging, open **Network**, press **Connect UniFi** and choose the host whose agent is on your network. Enter:
+
+   | Field | What to enter |
+   | --- | --- |
+   | Console address | `https://` and the console's LAN address, such as `https://192.168.1.1` |
+   | API key | The key from step 1 |
+   | Site | `default`, unless the console has several sites (the short name in the Network app's address bar) |
+   | Certificate SHA-256 | For the console's self-signed certificate: see below. Empty for a publicly trusted one |
+
+3. Press **Test**. With a self-signed certificate it answers with the certificate's SHA-256 fingerprint without sending
+   the key. Check it against the one your browser shows for the console, paste it in, **Test** again and **Save**.
+
+The key is kept by the agent, write-only, and only sent to the address it was saved for. Port forwards go through the
+Network app's own API (`/proxy/network/api/s/{site}/rest/portforward`), which accepts the same key: UniFi's official
+integration API has no port forwards.
+
+Rigging changes and deletes the forwards it made. Any other one (made in UniFi, or changed there since) needs you to
+confirm first.

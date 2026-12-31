@@ -1,10 +1,9 @@
 # Security model (v0)
 
 This is the plain-words version of [design.md](design.md) §2, §4 and §5.4, as built so far. **Rigging is read-only,
-with three opt-in exceptions:** [DNS records](#dns-writes-optional), [Library installs](#library-installs-optional) and
-**Wire lite**. Full wiring plans (design §5) come in v1. With Wire lite an admin has Rigging *propose* a HomePort plan (a
-gate route and a tab, or their removal), which changes nothing until a person approves it in HomePort. It needs a token
-with `config:plan` and `gate:write`; `gate:write` also allows some direct gate writes that Rigging never makes.
+with three opt-in exceptions:** [DNS records](#dns-writes-optional), [Library installs and app actions](#library-installs-and-app-actions-optional) and
+**wiring**. Every change is made when an admin asks for it and is audited; there's no approval on the host. Full
+wiring plans (design §5) come in v1.
 
 ## The parts
 
@@ -17,19 +16,32 @@ with `config:plan` and `gate:write`; `gate:write` also allows some direct gate w
 
 ## The rules v0 follows
 
-1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. The one way it can change a
-   container is a [Library install](#library-installs-optional) through Arcane.
-2. **Named operations only.** The agent answers `host.facts`, `inventory.list`, `inventory.get`, `cert.status` and
-   `dns.status`, and records `dns.upsert` and `library.deploy` requests. It never passes Docker's API through.
+1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
+   through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
+2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
+   `cert.status`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
+   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
+   `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
+   `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
+   alert target (below), and `stack.adopt`, `stack.release` and `stack.settings` (below); it reads reverse proxy rules
+   with `proxy.rules`, its alert target with `alerts.get` and its project registry with `stack.status`.
+   It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
+   `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
-   flags. It never reads environment variables, commands, file contents or secrets. Label values are reported only for
+   flags. Its inventory never reads environment variables, commands, file contents or secrets. Label values are reported only for
    a short allow list, and only if they pass a check for their format (no URLs with credentials, nothing token-shaped).
    There's simply no field for the rest. A container Docker can't inspect is marked "not inspected", so its risk shows
-   as unknown, not as safe.
+   as unknown, not as safe. The one exception is an app's page: with Arcane set up, the agent reads that project's
+   compose file and `.env` through Arcane (`arcane.app`) and masks secret-looking values before sending them. Masking
+   is a safeguard, not a guarantee: it can't recognise every secret.
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
    Rigging shows them as text and never acts on them.
 5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.
-   No secret appears in an API answer, a log line or an error message.
+   Secrets for a host (Azure, Arcane, DuckDNS, UniFi, DSM) typed in the UI are encrypted to the agent's sealing key
+   (X25519, AES-256-GCM, bound to the host and setting), kept only in the agent's
+   [encrypted secret store](#the-agents-secret-store), and never stored, logged or returned by Rigging. A saved secret
+   is only sent to the address it was entered for. No secret appears in an API answer, a log line or an error message;
+   the agent reports what its store holds by name only.
 
 ## Pairing and the channel
 
@@ -48,7 +60,7 @@ Pairing works like SSH's first connection, with a check you do by eye:
 After pairing, every message on the channel is **signed** (ECDSA P-256 with SHA-256) and carries the host id, a
 timestamp and a random nonce. A message older than 2 minutes, seen before, for another host or with a bad signature is
 dropped. So a proxy in the middle, even one that ends TLS, can't forge or replay a request. It can **read** the traffic,
-which is acceptable because the channel never carries secret values.
+which is acceptable because secrets on the channel are sealed to the agent's key.
 
 ## Least privilege on the host
 
@@ -56,24 +68,143 @@ which is acceptable because the channel never carries secret values.
 - The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
   on that host**, so the agent is kept small, has no third-party packages, and only reads from Docker.
 - The agent's keys live in its state folder (`/state`), in files only its own user can read.
+- Its secrets are in its encrypted [secret store](#the-agents-secret-store) there too.
 - The host policy file (`policy.yaml`, design §5.4) isn't used yet. The read-only mount of the host's root
   (`/:/host:ro`) is also left out until a version needs it.
 
+## The agent's secret store
+
+Every secret an agent keeps is in one store in its state folder, never in scripts, Compose files or plain files.
+
+- **Encrypted at rest.** The secrets and their metadata are one AES-256-GCM payload in `secrets/store.json`, under a
+  random 256-bit data key. The file holds that key only wrapped (AES-256-GCM): once by the machine key in
+  `secret-store.key`, a separate owner-only file, and once by the recovery key. Each encrypted part is bound to the
+  store's id and to its place in the file, so parts can't be swapped around or between stores.
+- **Tampering is caught.** A file that was changed, or a key that doesn't fit, makes the store fail to open: the agent
+  reports it as locked or damaged, uses none of its secrets, and never writes over it. The payload's tag also covers
+  the wrapped recovery key, so a damaged copy of it shows up when the store opens, not on the day it's needed.
+- **Tight permissions.** The agent makes the state folder owner-only (700) and creates the store's folder and files
+  owner-only (700 and 600). Before it starts, `run` refuses any of them that's a link, owned by another user, or
+  writable by group or others.
+- **What Rigging sees.** With `inventory.list` the agent reports each secret's name, kind, when it was created and
+  changed, when it expires (read from the certificate itself for certificates) and which connection uses it. There's
+  no field for a value. Each secret is also bound to the address it was entered for, inside the store, so a save that
+  only half happened can't send it anywhere else.
+- **The recovery key** is made with the store: 52 random characters (260 bits). It waits, encrypted inside the store,
+  until an admin opens the host's page and clicks **Show recovery key**. The agent then seals it to an X25519 key the
+  control plane makes for that one answer, so a proxy reading the channel can't see it; Rigging shows it and never
+  stores, logs or audits it (the audit says only that it was shown). Once the admin clicks **I've saved it**, the agent
+  forgets it for good. With the recovery key and a backup of the state folder, **Unlock** on the host's page (which
+  seals the typed key to the agent's key, like any secret) or `rigging-agent store restore` gives the store a new
+  machine key on another machine. **Replace recovery key** makes a new one in place of the old one, which stops
+  working at once, and shows it the same way. It changes the data key too, so the old recovery key can't open the
+  store as it is now, even with a copy of its wrap from an older backup. That older backup itself still opens with the
+  old key, with the secrets as they were then.
+- **A fresh second factor first.** Show, Unlock and Replace each need the admin to confirm it's them just now, not just
+  a live session. An admin with Rigging's authenticator enters a new code: it's checked like a sign-in code, with the
+  same limit on wrong codes, and a code works once. An admin whose second factor comes from their provider signs in
+  there again (`prompt=login`, `max_age=0`); Rigging takes the answer only if it's the same linked person, signed in
+  within the last minute, with the second factor the provider's rule asks for, and with everything a new sign-in
+  would need (SSO on, still granted by the group mapping, not deprovisioned). A confirmation lasts 5 minutes for that
+  session and lives in memory only. Each confirmation, and each failed one, is audited; codes and keys never are. The
+  agent doesn't check this itself: it's the control plane's rule, like sign-in.
+- **Moving older agents' secrets.** An agent from before the store moves the secrets from its old owner-only files
+  into it at start, after copying those files to `secrets-backup/`. The copy is deleted once the settings and
+  connections read back exactly as before; if they don't, the old files are put back and used as before.
+
+What it doesn't protect against: the agent must open its store without anyone typing a password, so anything that runs
+as the agent's user, or as root on the host, can read the machine key and every secret, as it could before. And by
+the machine key sits in the state folder, so a backup of the whole folder can open the store on its own. Leave
+`secret-store.key` out of backups kept elsewhere, and keep the recovery key.
+
+## The agent's own alerts
+
+Each agent can keep its own alert target (ntfy, Pushover or email) and send alerts to it itself, so a compromised
+control plane can't hide what's done on a host (FEAT-008, [design-host-control.md](design-host-control.md) A.4).
+
+- The target, its secrets included, lives in the agent's secret store under the reserved prefix `rigging/`. Only the
+  agent writes those entries: `connections.save` and every other op that takes a name or a sealed secret refuses them,
+  and the store itself refuses them from any other caller.
+- A target counts as working only once a test alert reached a person: the test carries a code the admin types back
+  (five tries, 30 minutes). Container writes (stage 2) need a working target.
+- Moving or removing a working target is a widening change: the agent records the time on its own clock, warns the
+  current target at once, and puts the change in effect only after 15 minutes, telling the old target again then. A
+  new target must also have passed its test. Cancelling a waiting change works at once.
+- Saving or removing a target from the UI needs a fresh step-up. Testing, typing the code and cancelling don't.
+- What the agent sends goes only to https addresses (ntfy, Pushover) or the mail server given, never to loopback,
+  link-local or metadata addresses, and to LAN addresses only when the target allows it. Messages hold no secrets.
+
+## The project registry (stage 1 of container writes)
+
+Stage 1 of [design-host-control.md](design-host-control.md) adds the agent's own record of which compose projects it
+may act on, with no Docker writes yet.
+
+- `/state/projects.json` is owner-only and carries an HMAC keyed by the reserved secret-store entry
+  `rigging/registry-hmac`, which the agent makes itself. It catches corruption and casual edits, not someone who can
+  already read the state folder. A file that doesn't check out is reported as damaged and never written over.
+- `stack.adopt` records a project only if its compose files are inside a folder allowed in Settings > Containers and
+  readable by the agent, no container is privileged, on the host network or PID namespace, given devices, added
+  capabilities or the Docker socket, no volume uses another driver or mount options, no image is protected, and
+  Arcane (when set up) doesn't list it. It's a plan: the agent shows the steps and a hash, and the click with that hash
+  does it only if nothing moved (`stack.basis-moved`). An encrypted copy of the compose files and `.env` (at most
+  256 KB) goes into the secret store as `compose-snapshot`; nothing is copied in plain text. `stack.release` forgets
+  both. Neither changes Docker.
+- Adding an allowed folder or removing a protected image you added waits 15 minutes on the agent's clock and alerts
+  the agent's target at once; removing a folder or adding a protected image applies at once. The built-in protected
+  images (Rigging, its agent and socket proxy, Arcane, HomePort, SHIP, Vaultwarden) can't be removed.
+- The agent probes which write calls its Docker path lets through, on a random container name that can't exist
+  (the proxy's 403 means blocked, Docker's 404 means allowed), and alerts when that changes. The NAS keeps its
+  GET-only proxy, so it shows "writes not available".
+
 ## DNS writes (optional)
 
-The one thing an agent can change is a record in one Azure DNS zone, and only if its host sets that up
-([configuration.md](configuration.md#dns-records-azure-dns)). The control plane can ask (`dns.upsert`) and read the
-outcome (`dns.status`); it can't approve. The write happens when someone runs `rigging-agent plans approve <code>` on
-the host, which prints the exact record first. The zone and credential never leave the host.
+An agent with Azure DNS set up can write A and CNAME records in the zones it was given
+([configuration.md](configuration.md#dns-records-azure-dns)), when an admin asks in Rigging. It refuses names outside
+those zones, a zone's own name, wildcard and underscore names, and any record whose `rigging` mark doesn't match what
+Rigging wrote, so it never overwrites or deletes someone else's.
 
-## Library installs (optional)
+For a DuckDNS name the admin added, the agent sets its address (an app being rigged only fills in an empty one) or its
+TXT record, and never clears its addresses.
 
-An agent given an Arcane key can install Uptime Kuma or whoami as a new Arcane project
-([configuration.md](configuration.md#library-installs-through-arcane)). The control plane can ask (`library.deploy`)
-and read the outcome; it can't approve. The deploy happens when someone runs `rigging-agent plans approve <code>` on
-the host, which prints the compose text first and deploys exactly that text. The agent takes only the exact text of a
-built-in recipe, so the control plane chooses no more than the recipe, the project name and the port. The Arcane key
-never leaves the host. Arcane, and any key that can deploy through it, are as powerful as root on that host.
+### Certificate challenge records (approved by Josh on 2026-12-31)
+
+Getting a certificate from Let's Encrypt (contract C26) needs a DNS-01 challenge: a TXT value at
+`_acme-challenge.<name>`. This is the one exception to "no underscore names", and it's kept narrow:
+
+- **Only inside an order.** The records are written only by the agent's ACME client while it issues a certificate,
+  never by an operation of their own, and each one is removed as soon as the order ends, whether it worked or not.
+  The control plane audits the operation that issues; the agent's log says each record it set and removed.
+- **Only `_acme-challenge.<name>`, only TXT.** `<name>` must be the zone's own name or a plain host name inside one of
+  the agent's zones: no wildcard, no other underscore label. Every other write path still refuses underscore names and
+  TXT records, and the Azure client checks the name again before any TXT write.
+- **Only Rigging's value.** A challenge set someone else made keeps its own values; Rigging adds its value and takes
+  only that value away again. A set it made goes when its last value does.
+- **DuckDNS** keeps one TXT value per name, shared by every name under it. So a certificate for a DuckDNS name and its
+  wildcard (or two names under it) can't be issued in one order. The agent refuses with `dns.duckdns-one-txt` rather
+  than overwrite a value an order is still using.
+- **Checked before validation.** The agent asks the zone's authoritative name servers directly, without recursion,
+  until each one has the value, and only then asks the CA to validate.
+
+The ACME account key is an ES256 key kept in the agent's secret store, one per CA directory. The certificate's private
+key never reaches the agent's ACME client: it only sees the CSR. Requests go only to the directory's https addresses,
+and no contact address is sent. Let's Encrypt's production directory is the default; staging is a setting.
+
+## Library installs and app actions (optional)
+
+An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, and start, stop, restart or
+redeploy the apps on its host ([configuration.md](configuration.md#arcane)). The agent takes only the exact text of a
+built-in recipe, so the control plane chooses no more than the recipe, the project name and the port; for actions it
+names an app, and the agent finds that app's containers itself. It refuses to stop Rigging or Arcane, and to redeploy
+an app whose containers keep data in their writable layers (which a recreate loses) unless the admin chose "Redeploy
+anyway" ([design.md §4.3](design.md#43-operations)). Arcane, and any
+key that can deploy through it, are as powerful as root on that host.
+
+## Router (optional)
+
+An agent with a UniFi API key can add, change and delete port forwards on that console
+([configuration.md](configuration.md#router-unifi)), when an admin asks in Rigging. It changes only forwards it made
+unless the admin confirms, refuses one that overlaps a port already forwarded, and writes nothing else on the router.
+A forward exposes something to the internet, and the key is as powerful as the UniFi admin who made it.
 
 ## Signing in to Rigging
 
@@ -158,16 +289,40 @@ other's keys.
 
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort read token. They can ask agents for inventory and for a TLS certificate probe of any host and port the agent can reach. | Change anything on a host. The agent has no write operations, and the control plane holds no Docker socket or DNS key. |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps, and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet, or a new one by replacing it. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
+| **A backup of an agent's state folder** | With `secret-store.key` in it, every secret that agent keeps. | Without that key file: read any secret, unless they also have the recovery key. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |
 | **HomePort** | Can feed Rigging false routes and tabs, so the status shown is wrong. | Reach agents, or change anything through Rigging. |
-| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings and the expected public addresses. | Pair a host without running the command on it, or change a container. |
+| **An admin's session** | Everything the UI shows. Can add and remove hosts and change the HomePort settings and the expected public addresses. | Pair a host without running the command on it, change a container, or see, replace or use a secret-store recovery key without the admin's second factor. |
 | **A pairing code** | If used first, pairs a fake agent under that host name (or, for a re-pair code, replaces that host's keys). The real pair command then fails, so you'd notice. | Use it a second time, or after its 10 minutes. |
 
 ## What's honest to say about v0
 
 - Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
+- `dns.follow` (dynamic DNS) rewrites one A record from one IPv4 address to another. The agent refuses it unless both
+  addresses are public unicast IPv4 (not local, private, CGNAT, multicast, reserved, documentation or 6to4 relay),
+  the record holds exactly the first address (checked with the record's ETag, never a CNAME), and the record is either
+  Rigging's own (its mark checks out) or on the agent's own follow list. The apex and wildcards are allowed. The TTL
+  and any other metadata on the record set are kept, and a record that isn't Rigging's stays without Rigging's mark.
+  DuckDNS names move only when they are names the agent manages.
+- `dns.keep` asks for a record Rigging didn't make to go on that follow list, or takes it off. The agent stores the
+  list in its state directory (`dns-follow.json`) and only takes a single-address A record on a public IPv4 address in
+  one of its Azure zones. The web side asks for a step-up and audits the tick, but that is not what stops a compromised
+  control plane, which could send `dns.keep` itself. What stops it is on the agent: a new keep is refused unless the
+  host's own alerts (`AgentAlerts`) have a working target, it is alerted there at once, and it only takes effect 15
+  minutes later on the agent's clock (the time asked is stored, so restarting the agent doesn't shorten the wait), with
+  a second alert when it does. Until then, unticking it (or pressing Cancel on the card) drops it at once. Removing a
+  name is always immediate. So adding a name is never silent, and the admin has 15 minutes to stop it before
+  `dns.follow` may touch the record. Reading the list (`dns.follow.list`) is read-only. The control plane asks for moves
+  only after reading the same new address twice, at most once an hour, and every move is a tier-0 alert.
+- `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
+  a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
+  the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the
+  agent takes them from its own inventory. A registry learns that the host looked at the tag, as it does on a pull.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
-  what the TLS handshake shows.
+  what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
+  address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in
+  certificate Rigging already holds. Dates set by hand for connection secrets are metadata (a date, the item's name and
+  kind); no secret value is read for them.

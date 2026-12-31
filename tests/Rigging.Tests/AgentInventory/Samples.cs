@@ -56,7 +56,7 @@ internal sealed class FakeDocker(string apiVersion) : HttpMessageHandler
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("{\"message\":\"not found\"}") });
         if (file == "500")
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("{\"message\":\"boom\"}") });
-        var body = file.StartsWith('{') ? file : Samples.Read(file);
+        var body = file[0] is '{' or '[' ? file : Samples.Read(file);
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
     }
 
@@ -75,6 +75,10 @@ internal sealed class FakeDocker(string apiVersion) : HttpMessageHandler
         $"/images/{Samples.AppV2ImageId}/json" => "image-app-v2.json",
         "/volumes/media..old" => "volume-media..old.json",
         "/volumes/flaky" => "500",
+        "/containers/sonarr/changes" => """
+            [{"Path":"/data","Kind":1},{"Path":"/opt","Kind":0},{"Path":"/opt/sonarr.db","Kind":1},{"Path":"/tmp","Kind":0},
+             {"Path":"/tmp/upload.part","Kind":1},{"Path":"/usr/share/doc","Kind":2}]
+            """,
         $"/containers/{Samples.UsesFlakyId}/json" or "/containers/uses-flaky/json" => "container-uses-flaky.json",
         $"/containers/{Samples.HalfBrokenId}/json" => "500",
         _ => null,

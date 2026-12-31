@@ -23,8 +23,8 @@ public sealed class AgentCallException : Exception
 }
 
 /// <summary>
-/// The agents connected right now, one connection per host, and the way to call them (docs/design.md §4.2). Only
-/// reads and requests for approval on the host (<see cref="AgentOps.IsCallable"/>) can be called.
+/// The agents connected right now, one connection per host, and the way to call them (docs/design.md §4.2). Only the
+/// named operations (<see cref="AgentOps.IsCallable"/>) can be called.
 /// </summary>
 public sealed partial class AgentConnections(
     ControlPlaneKey key, HostChanges changes, TimeProvider time, IOptions<AgentOptions> options, ILogger<AgentConnections> log)
@@ -53,6 +53,41 @@ public sealed partial class AgentConnections(
 
     public bool IsConnected(string hostId) => _connections.ContainsKey(hostId);
 
+    private readonly ConcurrentDictionary<string, AgentClock> _clocks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How far the host's clock was from Rigging's in its last signed message, kept after it disconnects so a host
+    /// dropped for a stale clock can say so. Null until one arrives.
+    /// </summary>
+    public AgentClock? Clock(string hostId) => _clocks.GetValueOrDefault(hostId);
+
+    private readonly Dictionary<string, long> _acceptedTs = new(StringComparer.Ordinal);
+    private readonly Lock _clockLock = new();
+
+    /// <summary>
+    /// Notes the timestamp of a message whose signature held, against this clock. An accepted message always counts. A
+    /// signed one refused only for its time (<paramref name="accepted"/> false: stale or busy, never replayed) counts
+    /// only while the host isn't connected and only when it was sent after the last accepted one, so someone on the
+    /// path resending an old signed hello can't raise a false clock alarm.
+    /// </summary>
+    internal void NoteClock(string hostId, long sentAtMilliseconds, bool accepted)
+    {
+        lock (_clockLock)
+        {
+            if (accepted)
+            {
+                _acceptedTs[hostId] = Math.Max(sentAtMilliseconds, _acceptedTs.GetValueOrDefault(hostId, long.MinValue));
+            }
+            else if (IsConnected(hostId) || (_acceptedTs.TryGetValue(hostId, out var last) && sentAtMilliseconds <= last))
+            {
+                return;
+            }
+
+            var now = time.GetUtcNow();
+            _clocks[hostId] = new AgentClock(TimeSpan.FromMilliseconds(sentAtMilliseconds - now.ToUnixTimeMilliseconds()), now);
+        }
+    }
+
     public IReadOnlyCollection<string> ConnectedHostIds => [.. _connections.Keys];
     /// <summary>
     /// Calls <paramref name="op"/> on the host's agent and reads the result as <typeparamref name="T"/> (default when
@@ -61,7 +96,11 @@ public sealed partial class AgentConnections(
     /// <exception cref="AgentCallException">
     /// The op isn't allowed, the host isn't connected, the call timed out, or the agent answered with an error.
     /// </exception>
-    public async Task<T> CallAsync<T>(string hostId, string op, object? args, CancellationToken ct)
+    public Task<T> CallAsync<T>(string hostId, string op, object? args, CancellationToken ct) =>
+        CallAsync<T>(hostId, op, args, options.Value.CallTimeout, ct);
+
+    /// <summary>The same, waiting up to <paramref name="timeout"/> for ops that take longer.</summary>
+    public async Task<T> CallAsync<T>(string hostId, string op, object? args, TimeSpan timeout, CancellationToken ct)
     {
         if (!AgentOps.IsCallable(op))
         {
@@ -73,7 +112,7 @@ public sealed partial class AgentConnections(
             throw new AgentCallException(ChannelErrors.NotConnected);
         }
 
-        var response = await connection.CallAsync(op, args, options.Value.CallTimeout, ct);
+        var response = await connection.CallAsync(op, args, timeout, ct);
         if (!response.Ok)
         {
             throw new AgentCallException(response.Error is { Length: > 0 and <= 64 } error ? error : ChannelErrors.OpFailed);
@@ -196,7 +235,10 @@ public sealed partial class AgentConnections(
     /// </summary>
     internal async Task<bool> RunAsync(string hostId, string agentKey, WebSocket socket, PeerKey peer, CancellationToken ct)
     {
-        using var connection = new AgentConnection(hostId, agentKey, socket, peer, key.Key, Guard, time);
+        using var connection = new AgentConnection(hostId, agentKey, socket, peer, key.Key, Guard, time)
+        {
+            OnSigned = ts => NoteClock(hostId, ts, accepted: true),
+        };
         try
         {
             await connection.SendHelloAsync(ct);
@@ -272,6 +314,9 @@ internal sealed class AgentConnection(
 {
     /// <summary>The agent key this connection's hello was verified with.</summary>
     public string AgentKey => agentKey;
+
+    /// <summary>Gets the timestamp of each message whose signature held, fresh or not.</summary>
+    public Action<long>? OnSigned { get; init; }
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ChannelResponse>> _pending = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -356,6 +401,13 @@ internal sealed class AgentConnection(
 
                 var message = ChannelMessages.TryParse(bytes);
                 var problem = message is null ? "bad-message" : ChannelMessages.Check(message, peer, hostId, guard);
+                if (problem is null)
+                {
+                    // Accepted: the timestamp is the agent's own. Refused ones on a live connection never count, since
+                    // a replayed or delayed message would say more about the path than the clock.
+                    OnSigned?.Invoke(message!.Ts);
+                }
+
                 if (problem is not null)
                 {
                     await ChannelSocket.CloseAsync(socket, WebSocketCloseStatus.PolicyViolation, run.Token);
@@ -404,3 +456,8 @@ internal sealed class AgentConnection(
         _sendLock.Dispose();
     }
 }
+
+/// <summary>How far an agent's clock was from Rigging's.</summary>
+/// <param name="Offset">Positive when the agent is ahead. It includes the message's trip, a few milliseconds.</param>
+/// <param name="At">When Rigging read it.</param>
+public sealed record AgentClock(TimeSpan Offset, DateTimeOffset At);

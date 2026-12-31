@@ -9,8 +9,40 @@ using Rigging.Web.HomePort;
 
 namespace Rigging.Web.Wiring;
 
-/// <summary>What the admin asked for. <see cref="Group"/> is a HomePort group level (0 is Admins only).</summary>
-public sealed record WireForm(string Host, string Upstream, int Group, string TabName, string? Category, string Image);
+/// <summary>
+/// What the admin asked for. <see cref="Group"/> is a HomePort group level (0 is Admins only) and <see cref="Access"/>
+/// the gate's mode: <c>gate</c> (sign in), <c>lan</c> (no sign-in on the LAN), <c>lan-only</c> or <c>open</c>.
+/// </summary>
+public sealed record WireForm(
+    string Host, string Upstream, int Group, string TabName, string? Category, string Image,
+    string Access = "gate", bool Gate = true, bool Tab = true);
+
+public static class WireAccess
+{
+    public const string SignIn = "gate";
+    public const string LanOpen = "lan";
+    public const string LanOnly = "lan-only";
+    public const string Public = "open";
+
+    public static readonly IReadOnlyList<string> All = [SignIn, LanOpen, LanOnly, Public];
+
+    /// <summary>The access mode's name in the suite glossary (OwnWaters docs/glossary.md, D2).</summary>
+    public static string Name(string access) => access switch
+    {
+        LanOpen => "No sign-in at home, sign-in from outside",
+        LanOnly => "Only from home, no sign-in",
+        Public => "Anyone on the internet, no sign-in",
+        _ => "Everyone signs in",
+    };
+
+    /// <summary>The mode, and who gets in where a sign-in is asked for, for a plan's line.</summary>
+    public static string Describe(string access, int group)
+    {
+        var who = group == 0 ? "Admins only" : $"group level {group} and above";
+        var name = Name(access).ToLowerInvariant();
+        return access is LanOnly or Public ? name : $"{name} (who gets in: {who})";
+    }
+}
 
 /// <summary>A plan ready to send, with one line per change for the preview.</summary>
 public sealed record PlanDraft(string ClientRef, JsonObject Body, IReadOnlyList<string> Lines);
@@ -18,7 +50,12 @@ public sealed record PlanDraft(string ClientRef, JsonObject Body, IReadOnlyList<
 /// <summary>Neither a draft nor a problem means there's nothing left to do.</summary>
 public sealed record Drafted(PlanDraft? Draft, string? Problem = null);
 
-public sealed record PlanRef(string ClientRef, string? PlanId = null, string? ApprovalUrl = null);
+/// <param name="Direct">Rigging applied it with HomePort's direct writes, so there's no plan to follow.</param>
+public sealed record PlanRef(string ClientRef, string? PlanId = null, string? ApprovalUrl = null, bool Direct = false);
+
+/// <summary>What <see cref="WiringService.ApplyAsync"/> did: <see cref="Remaining"/> is what still needs a plan.</summary>
+/// <param name="Definite">False when a write's answer was lost, so it may have been made.</param>
+public sealed record Applied(int Done, PlanDraft? Remaining, string? Problem = null, bool Definite = true);
 
 /// <summary>
 /// A null <see cref="Plan"/> means HomePort made nothing. A plan without an id means the answer was lost: polling finds
@@ -32,13 +69,13 @@ public sealed record Polled(PlanRef Plan, string? Status, string? Problem = null
 public sealed record HomePortGroup(int Id, string Name);
 
 /// <summary>
-/// "Wire lite": asks HomePort, through config plans a person approves there, to put a gate route and a tab in front of
-/// an app, or to take them away again. Rigging writes nothing else: no DNS, no Docker.
+/// HomePort's side of wiring an app: a gate route and a tab in front of it, or their removal, applied directly when the
+/// token's scopes allow and otherwise through a config plan a person approves in HomePort.
 /// </summary>
 public sealed partial class WiringService(HttpClient http, HomePortClient homePort)
 {
     public const string ScopesProblem =
-        "The HomePort token lacks a scope wiring needs. Make a service token owned by rigging with the read, gate:read, " +
+        "The HomePort token lacks a scope rigging needs. Make a service token owned by rigging with the read, gate:read, " +
         "config:plan and gate:write scopes, and replace the HomePort service token in Settings.";
 
     private const string PlansPath = "api/admin/v1/plans";
@@ -65,8 +102,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, "The host name must be a full name like app.example.com.");
         }
 
-        if (!Uri.TryCreate(upstream, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https")
-            || target.UserInfo.Length + target.Query.Length + target.Fragment.Length > 0)
+        if (form.Gate && (!Uri.TryCreate(upstream, UriKind.Absolute, out var target) || target.Scheme is not ("http" or "https")
+            || target.UserInfo.Length + target.Query.Length + target.Fragment.Length > 0))
         {
             return new(null, "The upstream must be an address like http://192.168.0.20:8080.");
         }
@@ -76,6 +113,11 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, "The tab name is needed, and it and the category are at most 50 characters.");
         }
 
+        if (!WireAccess.All.Contains(form.Access))
+        {
+            return new(null, "Choose who gets in.");
+        }
+
         // An import updates an app that already has the host, so it has to be known that none does.
         var snapshot = await homePort.FetchAsync(url, token, ct);
         if (snapshot.GateApps is not { } gateApps)
@@ -83,12 +125,12 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, HomePortCheck.Problem(snapshot) ?? "Rigging couldn't read HomePort's gate apps.");
         }
 
-        if (gateApps.Any(a => a.Host == host))
+        if (form.Gate && gateApps.Any(a => a.Host == host))
         {
             return new(null, $"HomePort's gate already has an app at {host}. Choose another host name.");
         }
 
-        if (snapshot.Tabs?.Any(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
+        if (form.Tab && snapshot.Tabs?.Any(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase)) == true)
         {
             return new(null, $"HomePort already has a tab named {name}. Choose another name.");
         }
@@ -102,31 +144,33 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             return new(null, Refusal(probe));
         }
 
-        var lines = new List<string>
+        var lines = new List<string>();
+        var steps = new JsonArray();
+        if (form.Gate)
         {
-            $"Gate app {host} → {upstream}, " + (form.Group == 0 ? "Admins only" : $"group level {form.Group} and above"),
-        };
-        var steps = new JsonArray(new JsonObject
-        {
-            ["op"] = "gate.import",
-            ["body"] = new JsonObject
+            lines.Add($"Gate app {host} → {upstream}, {WireAccess.Describe(form.Access, form.Group)}");
+            steps.Add((JsonNode)new JsonObject
             {
-                ["format"] = "homeport-gate/1.1",
-                ["apps"] = new JsonArray(new JsonObject
+                ["op"] = "gate.import",
+                ["body"] = new JsonObject
                 {
-                    ["host"] = host,
-                    ["upstream"] = upstream,
-                    ["mode"] = "gate",
-                    ["group"] = form.Group,
-                    ["identityHeaders"] = false,
-                    // The tab opens inside HomePort, which apps that refuse frames would otherwise break.
-                    ["framing"] = "allow-homeport",
-                    ["ownerRef"] = clientRef,
-                }),
-            },
-        });
+                    ["format"] = "homeport-gate/1.1",
+                    ["apps"] = new JsonArray(new JsonObject
+                    {
+                        ["host"] = host,
+                        ["upstream"] = upstream,
+                        ["mode"] = form.Access,
+                        ["group"] = form.Group,
+                        ["identityHeaders"] = false,
+                        // The tab opens inside HomePort, which apps that refuse frames would otherwise break.
+                        ["framing"] = "allow-homeport",
+                        ["ownerRef"] = clientRef,
+                    }),
+                },
+            });
+        }
 
-        if (category is not null)
+        if (form.Tab && category is not null)
         {
             var answer = await SendAsync(HttpMethod.Get, url, token, HomePortClient.CategoriesPath, null, ct);
             if (answer.Json is null)
@@ -149,27 +193,38 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             category = existing ?? category;
         }
 
-        var tab = new JsonObject
+        if (form.Tab)
         {
-            ["op"] = "tab.create",
-            ["body"] = new JsonObject
+            var tab = new JsonObject
             {
-                ["name"] = name,
-                ["url"] = $"https://{host}/",
-                ["image"] = form.Image,
-                ["group"] = form.Group,
-                ["ownerRef"] = clientRef,
-            },
-        };
-        if (category is not null)
-        {
-            tab["category"] = category;
+                ["op"] = "tab.create",
+                ["body"] = new JsonObject
+                {
+                    ["name"] = name,
+                    ["url"] = $"https://{host}/",
+                    ["image"] = form.Image,
+                    ["group"] = form.Group,
+                    ["ownerRef"] = clientRef,
+                },
+            };
+            if (category is not null)
+            {
+                tab["category"] = category;
+            }
+
+            steps.Add((JsonNode)tab);
+            lines.Add($"Tab {name} → https://{host}/" + (category is null ? "" : $" in {category}"));
         }
 
-        steps.Add((JsonNode)tab);
-        lines.Add($"Tab {name} → https://{host}/" + (category is null ? "" : $" in {category}"));
-        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = $"Rigging: wire {name} at {host}", ["steps"] = steps };
+        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = $"Rigging: rig {name} at {host}", ["steps"] = steps };
         return new(new PlanDraft(clientRef, body, lines));
+    }
+
+    /// <summary>The portal's tab categories, by name.</summary>
+    public async Task<IReadOnlyList<string>> CategoriesAsync(Uri url, string token, CancellationToken ct)
+    {
+        var answer = await SendAsync(HttpMethod.Get, url, token, HomePortClient.CategoriesPath, null, ct);
+        return [.. (Items(answer.Json) ?? []).Select(c => Text(c, "name")).OfType<string>()];
     }
 
     /// <summary>Deletes of the gate app and tab that carry <paramref name="ownerRef"/>. A category stays.</summary>
@@ -209,7 +264,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         }
 
         var clientRef = NewRef("unwire");
-        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = "Rigging: unwire", ["steps"] = steps };
+        var body = new JsonObject { ["clientRef"] = clientRef, ["note"] = "Rigging: unrig", ["steps"] = steps };
         return new(new PlanDraft(clientRef, body, lines));
     }
 
@@ -228,9 +283,100 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             : new(new PlanRef(draft.ClientRef), answer.Problem ?? "HomePort's answer was lost. Rigging will look for the plan.");
     }
 
+    /// <summary>
+    /// Applies a draft with HomePort's direct writes, as far as HomePort lets the token: with <c>config:apply</c> and
+    /// <c>admin:high</c>, or with "Apply without approval" turned on for it. At the first step refused for scope or risk,
+    /// or that HomePort has no route for, the steps left go back as a draft for a plan a person approves.
+    /// </summary>
+    public async Task<Applied> ApplyAsync(Uri url, string token, PlanDraft draft, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        var steps = (draft.Body["steps"] as JsonArray ?? []).Select(s => s!.AsObject()).ToList();
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var answer = await ApplyStepAsync(url, token, steps[i], $"{draft.ClientRef}-{i + 1}", ct);
+            if (answer.Problem is null && answer.Code is null && answer.Status is null or HttpStatusCode.OK or HttpStatusCode.Created
+                or HttpStatusCode.NoContent)
+            {
+                continue;
+            }
+
+            if (answer.Status is HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk" or "owner.not-yours"
+                || answer.Status is HttpStatusCode.NotFound)
+            {
+                var body = draft.Body.DeepClone().AsObject();
+                body["steps"] = new JsonArray([.. steps.Skip(i).Select(s => s.DeepClone())]);
+                return new(i, draft with { Body = body });
+            }
+
+            // As for plans: only a 3xx or 4xx says nothing was made.
+            var definite = (int?)answer.Status is >= 300 and < 500 && answer.Code?.StartsWith("idempotency", StringComparison.Ordinal) != true;
+            return new(i, null, Refusal(answer, draft), definite);
+        }
+
+        return new(steps.Count, null);
+    }
+
+    /// <summary>Withdraws a pending plan of Rigging's.</summary>
+    public async Task<string?> CancelPlanAsync(Uri url, string token, string planId, CancellationToken ct)
+    {
+        var answer = await SendAsync(HttpMethod.Post, url, token, $"{PlansPath}/{Uri.EscapeDataString(planId)}/cancel", [], ct);
+        return answer.Status is HttpStatusCode.OK or HttpStatusCode.NoContent ? null : Refusal(answer);
+    }
+
+    private async Task<Answer> ApplyStepAsync(
+        Uri url, string token, JsonObject step, string idempotencyKey, CancellationToken ct)
+    {
+        var op = (string?)step["op"];
+        var body = step["body"]?.DeepClone().AsObject();
+        switch (op)
+        {
+            case "gate.import":
+                return await SendAsync(HttpMethod.Post, url, token, "api/admin/v1/gate/import?preview=false", body, ct,
+                    idempotencyKey: idempotencyKey);
+            case "category.create":
+                return await SendAsync(HttpMethod.Post, url, token, HomePortClient.CategoriesPath, body, ct,
+                    idempotencyKey: idempotencyKey);
+            case "tab.create":
+                if ((string?)step["category"] is { } category)
+                {
+                    var list = await SendAsync(HttpMethod.Get, url, token, HomePortClient.CategoriesPath, null, ct);
+                    var id = (Items(list.Json) ?? [])
+                        .FirstOrDefault(c => string.Equals(Text(c, "name"), category, StringComparison.OrdinalIgnoreCase));
+                    if (id.ValueKind != JsonValueKind.Object || Number(id, "categoryId") is not { } categoryId)
+                    {
+                        return list.Json is null
+                            ? list with { Status = HttpStatusCode.FailedDependency }
+                            : new(Status: HttpStatusCode.UnprocessableEntity, Problem: $"HomePort has no category called {category}.");
+                    }
+
+                    body!["categoryId"] = categoryId;
+                }
+
+                return await SendAsync(HttpMethod.Post, url, token, HomePortClient.TabsPath, body, ct,
+                    idempotencyKey: idempotencyKey);
+            case "tab.delete" or "gate.app.delete":
+                var path = $"{(op == "tab.delete" ? HomePortClient.TabsPath : HomePortClient.GateAppsPath)}/{(int?)step["id"]}";
+                var current = await SendAsync(HttpMethod.Get, url, token, path, null, ct);
+                if (current.Status == HttpStatusCode.NotFound)
+                {
+                    return new(Status: HttpStatusCode.NoContent);
+                }
+
+                return current.Json is null ? current : await SendAsync(HttpMethod.Delete, url, token, path, null, ct, current.ETag);
+            default:
+                return new(Status: HttpStatusCode.Forbidden, Code: "auth.scope");
+        }
+    }
+
     public async Task<Polled> PollAsync(Uri url, string token, PlanRef plan, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Direct)
+        {
+            return new(plan, "applied");
+        }
+
         var path = plan.PlanId is { } id ? $"{PlansPath}/{id}" : $"{PlansPath}?clientRef={Uri.EscapeDataString(plan.ClientRef)}";
         var answer = await SendAsync(HttpMethod.Get, url, token, path, null, ct);
         if (answer.Status == HttpStatusCode.NotFound && plan.PlanId is not null)
@@ -274,7 +420,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         return new PlanRef(clientRef, id, link.AbsoluteUri);
     }
 
-    private static string Refusal(Answer answer, PlanDraft? draft = null)
+    internal static string Refusal(Answer answer, PlanDraft? draft = null)
     {
         if (answer.Problem is { } problem)
         {
@@ -290,12 +436,17 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             "auth.required" or "auth.token-refused" => "HomePort refused the token. Replace it in Settings.",
             "plan.owner-ref-needs-owner" => "The HomePort token must be a service token owned by rigging.",
             "owner.not-yours" => $"HomePort refused the plan{step}: that item isn't Rigging's.",
+            // With or without a code: an older HomePort, or a proxy in front of it, sends a plain 404.
+            _ when answer.Status == System.Net.HttpStatusCode.NotFound =>
+                $"HomePort couldn't find what Rigging asked for{step}. It may have been removed in HomePort already, or this HomePort is older than Rigging needs.",
             { } code => $"HomePort refused the request{step} (HTTP {(int?)answer.Status}, {code}).",
             null => $"HomePort answered HTTP {(int?)answer.Status}{step}.",
         };
     }
 
-    private async Task<Answer> SendAsync(HttpMethod method, Uri url, string token, string path, JsonObject? body, CancellationToken ct)
+    private async Task<Answer> SendAsync(
+        HttpMethod method, Uri url, string token, string path, JsonObject? body, CancellationToken ct, string? ifMatch = null,
+        string? idempotencyKey = null)
     {
         // Nothing is sent, so for a plan this counts as a refusal.
         if (HomePortClient.CheckSettings(url, token) is { } settingsProblem)
@@ -308,6 +459,16 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             using var request = new HttpRequestMessage(method, new Uri($"{url.GetLeftPart(UriPartial.Path).TrimEnd('/')}/{path}"));
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            if (ifMatch is not null)
+            {
+                request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+            }
+
+            if (idempotencyKey is not null)
+            {
+                request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
+            }
+
             if (body is not null)
             {
                 request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
@@ -317,8 +478,11 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
             JsonElement? json = null;
             try
             {
-                using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
-                json = document.RootElement.Clone();
+                if (response.StatusCode != HttpStatusCode.NoContent)
+                {
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+                    json = document.RootElement.Clone();
+                }
             }
             catch (JsonException)
             {
@@ -327,7 +491,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
 
             if (response.IsSuccessStatusCode)
             {
-                return new(json, response.StatusCode, Problem: json is null ? "HomePort's answer wasn't JSON." : null);
+                return new(json, response.StatusCode,
+                    Problem: json is null && response.StatusCode != HttpStatusCode.NoContent ? "HomePort's answer wasn't JSON." : null,
+                    ETag: response.Headers.ETag?.ToString());
             }
 
             // Only the stable code and step number are used, never HomePort's words.
@@ -370,6 +536,7 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
     [GeneratedRegex("^[a-z][a-z0-9.-]*$")]
     private static partial Regex CodeShape();
 
-    private readonly record struct Answer(
-        JsonElement? Json = null, HttpStatusCode? Status = null, string? Code = null, int? Step = null, string? Problem = null);
+    internal readonly record struct Answer(
+        JsonElement? Json = null, HttpStatusCode? Status = null, string? Code = null, int? Step = null, string? Problem = null,
+        string? ETag = null);
 }

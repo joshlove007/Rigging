@@ -39,7 +39,9 @@ public sealed class ProvidersFixture : IAsyncDisposable
             .UseSetting("Rigging:SignIn:Providers:plain:ClientSecretFile", "/run/secrets/unused")
             .UseSetting("Rigging:SignIn:Providers:plain:Issuer", PlainIssuer));
 
-    public RiggingFactory Root { get; } = new();
+    // Only App runs. App saves its sign-in providers in the data folder they share, so Root started after it would load
+    // them without App's PublicUrl and refuse to start, depending on which test happened to run first.
+    private RiggingFactory Root { get; } = new();
 
     public WebApplicationFactory<Program> App { get; }
 
@@ -66,9 +68,9 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         var kim = await AdminAsync("kim");
         Assert.Equal((AdminStatuses.Active, "oidc:ship", (string?)null), (kim.Status, kim.Origin, kim.PasswordHash));
         Assert.InRange(kim.AuthorizedUntil!.Value - DateTimeOffset.UtcNow, TimeSpan.FromHours(7.9), TimeSpan.FromHours(8));
-        var link = await WithDbAsync(fixture.Root, db => db.AdminLinks.SingleAsync(l => l.AdminId == kim.Id, Ct));
+        var link = await WithDbAsync(fixture.App, db => db.AdminLinks.SingleAsync(l => l.AdminId == kim.Id, Ct));
         Assert.Equal(LinkGrants.Jit, link.Grant);
-        var session = await WithDbAsync(fixture.Root, db => db.AdminSessions.SingleAsync(s => s.AdminId == kim.Id, Ct));
+        var session = await WithDbAsync(fixture.App, db => db.AdminSessions.SingleAsync(s => s.AdminId == kim.Id, Ct));
         Assert.Equal(("oidc:ship", SecondFactors.Provider, ProvidersFixture.ShipIssuer, "sid-1"),
             (session.Method, session.SecondFactor, session.ProviderIssuer, session.ProviderSid));
         Assert.NotNull(session.IdTokenProtected);
@@ -93,7 +95,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
     public async Task An_approved_account_without_provider_mfa_goes_through_rigging_totp_and_only_then_gets_its_deadline()
     {
         await CompleteAsync(Entra("oid-3", "mo@example.com", AppRole, mfa: false));
-        await WithDbAsync(fixture.Root, db => db.Admins.Where(a => a.UserName == "mo").ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AdminStatuses.Active), Ct));
+        await WithDbAsync(fixture.App, db => db.Admins.Where(a => a.UserName == "mo").ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, AdminStatuses.Active), Ct));
 
         var (outcome, http) = await CompleteAsync(Entra("oid-3", "mo@example.com", AppRole, mfa: false) with { ProviderSid = "entra-sid", IdToken = "entra-token" });
 
@@ -103,7 +105,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
 
         // The code step finishes it: the deadline is set in the same transaction as the session, which also gets the
         // provider's session details for later renewals and logouts.
-        var code = await IssueEnrollmentCodeAsync(fixture.Root, "mo");
+        var code = await IssueEnrollmentCodeAsync(fixture.App, "mo");
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var flow = scope.ServiceProvider.GetRequiredService<SignInFlow>();
         var next = new DefaultHttpContext { RequestServices = scope.ServiceProvider };
@@ -121,7 +123,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         Assert.False(await ExternalSignIn.AuthorizeAsync(
             scope.ServiceProvider.GetRequiredService<RiggingDb>(), scope.ServiceProvider.GetRequiredService<SignInSettings>(),
             mo.Id, pending.StartedAt, pending.Generation, "another policy", DateTimeOffset.UtcNow, Ct));
-        var session = await WithDbAsync(fixture.Root, db => db.AdminSessions.SingleAsync(s => s.AdminId == mo.Id, Ct));
+        var session = await WithDbAsync(fixture.App, db => db.AdminSessions.SingleAsync(s => s.AdminId == mo.Id, Ct));
         Assert.Equal(("oidc:entra", SecondFactors.Totp), (session.Method, session.SecondFactor));
         Assert.Equal((ProvidersFixture.EntraIssuer, "entra-sid"), (session.ProviderIssuer, session.ProviderSid));
         Assert.NotNull(session.IdTokenProtected);
@@ -133,7 +135,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         var (outcome, _) = await CompleteAsync(Ship("guid-9", "una@example.com", Admins, mfa: false));
 
         Assert.Equal(ExternalOutcome.Refused, outcome);
-        Assert.False(await WithDbAsync(fixture.Root, db => db.Admins.AnyAsync(a => a.UserName == "una", Ct)));
+        Assert.False(await WithDbAsync(fixture.App, db => db.Admins.AnyAsync(a => a.UserName == "una", Ct)));
     }
 
     [Fact]
@@ -152,13 +154,13 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
     {
         var (unlinked, _) = await CompleteAsync(Plain("sub-5", "oli@example.com"));
         Assert.Equal(ExternalOutcome.Refused, unlinked);
-        Assert.Null(await WithDbAsync(fixture.Root, db => db.Admins.FirstOrDefaultAsync(a => a.UserName == "oli", Ct)));
+        Assert.Null(await WithDbAsync(fixture.App, db => db.Admins.FirstOrDefaultAsync(a => a.UserName == "oli", Ct)));
 
         var oli = await LinkAsync("oli", "plain", ProvidersFixture.PlainIssuer, "sub-5", LinkGrants.Cli);
         Assert.Equal(ExternalOutcome.SignedIn, (await CompleteAsync(Plain("sub-5", "oli@example.com"))).Outcome);
 
         // The same with a link made just in time: it never grants anything without a mapping, nor finishes a TOTP step.
-        await WithDbAsync(fixture.Root, db => db.AdminLinks.Where(l => l.AdminId == oli.Id).ExecuteUpdateAsync(s => s.SetProperty(l => l.Grant, LinkGrants.Jit), Ct));
+        await WithDbAsync(fixture.App, db => db.AdminLinks.Where(l => l.AdminId == oli.Id).ExecuteUpdateAsync(s => s.SetProperty(l => l.Grant, LinkGrants.Jit), Ct));
         Assert.Equal(ExternalOutcome.Refused, (await CompleteAsync(Plain("sub-5", "oli@example.com"))).Outcome);
         await using var scope = fixture.App.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
@@ -177,7 +179,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         var name = why == "taken name" ? "taken" : "pat-" + why.Replace(' ', '-');
         if (why == "taken name")
         {
-            await CreateAdminAsync(fixture.Root, "taken");
+            await CreateAdminAsync(fixture.App, "taken");
         }
 
         var groups = why switch
@@ -190,7 +192,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
         var (outcome, _) = await CompleteAsync(Ship(subject, name + "@example.com", groups, mfa: true));
 
         Assert.Equal(ExternalOutcome.Refused, outcome);
-        Assert.False(await WithDbAsync(fixture.Root, db => db.AdminLinks.AnyAsync(l => l.Subject == subject, Ct)));
+        Assert.False(await WithDbAsync(fixture.App, db => db.AdminLinks.AnyAsync(l => l.Subject == subject, Ct)));
     }
 
     [Theory]
@@ -201,8 +203,8 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
     {
         var subject = "guid-7-" + what.Replace(' ', '-');
         var started = DateTimeOffset.UtcNow.AddSeconds(-5);
-        var generation = (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation;
-        await WithDbAsync(fixture.Root, async db =>
+        var generation = (await WithDbAsync(fixture.App, db => SsoSwitch.ReadAsync(db, Ct))).Generation;
+        await WithDbAsync(fixture.App, async db =>
         {
             if (what == "sso switched")
             {
@@ -223,7 +225,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
             currentGeneration: false);
 
         Assert.Equal(ExternalOutcome.Refused, outcome);
-        Assert.False(await WithDbAsync(fixture.Root, db => db.AdminLinks.AnyAsync(l => l.Subject == subject, Ct)));
+        Assert.False(await WithDbAsync(fixture.App, db => db.AdminLinks.AnyAsync(l => l.Subject == subject, Ct)));
     }
 
     [Fact]
@@ -231,7 +233,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
     {
         await CompleteAsync(Ship("guid-8", "rae@example.com", Admins, mfa: true));
         var started = DateTimeOffset.UtcNow;
-        await WithDbAsync(fixture.Root, db => db.Admins.Where(a => a.UserName == "rae")
+        await WithDbAsync(fixture.App, db => db.Admins.Where(a => a.UserName == "rae")
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.DeauthorizedAt, started.AddSeconds(1)).SetProperty(a => a.AuthorizedUntil, (DateTimeOffset?)null), Ct));
 
         var (outcome, _) = await CompleteAsync(Ship("guid-8", "rae@example.com", Admins, mfa: true) with { StartedAt = started });
@@ -253,7 +255,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
     {
         if (currentGeneration)
         {
-            person = person with { Generation = (await WithDbAsync(fixture.Root, db => SsoSwitch.ReadAsync(db, Ct))).Generation };
+            person = person with { Generation = (await WithDbAsync(fixture.App, db => SsoSwitch.ReadAsync(db, Ct))).Generation };
         }
 
         await using var scope = fixture.App.Services.CreateAsyncScope();
@@ -265,8 +267,8 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
 
     private async Task<Admin> LinkAsync(string name, string provider, string issuer, string subject, string grant)
     {
-        var (admin, _) = await CreateAdminAsync(fixture.Root, name);
-        await WithDbAsync(fixture.Root, async db =>
+        var (admin, _) = await CreateAdminAsync(fixture.App, name);
+        await WithDbAsync(fixture.App, async db =>
         {
             await db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.PasswordHash, (string?)null), Ct);
             db.AdminLinks.Add(new AdminLink { AdminId = admin.Id, Provider = provider, Issuer = issuer, Subject = subject, Grant = grant });
@@ -276,7 +278,7 @@ public sealed class ExternalSignInTests(ProvidersFixture fixture) : IClassFixtur
     }
 
     private Task<Admin> AdminAsync(string name) =>
-        WithDbAsync(fixture.Root, db => db.Admins.AsNoTracking().SingleAsync(a => a.UserName == name, Ct));
+        WithDbAsync(fixture.App, db => db.Admins.AsNoTracking().SingleAsync(a => a.UserName == name, Ct));
 
     private static ExternalIdentity Ship(string subject, string name, GroupList groups, bool mfa) =>
         new("ship", ProvidersFixture.ShipIssuer, subject, name, groups, mfa, DateTimeOffset.UtcNow, 0, "/", "sid-1", "id-token");

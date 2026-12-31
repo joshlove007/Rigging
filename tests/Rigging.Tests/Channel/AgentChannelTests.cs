@@ -55,6 +55,62 @@ public sealed class AgentChannelTests
     }
 
     [Fact]
+    public async Task Rigging_knows_how_far_off_a_hosts_clock_is_even_when_it_refuses_it()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        using var cts = new CancellationTokenSource(Patience);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var (good, goodPairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var (ahead, aheadPairing, _) = await PairAgentAsync(app, factory, cts.Token, hostName: "pc",
+            agentTime: new OffsetTime(TimeSpan.FromMinutes(3)));
+
+        var session = good.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(goodPairing.HostId), cts.Token);
+        await ahead.RunOnceAsync(Connect(app), cts.Token);
+
+        Assert.True(connections.Clock(goodPairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+        Assert.False(connections.IsConnected(aheadPairing.HostId));
+        var offset = connections.Clock(aheadPairing.HostId)!.Offset;
+        Assert.InRange(offset, TimeSpan.FromMinutes(3) - TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(10));
+        connections.Disconnect(goodPairing.HostId);
+        await session.WaitAsync(cts.Token);
+    }
+
+    [Fact]
+    public async Task An_old_or_refused_message_never_moves_the_clock_reading_over_an_accepted_one()
+    {
+        await using var factory = new RiggingFactory();
+        var app = AgentTestHost.Create(factory);
+        using var cts = new CancellationTokenSource(Patience);
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        var (good, pairing, _) = await PairAgentAsync(app, factory, cts.Token);
+        var session = good.RunOnceAsync(Connect(app), cts.Token);
+        await WaitUntilAsync(() => connections.IsConnected(pairing.HostId), cts.Token);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var minutes = (int m) => now + (long)TimeSpan.FromMinutes(m).TotalMilliseconds;
+
+        // Connected: a refused message (someone resending an old hello, say) says nothing about the clock.
+        connections.NoteClock(pairing.HostId, minutes(-5), accepted: false);
+        Assert.True(connections.Clock(pairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+
+        connections.Disconnect(pairing.HostId);
+        await session.WaitAsync(cts.Token);
+        // Gone, but sent before the last accepted message: an old one resent.
+        connections.NoteClock(pairing.HostId, minutes(-5), accepted: false);
+        Assert.True(connections.Clock(pairing.HostId)!.Offset.Duration() < TimeSpan.FromSeconds(10));
+
+        // Gone, and sent after it: the host's clock really is off, and that's why it can't connect.
+        connections.NoteClock(pairing.HostId, minutes(4), accepted: false);
+        Assert.InRange(connections.Clock(pairing.HostId)!.Offset, TimeSpan.FromMinutes(4) - TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(4) + TimeSpan.FromSeconds(10));
+    }
+
+    private sealed class OffsetTime(TimeSpan offset) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => System.GetUtcNow() + offset;
+    }
+
+    [Fact]
     public async Task Pairing_the_first_inventory_and_removal_show_in_the_status_report_at_once()
     {
         await using var factory = new RiggingFactory();
@@ -79,6 +135,107 @@ public sealed class AgentChannelTests
         Assert.Equal(0, removed.HostCount);
         Assert.Empty(removed.Apps);
         Assert.True(await session.WaitAsync(cts.Token));
+    }
+
+    [Fact]
+    public async Task Cert_issue_is_answered_once_the_ACME_client_is_wired_and_refused_before()
+    {
+        using var controlPlane = SigningKey.Create();
+        using var agentKey = SigningKey.Create();
+        Assert.True(PeerKey.TryImport(controlPlane.PublicKey, out var peer));
+        using (peer)
+        using (var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+        {
+            var pairing = new PairingInfo("host1", controlPlane.PublicKey, "http://localhost", "", DateTimeOffset.UtcNow);
+            var csr = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=example.com", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+            var san = new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+            san.AddDnsName("example.com");
+            csr.CertificateExtensions.Add(san.Build());
+            var args = JsonSerializer.SerializeToElement(
+                new CertIssueArgs(Convert.ToBase64String(csr.CreateSigningRequest()), ["example.com"], CertIssueArgs.Dns01, "example.com"), RiggingJson.Options);
+
+            async Task<ChannelResponse> AskAsync(AgentChannel channel) =>
+                ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(
+                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.CertIssue, args, DateTimeOffset.UtcNow),
+                    CancellationToken.None)).Body)!;
+
+            var before = await AskAsync(new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null));
+            Assert.Equal(ChannelErrors.OpNotAllowed, before.Error);
+
+            var issuer = new Rigging.Agent.Acme.CertIssueOperation(new OkIssuer(), (_, _) => new NoSolver(), Rigging.Agent.Acme.AcmeDirectories.LetsEncryptStaging);
+            var after = await AskAsync(new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null) { Certs = issuer });
+
+            Assert.True(after.Ok, after.Error);
+            Assert.True(ChannelMessages.ReadBody<CertIssueResult>(after.Result!.Value)!.Ok);
+        }
+    }
+
+    [Theory]
+    [InlineData(null, "https://acme-v02.api.letsencrypt.org/directory")]
+    [InlineData("staging", "https://acme-staging-v02.api.letsencrypt.org/directory")]
+    public async Task The_run_command_wires_cert_issue_into_the_agent(string? setting, string directory)
+    {
+        // Built the way `run` builds it (ChannelCommands.CertIssueFor), not by hand.
+        var state = Directory.CreateTempSubdirectory("rigging-agent-").FullName;
+        try
+        {
+            string? Environment(string name) => name == Rigging.Agent.Channel.ChannelCommands.AcmeDirectorySetting ? setting : null;
+            var secrets = new Rigging.Agent.Secrets.SecretStore(state, TimeProvider.System);
+            var settings = new Rigging.Agent.Settings.AgentSettings(state, Environment, secrets);
+            using var dns = new Rigging.Agent.Dns.DnsRecords(settings, state, Rigging.Agent.Dns.DnsRecords.CreateHandler(), TimeProvider.System);
+            var (certs, handler) = Rigging.Agent.Channel.ChannelCommands.CertIssueFor(secrets, dns, Environment, TextWriter.Null);
+            using var acmeHttp = handler;
+            Assert.Equal(new Uri(directory), certs.Directory);
+
+            using var controlPlane = SigningKey.Create();
+            using var agentKey = SigningKey.Create();
+            Assert.True(PeerKey.TryImport(controlPlane.PublicKey, out var peer));
+            using (peer)
+            using (var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+            {
+                var pairing = new PairingInfo("host1", controlPlane.PublicKey, "http://localhost", "", DateTimeOffset.UtcNow);
+                var csr = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=example.com", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+                var san = new System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder();
+                san.AddDnsName("example.com");
+                csr.CertificateExtensions.Add(san.Build());
+                // Names the CSR doesn't list: the agent refuses with its own code before any network call.
+                var args = JsonSerializer.SerializeToElement(
+                    new CertIssueArgs(Convert.ToBase64String(csr.CreateSigningRequest()), ["other.example.com"]), RiggingJson.Options);
+                var channel = new AgentChannel(pairing, agentKey, peer!, new FakeOperations(), TimeProvider.System, TextWriter.Null) { Certs = certs };
+                var response = ChannelMessages.ReadBody<ChannelResponse>((await channel.HandleAsync(
+                    ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r1", AgentOps.CertIssue, args, DateTimeOffset.UtcNow),
+                    CancellationToken.None)).Body)!;
+
+                Assert.True(response.Ok, response.Error);
+                Assert.Equal(CertIssueCodes.NamesMismatch, ChannelMessages.ReadBody<CertIssueResult>(response.Result!.Value)!.Code);
+            }
+        }
+        finally
+        {
+            Directory.Delete(state, recursive: true);
+        }
+
+        // And `run` hands that operation to its channel.
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Rigging.slnx")))
+        {
+            root = root.Parent;
+        }
+
+        var source = await File.ReadAllTextAsync(Path.Combine(root!.FullName, "src", "Rigging.Agent", "Channel", "ChannelCommands.cs"), CancellationToken.None);
+        Assert.Contains("CertIssueFor(secrets, dns, Environment.GetEnvironmentVariable", source, StringComparison.Ordinal);
+        Assert.Contains("Certs = certs,", source, StringComparison.Ordinal);
+    }
+
+    private sealed class OkIssuer : Rigging.Agent.Acme.IAcmeIssuer
+    {
+        public Task<Rigging.Agent.Acme.AcmeResult> IssueAsync(Rigging.Agent.Acme.AcmeOrder order, Rigging.Agent.Acme.IDnsChallengeSolver dns, CancellationToken ct) =>
+            Task.FromResult(new Rigging.Agent.Acme.AcmeResult(true, "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n", DateTimeOffset.UtcNow.AddDays(90), null, null));
+    }
+
+    private sealed class NoSolver : Rigging.Agent.Acme.IDnsChallengeSolver
+    {
+        public Task<IAsyncDisposable> PresentAsync(string name, string txtValue, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]
@@ -639,7 +796,7 @@ public sealed class AgentChannelTests
 
     private static async Task<(AgentChannel Channel, PairingInfo Pairing, string Output)> PairAgentAsync(
         WebApplicationFactory<Program> app, RiggingFactory factory, CancellationToken ct,
-        string hostName = "nas", IAgentOperations? operations = null)
+        string hostName = "nas", IAgentOperations? operations = null, TimeProvider? agentTime = null)
     {
         var code = await AgentTestHost.NewCodeAsync(app, hostName);
         var state = new AgentState(Path.Combine(factory.DataPath, "agent-state-" + hostName));
@@ -659,7 +816,7 @@ public sealed class AgentChannelTests
         }
         Assert.True(PeerKey.TryImport(pairing.ControlPlaneKey, out var controlPlane));
         var channel = new AgentChannel(
-            pairing, state.LoadSigningKey(), controlPlane!, operations ?? new FakeOperations(), TimeProvider.System, TextWriter.Null);
+            pairing, state.LoadSigningKey(), controlPlane!, operations ?? new FakeOperations(), agentTime ?? TimeProvider.System, TextWriter.Null);
         return (channel, pairing, output.ToString());
     }
 
@@ -732,6 +889,12 @@ public sealed class AgentChannelTests
         {
             Calls++;
             return Task.FromResult<ContainerInfo?>(null);
+        }
+
+        public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult<WritableLayer?>(null);
         }
 
         public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct)

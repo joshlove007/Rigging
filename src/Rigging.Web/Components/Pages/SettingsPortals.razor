@@ -1,0 +1,17 @@
+@page "/settings/portals"
+@attribute [SettingsNav("Portals", Order = 30, Icon = Icons.Material.Outlined.Home)]
+@using Rigging.Web.Components.Setup
+
+<PageTitle>Portals · Rigging</PageTitle>
+
+<PageHeader Title="Portals" Subtitle="The portals people start from. Rigging adds tabs to the first one and reads web addresses from all of them." />
+
+<ConnectionsPanel Kind="ConnectionKind.Portal" Icon="@Icons.Material.Outlined.Home" Empty="No portal yet. Connect HomePort to see web addresses, who gets in and tabs." />
+
+<div class="mt-4">
+    <HomePortCertificatesCard />
+</div>
+
+<div class="rg-grid-half mt-4">
+    <DockedCard />
+</div>

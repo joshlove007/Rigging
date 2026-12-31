@@ -70,7 +70,12 @@ public enum AddressState { None, Known, Unknown }
 /// <see cref="State"/> is <see cref="AddressState.Unknown"/>, <see cref="Hosts"/> holds only the matches that were
 /// certain (often none) and <see cref="AddressStatus.Text"/> says why.
 /// </summary>
-public sealed record AddressStatus(AddressState State, IReadOnlyList<string> Hosts, string Text);
+/// <param name="EdgeUnknown">Some route can't be matched because HomePort's edge container on this host isn't known.</param>
+/// <param name="Maybe">Gate routes that may lead here but can't be confirmed. Only for the pages; not in the API.</param>
+public sealed record AddressStatus(
+    AddressState State, IReadOnlyList<string> Hosts, string Text,
+    [property: JsonIgnore] bool EdgeUnknown = false,
+    [property: JsonIgnore] IReadOnlyList<GateApp>? Maybe = null);
 
 public enum DnsState { NotChecked, Resolves, WrongIp, DoesNotResolve }
 

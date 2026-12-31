@@ -22,7 +22,9 @@ internal sealed record ExternalIdentity(
     long Generation,
     string? ReturnUrl = null,
     string? ProviderSid = null,
-    string? IdToken = null)
+    string? IdToken = null,
+    Profiles.ProviderProfile? Profile = null,
+    bool? Remember = null)
 {
     // The ID token is only a hint for logout and renewal; it never goes in a log line.
     public override string ToString() => $"ExternalIdentity {{ Provider = {Provider}, Issuer = {Issuer}, Subject = {Subject} }}";
@@ -52,7 +54,8 @@ internal enum ExternalOutcome
 /// it; nothing is enrolled by the person alone.
 /// </summary>
 internal sealed class ExternalSignIn(
-    RiggingDb db, IDataProtectionProvider protection, SignInSettings settings, SignInFlow flow, TimeProvider time)
+    RiggingDb db, IDataProtectionProvider protection, SignInSettings settings, SignInFlow flow, TimeProvider time,
+    Profiles.ProfileSync profiles)
 {
     public const string IdTokenPurpose = "Rigging.Auth.ProviderIdToken";
 
@@ -60,6 +63,17 @@ internal sealed class ExternalSignIn(
     {
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(person);
+        var outcome = await SignInAsync(http, person);
+        if (outcome != ExternalOutcome.Refused && person.Profile is { } profile)
+        {
+            await profiles.ApplyAsync(person.Provider, person.Issuer, person.Subject, profile, http.RequestAborted);
+        }
+
+        return outcome;
+    }
+
+    private async Task<ExternalOutcome> SignInAsync(HttpContext http, ExternalIdentity person)
+    {
         var ct = http.RequestAborted;
         var isLdap = person.Provider == AdminOrigins.Ldap;
         var provider = isLdap ? null : settings.Provider(person.Provider);
@@ -119,13 +133,25 @@ internal sealed class ExternalSignIn(
                     : role is null ? person.Groups.Incomplete ? "group list incomplete" : "no mapped role"
                     : null;
                 var name = problem is null ? JitName(person.PreferredUserName) : null;
+                Admin? existing = null;
                 if (problem is null && name is null)
                 {
                     problem = "no usable user name";
                 }
-                else if (problem is null && await db.Admins.AnyAsync(a => a.UserName == name, ct))
+                else if (problem is null && (existing = await db.Admins.FirstOrDefaultAsync(a => a.UserName == name, ct)) is not null)
                 {
-                    problem = $"user name {name} is taken";
+                    // HomePort's "link admins": off unless the provider says so, and only once the second step is proven.
+                    problem = provider is not { LinkByUserName: true } ? $"user name {name} is taken"
+                        // The token's own proof, even under trust-provider: this takes over a password-and-code account.
+                        : !person.MfaProven ? $"user name {name} is taken; linking it here needs the provider's proof of MFA (or Link my account)"
+                        : existing.Disabled || existing.Status != AdminStatuses.Active || existing.DeauthorizedAt > person.StartedAt ? $"admin {name} can't be linked now"
+                        : await db.AdminLinks.AnyAsync(l => l.AdminId == existing.Id, ct) ? $"admin {name} already signs in through a provider"
+                        : await AdminAccess.IsLastLocalAdminAsync(db, existing, ct) ? $"admin {name} is the last local admin, so it stays local"
+                        : null;
+                }
+                else if (problem is null && !(isLdap ? settings.Ldap.AutoCreate : provider!.AutoCreate))
+                {
+                    problem = "not linked, and new accounts aren't created automatically";
                 }
 
                 if (problem is not null)
@@ -133,18 +159,33 @@ internal sealed class ExternalSignIn(
                     return await RefuseAsync(http, person, null, problem, transaction);
                 }
 
-                // Active at once only when the provider proved MFA on this very sign-in; otherwise an admin approves.
-                admin = new Admin
+                if (existing is not null)
                 {
-                    UserName = name!,
-                    PasswordHash = null,
-                    Origin = isLdap ? AdminOrigins.Ldap : AdminOrigins.Oidc(person.Provider),
-                    Status = mfa ? AdminStatuses.Active : AdminStatuses.Pending,
-                    CreatedAt = now,
-                    CredentialStamp = CredentialStamps.New(),
-                };
-                db.Admins.Add(admin);
-                await db.SaveChangesAsync(ct);
+                    admin = existing;
+                    admin.PasswordHash = null;
+                    admin.Origin = AdminOrigins.Oidc(person.Provider);
+                    admin.CredentialStamp = CredentialStamps.New();
+                    await AdminSessions.RevokeAllAsync(db, admin.Id, ct);
+                    AuditLog.Add(db, http, AuditLog.System, "admin.linked", $"admin {admin.UserName} to {person.Provider} subject {person.Subject} at sign-in");
+                }
+                else
+                {
+                    // Active at once only when the provider proved MFA on this very sign-in; otherwise an admin approves.
+                    admin = new Admin
+                    {
+                        UserName = name!,
+                        PasswordHash = null,
+                        Origin = isLdap ? AdminOrigins.Ldap : AdminOrigins.Oidc(person.Provider),
+                        Status = mfa ? AdminStatuses.Active : AdminStatuses.Pending,
+                        CreatedAt = now,
+                        CredentialStamp = CredentialStamps.New(),
+                    };
+                    db.Admins.Add(admin);
+                    await db.SaveChangesAsync(ct);
+                    AuditLog.Add(db, http, AuditLog.System, "admin.jit-created",
+                        $"admin {admin.UserName} from {person.Provider} ({admin.Status})");
+                }
+
                 link = new AdminLink
                 {
                     AdminId = admin.Id,
@@ -155,8 +196,6 @@ internal sealed class ExternalSignIn(
                     CreatedAt = now,
                 };
                 db.AdminLinks.Add(link);
-                AuditLog.Add(db, http, AuditLog.System, "admin.jit-created",
-                    $"admin {admin.UserName} from {person.Provider} ({admin.Status})");
                 await db.SaveChangesAsync(ct);
                 if (!mfa)
                 {
@@ -173,7 +212,7 @@ internal sealed class ExternalSignIn(
                 await transaction.CommitAsync(ct);
                 var providerSession = new SignInFlow.ProviderSession(person.Issuer, person.ProviderSid, ProtectIdToken(person.IdToken));
                 outcome = flow.StartSecondFactor(
-                    http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, settings.PolicyFor(person.Provider), providerSession) == SignInResult.NeedsSetup
+                    http, admin, person.ReturnUrl, method, person.StartedAt, person.Generation, settings.PolicyFor(person.Provider), providerSession, person.Remember) == SignInResult.NeedsSetup
                     ? ExternalOutcome.NeedsSetup
                     : ExternalOutcome.NeedsCode;
                 return outcome;

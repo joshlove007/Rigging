@@ -153,7 +153,7 @@ internal sealed partial class SignInProviderStore(
                 CertificatePasswordFile = old?.CertificatePasswordFile,
             };
             // A secret belongs to the provider it was given for: it never goes to another address.
-            var moved = old?.Issuer is not null && old.Issuer != next.Issuer;
+            var moved = old?.Issuer is not null && (old.Issuer != next.Issuer || old.DiscoveryUrl != next.DiscoveryUrl);
             if (moved)
             {
                 next = next with { SecretProtected = null, ClientSecretFile = null };
@@ -168,7 +168,7 @@ internal sealed partial class SignInProviderStore(
             {
                 if (!publicUrl.IsConfigured)
                 {
-                    return $"Set {PublicUrl.Setting} on the server before turning a provider on: the provider sends people back to it.";
+                    return "Set Rigging's public address on Settings > Address and framing before turning a provider on: the provider sends people back to it.";
                 }
 
                 if (SignInSettings.Problem(next) is { } problem)
@@ -182,7 +182,7 @@ internal sealed partial class SignInProviderStore(
                 }
             }
 
-            if (old is { Enabled: true } && (!next.Enabled || next.Issuer != old.Issuer || next.ClientId != old.ClientId))
+            if (old is { Enabled: true } && (!next.Enabled || next.Issuer != old.Issuer || next.DiscoveryUrl != old.DiscoveryUrl || next.ClientId != old.ClientId))
             {
                 await EndAccessAsync(db, next.Id, SessionMethods.Oidc(next.Id), ct);
             }
@@ -255,16 +255,23 @@ internal sealed partial class SignInProviderStore(
                 next = next with { BindPasswordProtected = protection.CreateProtector(DirectorySignIn.BindPasswordPurpose).Protect(password), BindPasswordFile = null };
             }
 
-            if (next.Hosts.Count > 0 && LdapSettings.From(next.Hosts) is null)
+            if (next.Hosts.Count > 0 && LdapSettings.From(next.Hosts, next.StartTls) is null)
             {
-                return "Servers are LDAPS only, like ldaps://dc.example.com (port 636 unless given).";
+                return next.StartTls ? "With StartTLS, servers are like ldap://dc.example.com (port 389 unless given)."
+                    : "Servers are LDAPS only, like ldaps://dc.example.com (port 636 unless given).";
+            }
+
+            if (next.DirectoryType is not ("activeDirectory" or "openLdap" or "freeIpa"))
+            {
+                return "Choose Active Directory, OpenLDAP or FreeIPA.";
             }
 
             if (next.Enabled)
             {
                 var missing = next.Hosts.Count == 0 ? "Add a server."
                     : next.BaseDn is null ? "Enter the base DN."
-                    : next.BindUsername is null ? "Enter the search account."
+                    : next.DirectBind ? (next.GroupMappings.Count == 0 ? "Add the group whose members are admins." : null)
+                    : next.BindUsername is null ? "Enter the search account, or a bind prefix or suffix."
                     : next.BindPasswordProtected is null && next.BindPasswordFile is null
                         ? moved ? "Enter the search account's password again: the server changed." : "Enter the search account's password."
                     : next.GroupMappings.Count == 0 ? "Add the group whose members are admins."
@@ -275,7 +282,8 @@ internal sealed partial class SignInProviderStore(
                 }
             }
 
-            if (old.Enabled && (!next.Enabled || moved || next.BaseDn != old.BaseDn))
+            if (old.Enabled && (!next.Enabled || moved || next.BaseDn != old.BaseDn || next.StartTls != old.StartTls ||
+                                next.DirectoryType != old.DirectoryType || next.UserPrefix != old.UserPrefix || next.UserSuffix != old.UserSuffix))
             {
                 await EndAccessAsync(db, AdminOrigins.Ldap, SessionMethods.Ldap, ct);
             }
@@ -291,9 +299,23 @@ internal sealed partial class SignInProviderStore(
     /// <summary>Binds with the search account, as the form has it, to check the server, certificate and password.</summary>
     public async Task<(bool Ok, string Message)> TestLdapAsync(LdapSignIn draft, string? password, LdapGateway gateway, CancellationToken ct)
     {
-        if (LdapSettings.From(draft.Hosts) is not { } server || draft.BindUsername is null)
+        if (LdapSettings.From(draft.Hosts, draft.StartTls, draft.DirectoryType) is not { } server)
         {
-            return (false, "Enter an ldaps:// server and the search account first.");
+            return (false, "Enter a server first.");
+        }
+
+        if (draft.DirectBind)
+        {
+            var reached = await gateway.BindAsync(server, string.Empty, string.Empty, null, ct);
+            // Only an answer to the bind itself proves the server, TLS and certificate are right.
+            return reached.Status is LdapBindStatus.Ok or LdapBindStatus.InvalidCredentials
+                ? (true, $"{reached.Server} answered and its certificate checks out. Save, then test a sign-in.")
+                : (false, $"{reached.Status}: {reached.Error} (A directory that refuses anonymous binds can still work: save, then test a sign-in.)");
+        }
+
+        if (draft.BindUsername is null)
+        {
+            return (false, "Enter the search account, or a bind prefix or suffix.");
         }
 
         // One snapshot, so the stored password stays with the servers it was checked against.
@@ -347,6 +369,14 @@ internal sealed partial class SignInProviderStore(
         try
         {
             using var client = new HttpClient(backchannel.Handler, disposeHandler: false) { Timeout = OidcBackchannel.Timeout };
+            if (draft.Preset == "ship")
+            {
+                using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (ShipSignIn.Problem(response.StatusCode, draft.Issuer!) is { } problem)
+                {
+                    return (false, problem);
+                }
+            }
             var configuration = await OpenIdConnectConfigurationRetriever.GetAsync(
                 address.AbsoluteUri, new HttpDocumentRetriever(client) { RequireHttps = true }, ct);
             return configuration.Issuer == draft.Issuer

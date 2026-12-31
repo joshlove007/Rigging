@@ -279,17 +279,26 @@ internal sealed class AgentState(string directory)
         }
 
         var journal = Path.GetDirectoryName(PairingJournalPath)!;
+        var settings = Path.Combine(Directory, Settings.AgentSettings.Folder);
+        // Plans written by older agents still say which DNS records are Rigging's.
         var plans = Path.Combine(Directory, "plans");
+        var secrets = Path.Combine(Directory, Secrets.SecretStore.Folder);
+        var backup = Path.Combine(Directory, Settings.SecretMigration.BackupFolder);
         List<(string Path, bool Folder)> entries =
         [
             (Directory, true), (PairingPath, false), (SigningKeyPath, false), (SealingKeyPath, false), (journal, true),
-            (PairingJournalPath, false), (LockPath, false), (plans, true),
+            (PairingJournalPath, false), (LockPath, false), (settings, true), (plans, true), (secrets, true), (backup, true),
+            (Path.Combine(Directory, Secrets.SecretStore.KeyFileName), false),
+            (Path.Combine(Directory, Stacks.ProjectRegistry.FileName), false),
         ];
 
-        // Approvals and record ownership are read from the plans, but only once their folder is known not to be a link.
-        if (Untrusted(plans, folder: true) is null && System.IO.Directory.Exists(plans))
+        // Settings, secrets and record ownership are read from these, only once their folder is known not to be a link.
+        foreach (var folder in new[] { settings, plans, secrets, backup })
         {
-            entries.AddRange(System.IO.Directory.EnumerateFileSystemEntries(plans).Select(p => (p, false)));
+            if (Untrusted(folder, folder: true) is null && System.IO.Directory.Exists(folder))
+            {
+                entries.AddRange(System.IO.Directory.EnumerateFileSystemEntries(folder).Select(p => (p, false)));
+            }
         }
 
         foreach (var (path, folder) in entries)

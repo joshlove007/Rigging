@@ -1,0 +1,197 @@
+@page "/settings/sign-in/page"
+@attribute [Authorize]
+@inject IServiceScopeFactory Scopes
+@inject SignInPageStore Store
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+@inject CircuitClient Client
+
+<PageTitle>Sign-in page · Sign-in · Rigging</PageTitle>
+
+<MudLink Href="@SignInSettingsPage.Path" Class="mb-2 d-inline-block">← Sign-in</MudLink>
+<MudText Typo="Typo.h4" HtmlTag="h1" Class="mb-6">Sign-in page</MudText>
+
+<Rigging.Web.Components.Tokens.TopLevelOnly FullApp="true">
+    <ChildContent>
+        <MudPaper Outlined="true" Class="pa-6 rg-settings">
+            <MudSelect T="string" @bind-Value="_layout" Label="Layout" Variant="Variant.Outlined"
+                       HelperText="Only matters when a provider is on. /signin?local=1 always shows the local form.">
+                <MudSelectItem T="string" Value="@SignInPageSettings.LayoutSsoFirst">Provider buttons first</MudSelectItem>
+                <MudSelectItem T="string" Value="@SignInPageSettings.LayoutClassic">Form first</MudSelectItem>
+                <MudSelectItem T="string" Value="@SignInPageSettings.LayoutSsoOnly">Provider buttons only</MudSelectItem>
+            </MudSelect>
+            <MudTextField @bind-Value="_title" Label="Heading" Placeholder="Sign in" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+            <MudTextField @bind-Value="_text" Label="Text under the heading" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Links</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted">
+                Links to your identity provider's own pages. Rigging's recovery and registration, when on, replace the first and last.
+            </MudText>
+            <div class="rg-field-row mt-2">
+                <MudTextField @bind-Value="_resetUrl" Label="Forgot password link" Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_resetText" Label="Text" Placeholder="Forgot password?" Variant="Variant.Outlined" Immediate="true" />
+            </div>
+            <div class="rg-field-row mt-2">
+                <MudTextField @bind-Value="_usernameUrl" Label="Forgot username link" Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_usernameText" Label="Text" Placeholder="Forgot username?" Variant="Variant.Outlined" Immediate="true" />
+            </div>
+            <div class="rg-field-row mt-2">
+                <MudTextField @bind-Value="_registerUrl" Label="Create account link" Variant="Variant.Outlined" Immediate="true" />
+                <MudTextField @bind-Value="_registerText" Label="Text" Placeholder="Create account" Variant="Variant.Outlined" Immediate="true" />
+            </div>
+            <MudSwitch @bind-Value="_newTab" Color="Color.Primary" Label="Open links in a new tab" />
+
+            <MudText Typo="Typo.subtitle2" HtmlTag="h2" Class="mt-4">Background photo</MudText>
+            <MudText Typo="Typo.body2" Class="rg-muted">
+                @(_upload is not null ? "The new photo is used once you save." : Store.Current.Background is null ? "None." : "A photo is set.")
+                Shown to anyone who opens the sign-in page.
+            </MudText>
+            <div class="rg-field-row mt-2">
+                <MudFileUpload T="IBrowserFile" Accept=".jpg,.jpeg,.png,.gif,.webp" FilesChanged="ReadAsync">
+                    <CustomContent>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@context.OpenFilePickerAsync">Choose photo</MudButton>
+                    </CustomContent>
+                </MudFileUpload>
+                @if (Store.Current.Background is not null)
+                {
+                    <MudButton Variant="Variant.Text" Color="Color.Error" OnClick="() => SaveAsync(removeBackground: true)">Remove</MudButton>
+                }
+            </div>
+            <MudNumericField T="int" @bind-Value="_dim" Label="Darken the photo (%)" Min="@SignInPageSettings.MinDim" Max="@SignInPageSettings.MaxDim" Variant="Variant.Outlined" Class="mt-4" Immediate="true" />
+
+            @if (_error is { } error)
+            {
+                <MudAlert Severity="Severity.Error" Class="mt-4">@error</MudAlert>
+            }
+            <p class="mt-4"><a href="/signin?preview=1" target="_blank" rel="noopener">Preview the sign-in page</a> (saved settings only)</p>
+        </MudPaper>
+        <UnsavedChangesBar Dirty="_saved.IsDirty(Snapshot)" Busy="_busy" OnSave="() => SaveAsync(removeBackground: false)" OnDiscard="Discard" />
+    </ChildContent>
+    <Otherwise>
+        <a class="rg-button rg-button-link" href="/settings/sign-in/page" target="_blank" rel="noopener">@SignInSettingsPage.NewTabText</a>
+    </Otherwise>
+</Rigging.Web.Components.Tokens.TopLevelOnly>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private string _layout = SignInPageSettings.LayoutSsoFirst;
+    private string? _title;
+    private string? _text;
+    private string? _resetUrl;
+    private string? _resetText;
+    private string? _usernameUrl;
+    private string? _usernameText;
+    private string? _registerUrl;
+    private string? _registerText;
+    private bool _newTab = true;
+    private int _dim;
+    private byte[]? _upload;
+    private string? _error;
+    private bool _busy;
+    private readonly FormSnapshot _saved = new();
+
+    // The fields the bar saves; a chosen photo counts as a change (its bytes don't need comparing).
+    private object Snapshot => Form(_upload is not null);
+
+    private object Form(bool photo) => new
+    {
+        _layout, _title, _text, _resetUrl, _resetText, _usernameUrl, _usernameText, _registerUrl, _registerText, _newTab, _dim,
+        Photo = photo,
+    };
+
+    protected override void OnInitialized() => Load();
+
+    private void Discard()
+    {
+        _error = null;
+        Load();
+    }
+
+    private void Load()
+    {
+        _upload = null;
+        var page = Store.Current;
+        (_layout, _title, _text, _newTab, _dim) = (page.Layout, page.Title, page.Text, page.NewTab, page.Dim);
+        (_resetUrl, _resetText, _usernameUrl, _usernameText, _registerUrl, _registerText) =
+            (page.ResetUrl, page.ResetText, page.ForgotUsernameUrl, page.ForgotUsernameText, page.RegisterUrl, page.RegisterText);
+        _saved.Take(Snapshot);
+    }
+
+    private async Task ReadAsync(IBrowserFile file)
+    {
+        _error = null;
+        if (file.Size > Rigging.Web.Auth.Profiles.AvatarFiles.MaxBytes)
+        {
+            _error = "Choose an image of at most 5 MB.";
+            return;
+        }
+
+        using var buffer = new MemoryStream();
+        await using (var stream = file.OpenReadStream(Rigging.Web.Auth.Profiles.AvatarFiles.MaxBytes))
+        {
+            await stream.CopyToAsync(buffer);
+        }
+
+        _upload = buffer.ToArray();
+    }
+
+    private async Task SaveAsync(bool removeBackground)
+    {
+        // Copy the form before anything waits, save the copy, then take it as saved (HomePort's copy-then-take): what's
+        // typed while the save runs stays, and still counts as unsaved.
+        static string? Value(string? text) => text?.Trim() is { Length: > 0 } value ? value : null;
+        var form = new SignInPageSettings
+        {
+            Layout = _layout,
+            Title = Value(_title),
+            Text = Value(_text),
+            ResetUrl = Value(_resetUrl),
+            ResetText = Value(_resetText),
+            ForgotUsernameUrl = Value(_usernameUrl),
+            ForgotUsernameText = Value(_usernameText),
+            RegisterUrl = Value(_registerUrl),
+            RegisterText = Value(_registerText),
+            NewTab = _newTab,
+            Dim = _dim,
+        };
+        var upload = _upload;
+        var sent = Form(photo: false);
+        _busy = true;
+        try
+        {
+            string? actor;
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                actor = await LiveSession.ActorAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), (await AuthenticationState).User);
+            }
+
+            if (actor is null)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/sign-in/page"), forceLoad: true);
+                return;
+            }
+
+            // Remove applies at once and isn't part of the form: it removes the photo from what's stored and leaves any
+            // unsaved edits for the bar.
+            var draft = removeBackground ? Store.Current : form;
+            _error = await Store.SaveAsync(draft, removeBackground ? null : upload, removeBackground, actor, Client.Address);
+            if (_error is null && removeBackground)
+            {
+                Snackbar.Add("Background photo removed", Severity.Normal);
+            }
+            else if (_error is null)
+            {
+                // The photo is stored now; one chosen meanwhile stays to be saved.
+                _upload = ReferenceEquals(_upload, upload) ? null : _upload;
+                _saved.Take(sent);
+                Snackbar.Add("Sign-in page saved", Severity.Normal);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

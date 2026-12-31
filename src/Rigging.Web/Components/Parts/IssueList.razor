@@ -1,0 +1,29 @@
+@* Problems in plain words, each with the page that deals with it. *@
+<ul class="rg-issues">
+    @foreach (var issue in Issues)
+    {
+        <li class="rg-issue rg-tone-@issue.Tone.ToString().ToLowerInvariant()">
+            <MudIcon Icon="@IconOf(issue.Tone)" Class="rg-issue-icon" />
+            <div class="rg-issue-text">
+                <div class="rg-strong">@issue.Title</div>
+                <div class="rg-muted rg-small">@issue.Detail</div>
+            </div>
+            @if (issue.Href is not null)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Href="@issue.Href" Class="rg-nowrap rg-row-link">@issue.Action</MudButton>
+            }
+        </li>
+    }
+</ul>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<Issue> Issues { get; set; } = default!;
+
+    private static string IconOf(Tone tone) => tone switch
+    {
+        Tone.Bad => Icons.Material.Outlined.ErrorOutline,
+        Tone.Warn => Icons.Material.Outlined.WarningAmber,
+        _ => Icons.Material.Outlined.Info,
+    };
+}

@@ -16,9 +16,10 @@ public static class AgentsSetup
     public static void AddAgents(this WebApplicationBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        builder.Services.AddOptions<AgentOptions>()
-            .Bind(builder.Configuration.GetSection("Rigging:Agents"))
-            .PostConfigure<IConfiguration>((o, config) => o.PublicUrl ??= config["Rigging:PublicUrl"]);
+        // No default from Rigging:PublicUrl here: PairingCodes falls back to the public address in effect, which may be
+        // the one saved on Settings › Address and framing.
+        builder.Services.AddOptions<AgentOptions>().Bind(builder.Configuration.GetSection("Rigging:Agents"));
+        builder.Services.AddSingleton<OfflineAfter>();
         builder.Services.TryAddSingleton(TimeProvider.System);
         builder.Services.AddSingleton<ControlPlaneKey>();
         builder.Services.AddSingleton<HostChanges>();
@@ -26,7 +27,8 @@ public static class AgentsSetup
         builder.Services.AddSingleton<HostLocks>();
         builder.Services.AddSingleton<PairingCodes>();
         builder.Services.AddSingleton<Hosts>();
-        builder.Services.AddHostedService<InventoryRefresh>();
+        builder.Services.AddSingleton<InventoryRefresh>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<InventoryRefresh>());
 
         builder.Services.AddRateLimiter(limiter =>
         {

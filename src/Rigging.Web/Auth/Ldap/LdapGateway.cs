@@ -6,29 +6,31 @@ using System.Security.Cryptography.X509Certificates;
 namespace Rigging.Web.Auth.Ldap;
 
 /// <summary>
-/// How the directory is reached (the gateway is copied from HomePort): Active Directory over LDAPS only, certificates
-/// always checked.
+/// How the directory is reached (the gateway is copied from HomePort): over LDAPS or StartTLS only, certificates always
+/// checked.
 /// </summary>
-internal sealed record LdapSettings(string[] Hosts, int Port)
+internal sealed record LdapSettings(string[] Hosts, int Port, bool StartTls = false, string DirectoryType = LdapSettings.ActiveDirectory)
 {
-    public bool UseSsl { get; } = true;
-    public bool UseStartTls { get; }
-    public bool VerifyCertificate { get; } = true;
-    public string DirectoryType { get; } = "activeDirectory";
+    public const string ActiveDirectory = "activeDirectory";
 
-    public (string[] Hosts, int Port, bool UseSsl) Endpoints() => (Hosts, Port, true);
+    public bool UseSsl => !StartTls;
+    public bool UseStartTls => StartTls;
+    public bool VerifyCertificate { get; } = true;
+
+    public (string[] Hosts, int Port, bool UseSsl) Endpoints() => (Hosts, Port, UseSsl);
 
     /// <summary>
-    /// <c>ldaps://host[:port]</c> or <c>host[:port]</c> entries; only the first port counts. Null when there are none or
-    /// one isn't usable (plain <c>ldap://</c> included).
+    /// <c>ldaps://host[:port]</c> (with StartTLS, <c>ldap://</c>) or <c>host[:port]</c> entries; only the first port
+    /// counts. Null when there are none or one isn't usable, so nothing is ever sent unencrypted.
     /// </summary>
-    public static LdapSettings? From(IEnumerable<string> entries)
+    public static LdapSettings? From(IEnumerable<string> entries, bool startTls = false, string? directoryType = null)
     {
+        var scheme = startTls ? "ldap" : "ldaps";
         var uris = new List<Uri>();
         foreach (var entry in entries)
         {
-            var text = entry.Contains("://", StringComparison.Ordinal) ? entry : "ldaps://" + entry;
-            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != "ldaps" || uri.Host.Length == 0 || uri.PathAndQuery is not ("" or "/"))
+            var text = entry.Contains("://", StringComparison.Ordinal) ? entry : scheme + "://" + entry;
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != scheme || uri.Host.Length == 0 || uri.PathAndQuery is not ("" or "/"))
             {
                 return null;
             }
@@ -36,7 +38,8 @@ internal sealed record LdapSettings(string[] Hosts, int Port)
             uris.Add(uri);
         }
 
-        return uris.Count == 0 ? null : new LdapSettings([.. uris.Select(u => u.IdnHost)], uris[0].Port > 0 ? uris[0].Port : 636);
+        return uris.Count == 0 ? null : new LdapSettings(
+            [.. uris.Select(u => u.IdnHost)], uris[0].Port > 0 ? uris[0].Port : startTls ? 389 : 636, startTls, directoryType ?? ActiveDirectory);
     }
 }
 
@@ -53,7 +56,9 @@ internal enum LdapBindStatus
 /// <see cref="BaseDn"/>. <see cref="Attributes"/> are further text attributes to read (the identity mapping's);
 /// <see cref="Groups"/>, when set, also reads the groups the person is in.
 /// </summary>
-internal sealed record LdapLookup(string? Dn, string? LoginName, string BaseDn, bool IncludePhoto, IReadOnlyList<string>? Attributes = null, LdapGroupQuery? Groups = null);
+internal sealed record LdapLookup(
+    string? Dn, string? LoginName, string BaseDn, bool IncludePhoto, IReadOnlyList<string>? Attributes = null, LdapGroupQuery? Groups = null,
+    string? Filter = null);
 
 /// <summary>
 /// Read the person's groups (<see cref="LdapGroupReader"/>), at most <see cref="Limit"/> of them.
@@ -296,7 +301,12 @@ internal class LdapGateway(LdapCertificateAuthority? authority = null)
         string[] attributes = [.. text, .. binary, activeDirectory ? ObjectGuidAttribute : EntryUuidAttribute];
         var request = lookup.Dn is { Length: > 0 } dn
             ? new SearchRequest(dn, "(objectClass=*)", SearchScope.Base, attributes)
-            : new SearchRequest(lookup.BaseDn, LdapFilter.ForLoginName(lookup.LoginName ?? string.Empty), SearchScope.Subtree, attributes) { SizeLimit = 1 };
+            : new SearchRequest(lookup.BaseDn, lookup.Filter ?? LdapFilter.ForLoginName(lookup.LoginName ?? string.Empty), SearchScope.Subtree, attributes) { SizeLimit = 1 };
+        if (activeDirectory)
+        {
+            // As for group searches: without it a search at the top of the domain is answered with references too.
+            request.Controls.Add(new DomainScopeControl { IsCritical = false });
+        }
 
         try
         {

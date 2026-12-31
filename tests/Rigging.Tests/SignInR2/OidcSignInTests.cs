@@ -244,6 +244,10 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
         Assert.StartsWith("/signin", response.Headers.Location?.OriginalString, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A provider needs the public address, but its absence no longer stops the start (review on #120): the providers
+    /// stay off and the local account signs in. HostingSettingsTests checks the rest.
+    /// </summary>
     [Fact]
     public async Task An_enabled_provider_needs_the_public_url()
     {
@@ -254,8 +258,8 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
             .UseSetting("Rigging:SignIn:Providers:x:ClientId", "x")
             .UseSetting("Rigging:SignIn:Providers:x:ClientSecretFile", "/run/secrets/x"));
 
-        var error = Assert.Throws<InvalidOperationException>(() => app.CreateClient());
-        Assert.Contains("Rigging:PublicUrl isn't set", error.Message, StringComparison.Ordinal);
+        using var client = app.CreateClient();
+        Assert.False(app.Services.GetRequiredService<SignInSettings>().Providers["x"].Enabled);
     }
 
     [Fact]
@@ -322,7 +326,7 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
             c["oid"] = oid.ToUpperInvariant();
             c["roles"] = new[] { "Rigging.Admin" };
             c["amr"] = new[] { "pwd", "mfa" };
-            c["preferred_username"] = "Entra.Person@josh-nas.com";
+            c["preferred_username"] = "Entra.Person@example.com";
         };
         using var client = fixture.Client();
 
@@ -352,7 +356,7 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
             c["oid"] = oid.ToString("D");
             c["roles"] = new[] { "Rigging.Admin" };
             c["amr"] = new[] { "pwd", "mfa" };
-            c["preferred_username"] = "someone.else@josh-nas.com";
+            c["preferred_username"] = "someone.else@example.com";
         };
 
         using var callback = await SignInAsync(fixture.Client(), "entra", fixture.Entra, "pairwise-prelinked");
@@ -386,7 +390,7 @@ public sealed class OidcSignInTests(OidcFixture fixture) : IClassFixture<OidcFix
     public async Task Entra_without_mfa_proof_waits_for_approval_then_goes_to_rigging_totp()
     {
         var oid = Guid.NewGuid().ToString("D");
-        fixture.Entra.Claims = c => { c["tid"] = Tenant; c["oid"] = oid; c["roles"] = new[] { "Rigging.Admin" }; c["amr"] = new[] { "pwd" }; c["preferred_username"] = "nomfa@josh-nas.com"; };
+        fixture.Entra.Claims = c => { c["tid"] = Tenant; c["oid"] = oid; c["roles"] = new[] { "Rigging.Admin" }; c["amr"] = new[] { "pwd" }; c["preferred_username"] = "nomfa@example.com"; };
         using var client = fixture.Client();
 
         using (var first = await SignInAsync(client, "entra", fixture.Entra, "s1"))

@@ -1,0 +1,26 @@
+@* The signed-in admin and the sign-out buttons. Docked, Rigging's header (and its account menu) is hidden. *@
+<section class="rg-panel mt-4" aria-labelledby="account">
+    <h2 id="account" class="rg-panel-title">Your account</h2>
+    <p>Signed in as <strong>@_name</strong>.</p>
+    <div class="rg-actions">
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/account" Target="_blank">Manage your account</MudButton>
+        @* Plain form posts, so signing out works with or without the live connection. *@
+        <form method="post" action="@SignInPaths.SignOut">
+            <AntiforgeryToken />
+            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Outlined" Color="Color.Primary">Sign out</MudButton>
+        </form>
+        <form method="post" action="@SignInPaths.SignOutEverywhere">
+            <AntiforgeryToken />
+            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Text" Color="Color.Primary">Sign out everywhere</MudButton>
+        </form>
+    </div>
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private string _name = string.Empty;
+
+    protected override async Task OnInitializedAsync() => _name = (await AuthenticationState).User.AdminName() ?? string.Empty;
+}

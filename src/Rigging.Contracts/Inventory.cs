@@ -13,17 +13,41 @@ public sealed record HostFacts(
     string DockerVersion,
     string? ComposeVersion,
     long? DiskFreeBytes,
-    DateTimeOffset At);
+    DateTimeOffset At,
+    HostHealth? Health = null);
+
+/// <summary>
+/// What the agent can read about the host's health without any new rights: the free space of each folder it has
+/// mounted, the host's memory from its own <c>/proc</c>, and Docker's <c>/info</c>. Null from an older agent.
+/// </summary>
+/// <param name="Disks">One per filesystem; the first is Docker's own data folder (the agent's container root).</param>
+/// <param name="DockerTime">The Docker daemon's clock, as <c>/info</c> reports it.</param>
+public sealed record HostHealth(
+    IReadOnlyList<DiskSpace> Disks,
+    long? MemoryTotalBytes,
+    long? MemoryAvailableBytes,
+    string? DockerRootDir,
+    DateTimeOffset? DockerTime);
+
+/// <summary>A filesystem the agent can see.</summary>
+/// <param name="Path">Where it's mounted in the agent's container.</param>
+/// <param name="HostPath">The folder on the host, when Docker says.</param>
+/// <param name="DockerData">It holds Docker's images and containers.</param>
+public sealed record DiskSpace(string Path, string? HostPath, long FreeBytes, long TotalBytes, bool DockerData);
 
 /// <summary>One full inventory of a host (<c>inventory.list</c>).</summary>
 /// <param name="Networks">
 /// The host's Docker networks, or null when they aren't known: an older agent that doesn't report them, or Docker
 /// failed to list them.
 /// </param>
+/// <param name="Secrets">
+/// The agent's secret store, metadata only; null from an older agent that doesn't have one.
+/// </param>
 public sealed record InventorySnapshot(
     DateTimeOffset At,
     IReadOnlyList<ContainerInfo> Containers,
-    IReadOnlyList<NetworkInfo>? Networks = null);
+    IReadOnlyList<NetworkInfo>? Networks = null,
+    SecretStoreInfo? Secrets = null);
 
 /// <summary>
 /// A Docker network on the host and the subnets of its IPAM config, IPv4 and IPv6, in CIDR form
@@ -161,6 +185,7 @@ public sealed record RiskFlags(
     IReadOnlyList<string> CapAdd);
 
 /// <summary>What <c>cert.status</c> found when it opened a TLS connection to an address.</summary>
+/// <param name="NotBefore">When the certificate started to be valid; null from agents older than this field.</param>
 public sealed record CertificateStatus(
     string Host,
     int Port,
@@ -169,4 +194,5 @@ public sealed record CertificateStatus(
     IReadOnlyList<string> Names,
     DateTimeOffset? NotAfter,
     bool ChainValid,
-    string? Problem);
+    string? Problem,
+    DateTimeOffset? NotBefore = null);
