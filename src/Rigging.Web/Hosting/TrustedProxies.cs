@@ -39,7 +39,7 @@ internal static partial class TrustedProxies
         // Networks checks the server's own entries, so a mistake there still stops the start.
         _ = Networks(app.Configuration);
         var hosting = app.Services.GetRequiredService<HostingSettings>();
-        if (hosting.Proxies.Count == 0 && app.Configuration[PublicUrl.Setting]?.Trim().StartsWith("https:", StringComparison.OrdinalIgnoreCase) == true)
+        if (hosting.Proxies.Count == 0 && hosting.PublicAddress?.Scheme == Uri.UriSchemeHttps)
         {
             LogNoTrustedProxies(app.Logger);
         }

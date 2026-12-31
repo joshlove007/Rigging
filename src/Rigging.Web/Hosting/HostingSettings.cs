@@ -55,6 +55,14 @@ public sealed partial class HostingSettings : IDisposable
 
     public const int MinIPv6Prefix = 32;
 
+    /// <summary>
+    /// Wider than this, a range must lie in private, unique-local or loopback space: anyone in a public range could
+    /// claim to be on the local network, and so use the local account.
+    /// </summary>
+    public const int PublicIPv4Prefix = 24;
+
+    public const int PublicIPv6Prefix = 64;
+
     private readonly IServiceScopeFactory _scopes;
     private readonly IConfiguration _config;
     private readonly PublicUrl _publicUrl;
@@ -215,11 +223,21 @@ public sealed partial class HostingSettings : IDisposable
             return text.Length == 0 ? "Enter your proxy's address, like 172.18.0.2, or its range, like 172.18.0.0/16." : $"'{text}' {problem}";
         }
 
-        var min = network.BaseAddress.AddressFamily == AddressFamily.InterNetwork ? MinIPv4Prefix : MinIPv6Prefix;
+        var v4 = network.BaseAddress.AddressFamily == AddressFamily.InterNetwork;
+        var min = v4 ? MinIPv4Prefix : MinIPv6Prefix;
         if (network.PrefixLength < min)
         {
             return $"{network} is too wide: anyone in it could claim to be any client, and get past the local-only rules. " +
                 $"Use your proxy's own address, or a range of /{min} or narrower.";
+        }
+
+        var publicLimit = v4 ? PublicIPv4Prefix : PublicIPv6Prefix;
+        var range = network;
+        var local = SignInSettings.DefaultLocalNetworks.Any(n => n.PrefixLength <= range.PrefixLength && n.Contains(range.BaseAddress));
+        if (network.PrefixLength < publicLimit && !local)
+        {
+            return $"{network} is a wide public range: anyone in it could claim to be on your network and use the local account. " +
+                $"Use your proxy's own address, or a public range of /{publicLimit} or narrower.";
         }
 
         return null;
@@ -303,24 +321,35 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.Unchanged);
             }
 
+            // Sign-in through a provider sends people back to this address: with none, it stops at once.
+            if (after is null && _signIn.Providers.Values.FirstOrDefault(p => p.Enabled) is { } provider)
+            {
+                return new(HostingOutcome.Refused,
+                    $"Sign-in with {provider.Name} is on, and it sends people back to Rigging's public address, so the address can't be cleared. " +
+                    "Turn that provider off on Settings > Sign-in first, or save a new address instead.");
+            }
+
             if (!_stepUp.IsFresh(sessionId))
             {
                 return new(HostingOutcome.NeedsStepUp);
             }
 
+            // From here on nothing is cancelled: a closed tab mustn't stop a change half way, or the cache after it.
             await using var scope = _scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var details = $"changed from {Text(before)} to {Text(after)}" + (saved is null ? " (the server's setting)" : string.Empty);
             await HomePortSettings.WriteAsync(db, PublicUrlKey, s => s.Value = saved?.AbsoluteUri,
-                actor.Name, actor.Address, "settings.hosting.public-url", details, ct);
-            if (before is not null && !Same(before, after))
+                actor.Name, actor.Address, "settings.hosting.public-url", details, CancellationToken.None);
+            if (!Same(before, after))
             {
-                await HomePortSettings.WriteAsync(db, PreviousPublicUrlKey, s => s.Value = before.AbsoluteUri,
-                    actor.Name, actor.Address, "settings.hosting.public-url.previous", $"kept {before.AbsoluteUri} for undo", ct);
+                // The undo goes back to the address in effect just before, or offers none after a change from "not set".
+                await HomePortSettings.WriteAsync(db, PreviousPublicUrlKey, s => s.Value = before?.AbsoluteUri,
+                    actor.Name, actor.Address, "settings.hosting.public-url.previous",
+                    before is null ? "no address to go back to" : $"kept {before.AbsoluteUri} for undo", CancellationToken.None);
             }
 
-            await LoadAsync(ct);
-            await AlertAsync(new("public-url-changed", $"{actor.Name} changed Rigging's public address from {Text(before)} to {Text(after)}.", actor.Name), ct);
+            await LoadAsync(CancellationToken.None);
+            await AlertAsync(new("public-url-changed", $"{actor.Name} changed Rigging's public address from {Text(before)} to {Text(after)}.", actor.Name), CancellationToken.None);
             return new(HostingOutcome.Saved);
         }
         finally
@@ -367,6 +396,8 @@ public sealed partial class HostingSettings : IDisposable
         await _gate.WaitAsync(ct);
         try
         {
+            // The list as stored now, read inside the gate, not the cache: what's saved here is never lost to a stale copy.
+            await LoadAsync(CancellationToken.None);
             var entries = key == FrameAncestorsKey ? _state.Ancestors : _state.Proxies;
             var existing = entries.FirstOrDefault(e => e.Value == value);
             if (add ? existing is not null : existing is null)
@@ -390,27 +421,28 @@ public sealed partial class HostingSettings : IDisposable
                 return new(HostingOutcome.NeedsStepUp);
             }
 
-            var saved = entries.Where(e => !e.FromCompose).Select(e => e.Value).ToList();
-            if (add)
-            {
-                saved.Add(value);
-            }
-            else
-            {
-                saved.Remove(value);
-            }
-
+            // From here on nothing is cancelled: a closed tab mustn't stop a change half way, or the cache after it.
             await using (var scope = _scopes.CreateAsyncScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-                await HomePortSettings.WriteAsync(db, key, s => s.Value = saved.Count == 0 ? null : string.Join(' ', saved),
-                    actor.Name, actor.Address, action, details, ct);
+                // Changed from the row as read inside the write transaction.
+                await HomePortSettings.WriteAsync(db, key, s =>
+                {
+                    var saved = Split(s.Value).ToList();
+                    saved.RemoveAll(v => v == value);
+                    if (add)
+                    {
+                        saved.Add(value);
+                    }
+
+                    s.Value = saved.Count == 0 ? null : string.Join(' ', saved);
+                }, actor.Name, actor.Address, action, details, CancellationToken.None);
             }
 
-            await LoadAsync(ct);
+            await LoadAsync(CancellationToken.None);
             if (add)
             {
-                await AlertAsync(new(action, $"{actor.Name}: {details}.", actor.Name), ct);
+                await AlertAsync(new(action, $"{actor.Name}: {details}.", actor.Name), CancellationToken.None);
             }
 
             return new(HostingOutcome.Saved);

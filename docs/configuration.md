@@ -37,11 +37,17 @@ The page refuses values that would open things up too far:
 - **Sites**: one https origin each (`https://homeport.example.com`, port allowed). No wildcards, paths, `'self'`,
   `data:` or other keywords. Plain http only for this computer (`http://localhost:5000`). Rigging stores each site in
   the form the CSP, dock.js and the wiring compare (lower case, default port dropped), so the three always agree.
-- **Proxies**: an address or a range no wider than /8 (IPv4) or /32 (IPv6). A wider range would let nearly anyone claim
-  any client address, and get past the local-only rule for the break-glass admin. If
-  `Rigging:SignIn:ClientAddressFrom` is `connection`, proxies can't be added on the page at all.
+- **Proxies**: an address or a range. A range wider than /24 (IPv4) or /64 (IPv6) must lie in private, unique-local or
+  loopback space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, loopback), and no range may be wider than /8 or
+  /32. Anyone in a trusted range can claim any client address, so a wide public range would let them look local and use
+  the local account. If `Rigging:SignIn:ClientAddressFrom` is `connection`, proxies can't be added on the page at all.
 
-Up to 20 sites and 20 proxies can be saved on the page.
+Up to 20 sites and 20 proxies can be saved on the page. The address can't be cleared while a sign-in provider is on,
+since the provider sends people back to it. If Rigging ever starts with a provider on and no address at all, it starts
+anyway with the providers off and logs a critical warning, so the local account can get in and set one.
+
+Each Rigging process keeps these values in memory. A second process on the same database (a CLI command, or a second
+container) only sees a change after it restarts.
 
 ## Public address
 

@@ -57,9 +57,21 @@ public sealed class HostingSettingsTests
     [InlineData("not-an-address", false)]
     [InlineData("::ffff:10.0.0.0/104", false)]
     [InlineData("10.0.0.0/8", true)]
-    [InlineData("2001:db8::/32", true)]
+    [InlineData("172.16.0.0/12", true)]
+    [InlineData("192.168.0.0/16", true)]
+    [InlineData("127.0.0.0/8", true)]
+    [InlineData("fd00::/48", true)]
     [InlineData("172.18.0.2", true)]
-    public void Trusted_proxies_refuse_ranges_wider_than_a_slash_8(string value, bool allowed) =>
+    [InlineData("198.51.100.0/24", true)]
+    [InlineData("2001:db8::/64", true)]
+    // Wide public ranges: anyone in them could look local and use the local account.
+    [InlineData("203.0.0.0/8", false)]
+    [InlineData("172.0.0.0/8", false)]
+    [InlineData("198.51.0.0/16", false)]
+    [InlineData("100.64.0.0/10", false)]
+    [InlineData("2001:db8::/32", false)]
+    [InlineData("2001:db8::/48", false)]
+    public void Trusted_proxies_refuse_wide_ranges_and_wide_public_ones(string value, bool allowed) =>
         Assert.Equal(allowed, HostingSettings.CheckProxy(value, out _) is null);
 
     [Fact]
@@ -218,6 +230,89 @@ public sealed class HostingSettingsTests
         Assert.False(hosting.PublicAddressSaved);
         Assert.Equal("https://new.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
         Assert.Contains(await AuditAsync(app), a => a.Action == "settings.hosting.public-url");
+    }
+
+    private const string ProviderId = "x";
+
+    private static IWebHostBuilder WithProvider(IWebHostBuilder b) => b
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:Enabled", "true")
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:Issuer", "https://idp.example.com")
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:ClientId", "x")
+        .UseSetting($"Rigging:SignIn:Providers:{ProviderId}:ClientSecretFile", "/run/secrets/x");
+
+    /// <summary>Review on #120: clearing the address under a provider would break sign-in and, at the next start, Rigging.</summary>
+    [Fact]
+    public async Task The_address_a_provider_needs_cant_be_cleared()
+    {
+        await using var factory = new RiggingFactory();
+        var first = factory.WithWebHostBuilder(_ => { });
+        Assert.Equal(HostingOutcome.Saved,
+            (await first.Services.GetRequiredService<HostingSettings>().SetPublicAddressAsync("https://rigging.example.com", Admin, await FreshSessionAsync(first), Ct)).Outcome);
+        await first.DisposeAsync();
+
+        // The saved address counts at startup, so the provider is on.
+        await using var app = factory.WithWebHostBuilder(b => WithProvider(b));
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        Assert.True(app.Services.GetRequiredService<SignInSettings>().Providers[ProviderId].Enabled);
+
+        var cleared = await hosting.SetPublicAddressAsync("", Admin, await FreshSessionAsync(app), Ct);
+        Assert.Equal(HostingOutcome.Refused, cleared.Outcome);
+        Assert.Contains("can't be cleared", cleared.Message, StringComparison.Ordinal);
+        Assert.Equal("https://rigging.example.com/", hosting.PublicAddress?.AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task A_provider_without_any_address_starts_Rigging_with_providers_off()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => WithProvider(b));
+        using var client = app.CreateClient();
+
+        using var health = await client.GetAsync(new Uri("/healthz", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.OK, health.StatusCode);
+        Assert.False(app.Services.GetRequiredService<SignInSettings>().Providers[ProviderId].Enabled);
+    }
+
+    /// <summary>Review on #120: an add reads the stored list inside the gate, so a stale copy never drops an entry.</summary>
+    [Fact]
+    public async Task An_add_keeps_entries_saved_since_the_cache_was_read()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://one.example.com", Admin, session, Ct)).Outcome);
+
+        // Saved behind the cache's back, as another process would.
+        await WithDbAsync(app, async db =>
+        {
+            var row = await db.Settings.AsTracking().SingleAsync(s => s.Key == HostingSettings.FrameAncestorsKey, Ct);
+            row.Value += " https://two.example.com";
+            await db.SaveChangesAsync(Ct);
+        });
+
+        Assert.Equal(HostingOutcome.Saved, (await hosting.AddFrameAncestorAsync("https://three.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://one.example.com https://two.example.com https://three.example.com", hosting.FrameAncestors);
+    }
+
+    [Fact]
+    public async Task Undo_offers_no_stale_address_after_a_change_from_not_set()
+    {
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(_ => { });
+        var hosting = app.Services.GetRequiredService<HostingSettings>();
+        var session = await FreshSessionAsync(app);
+
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://a.example.com", Admin, session, Ct)).Outcome);
+        Assert.Null(hosting.PreviousPublicAddress);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://b.example.com", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://a.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("", Admin, session, Ct)).Outcome);
+        Assert.Equal("https://b.example.com/", hosting.PreviousPublicAddress?.AbsoluteUri);
+
+        // From "not set" there's nothing to go back to: b.example.com isn't offered any more.
+        Assert.Equal(HostingOutcome.Saved, (await hosting.SetPublicAddressAsync("https://c.example.com", Admin, session, Ct)).Outcome);
+        Assert.Null(hosting.PreviousPublicAddress);
     }
 
     [Fact]

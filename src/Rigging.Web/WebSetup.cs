@@ -17,7 +17,7 @@ namespace Rigging.Web;
 /// <c>.AllowAnonymous()</c> (endpoints) or <c>[AllowAnonymous]</c> (components); <c>/healthz</c>, the sign-in pages and
 /// static files do.
 /// </summary>
-internal static class WebSetup
+internal static partial class WebSetup
 {
     public static void AddRiggingWeb(this WebApplicationBuilder builder)
     {
@@ -107,10 +107,12 @@ internal static class WebSetup
         // Read the settings now, so a mistake in them stops the start instead of the first request.
         var publicUrl = app.Services.GetRequiredService<PublicUrl>();
         var signIn = app.Services.GetRequiredService<SignInSettings>();
-        if (!publicUrl.IsConfigured && signIn.Providers.Values.FirstOrDefault(p => p.Enabled) is { } provider)
+        // A provider sends people back to the public address. Without one Rigging still starts, so a bad value can't
+        // keep it down: the providers stay off until an address is set, and the local account signs in meanwhile.
+        if (!publicUrl.IsConfigured && signIn.Providers.Values.Where(p => p.Enabled).Select(p => p.Id).ToList() is { Count: > 0 } on)
         {
-            throw new InvalidOperationException(
-                $"Sign-in provider {provider.Id} is on, but {PublicUrl.Setting} isn't set. Sign-in through a provider sends it Rigging's callback address, which comes from {PublicUrl.Setting}.");
+            LogProvidersOff(app.Logger, string.Join(", ", on), PublicUrl.Setting);
+            signIn.UseProviders(signIn.Providers.ToDictionary(p => p.Key, p => p.Value with { Enabled = false }));
         }
 
         var hosting = app.Services.GetRequiredService<HostingSettings>();
@@ -156,4 +158,7 @@ internal static class WebSetup
             http.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
             return Results.File(found.Path, found.ContentType);
         });
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "Sign-in providers {Providers} are on, but Rigging has no public address ({Setting}, or Settings > Address and framing), and a provider sends people back to it. They're off until an address is set; sign in with a local account meanwhile.")]
+    private static partial void LogProvidersOff(ILogger logger, string providers, string setting);
 }
