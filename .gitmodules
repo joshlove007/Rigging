@@ -1,0 +1,4 @@
+[submodule "external/OwnWaters"]
+	path = external/OwnWaters
+	url = https://github.com/joshlove007/OwnWaters.git
+	branch = lib-release

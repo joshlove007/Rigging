@@ -6,6 +6,7 @@
 @inject IServiceScopeFactory Scopes
 @inject NavigationManager Navigation
 @using Microsoft.EntityFrameworkCore
+@using OwnWaters.UI.Theme
 
 @* Every admin page: the 64px header with the logo and the theme and account menus, the menu on the left. Live
    (interactive), so MudBlazor works; light or dark follows the system until the person picks one. *@
@@ -175,13 +176,13 @@
     };
 
     // Until the live connection knows the system setting, the dark colours follow it in CSS so nothing flashes.
-    private string? ThemeStyle => FollowsSystem && !_systemKnown ? $"<style>{RiggingTheme.SystemDarkCss}</style>" : null;
+    private string? ThemeStyle => FollowsSystem && !_systemKnown ? $"<style>{OwnWatersTheme.SystemDarkCss}</style>" : null;
 
     protected override async Task OnInitializedAsync()
     {
         if (HttpContext is not null)
         {
-            Theme = ThemeChoice.From(HttpContext.Request.Cookies[ThemeChoice.Cookie]);
+            Theme = ThemeChoice.From(HttpContext.Request.Cookies[RiggingTheme.ThemeCookie]);
         }
 
         _isDark = ThemeChoice.From(Theme) == ThemeChoice.Dark;

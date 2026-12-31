@@ -10,5 +10,10 @@
 .vscode/
 docs/
 tests/
+# The OwnWaters submodule: only its source and build files go in.
+external/OwnWaters/docs/
+external/OwnWaters/todo/
+external/OwnWaters/tests/
+**/.git
 *.md
 !README.md
