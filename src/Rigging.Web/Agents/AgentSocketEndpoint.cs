@@ -122,6 +122,12 @@ internal static partial class AgentSocketEndpoint
         return await HandOverOnSuccessAsync(peer!, async () =>
         {
             var problem = ChannelMessages.Check(hello, peer!, host.Id, connections.Guard);
+            if (problem is null or "stale" or "replayed" or "busy")
+            {
+                // Signed by the pinned key, so a hello refused only for its time still tells how far off the clock is.
+                connections.NoteClock(host.Id, hello.Ts);
+            }
+
             if (problem is not null)
             {
                 LogRefused(log, problem);

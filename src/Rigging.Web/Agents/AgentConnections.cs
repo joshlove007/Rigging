@@ -53,6 +53,21 @@ public sealed partial class AgentConnections(
 
     public bool IsConnected(string hostId) => _connections.ContainsKey(hostId);
 
+    private readonly ConcurrentDictionary<string, AgentClock> _clocks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How far the host's clock was from Rigging's in its last signed message, kept after it disconnects so a host
+    /// dropped for a stale clock can say so. Null until one arrives.
+    /// </summary>
+    public AgentClock? Clock(string hostId) => _clocks.GetValueOrDefault(hostId);
+
+    /// <summary>Notes the timestamp of a message whose signature held (fresh or too old), against this clock.</summary>
+    internal void NoteClock(string hostId, long sentAtMilliseconds)
+    {
+        var now = time.GetUtcNow();
+        _clocks[hostId] = new AgentClock(TimeSpan.FromMilliseconds(sentAtMilliseconds - now.ToUnixTimeMilliseconds()), now);
+    }
+
     public IReadOnlyCollection<string> ConnectedHostIds => [.. _connections.Keys];
     /// <summary>
     /// Calls <paramref name="op"/> on the host's agent and reads the result as <typeparamref name="T"/> (default when
@@ -200,7 +215,10 @@ public sealed partial class AgentConnections(
     /// </summary>
     internal async Task<bool> RunAsync(string hostId, string agentKey, WebSocket socket, PeerKey peer, CancellationToken ct)
     {
-        using var connection = new AgentConnection(hostId, agentKey, socket, peer, key.Key, Guard, time);
+        using var connection = new AgentConnection(hostId, agentKey, socket, peer, key.Key, Guard, time)
+        {
+            OnSigned = ts => NoteClock(hostId, ts),
+        };
         try
         {
             await connection.SendHelloAsync(ct);
@@ -276,6 +294,9 @@ internal sealed class AgentConnection(
 {
     /// <summary>The agent key this connection's hello was verified with.</summary>
     public string AgentKey => agentKey;
+
+    /// <summary>Gets the timestamp of each message whose signature held, fresh or not.</summary>
+    public Action<long>? OnSigned { get; init; }
 
     private readonly ConcurrentDictionary<string, TaskCompletionSource<ChannelResponse>> _pending = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
@@ -360,6 +381,12 @@ internal sealed class AgentConnection(
 
                 var message = ChannelMessages.TryParse(bytes);
                 var problem = message is null ? "bad-message" : ChannelMessages.Check(message, peer, hostId, guard);
+                if (problem is null or "stale" or "replayed" or "busy")
+                {
+                    // Past the signature: the timestamp is the agent's own.
+                    OnSigned?.Invoke(message!.Ts);
+                }
+
                 if (problem is not null)
                 {
                     await ChannelSocket.CloseAsync(socket, WebSocketCloseStatus.PolicyViolation, run.Token);
@@ -408,3 +435,8 @@ internal sealed class AgentConnection(
         _sendLock.Dispose();
     }
 }
+
+/// <summary>How far an agent's clock was from Rigging's.</summary>
+/// <param name="Offset">Positive when the agent is ahead. It includes the message's trip, a few milliseconds.</param>
+/// <param name="At">When Rigging read it.</param>
+public sealed record AgentClock(TimeSpan Offset, DateTimeOffset At);
