@@ -18,8 +18,8 @@ wiring plans (design §5) come in v1.
 
 1. **The agent only reads from Docker.** Its Docker client can only send `GET` requests. Changes to containers go
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
-2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `cert.status`,
-   `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
+2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
+   `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save` and `router.forward.delete`; it reads reverse proxy rules with `proxy.rules`.
@@ -83,7 +83,9 @@ TXT record, and never clears its addresses.
 An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, and start, stop, restart or
 redeploy the apps on its host ([configuration.md](configuration.md#arcane)). The agent takes only the exact text of a
 built-in recipe, so the control plane chooses no more than the recipe, the project name and the port; for actions it
-names an app, and the agent finds that app's containers itself. It refuses to stop Rigging or Arcane. Arcane, and any
+names an app, and the agent finds that app's containers itself. It refuses to stop Rigging or Arcane, and to redeploy
+an app whose containers keep data in their writable layers (which a recreate loses) unless the admin chose "Redeploy
+anyway" ([design.md §4.3](design.md#43-operations)). Arcane, and any
 key that can deploy through it, are as powerful as root on that host.
 
 ## Router (optional)

@@ -60,6 +60,8 @@ public sealed class HostFactsAndOutputTests
 
         public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) => throw new NotSupportedException();
 
+        public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct) => throw new NotSupportedException();
+
         public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) => throw new NotSupportedException();
     }
 }

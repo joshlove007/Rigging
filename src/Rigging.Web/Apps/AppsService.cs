@@ -47,13 +47,20 @@ public sealed record AppExtras(
     string? Problem, string? ProjectUrl, IReadOnlyList<ContainerLink> ContainerUrls, string? ComposeFileName,
     string? Compose, string? Env, IReadOnlyList<AppEvent> History);
 
+/// <param name="Report">Null when the agent couldn't be asked; <see cref="Problem"/> says why.</param>
+/// <param name="Unsupported">The agent is older than the check, so it won't check before a redeploy either.</param>
+/// <param name="TimedOut">The agent didn't finish the check in time, so its own check before a redeploy wouldn't help.</param>
+public sealed record WritableCheck(
+    WritableReport? Report, string? Problem = null, bool Unsupported = false, bool TimedOut = false);
+
 public sealed record AppList(IReadOnlyList<AppDetails> Apps, IReadOnlyList<string> Notes);
 
 /// <summary>
 /// The apps on every host and start, stop, restart and redeploy through each host's Arcane, audited.
 /// </summary>
-public sealed class AppsService(
-    IServiceScopeFactory scopes, AgentConnections agents, StatusService status, InventoryRefresh inventory, TimeProvider time)
+public sealed partial class AppsService(
+    IServiceScopeFactory scopes, AgentConnections agents, StatusService status, InventoryRefresh inventory, TimeProvider time,
+    ILogger<AppsService> log)
 {
     /// <summary>What the Arcane API key needs for everything Rigging does. A missing one is named when it's used.</summary>
     public static readonly IReadOnlyList<string> ArcanePermissions =
@@ -86,8 +93,10 @@ public sealed class AppsService(
     }
 
     /// <summary>Runs the action and follows it until it succeeds or fails.</summary>
+    /// <param name="discardWritable">Redeploy even though a container keeps data in its writable layer.</param>
     public async Task<JobResult> RunAsync(
-        string hostId, string appId, AppAction action, Actor actor, Action<JobResult>? progress, CancellationToken ct)
+        string hostId, string appId, AppAction action, Actor actor, Action<JobResult>? progress, CancellationToken ct,
+        bool discardWritable = false)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var report = await status.GetAsync(ct);
@@ -96,11 +105,18 @@ public sealed class AppsService(
             return new(null, JobStates.Failed, "There's no such app.");
         }
 
+        discardWritable &= action == AppAction.Redeploy;
+        // An agent older than the check would recreate without it, so it needs the admin's explicit go-ahead.
+        if (action == AppAction.Redeploy && !discardWritable && (await WritableAsync(hostId, appId, ct)).Unsupported)
+        {
+            return new(null, JobStates.Failed, UnsupportedText);
+        }
+
         var args = row.Status.Kind == AppKind.Compose
-            ? new AppActionArgs(action, Project: appId["compose:".Length..])
-            : new AppActionArgs(action, Container: appId["container:".Length..]);
+            ? new AppActionArgs(action, Project: appId["compose:".Length..], DiscardWritable: discardWritable)
+            : new AppActionArgs(action, Container: appId["container:".Length..], DiscardWritable: discardWritable);
         var verb = action.ToString().ToLowerInvariant();
-        var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}";
+        var what = $"{row.Status.Name} on {AgentAudit.Agent(row.HostName, hostId)}{(discardWritable ? ", discarding its writable layer" : "")}";
         await AuditAsync(actor, $"app.{verb}", $"{what} {Tag(hostId, appId)}");
 
         JobResult result;
@@ -134,6 +150,86 @@ public sealed class AppsService(
         status.MarkStale();
         return result;
     }
+
+    /// <summary>What the app's containers keep in their writable layers, which a redeploy can lose. Never throws.</summary>
+    public async Task<WritableCheck> WritableAsync(string hostId, string appId, CancellationToken ct)
+    {
+        try
+        {
+            var report = await status.GetAsync(ct);
+            if (report.Apps.FirstOrDefault(a => a.Status.HostId == hostId && a.Status.AppId == appId) is not { } row)
+            {
+                return new(null, "There's no such app.");
+            }
+
+            var args = row.Status.Kind == AppKind.Compose
+                ? new WritableArgs(Project: appId["compose:".Length..])
+                : new WritableArgs(Container: appId["container:".Length..]);
+            return new(await agents.AskAsync<WritableReport>(hostId, AgentOps.InventoryWritable, args, ct, TimeSpan.FromSeconds(60)));
+        }
+        catch (AgentCallException e)
+        {
+            return e.Code switch
+            {
+                ChannelErrors.OpNotAllowed => new(null, "this host's agent is too old to check", Unsupported: true),
+                // The agent's own check takes as long, so a plain Redeploy would only be refused: only going ahead works.
+                ChannelErrors.Timeout => new(null, "the check took too long", TimedOut: true),
+                _ => new(null, AgentMessages.Describe(e.Code)),
+            };
+        }
+#pragma warning disable CA1031 // The confirmation must still open; the agent checks again before it redeploys.
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+#pragma warning restore CA1031
+        {
+            LogCheckFailed(e);
+            return new(null, "something went wrong; see Rigging's log");
+        }
+    }
+
+    /// <summary>The confirmation for a redeploy: what would be lost, and the button that goes ahead.</summary>
+    /// <returns>
+    /// <c>Discard</c> when the button redeploys anyway, discarding what the writable layers keep. A check that couldn't
+    /// run discards nothing: the agent checks again just before, and refuses if anything would be lost.
+    /// </returns>
+    public static (string Message, string Yes, bool Discard) RedeployPrompt(WritableCheck check)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        const string Plain = "Pulls newer images and recreates the containers. It's unavailable while that runs.";
+        const string Loses = "A redeploy can recreate the containers, which loses what's kept there.";
+        if (check.Unsupported)
+        {
+            return (UnsupportedText, "Redeploy anyway", true);
+        }
+
+        if (check.TimedOut)
+        {
+            return ("Rigging holds this back: checking what the containers keep outside their volumes took too long, so "
+                + $"it can't tell. {Loses} Redeploy anyway only if nothing there matters.", "Redeploy anyway", true);
+        }
+
+        if (check.Report is not { } layers)
+        {
+            return ($"{Plain} Rigging couldn't check what the containers keep outside their volumes ({check.Problem}), so the "
+                + "agent checks just before and stops if anything would be lost.", "Redeploy", false);
+        }
+
+        var unknown = layers.Problem is { } problem ? $" {problem}" : "";
+        if (layers.Kept.Count > 0)
+        {
+            return ($"Rigging holds this back: {layers.Describe()}.{unknown} {Loses} Move it to a volume first, or redeploy anyway.",
+                "Redeploy anyway", true);
+        }
+
+        return layers.Problem is not null
+            ? ($"Rigging holds this back:{unknown} {Loses} Redeploy anyway only if nothing there matters.", "Redeploy anyway", true)
+            : ($"{Plain} The containers keep nothing outside their volumes that this would lose.", "Redeploy", false);
+    }
+
+    private const string UnsupportedText = "This host's agent is too old to check what the containers keep outside their "
+        + "volumes, so a redeploy could lose data there without warning. Update the agent first, or choose Redeploy anyway.";
+
+    [LoggerMessage(LogLevel.Warning, "Checking an app's writable layers failed")]
+    private partial void LogCheckFailed(Exception e);
 
     /// <summary>Arcane links, the masked compose file and what has been done to the app.</summary>
     public async Task<AppExtras?> GetExtrasAsync(string hostId, string appId, CancellationToken ct)

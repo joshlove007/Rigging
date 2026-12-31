@@ -100,6 +100,26 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         return ContainerIdOrName().IsMatch(name) ? InspectAsync(name, new Lookups(docker), ct) : Task.FromResult<ContainerInfo?>(null);
     }
 
+    /// <summary>
+    /// <c>docker diff</c>, summed up without the noise. The inspect first tells a missing container from one with no
+    /// changes, which Docker may answer with <c>null</c>. Not <c>?size=true</c>: Docker sums the layer for that, which
+    /// is slow on a big one, and the size counts the noise too.
+    /// </summary>
+    public async Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(idOrName);
+        var name = idOrName.TrimStart('/');
+        if (!ContainerIdOrName().IsMatch(name))
+            return null;
+        var escaped = Uri.EscapeDataString(name);
+        var container = await docker.GetJsonAsync($"/containers/{escaped}/json", DockerJson.Default.DockerContainer, ct);
+        if (container is null)
+            return null;
+        var changes = await docker.GetJsonAsync($"/containers/{escaped}/changes", DockerJson.Default.IReadOnlyListDockerChange, ct) ?? [];
+        return WritableLayers.Summarize(container.Name.TrimStart('/'), changes.Select(c => (c.Path, c.Kind)),
+            container.Mounts?.Select(m => m.Destination) ?? []);
+    }
+
     public Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct) =>
         CertificateProbe.ProbeAsync(host, port, ct);
 
