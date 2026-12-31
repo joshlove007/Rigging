@@ -17,6 +17,7 @@
     <ul class="rg-plain-list">
         <li><strong>Asks each agent what's running</strong>: containers, images, ports, networks, mounts. Never environment variables or file contents.</li>
         <li><strong>While a page is open, checks every minute</strong>: HomePort's gate routes and tabs, DNS for each web address, and the certificate it serves.</li>
+        <li><strong>Every hour, checks what expires</strong>: the certificate on each web address and Rigging's own, and the dates of its secrets and tokens. It warns at 30, 14 and 3 days in <a href="/settings/expiring">Expiring</a>.</li>
         <li><strong>Changes nothing by itself.</strong> Rigging apps, DNS records and installs happen only when you click, and each one is recorded in the <a href="/settings/audit">Audit log</a>.</li>
     </ul>
 </section>

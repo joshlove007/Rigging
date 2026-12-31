@@ -1,0 +1,152 @@
+using System.Globalization;
+
+namespace Rigging.Web.Expiry;
+
+/// <summary>
+/// The warning thresholds and what they make an item's status. Each threshold warns once per item (see
+/// <see cref="ExpiryWarnings"/>); 0 means expired (or, for a "rotate by" date, overdue).
+/// </summary>
+public static class ExpiryRules
+{
+    /// <summary>Days left at which a warning is raised, mildest first. The last one, 0, is "expired".</summary>
+    public static IReadOnlyList<int> Thresholds { get; } = [30, 14, 3, 0];
+
+    /// <summary>
+    /// From this many days left (or fewer) the status is <see cref="ExpiryStatus.Soon"/>: the first threshold, unless an
+    /// item sets its own (<see cref="ExpiryItem.SoonDays"/>).
+    /// </summary>
+    public const int SoonDays = 30;
+
+    /// <summary>
+    /// The first threshold for TLS certificates. Let's Encrypt and other ACME certificates renew themselves at about 30
+    /// days left, so a warning then would come with every healthy renewal; at 21 days the renewal is a week late.
+    /// </summary>
+    public const int CertificateSoonDays = 21;
+
+    /// <summary>From this many days left (or fewer) the status is <see cref="ExpiryStatus.Urgent"/>.</summary>
+    public const int UrgentDays = 14;
+
+    /// <summary>Whole days left, rounded down: 0 on its last day, negative once it's past.</summary>
+    public static int DaysLeft(DateTimeOffset expiresAt, DateTimeOffset now) => (int)Math.Floor((expiresAt - now).TotalDays);
+
+    /// <summary>
+    /// The most severe threshold the item has reached, or null for none (or no date). A threshold longer than the
+    /// item's whole lifetime is skipped: it was reached the moment the item was made, which is no news.
+    /// </summary>
+    public static int? Reached(ExpiryItem item, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (item.ExpiresAt is not { } expiresAt)
+        {
+            return null;
+        }
+
+        if (expiresAt <= now)
+        {
+            return 0;
+        }
+
+        var days = DaysLeft(expiresAt, now);
+        int? reached = null;
+        foreach (var threshold in ThresholdsOf(item).Where(t => t > 0 && Applies(item, t)))
+        {
+            if (days <= threshold)
+            {
+                reached = threshold;
+            }
+        }
+
+        return reached;
+    }
+
+    public static ExpiryStatus Status(ExpiryItem item, DateTimeOffset now) =>
+        item?.ExpiresAt is null ? ExpiryStatus.Unknown
+        : Reached(item, now) switch
+        {
+            null => ExpiryStatus.Ok,
+            0 => ExpiryStatus.Expired,
+            <= UrgentDays => ExpiryStatus.Urgent,
+            _ => ExpiryStatus.Soon,
+        };
+
+    /// <summary>Whether <paramref name="reached"/> is a worse threshold than <paramref name="before"/> (null: none yet).</summary>
+    public static bool IsWorse(int? reached, int? before) => reached is { } now && (before is not { } then || now < then);
+
+    /// <summary>Where a status sorts: expired first.</summary>
+    public static int Rank(ExpiryStatus status) => status switch
+    {
+        ExpiryStatus.Expired => 0,
+        ExpiryStatus.Urgent => 1,
+        ExpiryStatus.Soon => 2,
+        ExpiryStatus.Unknown => 3,
+        _ => 4,
+    };
+
+    /// <summary>Worst first, then soonest, then by name: the order of the list.</summary>
+    public static IReadOnlyList<ExpiryItem> Order(IEnumerable<ExpiryItem> items, DateTimeOffset now) =>
+        [.. items
+            .OrderBy(i => Rank(Status(i, now)))
+            .ThenBy(i => i.ExpiresAt ?? DateTimeOffset.MaxValue)
+            .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(i => i.Key, StringComparer.Ordinal)];
+
+    /// <summary>The status as a word, for the list.</summary>
+    public static string Label(ExpiryStatus status, ExpiryDateKind kind) => status switch
+    {
+        ExpiryStatus.Ok => "OK",
+        ExpiryStatus.Soon => "Soon",
+        ExpiryStatus.Urgent => "Urgent",
+        ExpiryStatus.Expired => kind == ExpiryDateKind.RotateBy ? "Overdue" : "Expired",
+        _ => "Unknown",
+    };
+
+    /// <summary>"in 12 days", "today", "2 days ago".</summary>
+    public static string When(DateTimeOffset expiresAt, DateTimeOffset now)
+    {
+        if (expiresAt <= now)
+        {
+            var ago = (int)Math.Floor((now - expiresAt).TotalDays);
+            return ago switch { 0 => "today", 1 => "1 day ago", _ => $"{ago} days ago" };
+        }
+
+        return DaysLeft(expiresAt, now) switch { 0 => "today", 1 => "in 1 day", var d => $"in {d} days" };
+    }
+
+    public static string Date(DateTimeOffset at) => at.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+
+    /// <summary>One sentence for a warning: "The TLS certificate *.example.com expires in 14 days (13 Jan 2027)."</summary>
+    public static string Sentence(ExpiryItem item, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        if (item.ExpiresAt is not { } at)
+        {
+            return $"{item.Kind} {item.Name}: expiry unknown.";
+        }
+
+        var past = at <= now;
+        var verb = item.DateKind == ExpiryDateKind.RotateBy
+            ? past ? "was due to be replaced" : "is due to be replaced"
+            : past ? "expired" : "expires";
+        return $"{item.Kind} {item.Name} {verb} {When(at, now)} ({Date(at)}).";
+    }
+
+    /// <summary>The item's thresholds: its own first one, then the later ones.</summary>
+    public static IReadOnlyList<int> ThresholdsOf(ExpiryItem item)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        return [item.SoonDays, .. Thresholds.Skip(1).Where(t => t < item.SoonDays)];
+    }
+
+    /// <summary>"Used by A, B and 3 more." naming at most <paramref name="names"/> places; empty when none is known.</summary>
+    public static string UsedBy(ExpiryItem item, int names)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var uses = item.UsedBy.Select(u => u.Text).Distinct(StringComparer.Ordinal).ToList();
+        return uses.Count == 0 ? ""
+            : uses.Count <= names ? $"Used by {string.Join(", ", uses)}."
+            : $"Used by {string.Join(", ", uses.Take(names))} and {uses.Count - names} more.";
+    }
+
+    private static bool Applies(ExpiryItem item, int threshold) =>
+        item.Lifetime is not { } lifetime || lifetime > TimeSpan.FromDays(threshold);
+}

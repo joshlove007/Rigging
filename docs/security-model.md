@@ -188,4 +188,7 @@ other's keys.
 - Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
-  what the TLS handshake shows.
+  what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
+  address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in
+  certificate Rigging already holds. Dates set by hand for connection secrets are metadata (a date, the item's name and
+  kind); no secret value is read for them.

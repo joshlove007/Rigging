@@ -1,0 +1,293 @@
+@page "/settings/expiring"
+@attribute [SettingsNav("Expiring", Group = SettingsGroups.General, Order = 10, Icon = Icons.Material.Outlined.EventBusy)]
+@using System.Globalization
+@using Rigging.Web.Expiry
+@implements IDisposable
+@inject ExpiryService Expiry
+@inject TimeProvider Time
+@inject IServiceScopeFactory Scopes
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+
+<PageTitle>Expiring · Rigging</PageTitle>
+
+<PageHeader Title="Expiring" Subtitle="@Subtitle">
+    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Outlined.Refresh"
+               Disabled="_checking" OnClick="CheckAsync">@(_checking ? "Checking…" : "Check now")</MudButton>
+</PageHeader>
+
+<p class="rg-muted rg-small mb-4">
+    Every certificate and secret Rigging knows about, and when each runs out. Rigging warns once at 30 days left (21 for
+    certificates, which renew themselves around 30), at 14 and 3 days, and when it has expired, here, on the overview, on the app's page and in the <a href="/settings/audit">audit log</a>.
+    It only ever sees names and dates, never a secret's value.
+</p>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-4">@_error</MudAlert>
+}
+
+@if (_report is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+    <MudText Typo="Typo.body2" Class="rg-muted">Checking certificates and secrets…</MudText>
+}
+else if (_report.Items.Count == 0)
+{
+    <EmptyState Icon="@Icons.Material.Outlined.EventAvailable"
+                Text="@(_report.Notes.Count == 0
+                    ? "Nothing that expires yet. Certificates show up once apps have web addresses, and secrets once you add connections."
+                    : "Nothing found, but not everything could be read. The notes below say what.")" />
+}
+else
+{
+    var now = Time.GetUtcNow();
+    <div class="rg-facts-strip mb-2">
+        @foreach (var group in _report.Items.GroupBy(i => ExpiryRules.Status(i, now)).OrderBy(g => ExpiryRules.Rank(g.Key)))
+        {
+            <Pill Text="@($"{group.Count()} {ExpiryRules.Label(group.Key, ExpiryDateKind.Expires).ToLowerInvariant()}")" Tone="@ExpiryView.ToneOf(group.Key)" />
+        }
+    </div>
+
+    <div class="rg-table-scroll">
+        <table class="rg-table rg-table-cards" aria-label="Certificates and secrets">
+            <thead><tr><th>Name</th><th>Kind</th><th>Where it's used</th><th>Expires</th><th>Days left</th><th>Status</th><th><span class="rg-visually-hidden">Actions</span></th></tr></thead>
+            <tbody>
+                @foreach (var item in _report.Items)
+                {
+                    var status = ExpiryRules.Status(item, now);
+                    <tr @key="item.Key">
+                        <td data-label="Name">
+                            <span class="rg-strong rg-wrap">@item.Name</span>
+                            @if (item.Issuer is not null)
+                            {
+                                <div class="rg-muted rg-small">Issued by @item.Issuer</div>
+                            }
+                            @if (item.Note is not null)
+                            {
+                                <div class="rg-muted rg-small rg-wrap">@item.Note</div>
+                            }
+                        </td>
+                        <td data-label="Kind">@item.Kind</td>
+                        <td data-label="Where it's used" class="rg-small">
+                            @foreach (var use in item.UsedBy)
+                            {
+                                <div class="rg-wrap">
+                                    @if (use is { HostId: { } hostId, AppId: { } appId })
+                                    {
+                                        <a href="@Links.App(hostId, appId)">@use.Text</a>
+                                    }
+                                    else
+                                    {
+                                        @use.Text
+                                    }
+                                </div>
+                            }
+                        </td>
+                        <td data-label="Expires" class="rg-nowrap" title="@item.ExpiresAt?.UtcDateTime.ToString("u", CultureInfo.InvariantCulture)">@ExpiryView.DateText(item)</td>
+                        <td data-label="Days left" class="rg-nowrap">@(item.ExpiresAt is { } at ? ExpiryRules.When(at, now) : "–")</td>
+                        <td data-label="Status"><Pill Text="@ExpiryRules.Label(status, item.DateKind)" Tone="@ExpiryView.ToneOf(status)" /></td>
+                        <td class="rg-row-actions">
+                            <div class="rg-actions">
+                                @if (item.ManualDate)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="() => Edit(item)">
+                                        @(item.ExpiresAt is null ? "Set date" : "Change date")
+                                    </MudButton>
+                                }
+                                @if (item.Action is { } action)
+                                {
+                                    @if (action.TopLevelOnly)
+                                    {
+                                        <Rigging.Web.Components.Tokens.TopLevelOnly @key="action.Href">
+                                            <ChildContent><MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Href="@action.Href">@action.Label</MudButton></ChildContent>
+                                            <Otherwise><MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Href="@action.Href" Target="_blank" rel="noopener">@action.Label</MudButton></Otherwise>
+                                        </Rigging.Web.Components.Tokens.TopLevelOnly>
+                                    }
+                                    else
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Href="@action.Href">@action.Label</MudButton>
+                                    }
+                                }
+                            </div>
+                            @if (item.StepList.Count > 0 && status is not ExpiryStatus.Ok)
+                            {
+                                <details class="rg-small">
+                                    <summary>What to do</summary>
+                                    <ol class="rg-steps">
+                                        @foreach (var step in item.StepList)
+                                        {
+                                            <li>@step</li>
+                                        }
+                                    </ol>
+                                </details>
+                            }
+                        </td>
+                    </tr>
+                    @if (_editing == item.Key)
+                    {
+                        <tr @key="item.Key + ' '">
+                            <td colspan="7">
+                                <div class="rg-actions">
+                                    <MudTextField T="string" @bind-Value="_date" Label="Date" InputType="InputType.Date" Variant="Variant.Outlined"
+                                                  Margin="Margin.Dense" Error="@(_dateError is not null)" ErrorText="@_dateError" />
+                                    <MudSelect T="ExpiryDateKind" @bind-Value="_kind" Label="It" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                        <MudSelectItem Value="ExpiryDateKind.Expires">expires on this date</MudSelectItem>
+                                        <MudSelectItem Value="ExpiryDateKind.RotateBy">should be replaced by this date</MudSelectItem>
+                                    </MudSelect>
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving" OnClick="() => SaveAsync(item)">Save</MudButton>
+                                    @if (item.ExpiresAt is not null)
+                                    {
+                                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_saving" OnClick="() => ClearAsync(item)">Clear date</MudButton>
+                                    }
+                                    <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="() => _editing = null">Cancel</MudButton>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+
+}
+
+@if (_report is { Notes.Count: > 0 })
+{
+    <details class="rg-notes mt-2" open="@(_report.Items.Count == 0)">
+        <summary>@Format.Count(_report.Notes.Count, "note") from the last check</summary>
+        <ul class="rg-reasons">
+            @foreach (var note in _report.Notes)
+            {
+                <li>@note</li>
+            }
+        </ul>
+    </details>
+}
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _cts = new();
+    private ExpiryReport? _report;
+    private string? _error;
+    private bool _checking, _saving;
+    private string? _editing;
+    private string? _date;
+    private string? _dateError;
+    private ExpiryDateKind _kind;
+
+    private string Subtitle => _report is null
+        ? "Certificates and secrets, and when they run out."
+        : $"Checked {Format.Ago(_report.ComputedAt, Time.GetUtcNow())}. Certificates are checked every hour.";
+
+    protected override void OnInitialized() => _report = Expiry.Latest;
+
+    // The first list can take a few seconds (it asks agents), so only once the page is live.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _report is not null)
+        {
+            return;
+        }
+
+        await LoadAsync(ct => Expiry.GetAsync(ct));
+    }
+
+    private async Task CheckAsync()
+    {
+        _checking = true;
+        try
+        {
+            await LoadAsync(ct => Expiry.RefreshAsync(probe: true, ct));
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    private async Task LoadAsync(Func<CancellationToken, Task<ExpiryReport>> load)
+    {
+        try
+        {
+            _report = await load(_cts.Token);
+            _error = null;
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            _error = "Rigging couldn't check just now. It tries again every hour, or use Check now.";
+            _report ??= Expiry.Latest;
+        }
+
+        StateHasChanged();
+    }
+
+    private void Edit(ExpiryItem item)
+    {
+        _editing = item.Key;
+        _date = (item.ExpiresAt ?? Time.GetUtcNow().AddDays(90)).UtcDateTime.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        _kind = item.DateKind;
+        _dateError = null;
+    }
+
+    private async Task SaveAsync(ExpiryItem item)
+    {
+        if (!DateOnly.TryParseExact(_date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+        {
+            _dateError = "Choose a date.";
+            return;
+        }
+
+        await ChangeAsync(actor => Expiry.SetDateAsync(item.Key, date, _kind, actor, _cts.Token));
+    }
+
+    private Task ClearAsync(ExpiryItem item) => ChangeAsync(actor => Expiry.ClearDateAsync(item.Key, actor, _cts.Token));
+
+    private async Task ChangeAsync(Func<Rigging.Web.Engine.Actor, Task<Rigging.Web.Engine.ServiceResult>> change)
+    {
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor(ExpiryView.Path), forceLoad: true);
+            return;
+        }
+
+        _saving = true;
+        try
+        {
+            var result = await change(actor);
+            if (result.Ok)
+            {
+                (_editing, _dateError) = (null, null);
+                _report = Expiry.Latest;
+                Snackbar.Add(result.Message, Severity.Success);
+            }
+            else
+            {
+                _dateError = result.Message;
+            }
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            // The page closed.
+        }
+        catch (Exception)
+        {
+            _dateError = "Rigging couldn't save that just now. Try again.";
+            _report = Expiry.Latest ?? _report;
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    // Cancelled, not disposed: work still finishing after the page closed reads the token.
+    public void Dispose() => _cts.Cancel();
+}

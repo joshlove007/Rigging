@@ -1,6 +1,6 @@
 # Plan: certificates and secrets
 
-Status: agreed direction, not started. Tracked in
+Status: agreed direction, stage 1 in progress. Tracked in
 [issue #93](https://github.com/joshlove007/Rigging/issues/93).
 
 ## Goal
@@ -62,6 +62,17 @@ Each stage is useful on its own.
 | 3 | Built-in proxy, so no NAS proxy is needed |
 | 4 | Automatic secret rotation |
 | 5 | Old scripts retired |
+
+### Stage 1 progress
+
+- **Inventory and warnings: built.** **Settings > Expiring** lists the certificates served on every app's web address
+  and on Rigging's own, sign-in providers' secrets and certificates, API tokens, enrollment codes, and every connection
+  secret (with a date an admin sets by hand). It warns once at 30 (21 for certificates), 14 and 3 days and when
+  expired, on the overview, the app's page and in the audit log. Each source is a small adapter (`IExpirySource`), so the secure store adds one that
+  reads the metadata its agent reports. How it works for users: [configuration.md](configuration.md#certificates-and-secrets-that-expire).
+- **Secure store:** in progress separately.
+- **Events:** the warnings become Logbook events (`io.rigging.expiry.warning.v1`, proposed in
+  [design-events.md](design-events.md)) once Rigging sends events at all.
 
 ## Safety
 

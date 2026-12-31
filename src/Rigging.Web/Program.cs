@@ -20,6 +20,7 @@ builder.Services.AddWiring();
 builder.AddAgents();
 builder.AddStatus();
 builder.Services.AddEngine();
+builder.AddExpiry();
 builder.AddRiggingWeb();
 builder.AddRiggingApi();
 

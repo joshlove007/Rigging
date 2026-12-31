@@ -268,46 +268,15 @@ public sealed partial class StatusService(
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var hosts = await db.Hosts.AsNoTracking().Where(h => !h.Removed).OrderBy(h => h.Name)
-            .Select(h => new { h.Id, h.Name }).ToListAsync(ct);
+        var (hosts, inventories, readNotes) = await ReadInventoriesAsync(db, ct);
         var hostIds = hosts.Select(h => h.Id).ToList();
-        var records = await db.Inventories.AsNoTracking().Where(i => hostIds.Contains(i.HostId))
-            .ToDictionaryAsync(i => i.HostId, StringComparer.Ordinal, ct);
-        var wirings = await HostWirings.GetAllAsync(db, ct);
         var expected = await PublicAddressSettings.GetAsync(db, ct);
-
-        var notes = new List<string>();
-        var inventories = new List<HostInventory>();
-        foreach (var host in hosts)
-        {
-            if (!records.TryGetValue(host.Id, out var record))
-            {
-                notes.Add($"{host.Name} hasn't reported its containers yet.");
-                continue;
-            }
-
-            if (ReadSnapshot(record.SnapshotJson) is not { } snapshot)
-            {
-                notes.Add($"Rigging couldn't read the containers {host.Name} reported last.");
-                continue;
-            }
-
-            var wiring = wirings.GetValueOrDefault(host.Id) ?? HostWiring.None;
-            inventories.Add(new HostInventory(host.Id, snapshot, wiring.Addresses, wiring.RunsEdge, wiring.EdgeContainer));
-
-            // A network in public space with no container on it shows on no app, so it's said here.
-            var attached = snapshot.Containers.SelectMany(c => c.Networks).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
-            notes.AddRange(PublicSubnets.Find(snapshot.Networks, wiring.Addresses)
-                .Where(p => !attached.Contains(p.Network))
-                .Select(p => $"On {host.Name}, Docker network {p.Network} uses {p.Subnet}, which is public internet address space. " +
-                    $"{PublicSubnets.Impact(p)}."));
-        }
+        var notes = new List<string>(readNotes);
 
         var (homePort, homePortState) = await ReadHomePortAsync(scope.ServiceProvider, db, ct);
         var names = AppStatusEngine.HostNamesToCheck(inventories, homePort, new StatusOptions(time.GetUtcNow()));
 
-        // Probe from the edge host when it's connected (it sees what the gate serves), otherwise from any connected host.
-        var prober = inventories.Where(i => i.IsEdgeHost).Select(i => i.HostId).Concat(hostIds).FirstOrDefault(probes.IsConnected);
+        var prober = Prober(inventories, hostIds, probes.IsConnected);
         if (names.Count > 0 && prober is null)
         {
             notes.Add("No agent is connected, so certificates weren't checked.");
@@ -350,6 +319,55 @@ public sealed partial class StatusService(
             .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
             .ToList();
         return new StatusReport(now, rows, hosts.Count, homePortState, notes);
+    }
+
+    /// <summary>
+    /// The host whose agent checks certificates: the edge host when it's connected (it sees what the gate serves),
+    /// otherwise any connected host; null when none is.
+    /// </summary>
+    internal static string? Prober(IEnumerable<HostInventory> inventories, IEnumerable<string> hostIds, Func<string, bool> isConnected) =>
+        inventories.Where(i => i.IsEdgeHost).Select(i => i.HostId).Concat(hostIds).FirstOrDefault(isConnected);
+
+    /// <summary>The paired hosts (by name), the inventories that could be read, and a note for each one that couldn't.</summary>
+    internal static async Task<(IReadOnlyList<(string Id, string Name)> Hosts, IReadOnlyList<HostInventory> Inventories, IReadOnlyList<string> Notes)>
+        ReadInventoriesAsync(RiggingDb db, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var hosts = (await db.Hosts.AsNoTracking().Where(h => !h.Removed).OrderBy(h => h.Name)
+            .Select(h => new { h.Id, h.Name }).ToListAsync(ct)).Select(h => (h.Id, h.Name)).ToList();
+        var hostIds = hosts.Select(h => h.Id).ToList();
+        var records = await db.Inventories.AsNoTracking().Where(i => hostIds.Contains(i.HostId))
+            .ToDictionaryAsync(i => i.HostId, StringComparer.Ordinal, ct);
+        var wirings = await HostWirings.GetAllAsync(db, ct);
+
+        var notes = new List<string>();
+        var inventories = new List<HostInventory>();
+        foreach (var host in hosts)
+        {
+            if (!records.TryGetValue(host.Id, out var record))
+            {
+                notes.Add($"{host.Name} hasn't reported its containers yet.");
+                continue;
+            }
+
+            if (ReadSnapshot(record.SnapshotJson) is not { } snapshot)
+            {
+                notes.Add($"Rigging couldn't read the containers {host.Name} reported last.");
+                continue;
+            }
+
+            var wiring = wirings.GetValueOrDefault(host.Id) ?? HostWiring.None;
+            inventories.Add(new HostInventory(host.Id, snapshot, wiring.Addresses, wiring.RunsEdge, wiring.EdgeContainer));
+
+            // A network in public space with no container on it shows on no app, so it's said here.
+            var attached = snapshot.Containers.SelectMany(c => c.Networks).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+            notes.AddRange(PublicSubnets.Find(snapshot.Networks, wiring.Addresses)
+                .Where(p => !attached.Contains(p.Network))
+                .Select(p => $"On {host.Name}, Docker network {p.Network} uses {p.Subnet}, which is public internet address space. " +
+                    $"{PublicSubnets.Impact(p)}."));
+        }
+
+        return (hosts, inventories, notes);
     }
 
     /// <summary>The stored snapshot, or null when it isn't JSON or lacks a field the status needs.</summary>
