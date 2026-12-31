@@ -50,8 +50,8 @@
         <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
             <ActivatorContent>
                 <MudButton Color="Color.Inherit" aria-label="Account" OnClick="@context.ToggleAsync">
-                    <UserAvatar Picture="@_picture" Name="@_userName" Size="Size.Small" Class="mr-2" />
-                    @_userName
+                    <UserAvatar Picture="@_picture" Name="@_userName" Size="Size.Small" Class="rg-account-avatar mr-2" />
+                    <span class="rg-account-name">@_userName</span>
                 </MudButton>
             </ActivatorContent>
             <ChildContent>

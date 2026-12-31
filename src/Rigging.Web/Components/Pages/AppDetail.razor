@@ -489,7 +489,7 @@ else
                             Logs in Arcane:
                             @foreach (var (name, address) in logs)
                             {
-                                <a class="ml-2" href="@address" target="_blank" rel="noopener noreferrer" aria-label="@($"Logs of {name} in Arcane")">@name</a>
+                                <a class="ml-2 mud-primary-text" href="@address" target="_blank" rel="noopener noreferrer" aria-label="@($"Logs of {name} in Arcane")">@name</a>
                             }
                         </p>
                     }
@@ -615,7 +615,7 @@ else
             </p>
             @if (AppBackup is { Data.Count: > 0 } backed)
             {
-                <ul class="rg-mounts">
+                <ul class="rg-mounts rg-backup-list">
                     @foreach (var data in backed.Data)
                     {
                         <li>

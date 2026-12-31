@@ -54,7 +54,7 @@
                                                 <div class="rg-muted rg-small">Issued by @issuer</div>
                                             }
                                         </td>
-                                        <td data-label="Names" class="rg-small rg-wrap">@(row.Names.Count > 0 ? string.Join(", ", row.Names) : "–")</td>
+                                        <td data-label="Names" class="rg-small rg-names">@(row.Names.Count > 0 ? string.Join(", ", row.Names) : "–")</td>
                                         <td data-label="Expires" class="rg-nowrap">@(row.Certificate.NotAfter is { } at ? at.UtcDateTime.ToString("d MMM yyyy", CultureInfo.InvariantCulture) : "–")</td>
                                         <td data-label="Status">
                                             <StatusBadge Status="@ToneOf(row.Health)" Label="@row.Label" />
