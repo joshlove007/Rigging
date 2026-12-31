@@ -34,6 +34,8 @@
     <Content Remove="Status\Catalog\known-apps.json" />
     <EmbeddedResource Include="Status\Catalog\known-apps.json" LogicalName="Rigging.Web.Status.Catalog.known-apps.json" />
     <EmbeddedResource Include="wwwroot\rigging-logo.svg" LogicalName="Rigging.Web.Dock.icon.svg" />
+    <EmbeddedResource Include="Agents\allow-start-stop.sh" LogicalName="Rigging.Web.Agents.allow-start-stop.sh" />
+    <EmbeddedResource Include="Agents\allow-start-stop.ps1" LogicalName="Rigging.Web.Agents.allow-start-stop.ps1" />
   </ItemGroup>
 
 </Project>
