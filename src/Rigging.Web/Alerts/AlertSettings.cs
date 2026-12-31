@@ -19,6 +19,8 @@ internal sealed record AlertSettings
     /// <summary>Events that can be switched off. Tier 0 (<see cref="Alert.IsTier0"/>) is always sent.</summary>
     public bool ExpiryWarning { get; init; } = true;
 
+    public bool ContainerProblem { get; init; } = true;
+
     public EmailChannel Email { get; init; } = new();
 
     public WebhookChannel Webhook { get; init; } = new();
@@ -30,6 +32,7 @@ internal sealed record AlertSettings
     public bool IsOn(AlertEvent kind) => Alert.IsTier0(kind) || kind switch
     {
         AlertEvent.ExpiryWarning => ExpiryWarning,
+        AlertEvent.ContainerProblem => ContainerProblem,
         _ => true,
     };
 
@@ -226,7 +229,7 @@ internal sealed class AlertSettingsStore(IServiceScopeFactory scopes, IDataProte
         if (settings.Webhook.Enabled) channels.Add($"webhook at {settings.Webhook.Host}");
         if (settings.Ntfy.Enabled) channels.Add($"ntfy at {AlertNetwork.HostOf(settings.Ntfy.Server)}");
         return (channels.Count == 0 ? "no channel" : string.Join(", ", channels))
-            + $"; expiry {(settings.ExpiryWarning ? "on" : "off")}";
+            + $"; expiry {(settings.ExpiryWarning ? "on" : "off")}; containers {(settings.ContainerProblem ? "on" : "off")}";
     }
 
     internal static AlertSettings Parse(string json)
