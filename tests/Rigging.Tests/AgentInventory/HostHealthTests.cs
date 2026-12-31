@@ -58,12 +58,12 @@ public sealed class HostHealthTests
     {
         var reader = new HostHealthReader(_ => null, _ => (1 * GB, 2 * GB));
 
-        var health = reader.Read(new DockerSystemInfo { MemTotal = 8 * GB, SystemTime = "2026-12-30T10:00:00.123456789Z", DockerRootDir = "/volume1/@docker" }, new Dictionary<string, string>());
+        var health = reader.Read(new DockerSystemInfo { MemTotal = 8 * GB, SystemTime = "2026-12-30T10:00:00.123456789Z", DockerRootDir = "/path/to/docker-data" }, new Dictionary<string, string>());
 
         Assert.Equal("/", Assert.Single(health.Disks).Path);
         Assert.Equal(8 * GB, health.MemoryTotalBytes);
         Assert.Null(health.MemoryAvailableBytes);
-        Assert.Equal("/volume1/@docker", health.DockerRootDir);
+        Assert.Equal("/path/to/docker-data", health.DockerRootDir);
         Assert.Equal(new DateTimeOffset(2026, 12, 30, 10, 0, 0, TimeSpan.Zero), health.DockerTime?.AddTicks(-(health.DockerTime.Value.Ticks % TimeSpan.TicksPerSecond)));
     }
 
@@ -126,22 +126,22 @@ public sealed class HostHealthTests
     [Fact]
     public void A_big_disk_with_under_a_gigabyte_left_is_almost_full()
     {
-        var disk = HostHealthCheck.Disk(new DiskSpace("/", "/volume1/@docker", GB / 2, 20 * GB, true));
+        var disk = HostHealthCheck.Disk(new DiskSpace("/", "/path/to/docker-data", GB / 2, 20 * GB, true));
 
         Assert.Equal(Tone.Bad, disk.Tone);
-        Assert.Equal("Docker's data folder (/volume1/@docker) is almost full", disk.Title);
+        Assert.Equal("Docker's data folder (/path/to/docker-data) is almost full", disk.Title);
     }
 
     [Fact]
     public void Attention_gets_only_the_problems_worst_first_with_a_link_to_the_host()
     {
         var facts = new HostFacts("0.1.0", "Linux", "x64", "24.0.2", null, null, DateTimeOffset.UnixEpoch,
-            new HostHealth([new("/", null, 50 * GB, 100 * GB, true), new("/state", "/volume1/docker", GB / 4, 100 * GB, false)],
+            new HostHealth([new("/", null, 50 * GB, 100 * GB, true), new("/state", "/path/to/docker", GB / 4, 100 * GB, false)],
                 16 * GB, 8 * GB, null, null));
 
         var issues = HostHealthCheck.Issues("h1", "nas", facts, new AgentClock(TimeSpan.FromSeconds(2), DateTimeOffset.UnixEpoch), connected: true).ToList();
 
-        Assert.Equal(["nas: /volume1/docker is almost full", "nas: Docker 24.0.2 is end of life"], issues.Select(i => i.Title));
+        Assert.Equal(["nas: /path/to/docker is almost full", "nas: Docker 24.0.2 is end of life"], issues.Select(i => i.Title));
         Assert.Equal((Tone.Bad, Tone.Warn), (issues[0].Tone, issues[1].Tone));
         Assert.All(issues, i => Assert.Equal(Links.Host("h1"), i.Href));
         Assert.Empty(HostHealthCheck.Issues("h1", "nas", null, null, connected: false));
