@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
@@ -5,6 +6,7 @@ using Rigging.Contracts.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
+using Rigging.Web.Expiry;
 using Rigging.Web.HomePort;
 using Rigging.Web.Settings;
 
@@ -14,13 +16,37 @@ namespace Rigging.Web.Connections;
 /// <param name="Key">Says which one for saving, testing and deleting.</param>
 /// <param name="HostId">The host whose agent keeps it; null when Rigging itself does (portals).</param>
 /// <param name="Values">Secrets are only <see cref="SettingValue.Masked"/>.</param>
+/// <param name="Check">The last time Rigging tried it, since Rigging started or it was last saved; null when it hasn't.</param>
+/// <param name="Store">
+/// The state of the secret store on the agent that keeps it, when that store is locked or damaged and this connection
+/// has a secret the agent can't read because of it; null otherwise.
+/// </param>
 public sealed record ConnectionInfo(
     string Key, ConnectionKind Kind, string Provider, string Name, string? HostId, string? HostName,
-    bool Configured, string? Problem, IReadOnlyDictionary<string, SettingValue> Values)
+    bool Configured, string? Problem, IReadOnlyDictionary<string, SettingValue> Values,
+    ConnectionCheck? Check = null, string? Store = null)
 {
     /// <summary>Comes with another connection, so it isn't edited or deleted on its own.</summary>
     public bool Derived => ProviderCatalog.Find(Provider)?.Derived == true;
+
+    /// <summary>Its secrets can't be used until the host's secret store is unlocked or restored.</summary>
+    public bool Locked => Store is not null;
+
+    /// <summary>Set up and not known to fail: what the setup checklist and the settings overview count.</summary>
+    public bool Works => Configured && !Locked && Check is not { Ok: false };
+
+    /// <summary>What to do about a locked or damaged store, in a sentence, or null.</summary>
+    public string? StoreProblem => Store switch
+    {
+        null => null,
+        SecretStoreStates.Damaged =>
+            $"The secret store on {HostName} is damaged, so this connection's secrets can't be read. Restore it on the host page.",
+        _ => $"The secret store on {HostName} is locked, so this connection's secrets can't be read. Unlock it on the host page.",
+    };
 }
+
+/// <summary>What happened when Rigging last tried a saved connection.</summary>
+public sealed record ConnectionCheck(bool Ok, string Message, DateTimeOffset At);
 
 /// <summary>A host that connections can be added to.</summary>
 public sealed record ConnectionHost(string HostId, string Name, bool Connected, bool CanReceiveSecrets, string? Problem);
@@ -48,6 +74,11 @@ public sealed partial class ConnectionsService
 
     public static IReadOnlyList<ProviderType> Providers => ProviderCatalog.All;
 
+    // The last try of each saved connection, by key, and the tries running now. Kept in memory: after a restart a
+    // connection is "not checked" until it's tried again.
+    private readonly ConcurrentDictionary<string, ConnectionCheck> _checks = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<Task<ConnectionCheck>>> _checking = new(StringComparer.Ordinal);
+
     public async Task<ConnectionsList> ListConnectionsAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -74,8 +105,69 @@ public sealed partial class ConnectionsService
 
         var list = await hosts.ListAsync(db, ct);
         var read = await Task.WhenAll(list.Select(h => ReadListAsync(h, ct)));
-        connections.AddRange(read.SelectMany(r => r.Connections));
-        return new(connections, [.. read.Select(r => r.Host)]);
+        var (stores, _) = await StoreExpirySource.ReadStoresAsync(db, ct);
+        var shut = stores.Where(s => s.Store.State is SecretStoreStates.Locked or SecretStoreStates.Damaged)
+            .ToDictionary(s => s.HostId, s => s.Store.State, StringComparer.Ordinal);
+        connections.AddRange(read.SelectMany(r => r.Connections).Select(c => WithStore(c, shut)));
+        return new([.. connections.Select(WithCheck)], [.. read.Select(r => r.Host)]);
+    }
+
+    // A secret the agent reports as not set may only be out of reach in a locked store, so it isn't "missing" then.
+    private static ConnectionInfo WithStore(ConnectionInfo connection, Dictionary<string, string> shut) =>
+        connection.HostId is { } hostId && shut.TryGetValue(hostId, out var state)
+            && ProviderCatalog.Find(connection.Provider)?.Fields.Any(f => f.Secret && connection.Values.GetValueOrDefault(f.Key)?.Value is null) == true
+            ? connection with { Store = state }
+            : connection;
+
+    // The gate comes with its portal, so the portal's try speaks for it.
+    private ConnectionInfo WithCheck(ConnectionInfo connection) =>
+        _checks.TryGetValue(CheckKey(connection.Key), out var check) ? connection with { Check = check } : connection;
+
+    private static string CheckKey(string key) =>
+        key.StartsWith($"{Local}/", StringComparison.Ordinal) && key.EndsWith(GateSuffix, StringComparison.Ordinal) ? key[..^GateSuffix.Length] : key;
+
+    /// <summary>
+    /// Tries a saved connection as it's saved (what's in effect, compose file included) and remembers the result for
+    /// the pages. A try of the same connection that's already running is shared.
+    /// </summary>
+    public async Task<ConnectionCheck> CheckAsync(ConnectionInfo connection, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var key = CheckKey(connection.Key);
+        var provider = connection.Provider == ProviderCatalog.HomePortGate ? ProviderCatalog.HomePort : connection.Provider;
+        Lazy<Task<ConnectionCheck>>? mine = null;
+        mine = new(() => Task.Run(async () =>
+        {
+            try
+            {
+                // Its own time limit, not the page's: a page that closes mustn't leave the try half done.
+                var reply = await TestConnectionAsync(
+                    new ConnectionDraft(provider, connection.Name, new Dictionary<string, string>(), Key: key), CancellationToken.None);
+                var check = new ConnectionCheck(reply.Ok, reply.Message, time.GetUtcNow());
+                // Saved or removed meanwhile: this try was of what was there before, so it isn't kept.
+                if (_checking.TryGetValue(key, out var current) && ReferenceEquals(current, mine))
+                {
+                    _checks[key] = check;
+                }
+
+                return check;
+            }
+            finally
+            {
+                _checking.TryRemove(new KeyValuePair<string, Lazy<Task<ConnectionCheck>>>(key, mine!));
+            }
+        }));
+        return await _checking.GetOrAdd(key, mine).Value.WaitAsync(ct);
+    }
+
+    // After a save or a removal, what was tried before says nothing about the connection now.
+    private void Forget(string? key)
+    {
+        if (key is not null)
+        {
+            _checking.TryRemove(key, out _);
+            _checks.TryRemove(key, out _);
+        }
     }
 
     /// <summary>Adds or changes a connection. The reply's <see cref="ConnectionReply.Id"/> is its key.</summary>
@@ -122,7 +214,9 @@ public sealed partial class ConnectionsService
         }
 
         status.MarkStale();
-        return reply with { Id = reply.Id is { } saved ? $"{hostId}/{saved}" : null };
+        var savedKey = reply.Id is { } saved ? $"{hostId}/{saved}" : null;
+        Forget(savedKey);
+        return reply with { Id = savedKey };
     }
 
     /// <summary>Tries the connection with what was typed, plus saved secrets where nothing was typed.</summary>
@@ -177,6 +271,7 @@ public sealed partial class ConnectionsService
             }
 
             status.MarkStale();
+            Forget(key);
             return new(true, "Removed.");
         }
 
@@ -189,6 +284,7 @@ public sealed partial class ConnectionsService
         await db.SaveChangesAsync(ct);
         var reply = await AskConnectionAsync(hostId, AgentOps.ConnectionsDelete, new ConnectionIdArgs(id), ct);
         status.MarkStale();
+        Forget(key);
         return reply;
     }
 
@@ -205,6 +301,11 @@ public sealed partial class ConnectionsService
         if (id == Portals.DefaultId)
         {
             var saved = await SaveHomePortAsync(text, token, clear, actor, ct);
+            if (saved.Ok)
+            {
+                Forget($"{Local}/{id}");
+            }
+
             return new(saved.Ok, saved.Message, $"{Local}/{id}");
         }
 
@@ -231,6 +332,7 @@ public sealed partial class ConnectionsService
         }
 
         status.MarkStale();
+        Forget($"{Local}/{id}");
         return new(true, "Saved.", $"{Local}/{id}");
     }
 

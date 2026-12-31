@@ -448,6 +448,11 @@ else
                     else if (app.Address.State == AddressState.Unknown)
                     {
                         <span class="rg-muted">Unknown. @app.Address.Text</span>
+                        @if (app.Address.EdgeUnknown)
+                        {
+                            <div><MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Class="mt-1"
+                                            Href="@($"{Links.Host(app.HostId)}#network")">Name HomePort's container</MudButton></div>
+                        }
                     }
                     else
                     {
@@ -518,6 +523,10 @@ else
                     {
                         <div>Port @string.Join(", ", ports) on @row.HostName</div>
                         <div class="rg-small rg-muted">Add the host's IP address on its <a href="@Links.Host(app.HostId)">host page</a> to get a link.</div>
+                    }
+                    else if (AppFacts.HostOnlyPorts(row.Containers) is { Count: > 0 } hostOnly)
+                    {
+                        <span class="rg-muted">Not from your network. @AppFacts.HostOnlyText(hostOnly)</span>
                     }
                     else
                     {

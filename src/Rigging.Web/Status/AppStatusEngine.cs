@@ -104,15 +104,50 @@ public static class AppStatusEngine
             return new AddressStatus(AddressState.Unknown, hosts, hosts.Count > 0 ? $"{string.Join(", ", hosts)}; {why}" : why);
         }
 
-        var unknown = matches.Where(m => m.Kind == GateMatchKind.Unknown).Select(m => m.Reason).ToList();
+        var unknown = matches.Where(m => m.Kind == GateMatchKind.Unknown).ToList();
         if (unknown.Count > 0)
         {
-            return new AddressStatus(AddressState.Unknown, hosts, string.Join("; ", unknown));
+            return new AddressStatus(AddressState.Unknown, hosts, Unknown(unknown), unknown.Any(m => m.EdgeUnknown),
+                [.. unknown.Select(m => m.Gate)]);
         }
 
         return hosts.Count > 0
             ? new AddressStatus(AddressState.Known, hosts, string.Join(", ", hosts))
             : new AddressStatus(AddressState.None, [], "No HomePort route points at this app");
+    }
+
+    /// <summary>
+    /// Why routes may lead here, each cause said once: "3 HomePort routes might lead here (a, b, c), but Rigging doesn't
+    /// know HomePort's edge container on this host, so it can't tell where they go. Name it on the host page." One
+    /// route keeps its own sentence; routes with another doubt each get theirs.
+    /// </summary>
+    internal static string Unknown(IReadOnlyList<GateMatch> unknown)
+    {
+        if (unknown.Count == 1)
+        {
+            return unknown[0].Reason;
+        }
+
+        var edge = unknown.Where(m => m.EdgeUnknown && m.Doubt is not null).ToList();
+        var parts = new List<string>();
+        if (edge.Count > 1)
+        {
+            parts.Add($"{edge.Count} HomePort routes might lead here ({Names(edge)}), but Rigging doesn't know HomePort's edge container "
+                + "on this host, so it can't tell where they go. Name it on the host page");
+        }
+
+        foreach (var group in unknown.Except(edge.Count > 1 ? edge : []).GroupBy(m => m.Doubt ?? m.Reason, StringComparer.Ordinal))
+        {
+            var same = group.ToList();
+            parts.Add(same.Count == 1 || group.Key == same[0].Reason
+                ? string.Join("; ", same.Select(m => m.Reason).Distinct(StringComparer.Ordinal))
+                : $"{same.Count} HomePort routes might lead here ({Names(same)}); {group.Key}");
+        }
+
+        return string.Join(". ", parts);
+
+        static string Names(IEnumerable<GateMatch> matches) =>
+            string.Join(", ", matches.Select(m => $"{m.Gate.Host}{m.Gate.PathPrefix?.TrimEnd('/')}").Distinct(StringComparer.Ordinal));
     }
 
     private static RouteStatus Route(AddressStatus address, List<GateApp> routes)

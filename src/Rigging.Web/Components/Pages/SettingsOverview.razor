@@ -163,7 +163,6 @@ else
     {
         var zones = Zones();
         var managers = Managers();
-        var routes = _report?.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).Distinct().Count() ?? 0;
         var dns = HostTile(zones.Count, $"Zones: {string.Join(", ", zones)}", "No DNS zone yet.");
         yield return new("DNS providers", Icons.Material.Outlined.Public, dns.State, dns.Tone, dns.Detail, "/settings/dns");
         var arcane = HostTile(managers.Count, $"Arcane on {string.Join(", ", managers)}", "No Arcane yet.");
@@ -176,7 +175,9 @@ else
             portals.Count == 0 ? "No homepage connected." : string.Join(", ", portals.Select(p => p.Values.GetValueOrDefault("url")?.Value)),
             "/settings/portals");
         yield return new("Reverse proxies", Icons.Material.Outlined.AltRoute, state, tone,
-            portals.Count == 0 ? "HomePort's gate, once HomePort is connected." : $"HomePort's gate: {Format.Count(routes, "route")}",
+            portals.Count == 0 ? "HomePort's gate, once HomePort is connected."
+                : _report is null ? "HomePort's gate."
+                : $"HomePort's gate: {GateRouteText.Summary(_report)}",
             "/settings/proxies");
     }
 

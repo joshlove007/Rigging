@@ -70,8 +70,17 @@ else
         </a>
         <a class="rg-stat" href="#reachable">
             <span class="rg-stat-label">Web addresses</span>
-            <span class="rg-stat-value">@published.Count</span>
-            <span class="rg-stat-note">@(Report.HomePort.Configured ? "behind HomePort's gate" : "connect HomePort to see")</span>
+            @if (!Report.HomePort.Configured || Report.GateRoutes is null)
+            {
+                @* Not 0: Rigging can't tell how many there are. *@
+                <span class="rg-stat-value">–</span>
+                <span class="rg-stat-note @(Report.HomePort.Configured ? "rg-text-warn" : "")">@(Report.HomePort.Configured ? "unknown: HomePort can't be read" : "connect HomePort to see")</span>
+            }
+            else
+            {
+                <span class="rg-stat-value">@published.Count</span>
+                <span class="rg-stat-note">behind HomePort's gate@(GateRouteText.Unmatched(Report) is > 0 and var other ? $", {other} more not matched to an app" : "")</span>
+            }
         </a>
         <a class="rg-stat" href="@ExpiryView.Path">
             <span class="rg-stat-label">Next certificate expiry</span>
@@ -147,7 +156,15 @@ else
 
     <section class="rg-panel mt-4" aria-labelledby="reachable">
         <h2 id="reachable" class="rg-panel-title">What's on the web</h2>
-        @if (published.Count == 0)
+        @if (published.Count == 0 && Report.HomePort.Configured && Report.GateRoutes is null)
+        {
+            <EmptyState Icon="@Icons.Material.Outlined.Public" Text="HomePort can't be read just now, so Rigging can't tell which apps have web addresses.">
+                <Action>
+                    <MudButton Href="/settings/portals" Variant="Variant.Outlined" Color="Color.Primary">Check the connection</MudButton>
+                </Action>
+            </EmptyState>
+        }
+        else if (published.Count == 0)
         {
             <EmptyState Icon="@Icons.Material.Outlined.Public" Text="@(Report.HomePort.Configured
                 ? "No app has a web address yet. Open an app and rig it."
@@ -271,13 +288,35 @@ else
         }
 
         var snapshot = await HomePort.FetchAsync(url, token, Closed);
-        var known = Report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).ToHashSet();
+        return Strays(Report, snapshot.GateApps ?? [], url);
+    }
+
+    /// <summary>
+    /// Gate routes that are down and lead to no app Rigging sees. A route that might lead to an app (Rigging can't tell,
+    /// often because HomePort's container isn't known) says so instead of "points at nothing".
+    /// </summary>
+    internal static IReadOnlyList<Issue> Strays(StatusReport report, IEnumerable<GateApp> gateApps, Uri homePort)
+    {
+        var known = report.Apps.SelectMany(a => a.Status.Route.Routes).Select(r => (r.Host, r.PathPrefix)).ToHashSet();
+        var maybe = new Dictionary<(string, string?), AppStatus>();
+        foreach (var app in report.Apps.Select(a => a.Status))
+        {
+            foreach (var gate in app.Address.Maybe ?? [])
+            {
+                maybe.TryAdd((gate.Host, gate.PathPrefix), app);
+            }
+        }
+
         return
         [
-            .. (snapshot.GateApps ?? [])
+            .. gateApps
                 .Where(g => g is { Enabled: true, Health: GateHealth.Unhealthy } && !known.Contains((g.Host, g.PathPrefix)))
-                .Select(g => new Issue(Tone.Warn, $"{AppFacts.RouteName(g.Host, g.PathPrefix)} points at nothing that answers",
-                    $"HomePort sends it to {g.Upstream}, which is down and isn't an app Rigging sees.", url.AbsoluteUri, "Open HomePort")),
+                .Select(g => maybe.TryGetValue((g.Host, g.PathPrefix), out var app)
+                    ? new Issue(Tone.Warn, $"Rigging can't tell where {AppFacts.RouteName(g.Host, g.PathPrefix)} leads",
+                        $"HomePort sends it to {g.Upstream}, which doesn't answer. It may be {app.Name}{(app.HostName is { } host ? $" on {host}" : "")}, but Rigging can't confirm it.",
+                        Links.App(app.HostId, app.AppId, "access"), "See why")
+                    : new Issue(Tone.Warn, $"{AppFacts.RouteName(g.Host, g.PathPrefix)} points at nothing that answers",
+                        $"HomePort sends it to {g.Upstream}, which is down and isn't an app Rigging sees.", homePort.AbsoluteUri, "Open HomePort")),
         ];
     }
 }
