@@ -58,7 +58,7 @@ public sealed record AgentAlertTargetView(string Channel, string Destination, st
 /// <param name="TestSentAt">When the last test alert went out, if one did.</param>
 /// <param name="Warning">
 /// How the warning to the target in effect went, one of <see cref="AgentAlertWarnings"/>; null when there was none to
-/// warn. The change waits while it's still being sent.
+/// warn. The change takes effect 15 minutes after it's delivered, or without it only after a day.
 /// </param>
 public sealed record AgentAlertPendingView(
     AgentAlertTargetView? Target, DateTimeOffset RequestedAt, DateTimeOffset EffectiveAt, bool Tested, DateTimeOffset? TestSentAt,
@@ -69,7 +69,7 @@ public static class AgentAlertWarnings
     public const string Sending = "sending";
     public const string Delivered = "delivered";
 
-    /// <summary>It failed every try. The change still goes ahead after its cool-down: a dead target can't block a move away from it.</summary>
+    /// <summary>It failed every try. It's sent again every half hour; without it the change waits 24 hours, so a dead target can't block a move away from it for good.</summary>
     public const string Failed = "failed";
 }
 

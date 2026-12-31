@@ -11,8 +11,9 @@ namespace Rigging.Agent.Stacks;
 /// The agent's own container settings (docs/design-host-control.md A.3, A.4): the folders compose projects may live
 /// in, and the images an admin added to the protected list. Kept in a reserved secret-store entry, so only these ops
 /// change them. A widening change (a folder added, a protected image removed) is recorded with the agent's own time,
-/// alerted at once and applied only 15 minutes later; the control plane can't shorten that. Narrowing changes apply at
-/// once. Every change alerts.
+/// alerted at once and applied only 15 minutes later; the control plane can't shorten that. It's refused without a
+/// working alert target, and it only ever takes effect if its warning was delivered. Narrowing changes apply at once.
+/// Every change alerts.
 /// </summary>
 internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts alerts, TimeProvider time)
 {
@@ -24,7 +25,8 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
 
     private readonly Lock _gate = new();
 
-    internal sealed record Change(string Kind, string Value, DateTimeOffset RequestedAt);
+    /// <param name="Warning">How the warning went, one of <see cref="AgentAlertWarnings"/>.</param>
+    internal sealed record Change(string Kind, string Value, DateTimeOffset RequestedAt, string? Warning = null);
 
     internal sealed record State(
         IReadOnlyList<string> Folders, IReadOnlyList<string> Protected, IReadOnlyList<Change> Pending, bool WritesOn = false)
@@ -40,7 +42,7 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
     }
 
     public static IReadOnlyList<StackPendingChange> PendingOf(State state) =>
-        [.. state.Pending.Select(c => new StackPendingChange(c.Kind, c.Value, c.RequestedAt, c.RequestedAt + CoolDown))];
+        [.. state.Pending.Select(c => new StackPendingChange(c.Kind, c.Value, c.RequestedAt, c.RequestedAt + CoolDown, c.Warning))];
 
     /// <summary><c>stack.settings</c>. Stage 1 knows folders and protected images; writes come with stage 2.</summary>
     public StackReply Apply(StackSettingsArgs args)
@@ -55,7 +57,14 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
                     : "That isn't a container setting this agent knows.", StackCodes.NotAllowed);
         }
 
+        var widening = StackSettingKinds.IsWidening(args.Kind) && !args.Cancel;
+        if (widening && !alerts.IsWorking)
+        {
+            return new(false, "Set up this host's alert target and test it first (Settings > Alerts): a change like this is only made after a warning there.", StackCodes.NotAllowed);
+        }
+
         AgentAlert alert;
+        Change? warned = null;
         string message;
         try
         {
@@ -91,11 +100,11 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
                 }
                 else if (StackSettingKinds.IsWidening(args.Kind))
                 {
-                    pending.Add(new Change(args.Kind, value, now));
+                    warned = new Change(args.Kind, value, now, AgentAlertWarnings.Sending);
+                    pending.Add(warned);
                     Save(state with { Pending = pending });
                     var at = (now + CoolDown).UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture);
-                    alert = new("container setting widening asked for",
-                        $"{Words(args.Kind, value)}. It takes effect at {at} UTC unless it's cancelled in Rigging (Settings > Containers). If this wasn't you, cancel it and check who has admin access.");
+                    alert = Asked(warned);
                     message = $"Asked for. It takes effect at {at} UTC, 15 minutes from now on the agent's clock. A warning is going out to this host's alert target.";
                 }
                 else
@@ -111,19 +120,113 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
             return new(false, e is AgentRefusal ? e.Message : "The agent couldn't write its state folder.");
         }
 
-        alerts.Send(alert);
+        if (warned is null)
+        {
+            alerts.Send(alert);
+        }
+        else
+        {
+            Warn(warned, alert);
+        }
+
         return new(true, message);
     }
 
-    /// <summary>Applies widening changes whose 15 minutes have passed, and alerts that they're in effect.</summary>
+    /// <summary>
+    /// Run when the agent starts: a warning not marked as delivered or failed was lost with the last process, so it's
+    /// sent again, and that change's 15 minutes start over.
+    /// </summary>
+    public void Resume()
+    {
+        List<Change> again;
+        lock (_gate)
+        {
+            var state = Read();
+            var now = time.GetUtcNow();
+            again = [.. state.Pending.Where(c => c.Warning is null or AgentAlertWarnings.Sending)
+                .Select(c => c with { RequestedAt = now, Warning = AgentAlertWarnings.Sending })];
+            if (again.Count == 0)
+            {
+                return;
+            }
+
+            Save(state with { Pending = [.. state.Pending.Select(c => again.FirstOrDefault(a => a.Kind == c.Kind && a.Value == c.Value) ?? c)] });
+        }
+
+        foreach (var change in again)
+        {
+            Warn(change, Asked(change));
+        }
+    }
+
+    /// <summary>Applies a waiting change on time, without waiting for someone to ask about it.</summary>
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var resume = true;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                if (resume)
+                {
+                    Resume();
+                    resume = false;
+                }
+
+                await Task.Delay(TimeSpan.FromSeconds(30), time, ct);
+                Tick();
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or AgentRefusal or JsonException)
+            {
+                resume = false;
+            }
+        }
+    }
+
+    private static AgentAlert Asked(Change change) => new("container setting widening asked for",
+        $"{Words(change.Kind, change.Value)}. It takes effect at {(change.RequestedAt + CoolDown).UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)} UTC " +
+        "unless it's cancelled in Rigging (Settings > Containers). If this wasn't you, cancel it and check who has admin access.");
+
+    // The warning's result is written to the change it was about, if that's still the one waiting.
+    private void Warn(Change change, AgentAlert alert) => alerts.SendWarning(alert, delivered =>
+    {
+        lock (_gate)
+        {
+            var state = Read();
+            if (!state.Pending.Contains(change))
+            {
+                return;
+            }
+
+            var result = change with { Warning = delivered ? AgentAlertWarnings.Delivered : AgentAlertWarnings.Failed };
+            try
+            {
+                Save(state with { Pending = [.. state.Pending.Select(c => c == change ? result : c)] });
+            }
+            catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+            {
+                // It stays "sending", so it never takes effect; it's sent again when the agent restarts.
+            }
+        }
+    });
+
+    /// <summary>
+    /// Applies widening changes whose 15 minutes have passed and whose warning was delivered, and alerts that they're
+    /// in effect. Without a working alert target by then, nothing takes effect.
+    /// </summary>
     public void Tick()
     {
+        var working = alerts.IsWorking;
         List<Change> due;
         lock (_gate)
         {
             var state = Read();
             var now = time.GetUtcNow();
-            due = [.. state.Pending.Where(c => now >= c.RequestedAt + CoolDown)];
+            due = [.. state.Pending.Where(c => working && now >= c.RequestedAt + CoolDown && c.Warning == AgentAlertWarnings.Delivered)];
             if (due.Count == 0)
             {
                 return;
