@@ -88,6 +88,11 @@ else if (_run is not null)
                 {
                     <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="BackToFormAsync">Try again</MudButton>
                 }
+                else if (_run.Steps.Any(s => s.State == StepState.Warning))
+                {
+                    @* A run with a warning stays shown when you come back, so it needs a way on. *@
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="BackToFormAsync">@(_run.Unwire ? "Rig again" : "Done")</MudButton>
+                }
             </div>
         }
         else
