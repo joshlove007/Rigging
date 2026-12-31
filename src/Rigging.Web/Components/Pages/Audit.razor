@@ -20,7 +20,7 @@
     <RowTemplate>
         <MudTd DataLabel="When" Class="rg-nowrap"><LocalTime Value="@context.At.UtcDateTime" Exact="true" /></MudTd>
         <MudTd DataLabel="Who">@Who(context.Actor)</MudTd>
-        <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action)</span></MudTd>
+        <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action, context.Details)</span></MudTd>
         @{ var (details, id) = SplitDetails(context.Details); }
         <MudTd DataLabel="Details" Class="rg-wrap"><span title="@id">@details</span></MudTd>
         <MudTd DataLabel="From">@context.Address</MudTd>
@@ -166,6 +166,14 @@
     }
 
     internal static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;
+
+    /// <summary>As <see cref="Describe(string)"/>, but an app action or install that failed doesn't read as "finished".</summary>
+    internal static string Describe(string action, string? details) =>
+        action.EndsWith(".result", StringComparison.Ordinal)
+        && (action.StartsWith("app.", StringComparison.Ordinal) || action == "library.install.result")
+        && details?.Contains($": {Rigging.Contracts.JobStates.Failed}. ", StringComparison.Ordinal) == true
+            ? Describe(action).Replace("finished", "failed", StringComparison.Ordinal)
+            : Describe(action);
 
     // Newest first, one page at a time from the database.
     private async Task<TableData<AuditEntry>> LoadAsync(TableState state, CancellationToken cancellationToken)

@@ -128,6 +128,15 @@ public sealed class UxQuickWinsTests
     [InlineData("something.new", "something.new")]
     public void Audit_actions_read_as_sentences(string action, string words) => Assert.Equal(words, Audit.Describe(action));
 
+    // UX-025
+    [Theory]
+    [InlineData("app.restart.result", "web on nas: failed. No. [wiring:h1:container:web]", "Restart failed")]
+    [InlineData("app.restart.result", "web on nas: succeeded. Restarted 1 container.", "Restart finished")]
+    [InlineData("library.install.result", "who: failed. No.", "Install failed")]
+    [InlineData("app.stop", "web on nas", "App stop asked")]
+    public void A_failed_action_doesnt_read_as_finished(string action, string details, string words) =>
+        Assert.Equal(words, Audit.Describe(action, details));
+
     [Fact]
     public void Audit_details_keep_the_internal_id_for_the_hover()
     {

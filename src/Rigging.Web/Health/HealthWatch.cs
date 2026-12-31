@@ -78,12 +78,21 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     /// <summary>Whether the host's memory was low on its last two readings in a row.</summary>
     public bool MemoryConfirmed(string hostId) => _lowMemory.GetValueOrDefault(hostId) >= 2;
 
-    /// <summary>Attention items for a host's container problems, each linking to the host.</summary>
+    /// <summary>
+    /// Attention items for a host's container problems, each linking to the app the container is part of, or to the host
+    /// when <paramref name="apps"/> doesn't have it.
+    /// </summary>
     /// <param name="quieted">Containers of apps an admin quieted: not listed.</param>
-    public IEnumerable<Issue> Issues(string hostId, string hostName, IReadOnlySet<string>? quieted = null) =>
-        Problems(hostId).Where(p => quieted?.Contains(p.Container) != true).Select(p => new Issue(
-        p.Kind is HealthProblemKind.CrashLoop or HealthProblemKind.OutOfMemory ? Tone.Bad : Tone.Warn,
-        $"{hostName}: {p.Container} {Words(p.Kind)}", p.Detail, Links.Host(hostId), "Open host"));
+    public IEnumerable<Issue> Issues(string hostId, string hostName, IReadOnlySet<string>? quieted = null, IEnumerable<AppRow>? apps = null) =>
+        Problems(hostId).Where(p => quieted?.Contains(p.Container) != true).Select(p =>
+        {
+            var app = apps?.FirstOrDefault(a => a.Status.HostId == hostId && a.Containers.Any(c => Clean(c.Name) == p.Container));
+            return new Issue(
+                p.Kind is HealthProblemKind.CrashLoop or HealthProblemKind.OutOfMemory ? Tone.Bad : Tone.Warn,
+                $"{hostName}: {p.Container} {Words(p.Kind)}", p.Detail,
+                app is null ? Links.Host(hostId) : Links.App(hostId, app.Status.AppId, "containers"),
+                app is null ? "Open host" : "Open app");
+        });
 
     public static string Words(HealthProblemKind kind) => kind switch
     {
