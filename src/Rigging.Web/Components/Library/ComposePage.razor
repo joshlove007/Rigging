@@ -65,6 +65,10 @@ else
             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_busy || string.IsNullOrWhiteSpace(_yaml) || string.IsNullOrWhiteSpace(_project))" OnClick="CheckAsync">
                 Check it
             </MudButton>
+            @if (!_busy && (string.IsNullOrWhiteSpace(_yaml) || string.IsNullOrWhiteSpace(_project)))
+            {
+                <span class="rg-small rg-muted">@(string.IsNullOrWhiteSpace(_project) ? "Give it a name" : "Add the compose file") to check it.</span>
+            }
             @if (_checking)
             {
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" />
