@@ -189,6 +189,8 @@ public sealed class WirePipelineTests
 
         // A check that couldn't be asked doesn't turn the agent's own check off.
         Assert.Equal(("Redeploy", false), Prompt(new WritableCheck(null, "the agent didn't answer in time")));
+        // An agent older than the check wouldn't check either, so only an explicit go-ahead redeploys there.
+        Assert.Equal(("Redeploy anyway", true), Prompt(new WritableCheck(null, "too old", Unsupported: true)));
 
         static (string Yes, bool Discard) Prompt(WritableCheck layers) =>
             AppsService.RedeployPrompt(layers) is var (_, yes, discard) ? (yes, discard) : default;

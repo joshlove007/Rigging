@@ -48,7 +48,8 @@ public sealed record AppExtras(
     string? Compose, string? Env, IReadOnlyList<AppEvent> History);
 
 /// <param name="Report">Null when the agent couldn't be asked; <see cref="Problem"/> says why.</param>
-public sealed record WritableCheck(WritableReport? Report, string? Problem = null);
+/// <param name="Unsupported">The agent is older than the check, so it won't check before a redeploy either.</param>
+public sealed record WritableCheck(WritableReport? Report, string? Problem = null, bool Unsupported = false);
 
 public sealed record AppList(IReadOnlyList<AppDetails> Apps, IReadOnlyList<string> Notes);
 
@@ -103,6 +104,12 @@ public sealed partial class AppsService(
         }
 
         discardWritable &= action == AppAction.Redeploy;
+        // An agent older than the check would recreate without it, so it needs the admin's explicit go-ahead.
+        if (action == AppAction.Redeploy && !discardWritable && (await WritableAsync(hostId, appId, ct)).Unsupported)
+        {
+            return new(null, JobStates.Failed, UnsupportedText);
+        }
+
         var args = row.Status.Kind == AppKind.Compose
             ? new AppActionArgs(action, Project: appId["compose:".Length..], DiscardWritable: discardWritable)
             : new AppActionArgs(action, Container: appId["container:".Length..], DiscardWritable: discardWritable);
@@ -160,7 +167,9 @@ public sealed partial class AppsService(
         }
         catch (AgentCallException e)
         {
-            return new(null, e.Code == ChannelErrors.OpNotAllowed ? "this host's agent can't check yet" : AgentMessages.Describe(e.Code));
+            return e.Code == ChannelErrors.OpNotAllowed
+                ? new(null, "this host's agent is too old to check", Unsupported: true)
+                : new(null, AgentMessages.Describe(e.Code));
         }
 #pragma warning disable CA1031 // The confirmation must still open; the agent checks again before it redeploys.
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -181,6 +190,11 @@ public sealed partial class AppsService(
         ArgumentNullException.ThrowIfNull(check);
         const string Plain = "Pulls newer images and recreates the containers. It's unavailable while that runs.";
         const string Loses = "A redeploy can recreate the containers, which loses what's kept there.";
+        if (check.Unsupported)
+        {
+            return (UnsupportedText, "Redeploy anyway", true);
+        }
+
         if (check.Report is not { } layers)
         {
             return ($"{Plain} Rigging couldn't check what the containers keep outside their volumes ({check.Problem}), so the "
@@ -198,6 +212,9 @@ public sealed partial class AppsService(
             ? ($"Rigging holds this back:{unknown} {Loses} Redeploy anyway only if nothing there matters.", "Redeploy anyway", true)
             : ($"{Plain} The containers keep nothing outside their volumes that this would lose.", "Redeploy", false);
     }
+
+    private const string UnsupportedText = "This host's agent is too old to check what the containers keep outside their "
+        + "volumes, so a redeploy could lose data there without warning. Update the agent first, or choose Redeploy anyway.";
 
     [LoggerMessage(LogLevel.Warning, "Checking an app's writable layers failed")]
     private partial void LogCheckFailed(Exception e);
