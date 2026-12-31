@@ -209,6 +209,9 @@ internal sealed class FakeHomePort : HttpMessageHandler
 
     public List<string> Writes { get; } = [];
 
+    /// <summary>Answer deletes as done but keep the items, as a HomePort whose delete didn't take.</summary>
+    public bool KeepDeleted { get; set; }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var path = request.RequestUri!.AbsolutePath["/api/admin/v1/".Length..];
@@ -267,7 +270,11 @@ internal sealed class FakeHomePort : HttpMessageHandler
         if (request.Method == HttpMethod.Delete)
         {
             Assert.True(request.Headers.Contains("If-Match"));
-            items.Remove(int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture));
+            if (!KeepDeleted)
+            {
+                items.Remove(int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture));
+            }
+
             return new HttpResponseMessage(HttpStatusCode.NoContent);
         }
 
@@ -294,10 +301,18 @@ internal sealed class FakeHomePort : HttpMessageHandler
                 Tabs[_id] = tab;
                 break;
             case "tab.delete":
-                Tabs.Remove(id!.Value);
+                if (!KeepDeleted)
+                {
+                    Tabs.Remove(id!.Value);
+                }
+
                 break;
             case "gate.app.delete":
-                GateApps.Remove(id!.Value);
+                if (!KeepDeleted)
+                {
+                    GateApps.Remove(id!.Value);
+                }
+
                 break;
         }
     }

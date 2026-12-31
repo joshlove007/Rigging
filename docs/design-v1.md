@@ -865,10 +865,25 @@ network changes around that restart are live, so no second recreate is needed.
 | --- | --- | --- |
 | A (agent) | `stack.restore`: recreate from the user's own files with create, inspect, start (v1 §4.1), `--pull never --no-build`, refused early if the tag no longer resolves locally to the plan's image ID (`stale`); the published ports come back. Then `network.attach` live, so the gate path keeps working until HomePort's part is gone | **One**, about 30 s, shown in the plan |
 | HomePort | `gate.app.delete` (HP-1: `id` and `ifMatch`, no body, Normal risk) and `tab.delete` for items with this `ownerRef`; `category.delete` if Rigging owns it and it would be empty | None |
-| B (agent, after its readiness check sees HomePort's unknown-host 404 for the name) | `network.detach` (edge and app, live) and remove the network; `dns.delete` where Rigging wrote a record; `stack.release`, which also deletes the override files (the wiring override and any compensation override) | None |
+| B (agent, once HomePort's deletion is confirmed by a read back from HomePort, below) | `network.detach` (edge and app, live) and remove the network; `dns.delete` where Rigging wrote a record; `stack.release`, which also deletes the override files (the wiring override and any compensation override) | None |
 
-- **HomePort's part of Unwire deletes items, so its outcomes read the other way.** `applied` means continue to phase
-  B; `not applied` (cancelled, rejected, expired, stale) means undo Unwire's phase A while the gate route still
+- **Phase B starts from a confirmed deletion, not from the edge.** It's confirmed when the HP-1 delete attempt is read
+  as `applied` **and** `GET /gate/apps` and `/tabs` then show nothing with this wiring's `ownerRef`. Until both
+  hold, phase B waits, with both ways in working (below). The agent's edge probe still runs once HomePort's part is
+  gone, as a **diagnosis, not a gate**: if the name doesn't get HomePort's unknown-host answer (its 404, or its
+  redirect home), an exact rule now claims it, typically a DSM rule someone added after wiring (v1 §2.3), which wins
+  over the catch-all. Gating on the probe would wait forever then (#41). The plan page says "A DSM rule now claims this name", naming the rule (its description, host and destination) when Rigging's
+  DSM adapter can see it, and otherwise that something Rigging can't see answers for it. Phase B still removes only
+  Rigging's own state, so the DNS record Rigging wrote goes too and the plan says so; the rule itself is never touched.
+- This hands the start of phase B to HomePort's read-back, relayed by the control plane, instead of the agent's own
+  probe. That's no weaker: the probe was never evidence either (D2), and an early phase B only costs availability. The
+  app's side door is already back from phase A, and detaching the edge while a gate route remained would make that
+  route fail closed, never open.
+- **Wire lite** has no phase A, so Unwire there is HomePort's part, then the DSM rule Rigging made (if any), then the
+  same edge diagnosis, then the DNS record. The rule and record are kept until the read-back confirms HomePort's part
+  is gone; a delete answered as done that HomePort still lists keeps them, and Unrig is run again.
+- **HomePort's part of Unwire deletes items, so its outcomes read the other way.** `applied`, read back as above,
+  means continue to phase B; `not applied` (cancelled, rejected, expired, stale) means undo Unwire's phase A while the gate route still
   exists, so the app goes back to wired, not to isolated-without-a-route. A lost answer is settled only by looking the
   attempt up (v1 §3.5), never by finding the items gone; until then phase A stays, with both ways in working.
 - The live attach in phase A isn't durable (a recreate by someone else drops it, and the agent's reattach of v1 §4.3

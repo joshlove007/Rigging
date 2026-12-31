@@ -67,7 +67,8 @@ public sealed class WirePipelineTests
     public async Task With_the_scopes_to_write_directly_nothing_waits_and_an_existing_name_is_left_alone()
     {
         var homePort = new FakeHomePort { DirectAllowed = true };
-        await using var h = await StartAsync(homePort);
+        var site = new Site();
+        await using var h = await StartAsync(homePort, site);
         h.Azure.Add("CNAME/who", "elsewhere.example.com");
         var pipeline = h.Get<WirePipeline>();
 
@@ -78,12 +79,92 @@ public sealed class WirePipelineTests
         Assert.Equal(StepState.Skipped, run.Step(WireSteps.Dns).State);
         Assert.Equal(["POST gate/import", "POST tabs"], homePort.Writes);
 
+        // Once HomePort's route is gone, the catch-all brings the name to HomePort, which doesn't know it.
+        site.Status = HttpStatusCode.NotFound;
         pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
-        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        Assert.Equal(new WireStep(WireSteps.Edge, "Check what answers for the name", StepState.Ok,
+            "HomePort no longer routes who.lab.example.com."), unwired.Step(WireSteps.Edge));
         Assert.Equal("elsewhere.example.com", h.Azure.Cname("who"));
         Assert.Empty(homePort.GateApps);
         Assert.Empty(homePort.Tabs);
         Assert.DoesNotContain("POST plans", homePort.Writes);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_DSM_rule_that_claims_the_name_after_wiring_is_shown_and_doesnt_hold_up_unwire(bool seen)
+    {
+        Assert.SkipUnless(!seen || SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        var site = new Site();
+        await using var h = await StartAsync(homePort, site);
+        var pipeline = h.Get<WirePipeline>();
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+
+        // Someone adds an exact DSM rule for the name after wiring: it wins over the catch-all, so the edge never gives
+        // HomePort's unknown-host 404 again.
+        if (seen)
+        {
+            var saved = await h.Get<ConnectionsService>().SaveConnectionAsync(new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
+                new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
+                new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId), EngineHarness.Admin, h.Ct);
+            Assert.True(saved.Ok, saved.Message);
+            h.Synology.Add("who.lab.example.com", 9000);
+        }
+
+        site.Status = HttpStatusCode.OK;
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        var edge = unwired.Step(WireSteps.Edge);
+        Assert.Equal(StepState.Warning, edge.State);
+        Assert.Contains(seen
+            ? "A DSM rule now claims this name: \"made by hand\" on "
+            : "Something other than HomePort answers for who.lab.example.com (HTTP 200)", edge.Message, StringComparison.Ordinal);
+        Assert.Contains("removes the DNS record it made", edge.Message, StringComparison.Ordinal);
+        Assert.Equal(StepState.Ok, unwired.Step(WireSteps.Dns).State);
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(h.Azure.Records);
+        Assert.Null(await AgentTestHost.WithDbAsync(h.App,
+            db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)));
+    }
+
+    [Fact]
+    public async Task Unwire_keeps_the_rest_until_HomePort_shows_its_part_is_gone()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        var site = new Site { Status = HttpStatusCode.NotFound };
+        await using var h = await StartAsync(homePort, site);
+        var pipeline = h.Get<WirePipeline>();
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+
+        // HomePort answers the deletes as done, but its lists still show the gate app and tab.
+        homePort.KeepDeleted = true;
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var held = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.False(held.Succeeded);
+        Assert.Equal(StepState.Failed, held.Step(WireSteps.HomePort).State);
+        Assert.Contains("still lists this wiring's gate app or tab", held.Step(WireSteps.HomePort).Message, StringComparison.Ordinal);
+        Assert.Equal((StepState.Skipped, StepState.Skipped), (held.Step(WireSteps.Edge).State, held.Step(WireSteps.Dns).State));
+        Assert.Equal("home.lab.example.com", h.Azure.Cname("who"));
+        Assert.NotNull(await AgentTestHost.WithDbAsync(h.App,
+            db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)));
+
+        homePort.KeepDeleted = false;
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(homePort.Tabs);
+        Assert.Empty(h.Azure.Records);
     }
 
     [Fact]
@@ -263,14 +344,15 @@ public sealed class WirePipelineTests
         Assert.Null(UpstreamPicker.Pick([db], [db, homePort], HostWiring.None, [], 80).Upstream);
     }
 
-    private static async Task<EngineHarness> StartAsync(FakeHomePort homePort)
+    private static async Task<EngineHarness> StartAsync(FakeHomePort homePort, Site? site = null)
     {
+        site ??= new Site();
         FakeAzure? azure = null;
         var h = await EngineHarness.StartAsync(services =>
         {
             services.AddHttpClient<HomePortClient>().ConfigurePrimaryHttpMessageHandler(() => homePort);
             services.AddHttpClient<WiringService>().ConfigurePrimaryHttpMessageHandler(() => homePort);
-            services.AddHttpClient("wire-verify").ConfigurePrimaryHttpMessageHandler(() => new Site());
+            services.AddHttpClient("wire-verify").ConfigurePrimaryHttpMessageHandler(() => site);
             services.AddSingleton(sp => new StatusProbes
             {
                 ResolveAsync = (name, _) => name.EndsWith(".lab.example.com", StringComparison.Ordinal)
@@ -318,9 +400,12 @@ public sealed class WirePipelineTests
         return h;
     }
 
+    /// <summary>The edge: what every name answers.</summary>
     private sealed class Site : HttpMessageHandler
     {
+        public HttpStatusCode Status { get; set; } = HttpStatusCode.Redirect;
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.Redirect));
+            Task.FromResult(new HttpResponseMessage(Status));
     }
 }
