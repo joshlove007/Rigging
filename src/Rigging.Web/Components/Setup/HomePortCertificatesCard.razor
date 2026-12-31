@@ -3,6 +3,7 @@
 @using System.Globalization
 @using Microsoft.AspNetCore.DataProtection
 @using Rigging.Web.Certificates
+@using Rigging.Web.DnsRecords
 @inject HomePortCertificates Certificates
 @inject IServiceScopeFactory Scopes
 @inject IDataProtectionProvider Protection
@@ -13,6 +14,11 @@
 <section class="rg-panel" aria-labelledby="certificates-title" id="certificates">
     <h2 id="certificates-title" class="rg-panel-title">HomePort certificates</h2>
     <p class="rg-uses">HomePort makes and keeps the private key. Rigging gets the certificate from Let's Encrypt through DNS, sends it back, and renews it by itself at about two thirds of its life.</p>
+    <MudSwitch T="bool" Value="_testMode" ValueChanged="SetTestModeAsync" Color="Color.Primary" Label="Test mode" Disabled="_busy" />
+    <p class="rg-muted rg-small">
+        Tries DNS out with Let's Encrypt's staging service, without using up its real limits. HomePort is asked for a
+        signing request but sent no certificate. Automatic renewals and Replace key stay real.
+    </p>
 
     @if (_views is null)
     {
@@ -62,7 +68,7 @@
                                             {
                                                 <div class="rg-actions">
                                                     <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy"
-                                                               OnClick="() => RenewAsync(view.PortalId, row.Certificate.Id, null, false)">Renew now</MudButton>
+                                                               OnClick="() => RenewAsync(view.PortalId, row.Certificate.Id, null, false)">@(_testMode ? "Test renewal" : "Renew now")</MudButton>
                                                     @if (row.Certificate.Fingerprint is not null)
                                                     {
                                                         <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_busy"
@@ -85,7 +91,7 @@
                     <div class="d-flex gap-2 align-center">
                         <MudTextField T="string" @bind-Value="_names[view.PortalId]" Label="Names, separated by commas" Variant="Variant.Outlined" Margin="Margin.Dense" />
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
-                                   OnClick="() => RenewAsync(view.PortalId, NewId, Split(_names[view.PortalId]), false)">Get a certificate</MudButton>
+                                   OnClick="() => RenewAsync(view.PortalId, NewId, Split(_names[view.PortalId]), false)">@(_testMode ? "Test these names" : "Get a certificate")</MudButton>
                     </div>
                 }
             }
@@ -102,6 +108,7 @@
     private List<CertificatesView>? _views;
     private readonly Dictionary<string, string?> _names = new(StringComparer.Ordinal);
     private bool _busy;
+    private bool _testMode;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
 
@@ -110,7 +117,9 @@
         IReadOnlyList<Portal> portals;
         await using (var scope = Scopes.CreateAsyncScope())
         {
-            portals = await Portals.ListAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), Protection, CancellationToken.None);
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            portals = await Portals.ListAsync(db, Protection, CancellationToken.None);
+            _testMode = await HomePortCertificates.TestModeAsync(db);
         }
 
         var views = new List<CertificatesView>();
@@ -123,8 +132,21 @@
         _views = views;
     }
 
-    // A guess from HomePort's address: home.example.com suggests *.example.com and example.com.
-    private static string? Suggest(Uri? url)
+    private async Task SetTestModeAsync(bool on)
+    {
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/" + Navigation.ToBaseRelativePath(Navigation.Uri)), forceLoad: true);
+            return;
+        }
+
+        await Certificates.SetTestModeAsync(on, actor, CancellationToken.None);
+        _testMode = on;
+    }
+
+    // A guess from HomePort's address: home.example.com suggests *.example.com and example.com. DuckDNS can't prove a
+    // wildcard and its bare name in one order, so there it's the wildcard alone.
+    internal static string? Suggest(Uri? url)
     {
         if (url?.Host is not { Length: > 0 } host || Uri.CheckHostName(host) != UriHostNameType.Dns)
         {
@@ -132,6 +154,11 @@
         }
 
         var labels = host.Split('.');
+        if (host.EndsWith(DuckDnsSetup.Suffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return $"*.{(labels.Length > 3 ? string.Join('.', labels[1..]) : host)}";
+        }
+
         return labels.Length >= 3 ? $"*.{string.Join('.', labels[1..])}, {string.Join('.', labels[1..])}" : host;
     }
 

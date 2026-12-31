@@ -202,7 +202,7 @@ Getting a certificate from Let's Encrypt (contract C26) needs a DNS-01 challenge
 
 The ACME account key is an ES256 key kept in the agent's secret store, one per CA directory. The certificate's private
 key never reaches the agent's ACME client: it only sees the CSR. Requests go only to the directory's https addresses,
-and no contact address is sent. Let's Encrypt's production directory is the default; staging is a setting.
+and no contact address is sent. Let's Encrypt's production directory is the default; test mode (Settings > Portals) orders from its staging service.
 
 ## Library installs and app actions (optional)
 
