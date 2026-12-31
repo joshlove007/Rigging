@@ -1,0 +1,439 @@
+using System.Text.RegularExpressions;
+using Rigging.Agent.Library;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Stacks;
+
+/// <summary>
+/// Takes the values out of a compose file before it leaves the host, for the disaster recovery export: every literal
+/// environment value and build argument (the names stay), inline config and secret content, and anything elsewhere
+/// (command, entrypoint, healthcheck, labels, options, connection strings) that looks like it holds a secret. A blanked
+/// value becomes <see cref="ComposeExport.Blank"/>, so the file won't start until it's filled in rather than starting
+/// with an empty password. A secret that doesn't look like one, typed into a command or a label, can't be recognised.
+/// <c>.env</c> files are only ever read for their variable names.
+/// </summary>
+internal static partial class ComposeRedactor
+{
+    private const int MinKnown = 6;
+
+    private static readonly ComposeYaml.Scalar Blank = new(ComposeExport.Blank, false);
+
+    // Keys of a service whose values name things. Only a value shaped like a secret goes.
+    private static readonly HashSet<string> Structural = new(StringComparer.Ordinal)
+    {
+        "container_name", "hostname", "domainname", "restart", "platform", "ports", "expose", "volumes", "volumes_from",
+        "networks", "depends_on", "links", "external_links", "env_file", "secrets", "configs", "network_mode", "pid", "ipc",
+        "user", "working_dir", "cap_add", "cap_drop", "devices", "security_opt", "dns", "dns_search", "extra_hosts",
+        "mac_address", "profiles", "extends", "privileged", "init", "tty", "read_only", "stdin_open", "shm_size", "mem_limit",
+        "mem_reservation", "cpus", "cpu_shares", "stop_grace_period", "stop_signal", "pull_policy", "runtime", "group_add",
+        "tmpfs",
+    };
+
+    /// <summary>The file with its values blanked, or null when it can't be read well enough to be sure.</summary>
+    /// <param name="known">Secret values from the <c>.env</c>, blanked wherever else they turn up.</param>
+    public static string? Redact(string compose, IEnumerable<string>? known = null)
+    {
+        try
+        {
+            var walk = new Walk();
+            foreach (var value in known ?? [])
+            {
+                walk.Remember(value);
+            }
+
+            var root = ComposeYaml.Parse(compose);
+            if (root is not ComposeYaml.Map map)
+            {
+                return null;
+            }
+
+            var redacted = walk.Root(map);
+            var text = ComposeYaml.Write(walk.WithoutKnown(redacted, ""));
+            // What's written has to read back.
+            ComposeYaml.Parse(text);
+            return text;
+        }
+        catch (ComposeYaml.Unreadable)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The variable names in a <c>.env</c> file, and the values under secret-sounding names, which stay on the host and
+    /// are only used to blank copies of them elsewhere.
+    /// </summary>
+    public static (IReadOnlyList<string> Names, IReadOnlyList<string> Secrets) Env(string text)
+    {
+        var names = new List<string>();
+        var secrets = new List<string>();
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        for (var i = 0; i < lines.Length && names.Count < 500; i++)
+        {
+            if (EnvLine().Match(lines[i]) is not { Success: true } line)
+            {
+                continue;
+            }
+
+            var name = line.Groups["name"].Value;
+            var value = line.Groups["value"].Value.Trim();
+            if (value.Length > 0 && value[0] is '"' or '\'')
+            {
+                // A quoted value may go over lines. None of them is a name, even one with an "=" in it.
+                var quote = value[0];
+                var whole = value[1..];
+                while (!Closes(whole, quote) && ++i < lines.Length)
+                {
+                    whole += "\n" + lines[i];
+                }
+
+                var end = whole.LastIndexOf(quote);
+                value = end < 0 ? whole : whole[..end];
+            }
+            else if (value.IndexOf(" #", StringComparison.Ordinal) is var comment and >= 0)
+            {
+                value = value[..comment].TrimEnd();
+            }
+
+            // A long mixed-case "name" is more likely a stray line of a key than a variable.
+            if (name.Length >= 24 && SecretMask.HasSecretShape(name))
+            {
+                continue;
+            }
+
+            if (!names.Contains(name))
+            {
+                names.Add(name);
+            }
+
+            if (SecretMask.Mentions(name) || SecretMask.HasSecretShape(value))
+            {
+                secrets.Add(value);
+            }
+        }
+
+        return (names, secrets);
+
+        static bool Closes(string value, char quote) =>
+            value.Replace("\\\\", "", StringComparison.Ordinal).Replace("\\" + quote, "", StringComparison.Ordinal)
+                .Contains(quote, StringComparison.Ordinal);
+    }
+
+    private sealed class Walk
+    {
+        private readonly HashSet<string> _known = new(StringComparer.Ordinal);
+        private int _nodes;
+
+        public void Remember(string value)
+        {
+            if (value.Length >= MinKnown && !References().IsMatch(value) && !IsHarmless("", value))
+            {
+                _known.Add(value);
+            }
+
+            // The password inside an address or a connection string is as secret as the whole of it.
+            foreach (Match m in UrlPassword().Matches(value).Concat(PairPassword().Matches(value)))
+            {
+                var password = m.Groups["password"].Value;
+                if (password.Length >= MinKnown && !password.Contains('$', StringComparison.Ordinal))
+                {
+                    _known.Add(password);
+                    _known.Add(Uri.UnescapeDataString(password));
+                }
+            }
+        }
+
+        public ComposeYaml.Map Root(ComposeYaml.Map root) => Each(root, (key, value) => key switch
+        {
+            "services" => value is ComposeYaml.Map services ? Each(services, (_, service) => Service(service)) : Generic(value, key),
+            "secrets" or "configs" => Definitions(value),
+            "name" or "version" or "include" => Plain(value),
+            _ => Generic(value, key),
+        });
+
+        private ComposeYaml.Node Service(ComposeYaml.Node node) => node is not ComposeYaml.Map service
+            ? Generic(node, "")
+            : Each(service, (key, value) => key switch
+            {
+                "environment" => Environment(value),
+                "command" or "entrypoint" => Command(value),
+                "post_start" or "pre_stop" => Hooks(value),
+                "healthcheck" => Inside(value, "test", Command),
+                "labels" or "annotations" => Labels(value),
+                "deploy" => Inside(value, "labels", Labels),
+                "build" => Build(value),
+                // An image reference can't carry a password, and its digest must stay whole.
+                "image" => value is ComposeYaml.Scalar image && !UrlUser().IsMatch(image.Value) ? Count(image) : Plain(value),
+                _ when Structural.Contains(key) => Plain(value),
+                _ => Generic(value, key),
+            });
+
+        private ComposeYaml.Node Build(ComposeYaml.Node node) => node is not ComposeYaml.Map build
+            ? Plain(node)
+            : Each(build, (key, value) => key switch
+            {
+                "args" => Environment(value),
+                "labels" => Labels(value),
+                "dockerfile_inline" => Count(Blank),
+                _ => Generic(value, key),
+            });
+
+        private ComposeYaml.Node Hooks(ComposeYaml.Node node) => node is not ComposeYaml.Seq hooks
+            ? Command(node)
+            : hooks with
+            {
+                Items = [.. hooks.Items.Select(hook => hook is not ComposeYaml.Map map ? Command(hook) : Each(map, (key, value) => key switch
+                {
+                    "command" => Command(value),
+                    "environment" => Environment(value),
+                    _ => Generic(value, key),
+                }))],
+            };
+
+        private ComposeYaml.Node Inside(ComposeYaml.Node node, string special, Func<ComposeYaml.Node, ComposeYaml.Node> with) =>
+            node is not ComposeYaml.Map map
+                ? Generic(node, "")
+                : Each(map, (key, value) => key == special ? with(value) : Generic(value, key));
+
+        private ComposeYaml.Node Definitions(ComposeYaml.Node node) => node is not ComposeYaml.Map all
+            ? Generic(node, "")
+            : Each(all, (_, definition) => definition is not ComposeYaml.Map map
+                ? Generic(definition, "")
+                : Each(map, (key, value) => key switch
+                {
+                    "content" => Count(Blank),
+                    "file" or "external" or "name" or "environment" or "driver" or "template_driver" => Plain(value),
+                    "labels" => Labels(value),
+                    _ => Generic(value, key),
+                }));
+
+        // "x-" fields only matter where they're used, and that's where an alias has already put them.
+        private ComposeYaml.Map Each(ComposeYaml.Map map, Func<string, ComposeYaml.Node, ComposeYaml.Node> change)
+        {
+            Count(map);
+            return map with
+            {
+                Entries = [.. map.Entries.Where(e => !e.Key.StartsWith("x-", StringComparison.Ordinal))
+                    .Select(e => (e.Key, change(e.Key, e.Value)))],
+            };
+        }
+
+        // Every value, once per place it's used, so aliases can't make a small file enormous.
+        private T Count<T>(T node)
+            where T : ComposeYaml.Node => ++_nodes > ComposeYaml.MaxNodes ? throw new ComposeYaml.Unreadable() : node;
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1859", Justification = "It returns a map, a list or a value.")]
+        private ComposeYaml.Node Environment(ComposeYaml.Node node)
+        {
+            switch (node)
+            {
+                case ComposeYaml.Map map:
+                    Count(map);
+                    return map with
+                    {
+                        Entries = [.. map.Entries.Select(e => (e.Key, e.Value switch
+                        {
+                            ComposeYaml.Scalar { Plain: true, Value: "null" or "~" or "" } unset => Count(unset),
+                            ComposeYaml.Scalar value => Count(Literal(e.Key, value)),
+                            _ => Count(Blank),
+                        }))],
+                    };
+                case ComposeYaml.Seq seq:
+                    Count(seq);
+                    return seq with { Items = [.. seq.Items.Select(item => Count(Pair(item)))] };
+                default:
+                    return Count(Blank);
+            }
+
+            // "NAME=value", or "NAME" to take it from where Compose runs.
+            ComposeYaml.Node Pair(ComposeYaml.Node item)
+            {
+                if (item is not ComposeYaml.Scalar scalar)
+                {
+                    return Blank;
+                }
+
+                var equals = scalar.Value.IndexOf('=', StringComparison.Ordinal);
+                var name = equals < 0 ? scalar.Value : scalar.Value[..equals];
+                if (!VariableName().IsMatch(name))
+                {
+                    return Blank;
+                }
+
+                if (equals < 0)
+                {
+                    return scalar;
+                }
+
+                var value = new ComposeYaml.Scalar(scalar.Value[(equals + 1)..], false);
+                return new ComposeYaml.Scalar($"{name}={Literal(name, value).Value}", false) { Tag = scalar.Tag };
+            }
+        }
+
+        // What an environment value becomes: nothing literal is left, references to other variables stay.
+        private ComposeYaml.Scalar Literal(string name, ComposeYaml.Scalar value)
+        {
+            if (value.Value.Length == 0 || value.Value == ComposeExport.Blank)
+            {
+                return value;
+            }
+
+            if (References().Match(value.Value) is { Success: true } references)
+            {
+                // Without their defaults, which are literal values too.
+                var bare = string.Concat(references.Groups["name"].Captures.Select(c => "${" + c.Value + "}"));
+                return new(bare, false) { Tag = value.Tag };
+            }
+
+            if (SecretMask.Mentions(name) || SecretMask.HasSecretShape(value.Value))
+            {
+                Remember(value.Value);
+            }
+
+            return Blank;
+        }
+
+        // Kept only when nothing in it sounds or looks secret: a flag and its value may be separate items.
+        private ComposeYaml.Node Command(ComposeYaml.Node node)
+        {
+            var words = new List<string>();
+            Gather(node);
+            var secret = words.Exists(SecretMask.HasSecretShape) || SecretMask.Mentions(string.Join(' ', words));
+            return secret ? Count(Blank) : Plain(node);
+
+            void Gather(ComposeYaml.Node at)
+            {
+                Count(at);
+                switch (at)
+                {
+                    case ComposeYaml.Scalar scalar:
+                        words.Add(scalar.Value);
+                        break;
+                    case ComposeYaml.Seq seq:
+                        foreach (var item in seq.Items)
+                        {
+                            Gather(item);
+                        }
+
+                        break;
+                    case ComposeYaml.Map map:
+                        foreach (var (key, value) in map.Entries)
+                        {
+                            words.Add(key);
+                            Gather(value);
+                        }
+
+                        break;
+                }
+            }
+        }
+
+        private ComposeYaml.Node Labels(ComposeYaml.Node node) => node switch
+        {
+            ComposeYaml.Map map => Each(map, (key, value) => Generic(value, key)),
+            ComposeYaml.Seq seq => seq with
+            {
+                Items = [.. seq.Items.Select(item =>
+                {
+                    if (item is not ComposeYaml.Scalar scalar)
+                    {
+                        return Count(Blank);
+                    }
+
+                    var equals = scalar.Value.IndexOf('=', StringComparison.Ordinal);
+                    var (key, value) = equals < 0 ? ("", scalar.Value) : (scalar.Value[..equals], scalar.Value[(equals + 1)..]);
+                    return !Secretive(key, value) ? Count(scalar)
+                        : Count(equals < 0 ? Blank : new ComposeYaml.Scalar($"{key}={ComposeExport.Blank}", false));
+                })],
+            },
+            _ => Generic(node, ""),
+        };
+
+        // Anything else: judged by its name and what it looks like. Under a secret-sounding key, everything is.
+        private ComposeYaml.Node Generic(ComposeYaml.Node node, string key)
+        {
+            switch (node)
+            {
+                case ComposeYaml.Map map:
+                    var under = SecretMask.Mentions(key) ? key : "";
+                    return Each(map, (inner, value) => Generic(value, under.Length > 0 ? $"{under}.{inner}" : inner));
+                case ComposeYaml.Seq seq:
+                    Count(seq);
+                    return seq with { Items = [.. seq.Items.Select(item => Generic(item, key))] };
+                case ComposeYaml.Scalar scalar:
+                    return Count(Secretive(key, scalar.Value) ? Blank : WithoutSecretDefaults(scalar));
+                default:
+                    throw new ComposeYaml.Unreadable();
+            }
+        }
+
+        private ComposeYaml.Node Plain(ComposeYaml.Node node)
+        {
+            switch (node)
+            {
+                case ComposeYaml.Map map:
+                    return Each(map, (_, value) => Plain(value));
+                case ComposeYaml.Seq seq:
+                    Count(seq);
+                    return seq with { Items = [.. seq.Items.Select(Plain)] };
+                case ComposeYaml.Scalar scalar:
+                    return Count(SecretMask.HasSecretShape(scalar.Value) ? Blank : WithoutSecretDefaults(scalar));
+                default:
+                    throw new ComposeYaml.Unreadable();
+            }
+        }
+
+        // The last look: a secret seen anywhere is blanked everywhere but the image.
+        public ComposeYaml.Node WithoutKnown(ComposeYaml.Node node, string key) => node switch
+        {
+            ComposeYaml.Map map => map with { Entries = [.. map.Entries.Select(e => (e.Key, WithoutKnown(e.Value, e.Key)))] },
+            ComposeYaml.Seq seq => seq with { Items = [.. seq.Items.Select(i => WithoutKnown(i, key))] },
+            ComposeYaml.Scalar scalar when key != "image" && _known.Any(k => scalar.Value.Contains(k, StringComparison.Ordinal)) => Blank,
+            _ => node,
+        };
+    }
+
+    private static bool Secretive(string key, string value) =>
+        value.Length > 0 && (SecretMask.HasSecretShape(value)
+            || (!IsHarmless(key, value) && (SecretMask.Mentions(key) || SecretMask.Mentions(value))));
+
+    // Switches, numbers, references to variables and paths to secret files.
+    private static bool IsHarmless(string key, string value) =>
+        value is "true" or "false" or "null" or "~"
+        || Number().IsMatch(value)
+        || (References().IsMatch(value) && !value.Contains(':', StringComparison.Ordinal))
+        || ((value.StartsWith("/run/secrets/", StringComparison.Ordinal)
+            || (key.EndsWith("_FILE", StringComparison.OrdinalIgnoreCase) && value.StartsWith('/'))) && !value.Contains(' ', StringComparison.Ordinal));
+
+    // ${DB_PASSWORD:-hunter2} keeps the reference and loses the value.
+    private static ComposeYaml.Scalar WithoutSecretDefaults(ComposeYaml.Scalar scalar)
+    {
+        var bare = Default().Replace(scalar.Value,
+            m => SecretMask.Mentions(m.Groups["name"].Value) ? "${" + m.Groups["name"].Value + "}" : m.Value);
+        return bare == scalar.Value ? scalar : new ComposeYaml.Scalar(bare, false) { Tag = scalar.Tag };
+    }
+
+    [GeneratedRegex(@"^(?:\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)(?::?[-?+][^${}]*)?\}|\$(?<name>[A-Za-z_][A-Za-z0-9_]*))+\z")]
+    private static partial Regex References();
+
+    [GeneratedRegex(@"\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*):?[-+][^{}]*\}")]
+    private static partial Regex Default();
+
+    [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.\-]{0,200}\z")]
+    private static partial Regex VariableName();
+
+    [GeneratedRegex(@"^-?[0-9]{1,10}(\.[0-9]{1,10})?\z")]
+    private static partial Regex Number();
+
+    [GeneratedRegex(@"^\s{0,200}(?:export\s{1,20})?(?<name>[A-Za-z_][A-Za-z0-9_]{0,99})\s{0,20}=(?<value>.*)$")]
+    private static partial Regex EnvLine();
+
+    [GeneratedRegex(@"://[^/\s]{0,2000}@")]
+    private static partial Regex UrlUser();
+
+    [GeneratedRegex(@"://[^/\s:@]{0,200}:(?<password>[^\s/]{1,500})@")]
+    private static partial Regex UrlPassword();
+
+    [GeneratedRegex(@"(?i)(?:password|passwd|pwd|secret|token|apikey|api_key)=(?<password>[^;&\s""']{1,500})")]
+    private static partial Regex PairPassword();
+}

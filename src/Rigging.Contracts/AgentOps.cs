@@ -146,6 +146,12 @@ public static class AgentOps
     public const string StackSettings = "stack.settings";
 
     /// <summary>
+    /// One compose project's files for the disaster recovery export, their values blanked on the host, and the variable
+    /// names in its <c>.env</c>.
+    /// </summary>
+    public const string StackExport = "stack.export";
+
+    /// <summary>
     /// Asks each of the host's images' registries, read only and without signing in, which digest its tag points at now.
     /// </summary>
     public const string ImageUpdates = "images.updates";
@@ -154,7 +160,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, ArcaneBackups, ComposeCheck,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
