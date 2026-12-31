@@ -22,7 +22,7 @@ public sealed class HealthWatchTests
         var container = JsonSerializer.Deserialize("""
             {
               "Id": "abc", "Name": "/web", "RestartCount": 4,
-              "State": { "Status": "running", "OOMKilled": true, "StartedAt": "2026-12-31T11:59:00.5Z", "FinishedAt": "0001-01-01T00:00:00Z" }
+              "State": { "Status": "running", "OOMKilled": true, "Error": "bind source path does not exist: /path/to/", "StartedAt": "2026-12-31T11:59:00.5Z", "FinishedAt": "0001-01-01T00:00:00Z" }
             }
             """, DockerJson.Default.DockerContainer)!;
 
@@ -31,6 +31,7 @@ public sealed class HealthWatchTests
         Assert.Equal((4, true), (runtime.RestartCount, runtime.OomKilled));
         Assert.Equal(new DateTimeOffset(2026, 12, 31, 11, 59, 0, 500, TimeSpan.Zero), runtime.StartedAt);
         Assert.Null(runtime.FinishedAt);
+        Assert.True(runtime.StartFailed);
     }
 
     [Fact]
@@ -85,6 +86,86 @@ public sealed class HealthWatchTests
         Assert.Equal(HealthProblemKind.Unhealthy, Assert.Single(problems).Kind);
         (_, problems) = HealthWatch.Step(track, Container(health: HealthState.Healthy), T0.AddMinutes(11));
         Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void A_stopped_or_paused_container_marked_unhealthy_by_docker_isnt_a_problem()
+    {
+        foreach (var state in new[] { ContainerState.Exited, ContainerState.Paused })
+        {
+            var down = Container(state, health: HealthState.Unhealthy, exit: 0);
+            var (track, _) = HealthWatch.Step(null, down, T0);
+            var (_, problems) = HealthWatch.Step(track, down, T0.AddHours(1));
+            Assert.Empty(problems);
+        }
+    }
+
+    [Fact]
+    public void A_container_that_couldnt_be_inspected_keeps_its_problems()
+    {
+        var (track, _) = HealthWatch.Step(null, Container(health: HealthState.Unhealthy), T0);
+        (track, var problems) = HealthWatch.Step(track, Container(health: HealthState.Unknown, policy: "unknown", inspected: false), T0.AddMinutes(10));
+        Assert.Equal(HealthProblemKind.Unhealthy, Assert.Single(problems).Kind);
+
+        var failed = Container(ContainerState.Exited, policy: "on-failure", exit: 1);
+        (track, _) = HealthWatch.Step(null, failed, T0);
+        (track, _) = HealthWatch.Step(track, failed, T0.AddMinutes(1));
+        (_, problems) = HealthWatch.Step(track, Container(ContainerState.Exited, health: HealthState.Unknown, policy: "unknown", inspected: false), T0.AddMinutes(2));
+        Assert.Equal(HealthProblemKind.Stopped, Assert.Single(problems).Kind);
+    }
+
+    [Theory]
+    [InlineData("always", true)]
+    [InlineData("unless-stopped", true)]
+    [InlineData("no", false)]
+    public void A_container_docker_couldnt_start_has_stopped(string policy, bool problem)
+    {
+        var container = Container(ContainerState.Exited, policy: policy, exit: 128) with { Runtime = new ContainerRuntime(0, false, null, null, true) };
+        var (track, _) = HealthWatch.Step(null, container, T0);
+        var (_, problems) = HealthWatch.Step(track, container, T0.AddMinutes(1));
+        Assert.Equal(problem, problems.Any(p => p.Kind == HealthProblemKind.Stopped));
+    }
+
+    [Fact]
+    public async Task A_problem_back_within_the_hour_is_alerted_when_the_hour_is_up_if_its_still_there()
+    {
+        await using var factory = new RiggingFactory();
+        var time = new Fixed(T0);
+        using var watch = new HealthWatch(factory.Services.GetRequiredService<IServiceScopeFactory>(), time);
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, T0);
+        async Task Read(ContainerState state, int minutes)
+        {
+            time.Now = T0.AddMinutes(minutes);
+            await watch.ObserveAsync("h1", facts, Snapshot(Container(state)), Ct);
+        }
+
+        await Read(ContainerState.Restarting, 0);
+        await Read(ContainerState.Restarting, 1);
+        await Read(ContainerState.Running, 2);
+        for (var minute = 20; minute < 140; minute++)
+        {
+            await Read(ContainerState.Restarting, minute);
+        }
+
+        var audit = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().OrderBy(a => a.Id).ToListAsync(Ct));
+        Assert.Equal(2, audit.Count(a => a.Action == HealthWatch.ProblemAction));
+        Assert.Single(audit, a => a.Action == HealthWatch.ClearedAction);
+        Assert.Equal(T0.AddMinutes(61), audit.Last(a => a.Action == HealthWatch.ProblemAction).At);
+    }
+
+    [Fact]
+    public async Task Only_what_docker_allows_in_a_name_reaches_an_alert()
+    {
+        await using var factory = new RiggingFactory();
+        using var watch = new HealthWatch(factory.Services.GetRequiredService<IServiceScopeFactory>(), new Fixed(T0));
+        var facts = new HostFacts("1.0", "linux", "x64", "27.0", null, null, T0);
+        var odd = Snapshot(Container(ContainerState.Restarting, name: "web\n<a href=//x>" + new string('a', 500)));
+
+        await watch.ObserveAsync("h1", facts, odd, Ct);
+        await watch.ObserveAsync("h1", facts, odd, Ct);
+
+        var entry = await AgentTestHost.WithDbAsync(factory, db => db.Audit.AsNoTracking().SingleAsync(a => a.Action == HealthWatch.ProblemAction, Ct));
+        Assert.StartsWith("h1: webahrefx" + new string('a', 51) + " keeps restarting.", entry.Details, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -220,7 +301,9 @@ public sealed class HealthWatchTests
 
     private sealed class Fixed(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -229,8 +312,8 @@ public sealed class HealthWatchTests
 
     private static ContainerInfo Container(
         ContainerState state = ContainerState.Running, HealthState health = HealthState.None, string policy = "unless-stopped",
-        long? exit = null, int restarts = 0, bool oom = false, DateTimeOffset? finished = null, string id = "id", string name = "web") =>
+        long? exit = null, int restarts = 0, bool oom = false, DateTimeOffset? finished = null, string id = "id", string name = "web", bool inspected = true) =>
         new(id, name, state, health, policy, T0.AddDays(-1), new ImageInfo("x", null), null, [], [], [], [],
             new Dictionary<string, string>(), new RiskFlags(false, false, false, false, false, []), exit,
-            Runtime: new ContainerRuntime(restarts, oom, null, finished));
+            Runtime: inspected ? new ContainerRuntime(restarts, oom, null, finished) : null, Inspected: inspected);
 }

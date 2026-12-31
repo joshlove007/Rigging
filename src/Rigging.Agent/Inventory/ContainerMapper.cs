@@ -96,7 +96,8 @@ internal static class ContainerMapper
         Math.Max(0, container.RestartCount ?? 0),
         container.State?.OomKilled ?? false,
         Moment(container.State?.StartedAt),
-        Moment(container.State?.FinishedAt));
+        Moment(container.State?.FinishedAt),
+        !string.IsNullOrEmpty(container.State?.Error));
 
     private static DateTimeOffset? Moment(string? text) =>
         DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at)

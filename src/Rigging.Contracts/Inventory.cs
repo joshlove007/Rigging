@@ -109,9 +109,11 @@ public sealed record ContainerInfo(
 
 /// <summary>
 /// What Docker says about a container's runs (FEAT-009): restarts under its policy, whether the last stop was the
-/// kernel's out-of-memory killer, and when it last started and stopped. Null from agents older than this.
+/// kernel's out-of-memory killer, when it last started and stopped, and whether Docker's last try to start it failed
+/// (only that it did: Docker's message can hold host paths). Null from agents older than this.
 /// </summary>
-public sealed record ContainerRuntime(int RestartCount, bool OomKilled, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt);
+public sealed record ContainerRuntime(
+    int RestartCount, bool OomKilled, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, bool StartFailed = false);
 
 public enum ContainerState { Created, Running, Paused, Restarting, Exited, Dead, Unknown }
 

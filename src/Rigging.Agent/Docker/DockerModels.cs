@@ -73,6 +73,9 @@ internal sealed class DockerState
 
     public string? StartedAt { get; init; }
     public string? FinishedAt { get; init; }
+
+    /// <summary>Why the last start failed, empty otherwise. Only whether there is one is reported.</summary>
+    public string? Error { get; init; }
     public DockerHealth? Health { get; init; }
 }
 
