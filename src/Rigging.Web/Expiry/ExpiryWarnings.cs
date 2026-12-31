@@ -120,14 +120,7 @@ public static class ExpiryWarnings
     public static string Text(ExpiryItem item, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(item);
-        var uses = item.UsedBy.Select(u => u.Text).Distinct(StringComparer.Ordinal).ToList();
-        var used = uses.Count switch
-        {
-            0 => "",
-            <= UsesInText => $" Used by {string.Join(", ", uses)}.",
-            _ => $" Used by {string.Join(", ", uses.Take(UsesInText))} and {uses.Count - UsesInText} more.",
-        };
-        return ExpiryRules.Sentence(item, now) + used;
+        return $"{ExpiryRules.Sentence(item, now)} {ExpiryRules.UsedBy(item, UsesInText)}".TrimEnd();
     }
 
     private static WarningState? Read(string? value)

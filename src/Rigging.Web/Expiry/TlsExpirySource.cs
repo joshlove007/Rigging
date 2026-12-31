@@ -99,6 +99,13 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
                 async (target, token) => found[(target.Host, target.Port)] = await ProbeAsync(prober, target, token));
         }
 
+        // Names that aren't checked any more (an app removed or renamed) are forgotten.
+        var current = targets.Select(t => (t.Host, t.Port)).ToHashSet();
+        foreach (var gone in _last.Keys.Where(k => !current.Contains(k)).ToList())
+        {
+            _last.TryRemove(gone, out _);
+        }
+
         var readings = new List<(TlsTarget Target, Reading Reading, bool Stale)>();
         var unknown = new List<ExpiryItem>();
         foreach (var target in targets)

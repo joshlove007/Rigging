@@ -60,7 +60,7 @@ public sealed partial class ExpiryService(
             await ExpiryDates.SetAsync(db, item, date, kind, actor.Name, actor.Address, ct);
         }
 
-        await RefreshAsync(probe: false, ct);
+        await AfterDateChangeAsync(ct);
         return new(true, "Saved.");
     }
 
@@ -73,15 +73,19 @@ public sealed partial class ExpiryService(
             return new(false, "That item doesn't take a date. Check again and retry.");
         }
 
+        bool cleared;
         await using (var scope = scopes.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            await ExpiryDates.ClearAsync(db, item, actor.Name, actor.Address, ct);
+            cleared = await ExpiryDates.ClearAsync(db, item, actor.Name, actor.Address, ct);
         }
 
-        await RefreshAsync(probe: false, ct);
-        return new(true, "Cleared.");
+        await AfterDateChangeAsync(ct);
+        return cleared ? new(true, "Cleared.") : new(false, "No date was set for it any more.");
     }
+
+    // A computation already running may have read the dates before this change, so a new one starts after it.
+    private Task<ExpiryReport> AfterDateChangeAsync(CancellationToken ct) => Start(probe: false, join: false).WaitAsync(ct);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -135,12 +139,12 @@ public sealed partial class ExpiryService(
         base.Dispose();
     }
 
-    // The running computation when it does at least what's asked; otherwise one that starts after it.
-    private Task<ExpiryReport> Start(bool probe)
+    // The running computation when it does at least what's asked and joining is allowed; otherwise one that starts after it.
+    private Task<ExpiryReport> Start(bool probe, bool join = true)
     {
         lock (_lock)
         {
-            if (_running is { } running && (_runningProbes || !probe))
+            if (join && _running is { } running && (_runningProbes || !probe))
             {
                 return running;
             }

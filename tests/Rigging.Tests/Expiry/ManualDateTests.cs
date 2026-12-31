@@ -102,6 +102,27 @@ public sealed class ManualDateTests
     }
 
     [Fact]
+    public async Task A_date_set_while_a_check_runs_is_in_the_list_that_comes_back()
+    {
+        await using var factory = new RiggingFactory();
+        var gate = new TaskCompletionSource();
+        var item = new ExpiryItem("fake:unifi", "Dream Machine", "API key", [], null, ManualDate: true);
+        var slow = new FakeSource(item) { Probing = true };
+        var service = Service(factory, new ManualTime(), slow);
+        await service.RefreshAsync(probe: true, Ct);
+
+        // A check is under way (its probe is still out) when the date is saved.
+        slow.Before = () => gate.Task;
+        var running = service.RefreshAsync(probe: true, Ct);
+        var save = service.SetDateAsync("fake:unifi", new DateOnly(2027, 6, 1), ExpiryDateKind.Expires, Josh, Ct);
+        gate.SetResult();
+        await running;
+        Assert.True((await save).Ok);
+
+        Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 6, 1)), Assert.Single(service.Latest!.Items).ExpiresAt);
+    }
+
+    [Fact]
     public async Task A_quick_refresh_reuses_what_probing_sources_found_last()
     {
         await using var factory = new RiggingFactory();
@@ -167,10 +188,17 @@ public sealed class ManualDateTests
 
         public int Reads { get; private set; }
 
-        public Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
+        public Func<Task>? Before { get; set; }
+
+        public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
         {
             Reads++;
-            return Fail ? throw new InvalidOperationException("down") : Task.FromResult(new ExpirySourceResult([item], []));
+            if (Before is { } before)
+            {
+                await before();
+            }
+
+            return Fail ? throw new InvalidOperationException("down") : new ExpirySourceResult([item], []);
         }
     }
 }

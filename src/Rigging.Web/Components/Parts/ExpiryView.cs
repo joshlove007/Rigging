@@ -20,8 +20,8 @@ public static class ExpiryView
     };
 
     /// <summary>
-    /// A warning for each item that's soon, urgent or expired. A certificate is left out when the app status already
-    /// reports a problem with it on every name it's served on (<paramref name="apps"/>), so it isn't said twice.
+    /// A warning for each item that warns and is soon, urgent or expired. A certificate is left out when the app status
+    /// already reports a problem with it on a name it's served on (<paramref name="apps"/>), so it isn't said twice.
     /// </summary>
     public static IReadOnlyList<Issue> Issues(IEnumerable<ExpiryItem> items, IEnumerable<AppStatus> apps, DateTimeOffset now)
     {
@@ -34,9 +34,10 @@ public static class ExpiryView
         return
         [
             .. items
+                .Where(i => i.Warns)
                 .Select(i => (Item: i, Status: ExpiryRules.Status(i, now)))
                 .Where(p => p.Status is ExpiryStatus.Soon or ExpiryStatus.Urgent or ExpiryStatus.Expired)
-                .Where(p => p.Item.AddressList.Count == 0 || !p.Item.AddressList.All(covered.Contains))
+                .Where(p => !p.Item.AddressList.Any(covered.Contains))
                 .Select(p => new Issue(ToneOf(p.Status), Title(p.Item, now), Detail(p.Item), Path, "See expiring"))
                 .OrderByDescending(i => i.Tone),
         ];
@@ -73,15 +74,6 @@ public static class ExpiryView
             : ExpiryRules.Date(at);
     }
 
-    private static string Detail(ExpiryItem item)
-    {
-        var uses = item.UsedBy.Select(u => u.Text).Distinct(StringComparer.Ordinal).ToList();
-        var used = uses.Count switch
-        {
-            0 => "",
-            1 => $"Used by {uses[0]}. ",
-            _ => $"Used by {uses[0]} and {uses.Count - 1} more. ",
-        };
-        return used + (item.StepList.Count > 0 ? item.StepList[0] : "");
-    }
+    private static string Detail(ExpiryItem item) =>
+        $"{ExpiryRules.UsedBy(item, 1)} {(item.StepList.Count > 0 ? item.StepList[0] : "")}".Trim();
 }

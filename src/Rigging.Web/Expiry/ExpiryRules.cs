@@ -72,17 +72,20 @@ public static class ExpiryRules
     /// <summary>Whether <paramref name="reached"/> is a worse threshold than <paramref name="before"/> (null: none yet).</summary>
     public static bool IsWorse(int? reached, int? before) => reached is { } now && (before is not { } then || now < then);
 
+    /// <summary>Where a status sorts: expired first.</summary>
+    public static int Rank(ExpiryStatus status) => status switch
+    {
+        ExpiryStatus.Expired => 0,
+        ExpiryStatus.Urgent => 1,
+        ExpiryStatus.Soon => 2,
+        ExpiryStatus.Unknown => 3,
+        _ => 4,
+    };
+
     /// <summary>Worst first, then soonest, then by name: the order of the list.</summary>
     public static IReadOnlyList<ExpiryItem> Order(IEnumerable<ExpiryItem> items, DateTimeOffset now) =>
         [.. items
-            .OrderBy(i => Status(i, now) switch
-            {
-                ExpiryStatus.Expired => 0,
-                ExpiryStatus.Urgent => 1,
-                ExpiryStatus.Soon => 2,
-                ExpiryStatus.Unknown => 3,
-                _ => 4,
-            })
+            .OrderBy(i => Rank(Status(i, now)))
             .ThenBy(i => i.ExpiresAt ?? DateTimeOffset.MaxValue)
             .ThenBy(i => i.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(i => i.Key, StringComparer.Ordinal)];
@@ -132,6 +135,16 @@ public static class ExpiryRules
     {
         ArgumentNullException.ThrowIfNull(item);
         return [item.SoonDays, .. Thresholds.Skip(1).Where(t => t < item.SoonDays)];
+    }
+
+    /// <summary>"Used by A, B and 3 more." naming at most <paramref name="names"/> places; empty when none is known.</summary>
+    public static string UsedBy(ExpiryItem item, int names)
+    {
+        ArgumentNullException.ThrowIfNull(item);
+        var uses = item.UsedBy.Select(u => u.Text).Distinct(StringComparer.Ordinal).ToList();
+        return uses.Count == 0 ? ""
+            : uses.Count <= names ? $"Used by {string.Join(", ", uses)}."
+            : $"Used by {string.Join(", ", uses.Take(names))} and {uses.Count - names} more.";
     }
 
     private static bool Applies(ExpiryItem item, int threshold) =>

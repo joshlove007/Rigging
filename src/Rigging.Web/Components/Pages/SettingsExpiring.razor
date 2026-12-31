@@ -42,7 +42,7 @@ else
 {
     var now = Time.GetUtcNow();
     <div class="rg-facts-strip mb-2">
-        @foreach (var group in _report.Items.GroupBy(i => ExpiryRules.Status(i, now)).OrderBy(g => Rank(g.Key)))
+        @foreach (var group in _report.Items.GroupBy(i => ExpiryRules.Status(i, now)).OrderBy(g => ExpiryRules.Rank(g.Key)))
         {
             <Pill Text="@($"{group.Count()} {ExpiryRules.Label(group.Key, ExpiryDateKind.Expires).ToLowerInvariant()}")" Tone="@ExpiryView.ToneOf(group.Key)" />
         }
@@ -180,15 +180,6 @@ else
         ? "Certificates and secrets, and when they run out."
         : $"Checked {Format.Ago(_report.ComputedAt, Time.GetUtcNow())}. Certificates are checked every hour.";
 
-    private static int Rank(ExpiryStatus status) => status switch
-    {
-        ExpiryStatus.Expired => 0,
-        ExpiryStatus.Urgent => 1,
-        ExpiryStatus.Soon => 2,
-        ExpiryStatus.Unknown => 3,
-        _ => 4,
-    };
-
     protected override void OnInitialized() => _report = Expiry.Latest;
 
     // The first list can take a few seconds (it asks agents), so only once the page is live.
@@ -282,6 +273,11 @@ else
         catch (OperationCanceledException) when (_cts.IsCancellationRequested)
         {
             // The page closed.
+        }
+        catch (Exception)
+        {
+            _dateError = "Rigging couldn't save that just now. Try again.";
+            _report = Expiry.Latest ?? _report;
         }
         finally
         {
