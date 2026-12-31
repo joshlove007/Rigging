@@ -34,13 +34,17 @@ internal sealed class AlertTransport : IAlertTransport, IDisposable
     private readonly HttpClient _internet;
     private readonly HttpClient _lan;
     private readonly TimeProvider _time;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>> _resolve;
 
-    public AlertTransport(TimeProvider time, Func<bool, HttpMessageHandler>? handlers = null)
+    /// <param name="resolve">Looks up a mail server's addresses; tests swap in their own.</param>
+    public AlertTransport(TimeProvider time, Func<bool, HttpMessageHandler>? handlers = null,
+        Func<string, CancellationToken, Task<IPAddress[]>>? resolve = null)
     {
         handlers ??= CreateHandler;
         _internet = new HttpClient(handlers(false)) { Timeout = Timeout };
         _lan = new HttpClient(handlers(true)) { Timeout = Timeout };
         _time = time;
+        _resolve = resolve ?? ((host, ct) => System.Net.Dns.GetHostAddressesAsync(host, ct));
     }
 
     public static HttpMessageHandler CreateHandler(bool allowLan) => new SocketsHttpHandler
@@ -114,8 +118,27 @@ internal sealed class AlertTransport : IAlertTransport, IDisposable
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(30));
-            var server = new SmtpTarget(target.Host!, target.Port, target.Security!, target.Username, target.Password,
-                target.From!, "Rigging agent");
+            // The name is resolved here and only allowed addresses are dialled, so a mail server name can't lead to
+            // this host, link-local or metadata addresses (or the LAN, unless allowed). TLS still checks the name.
+            var host = target.Host!;
+            IPAddress[] found;
+            try
+            {
+                found = IPAddress.TryParse(host.Trim('[', ']'), out var literal) ? [literal] : await _resolve(host, limit.Token);
+            }
+            catch (SocketException)
+            {
+                return new(false, "The mail server's name didn't resolve", Retry: true);
+            }
+
+            var usable = found.Where(a => OutboundAddresses.IsAllowed(a, target.AllowLan)).ToArray();
+            if (usable.Length == 0)
+            {
+                return new(false, "Address not allowed (loopback, link-local, metadata, or LAN without \"Allow LAN addresses\")", Retry: false);
+            }
+
+            var server = new SmtpTarget(host, target.Port, target.Security!, target.Username, target.Password,
+                target.From!, "Rigging agent", Addresses: usable);
             var body = alert.Text + "\r\n\r\nWhen: " + _time.GetUtcNow().UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
                 + " UTC\r\n\r\nThis host's Rigging agent sent this itself, to the alert target saved on the agent.";
             await SmtpConnection.SendAsync(server, new OutgoingMail(to, Title(target, alert), body), _time, limit.Token);

@@ -56,9 +56,17 @@ internal sealed class AgentAlerts : IDisposable
 
     private sealed record Active(AlertTarget Target, DateTimeOffset ConfirmedAt);
 
-    private sealed record Pending(AlertTarget? Target, DateTimeOffset RequestedAt, DateTimeOffset? TestedAt);
+    /// <param name="Warning">
+    /// How the warning to the target in effect went (<see cref="AgentAlertWarnings"/>); null when there was none to warn.
+    /// A change doesn't take effect while its warning is still being sent.
+    /// </param>
+    private sealed record Pending(AlertTarget? Target, DateTimeOffset RequestedAt, DateTimeOffset? TestedAt, string? Warning = null);
 
-    private sealed record TestCode(string For, string Hash, DateTimeOffset SentAt, int Wrong);
+    /// <param name="Fingerprint">Which target the code went to, so a code sent to one target can't confirm another.</param>
+    private sealed record TestCode(string For, string Hash, DateTimeOffset SentAt, int Wrong, string Fingerprint);
+
+    /// <summary>How many times a warning to the target in effect is tried before it counts as failed.</summary>
+    public const int WarningTries = 3;
 
     /// <summary>There's a target whose test alert was confirmed. Container writes need this.</summary>
     public bool IsWorking
@@ -87,7 +95,7 @@ internal sealed class AgentAlerts : IDisposable
         return new(
             active?.Target.View(active.ConfirmedAt),
             pending is null ? null : new AgentAlertPendingView(pending.Target?.View(null), pending.RequestedAt,
-                EffectiveAt(pending, active), pending.TestedAt is not null, test?.For == PendingName ? test.SentAt : null),
+                EffectiveAt(pending, active), pending.TestedAt is not null, test?.For == PendingName ? test.SentAt : null, pending.Warning),
             active is not null,
             _time.GetUtcNow(),
             recent,
@@ -125,17 +133,22 @@ internal sealed class AgentAlerts : IDisposable
         }
 
         AlertTarget? warn;
-        DateTimeOffset effective;
+        DateTimeOffset effective, requested;
         lock (_gate)
         {
             var active = Read<Active>(ActiveName);
             var now = _time.GetUtcNow();
-            if (!Write(new Dictionary<string, object?> { [PendingName] = new Pending(target, now, null), [TestName] = null }, out var failed))
+            warn = active?.Target;
+            requested = now;
+            if (!Write(new Dictionary<string, object?>
+            {
+                [PendingName] = new Pending(target, now, null, warn is null ? null : AgentAlertWarnings.Sending),
+                [TestName] = null,
+            }, out var failed))
             {
                 return Refuse(failed);
             }
 
-            warn = active?.Target;
             effective = now + CoolDown;
         }
 
@@ -144,31 +157,35 @@ internal sealed class AgentAlerts : IDisposable
             return Done("Saved. Send a test alert, then type its code here: the target counts once that works.");
         }
 
-        Deliver(warn, new AgentAlert("alerts are being moved",
+        Warn(warn, requested, new AgentAlert("alerts are being moved",
             $"Someone asked Rigging to send this host's alerts to {target.Destination()} instead. That takes effect at {Clock(effective)} UTC, " +
             "once the new target passed a test, unless it's cancelled on Rigging's Alerts page. If this wasn't you, cancel it and check who has admin access."));
-        return Done($"Saved. Send a test alert to it and type its code here. It takes over from the current target at {Clock(effective)} UTC at the earliest; the current target was told.");
+        return Done($"Saved. Send a test alert to it and type its code here. It takes over from the current target at {Clock(effective)} UTC at the earliest, once the current target has been warned (the warning is going out now).");
     }
 
     /// <summary><c>alerts.test</c>: a test alert with a code, to the pending target if there is one, else to the one in effect.</summary>
     public async Task<AgentAlertReply> TestAsync(CancellationToken ct)
     {
         Tick();
-        var pending = Read<Pending>(PendingName);
-        var active = Read<Active>(ActiveName);
-        var (target, name) = pending?.Target is { } next ? (next, PendingName) : active is not null ? (active.Target, ActiveName) : (null, null);
-        if (target is null)
-        {
-            return Refuse(pending is not null ? "The alert target is being removed, so there's nothing to test." : "Save an alert target first.");
-        }
-
         var code = NewCode();
+        AlertTarget target;
         lock (_gate)
         {
-            if (!Write(new Dictionary<string, object?> { [TestName] = new TestCode(name!, Hash(code), _time.GetUtcNow(), 0) }, out var failed))
+            // Chosen and bound in one step, so a save in between can't send one target's code that confirms another.
+            var pending = Read<Pending>(PendingName);
+            var active = Read<Active>(ActiveName);
+            var (chosen, name) = pending?.Target is { } next ? (next, PendingName) : active is not null ? (active.Target, ActiveName) : (null, null);
+            if (chosen is null)
+            {
+                return Refuse(pending is not null ? "The alert target is being removed, so there's nothing to test." : "Save an alert target first.");
+            }
+
+            if (!Write(new Dictionary<string, object?> { [TestName] = new TestCode(name!, Hash(code), _time.GetUtcNow(), 0, Fingerprint(chosen)) }, out var failed))
             {
                 return Refuse(failed);
             }
+
+            target = chosen;
         }
 
         var alert = new AgentAlert("test alert",
@@ -202,12 +219,12 @@ internal sealed class AgentAlerts : IDisposable
             }
 
             var changes = new Dictionary<string, object?> { [TestName] = null };
-            if (test.For == ActiveName && Read<Active>(ActiveName) is { } active)
+            if (test.For == ActiveName && Read<Active>(ActiveName) is { } active && Fingerprint(active.Target) == test.Fingerprint)
             {
                 changes[ActiveName] = active with { ConfirmedAt = now };
                 message = "Confirmed: this host's alerts reach you.";
             }
-            else if (test.For == PendingName && Read<Pending>(PendingName) is { Target: not null } pending)
+            else if (test.For == PendingName && Read<Pending>(PendingName) is { Target: { } tested } pending && Fingerprint(tested) == test.Fingerprint)
             {
                 changes[PendingName] = pending with { TestedAt = now };
                 message = Read<Active>(ActiveName) is null
@@ -233,7 +250,7 @@ internal sealed class AgentAlerts : IDisposable
     public AgentAlertReply Remove()
     {
         AlertTarget current;
-        DateTimeOffset effective;
+        DateTimeOffset effective, requested;
         lock (_gate)
         {
             var active = Read<Active>(ActiveName);
@@ -246,18 +263,18 @@ internal sealed class AgentAlerts : IDisposable
             }
 
             var now = _time.GetUtcNow();
-            if (!Write(new Dictionary<string, object?> { [PendingName] = new Pending(null, now, null), [TestName] = null }, out var failed))
+            if (!Write(new Dictionary<string, object?> { [PendingName] = new Pending(null, now, null, AgentAlertWarnings.Sending), [TestName] = null }, out var failed))
             {
                 return Refuse(failed);
             }
 
-            (current, effective) = (active.Target, now + CoolDown);
+            (current, effective, requested) = (active.Target, now + CoolDown, now);
         }
 
-        Deliver(current, new AgentAlert("alerts are being turned off",
+        Warn(current, requested, new AgentAlert("alerts are being turned off",
             $"Someone asked Rigging to stop this host's alerts. That takes effect at {Clock(effective)} UTC unless it's cancelled on Rigging's Alerts page. " +
             "Until a new target works, Rigging can't turn on container writes on this host. If this wasn't you, cancel it and check who has admin access."));
-        return Done($"The alert target goes at {Clock(effective)} UTC. It was told.");
+        return Done($"The alert target goes at {Clock(effective)} UTC at the earliest, once it has been warned (the warning is going out now).");
     }
 
     /// <summary><c>alerts.cancel</c>: drops a pending change, at once.</summary>
@@ -318,7 +335,10 @@ internal sealed class AgentAlerts : IDisposable
             }
 
             var active = Read<Active>(ActiveName);
-            if (_time.GetUtcNow() < EffectiveAt(pending, active) || (pending.Target is not null && pending.TestedAt is null))
+            // A move waits for its cool-down, its test, and for the warning to the old target to be delivered or to
+            // have failed WarningTries times.
+            if (_time.GetUtcNow() < EffectiveAt(pending, active) || (pending.Target is not null && pending.TestedAt is null)
+                || (active is not null && pending.Warning == AgentAlertWarnings.Sending))
             {
                 return;
             }
@@ -382,7 +402,23 @@ internal sealed class AgentAlerts : IDisposable
         _stopping.Dispose();
     }
 
-    private void Deliver(AlertTarget target, AgentAlert alert)
+    // The warning about a pending change; its result is written to that change (if it's still the one waiting).
+    private void Warn(AlertTarget target, DateTimeOffset requestedAt, AgentAlert alert) =>
+        Deliver(target, alert, WarningTries, result =>
+        {
+            lock (_gate)
+            {
+                if (Read<Pending>(PendingName) is { } pending && pending.RequestedAt == requestedAt)
+                {
+                    Write(new Dictionary<string, object?>
+                    {
+                        [PendingName] = pending with { Warning = result.Delivered ? AgentAlertWarnings.Delivered : AgentAlertWarnings.Failed },
+                    }, out _);
+                }
+            }
+        });
+
+    private void Deliver(AlertTarget target, AgentAlert alert, int? tries = null, Action<AlertResult>? done = null)
     {
         var token = _stopping.Token;
         var send = Task.Run(async () =>
@@ -403,15 +439,16 @@ internal sealed class AgentAlerts : IDisposable
                     result = new(false, e.GetType().Name, Retry: true);
                 }
 
-                if (result.Delivered || !result.Retry || attempt >= RetryDelays.Count)
+                if (result.Delivered || !result.Retry || attempt + 1 >= (tries ?? RetryDelays.Count + 1))
                 {
                     Record(alert, result);
+                    done?.Invoke(result);
                     return;
                 }
 
                 try
                 {
-                    await Task.Delay(RetryDelays[attempt], _time, token);
+                    await Task.Delay(RetryDelays.Count == 0 ? TimeSpan.Zero : RetryDelays[Math.Min(attempt, RetryDelays.Count - 1)], _time, token);
                 }
                 catch (OperationCanceledException)
                 {
@@ -508,6 +545,9 @@ internal sealed class AgentAlerts : IDisposable
     // As typed: any case, with spaces or dashes.
     private static string Normalize(string code) =>
         new([.. code.Where(char.IsAsciiLetterOrDigit).Select(char.ToUpperInvariant)]);
+
+    private static string Fingerprint(AlertTarget target) =>
+        Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(target, Json)));
 
     private static string Hash(string code) => Convert.ToHexStringLower(SHA256.HashData(Encoding.ASCII.GetBytes(code)));
 

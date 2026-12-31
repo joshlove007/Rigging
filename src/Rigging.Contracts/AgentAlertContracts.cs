@@ -56,8 +56,22 @@ public sealed record AgentAlertTargetView(string Channel, string Destination, st
 /// <param name="EffectiveAt">The earliest time it takes effect, on the agent's clock.</param>
 /// <param name="Tested">A test alert's code was typed back: needed before a new target takes effect.</param>
 /// <param name="TestSentAt">When the last test alert went out, if one did.</param>
+/// <param name="Warning">
+/// How the warning to the target in effect went, one of <see cref="AgentAlertWarnings"/>; null when there was none to
+/// warn. The change waits while it's still being sent.
+/// </param>
 public sealed record AgentAlertPendingView(
-    AgentAlertTargetView? Target, DateTimeOffset RequestedAt, DateTimeOffset EffectiveAt, bool Tested, DateTimeOffset? TestSentAt);
+    AgentAlertTargetView? Target, DateTimeOffset RequestedAt, DateTimeOffset EffectiveAt, bool Tested, DateTimeOffset? TestSentAt,
+    string? Warning = null);
+
+public static class AgentAlertWarnings
+{
+    public const string Sending = "sending";
+    public const string Delivered = "delivered";
+
+    /// <summary>It failed every try. The change still goes ahead after its cool-down: a dead target can't block a move away from it.</summary>
+    public const string Failed = "failed";
+}
 
 /// <summary>One alert the agent tried to send. No content beyond the title.</summary>
 public sealed record AgentAlertDelivery(DateTimeOffset At, string Title, bool Delivered, string Detail);

@@ -62,6 +62,7 @@ public sealed partial class AgentAlertsTests : IDisposable
         var alerts = Alerts();
         Assert.True(alerts.Save(Ntfy(Topic)).Ok);
         Assert.True(alerts.Confirm(await TestCodeAsync(alerts)).Ok);
+        await alerts.Sending;
         return alerts;
     }
 
@@ -171,6 +172,7 @@ public sealed partial class AgentAlertsTests : IDisposable
         Assert.True(alerts.IsWorking);
 
         alerts.Remove();
+        await alerts.Sending;
         _time.Advance(AgentAlerts.CoolDown);
         Assert.False(alerts.IsWorking);
         await alerts.Sending;
@@ -283,6 +285,69 @@ public sealed partial class AgentAlertsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_move_waits_for_the_old_targets_warning_and_says_how_it_went()
+    {
+        using var alerts = await WorkingAsync();
+        var gate = new TaskCompletionSource();
+        _transport.Gate = gate.Task;
+        alerts.Save(Ntfy(NewTopic));
+        Assert.True(alerts.Confirm(await TestCodeAsync(alerts)).Ok);
+        _time.Advance(AgentAlerts.CoolDown + TimeSpan.FromMinutes(1));
+        alerts.Tick();
+        Assert.Equal(AgentAlertWarnings.Sending, alerts.View().Pending!.Warning);
+        Assert.Contains(Topic, Store().Get(AgentAlerts.ActiveName)!.Value, StringComparison.Ordinal);
+
+        gate.SetResult();
+        await alerts.Sending;
+        alerts.Tick();
+        Assert.Contains(NewTopic, Store().Get(AgentAlerts.ActiveName)!.Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_warning_that_fails_three_times_is_shown_as_failed()
+    {
+        using var alerts = await WorkingAsync();
+        _transport.Sent.Clear();
+        _transport.Fail = 10;
+        alerts.Remove();
+        await alerts.Sending;
+        Assert.Equal(AgentAlertWarnings.Failed, alerts.View().Pending!.Warning);
+        Assert.Equal(AgentAlerts.WarningTries, _transport.Sent.Count);
+    }
+
+    [Fact]
+    public async Task A_code_sent_to_one_target_doesnt_confirm_another()
+    {
+        using var alerts = Alerts();
+        alerts.Save(Ntfy(Topic));
+        var code = await TestCodeAsync(alerts);
+        alerts.Save(Ntfy(NewTopic));
+        Assert.False(alerts.Confirm(code).Ok);
+        Assert.False(alerts.IsWorking);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1")]
+    [InlineData("169.254.169.254")]
+    [InlineData("192.168.1.10")]
+    public async Task A_mail_server_name_resolving_to_a_blocked_address_is_never_dialled(string address)
+    {
+        var asked = new List<string>();
+        using var transport = new AlertTransport(_time, resolve: (host, _) =>
+        {
+            asked.Add(host);
+            return Task.FromResult(new[] { IPAddress.Parse(address) });
+        });
+        var target = new AlertTarget(AgentAlertChannels.Email, "nas", Host: "mail.example.com", Port: 465, Security: "tls",
+            From: "rigging@example.com", To: "admin@example.com");
+        var result = await transport.SendAsync(target, new AgentAlert("t", "x"), TestContext.Current.CancellationToken);
+        Assert.False(result.Delivered);
+        Assert.False(result.Retry);
+        Assert.Contains("not allowed", result.Detail, StringComparison.Ordinal);
+        Assert.Equal(["mail.example.com"], asked);
+    }
+
+    [Fact]
     public void The_alert_ops_are_named_changes_except_get()
     {
         Assert.Contains(AgentOps.AlertsGet, AgentOps.ReadOnly);
@@ -301,19 +366,26 @@ public sealed partial class AgentAlertsTests : IDisposable
 
         public int Fail { get; set; }
 
-        public Task<AlertResult> SendAsync(AlertTarget target, AgentAlert alert, CancellationToken ct)
+        public Task? Gate { get; set; }
+
+        public async Task<AlertResult> SendAsync(AlertTarget target, AgentAlert alert, CancellationToken ct)
         {
+            if (Gate is { } gate && !alert.Test)
+            {
+                await gate;
+            }
+
             lock (Sent)
             {
                 Sent.Add((target, alert));
                 if (Fail > 0)
                 {
                     Fail--;
-                    return Task.FromResult(new AlertResult(false, "HTTP 503", Retry: true));
+                    return new AlertResult(false, "HTTP 503", Retry: true);
                 }
             }
 
-            return Task.FromResult(new AlertResult(true, "HTTP 200", false));
+            return new AlertResult(true, "HTTP 200", false);
         }
     }
 

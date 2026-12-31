@@ -69,13 +69,13 @@
                             @(pending.Tested ? "Its test passed." : "Send a test alert and type its code.")
                             @if (view.Active is not null)
                             {
-                                <text> It takes over at @Local(pending.EffectiveAt) at the earliest.</text>
+                                <text> It takes over at @Local(pending.EffectiveAt) at the earliest. </text>@WarningWords(pending.Warning)
                             }
                         </p>
                     }
                     else
                     {
-                        <p>Waiting: the alert target goes at @Local(pending.EffectiveAt).</p>
+                        <p>Waiting: the alert target goes at @Local(pending.EffectiveAt) at the earliest. @WarningWords(pending.Warning)</p>
                     }
                     <MudButton Variant="Variant.Text" Color="Color.Primary" Disabled="_busy" OnClick="CancelAsync">Cancel this change</MudButton>
                 </MudAlert>
@@ -199,6 +199,14 @@
 
         (_view, _problem) = await Admin.GetAsync(_hostId, _cts.Token);
     }
+
+    private static string WarningWords(string? warning) => warning switch
+    {
+        AgentAlertWarnings.Sending => "The warning to the current target is still going out; the change waits for it.",
+        AgentAlertWarnings.Delivered => "The current target was warned.",
+        AgentAlertWarnings.Failed => "The warning to the current target failed 3 times. Check that target.",
+        _ => "",
+    };
 
     private static string Local(DateTimeOffset at) => at.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
 
