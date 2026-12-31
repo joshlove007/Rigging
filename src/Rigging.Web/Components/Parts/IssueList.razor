@@ -8,6 +8,12 @@
                 <div class="rg-strong">@issue.Title</div>
                 <div class="rg-muted rg-small">@issue.Detail</div>
             </div>
+            @if (issue.App is not null && OnQuiet.HasDelegate)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Class="rg-nowrap" Disabled="Busy"
+                           OnClick="() => OnQuiet.InvokeAsync(issue)" title="Stop listing it until it's running properly again"
+                           aria-label="@($"Quiet: {issue.Title}")">Quiet</MudButton>
+            }
             @if (issue.Href is not null)
             {
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Href="@issue.Href" Class="rg-nowrap rg-row-link">@issue.Action</MudButton>
@@ -19,6 +25,13 @@
 @code {
     [Parameter, EditorRequired]
     public IReadOnlyList<Issue> Issues { get; set; } = default!;
+
+    /// <summary>With a handler, an app that's down gets a Quiet button.</summary>
+    [Parameter]
+    public EventCallback<Issue> OnQuiet { get; set; }
+
+    [Parameter]
+    public bool Busy { get; set; }
 
     private static string IconOf(Tone tone) => tone switch
     {

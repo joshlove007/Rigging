@@ -54,6 +54,8 @@ public static class AppStatusEngine
             var address = Address(homePort, gateMatches, app.App.Containers);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
 
+            var health = StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts);
+
             return new AppStatus(
                 app.Host.HostId,
                 app.App.Id,
@@ -67,11 +69,20 @@ public static class AppStatusEngine
                 Route(address, routes),
                 StatusColumns.Tab(homePort, address.Hosts, routes),
                 StatusColumns.SignIn(recognized),
-                StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts),
+                health,
                 new BackupStatus(BackupState.Unknown, "Backups: unknown"),
-                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))]);
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))])
+            {
+                // Not while the gate's routes are unknown: one of them may lead here.
+                StoppedOnPurpose = health.Overall == HealthVerdict.NotRunning && upstreamHosts is not null && !routes.Any(r => r.Enabled)
+                    && app.App.Containers.All(StoppedCleanly),
+            };
         })];
     }
+
+    // Exit 0, or the signals a stop sends (SIGTERM, then SIGKILL). A crash, or an exit code Rigging wasn't told, isn't.
+    private static bool StoppedCleanly(ContainerInfo container) =>
+        container is { State: ContainerState.Exited, Inspected: true, ExitCode: 0 or 137 or 143 };
 
     /// <summary>The public host names Compute will report, so the caller knows what to resolve and probe first.</summary>
     public static IReadOnlyList<string> HostNamesToCheck(

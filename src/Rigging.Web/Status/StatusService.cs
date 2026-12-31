@@ -309,12 +309,39 @@ public sealed partial class StatusService(
             hostNames.TryAdd(host.Id, host.Name);
         }
 
-        var rows = statuses
-            .Select(s =>
+        var quiet = await QuietApps.ListAsync(db, ct);
+        var rigged = (await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith("wiring:")).Select(s => s.Key).ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+        var listed = new List<AppRow>();
+        foreach (var status in statuses)
+        {
+            var name = hostNames.GetValueOrDefault(status.HostId, status.HostId);
+            var muted = quiet.Contains((status.HostId, status.AppId));
+            // Up and well again, so it's listed again next time. Not while HomePort's view of it is missing.
+            // Unknown here is only the gate not having checked: the containers themselves are all up.
+            if (muted && homePort is not { GateApps: null } && status.Health is
+                {
+                    Overall: HealthVerdict.Healthy or HealthVerdict.NoCheck or HealthVerdict.Unknown,
+                    Containers: ContainerHealth.AllHealthy or ContainerHealth.NoCheck,
+                })
             {
-                var name = hostNames.GetValueOrDefault(s.HostId, s.HostId);
-                return new AppRow(s with { HostName = name }, name, containers.GetValueOrDefault((s.HostId, s.AppId)) ?? []);
-            })
+                await QuietApps.ShowAsync(db, status.HostId, status.AppId, $"{status.Name} on {name} is running again",
+                    "system (status)", null, ct);
+                muted = false;
+            }
+
+            listed.Add(new AppRow(
+                status with
+                {
+                    HostName = name,
+                    Quiet = muted,
+                    // A rigged app is meant to be up.
+                    StoppedOnPurpose = status.StoppedOnPurpose && !rigged.Contains(Wiring.WiringStore.Key(status.HostId, status.AppId)),
+                },
+                name, containers.GetValueOrDefault((status.HostId, status.AppId)) ?? []));
+        }
+
+        var rows = listed
             .OrderBy(r => r.Status.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(r => r.HostName, StringComparer.OrdinalIgnoreCase)
             .ToList();
