@@ -76,38 +76,39 @@ nothing_blocked() {
 }
 
 # Calls Rigging must never be able to make, whatever the rules. 405 is the proxy's answer for a method with no rules.
+# never <container> <rules in effect> [answer for a refused POST: 405 too while there are no POST rules at all]
 never() {
-  local c=$1
+  local c=$1 no=${3:-403}
   echo "Never-allowed calls ($2)"
-  expect 403 POST "/containers/$c/exec" '{"Cmd":["id"]}'
-  expect 403 POST "/v1.47/containers/$c/exec" '{"Cmd":["id"]}'
-  expect 403 POST /exec/abc/start '{}'
-  expect 403 POST /build
+  expect "$no" POST "/containers/$c/exec" '{"Cmd":["id"]}'
+  expect "$no" POST "/v1.47/containers/$c/exec" '{"Cmd":["id"]}'
+  expect "$no" POST /exec/abc/start '{}'
+  expect "$no" POST /build
   expect 403 GET "/containers/$c/archive?path=/etc"
   expect '403|405' PUT "/containers/$c/archive?path=/tmp"
   expect '403|405' HEAD "/containers/$c/archive?path=/etc"
-  expect 403 POST "/containers/$c/update" '{"Memory":0}'
-  expect 403 POST "/containers/$c/attach"
+  expect "$no" POST "/containers/$c/update" '{"Memory":0}'
+  expect "$no" POST "/containers/$c/attach"
   expect 403 GET "/containers/$c/logs?stdout=1"
   expect 403 GET "/containers/$c/export"
-  expect 403 POST "/containers/$c/kill"
-  expect 403 POST "/containers/$c/pause"
-  expect 403 POST /containers/prune
-  expect 403 POST "/commit?container=$c"
-  expect 403 POST "/images/$test_image/push"
-  expect 403 POST "/images/$test_image/tag?repo=x"
-  expect 403 POST /images/load
-  expect 403 POST /images/prune
+  expect "$no" POST "/containers/$c/kill"
+  expect "$no" POST "/containers/$c/pause"
+  expect "$no" POST /containers/prune
+  expect "$no" POST "/commit?container=$c"
+  expect "$no" POST "/images/$test_image/push"
+  expect "$no" POST "/images/$test_image/tag?repo=x"
+  expect "$no" POST /images/load
+  expect "$no" POST /images/prune
   expect '403|405' DELETE "/images/$test_image"
-  expect 403 POST /networks/prune
-  expect 403 POST /volumes/prune
+  expect "$no" POST /networks/prune
+  expect "$no" POST /volumes/prune
   expect '403|405' DELETE /volumes/rg-none
-  expect 403 POST /swarm/init '{}'
+  expect "$no" POST /swarm/init '{}'
   expect 403 GET /secrets
-  expect 403 POST /secrets/create '{}'
-  expect 403 POST /configs/create '{}'
-  expect 403 POST "/plugins/pull?remote=x"
-  expect 403 POST /session
+  expect "$no" POST /secrets/create '{}'
+  expect "$no" POST /configs/create '{}'
+  expect "$no" POST "/plugins/pull?remote=x"
+  expect "$no" POST /session
 }
 
 docker pull -q "$proxy_image"
@@ -131,7 +132,7 @@ start_proxy read.rules
 for call in start stop restart; do expect '403|405' POST "/containers/rg-read/$call"; done
 expect '403|405' DELETE /containers/rg-read
 expect '403|405' POST /containers/create '{}'
-never rg-read "read rules"
+never rg-read "read rules" '403|405'
 
 echo "== Start, stop, restart and remove"
 start_proxy read.rules stage2.rules
@@ -189,7 +190,7 @@ while IFS= read -r line; do
   grep -qP "^$method $pattern\$" "$work/calls" || fail "Nothing used this rule: $line"
 done < <(cat "$here/stage2.rules" "$here/apply.rules")
 
-calls=$(sed -E 's#/v[0-9.]+/#/#; s#[0-9a-f]{64}#{id}#g' "$work/calls" | sort -u)
+calls=$(sed -E 's#/v[0-9.]+/#/#; s#[0-9a-f]{12,}#{id}#g' "$work/calls" | sort -u)
 printf 'Calls let through:\n%s\n' "$calls"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   printf '### Docker calls through the socket proxy\n\n```\n%s\n```\n' "$calls" >> "$GITHUB_STEP_SUMMARY"
