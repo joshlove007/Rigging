@@ -226,4 +226,29 @@ public sealed partial class SaveBarTests
 
         public ValueTask<TValue> InvokeAsync<TValue>(string identifier, CancellationToken cancellationToken, object?[]? args) => throw new InvalidOperationException("No browser.");
     }
+
+    /// <summary>
+    /// After a save, a page with the bar takes what it sent as saved instead of reading the whole form again, so nothing
+    /// typed while the save ran is overwritten (HomePort's copy-then-take; follow-up from #114).
+    /// </summary>
+    [Fact]
+    public void Saving_never_reloads_the_form_over_what_is_being_typed()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Rigging.slnx")))
+        {
+            root = root.Parent;
+        }
+
+        Assert.NotNull(root);
+        var reloads = Directory.EnumerateFiles(Path.Combine(root.FullName, "src", "Rigging.Web"), "*.razor", SearchOption.AllDirectories)
+            .Where(f => !f.EndsWith("UnsavedChangesBar.razor", StringComparison.Ordinal))
+            .Select(f => (File: Path.GetFileName(f), Text: File.ReadAllText(f)))
+            .Where(p => p.Text.Contains("<UnsavedChangesBar", StringComparison.Ordinal))
+            .Select(p => (p.File, Save: System.Text.RegularExpressions.Regex.Match(p.Text, @"private async Task SaveAsync\([^)]*\)\s*\{.*?\n    \}", System.Text.RegularExpressions.RegexOptions.Singleline).Value))
+            .Where(p => p.Save.Length == 0 || p.Save.Contains("Load();", StringComparison.Ordinal) || p.Save.Contains("LoadAsync(", StringComparison.Ordinal))
+            .Select(p => p.File)
+            .ToList();
+        Assert.Empty(reloads);
+    }
 }

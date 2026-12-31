@@ -21,11 +21,13 @@ internal static class FramedTokensNotice
         (SignInSettingsPage.Path, "Sign-in", "sign-in settings are only changed on their own page", SignInSettingsPage.NewTabText),
         (UsersPage.Path, "Users", "users are only managed on their own page", UsersPage.NewTabText),
         ("/account", "Your account", "your account is only changed on its own page", "Open your account in a new tab"),
+        ("/settings/address", "Address and framing", "Rigging's address, framing and proxies are only changed on their own page", "Open Address and framing in a new tab"),
     ];
 
     /// <summary>Goes after the security headers and authorization, so only a signed-in admin's framed request gets here.</summary>
-    public static IApplicationBuilder UseFramedTokensNotice(this IApplicationBuilder app, string frameAncestors) => app.Use(async (context, next) =>
+    public static IApplicationBuilder UseFramedTokensNotice(this IApplicationBuilder app, Func<string> frameAncestorsNow) => app.Use(async (context, next) =>
     {
+        var frameAncestors = frameAncestorsNow();
         var request = context.Request;
         var page = Array.Find(Pages, p => request.Path.StartsWithSegments(p.Path, StringComparison.OrdinalIgnoreCase));
         if (page.Path is null)

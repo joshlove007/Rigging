@@ -15,6 +15,40 @@ connection, is set in the web UI.
 | `Rigging:SignIn:OutageGraceMinutes` | `60` | The one extension an external admin's authorization gets while their provider can't answer, 0 to 60 |
 | `Rigging:SignIn:Providers:<id>:...` | none | Sign-in providers, imported into the database on first start; then set up in Settings > Sign-in. See [Signing in with a provider](#signing-in-with-a-provider-oidc) |
 
+## Address and framing in the UI
+
+**Settings > Address and framing** changes three of these without a restart: the public address, the sites that may
+frame Rigging (`Rigging:FrameAncestors`) and the trusted proxies (`Rigging:TrustedProxies`). The server's settings stay
+the floor:
+
+- Frame ancestors and trusted proxies from the environment always apply. The page lists them as "From Compose" and
+  can't remove them. Entries added on the page apply on top of them.
+- A public address saved on the page replaces `Rigging:PublicUrl`. Clearing it goes back to `Rigging:PublicUrl`. The
+  address in effect before the last change stays on the page as a one-click undo.
+
+Each change is audited (`settings.hosting.*`) and counts from the next request. Adding a site or a proxy, and changing
+the address, widen who Rigging trusts, so they need a fresh second factor first: an authenticator code, or signing in
+again at your provider, as for a host's recovery key. Removing an entry doesn't. Before the address changes, the page
+lists what depends on it, such as the redirect URI to register at each sign-in provider. The page itself never shows
+inside a frame.
+
+The page refuses values that would open things up too far:
+
+- **Sites**: one https origin each (`https://homeport.example.com`, port allowed). No wildcards, paths, `'self'`,
+  `data:` or other keywords. Plain http only for this computer (`http://localhost:5000`). Rigging stores each site in
+  the form the CSP, dock.js and the wiring compare (lower case, default port dropped), so the three always agree.
+- **Proxies**: an address or a range. A range wider than /24 (IPv4) or /64 (IPv6) must lie in private, unique-local or
+  loopback space (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7, loopback), and no range may be wider than /8 or
+  /32. Anyone in a trusted range can claim any client address, so a wide public range would let them look local and use
+  the local account. If `Rigging:SignIn:ClientAddressFrom` is `connection`, proxies can't be added on the page at all.
+
+Up to 20 sites and 20 proxies can be saved on the page. The address can't be cleared while a sign-in provider is on,
+since the provider sends people back to it. If Rigging ever starts with a provider on and no address at all, it starts
+anyway with the providers off and logs a critical warning, so the local account can get in and set one.
+
+Each Rigging process keeps these values in memory. A second process on the same database (a CLI command, or a second
+container) only sees a change after it restarts.
+
 ## Public address
 
 `Rigging:PublicUrl` must be the root of a host name. In v0 the web UI is served at `/`, so the setting can't have a
@@ -393,7 +427,8 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Put HomePort's origin in `Rigging:FrameAncestors`, for example `https://homeport.example.com`, and restart Rigging.
+- Add HomePort's origin on **Settings > Address and framing**, for example `https://homeport.example.com` (the page
+  offers your connected HomePort in one click), or put it in `Rigging:FrameAncestors` and restart Rigging.
 - Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
   session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
