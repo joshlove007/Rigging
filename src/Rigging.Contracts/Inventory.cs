@@ -14,7 +14,8 @@ public sealed record HostFacts(
     string? ComposeVersion,
     long? DiskFreeBytes,
     DateTimeOffset At,
-    HostHealth? Health = null);
+    HostHealth? Health = null,
+    IReadOnlyList<string>? Addresses = null);
 
 /// <summary>
 /// What the agent can read about the host's health without any new rights: the free space of each folder it has
@@ -53,7 +54,7 @@ public sealed record InventorySnapshot(
 /// A Docker network on the host and the subnets of its IPAM config, IPv4 and IPv6, in CIDR form
 /// (<c>172.10.0.0/16</c>). The name is untrusted text; options and labels aren't reported.
 /// </summary>
-public sealed record NetworkInfo(string Name, IReadOnlyList<string> Subnets);
+public sealed record NetworkInfo(string Name, IReadOnlyList<string> Subnets, string? Driver = null);
 
 /// <param name="Inspected">
 /// False when Rigging couldn't fully inspect the container: Docker listed it but the inspect failed, or one of its local

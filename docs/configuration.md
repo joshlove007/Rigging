@@ -404,7 +404,9 @@ Also on *Connections*, under **Your public IP**, list the public IP addresses yo
 (IPv4, IPv6 or both, separated by commas, at most 16). DNS then says **Wrong address** when a name resolves to
 an address that isn't listed. Each address family is compared on its own: with only an IPv4 address listed, a
 name's AAAA records are never "wrong". Leave it empty and DNS is only checked for resolving. Changes are audited
-(`settings.dns.expected`).
+(`settings.dns.expected`). While it's empty, the card offers the address your UniFi router reports, or else the one
+your names resolve to. **Find my public IP** asks the router, or else an address service (`https://api.ipify.org`
+unless you chose one for Dynamic DNS), once, from the control plane, and saves the answer.
 
 ### Dynamic DNS
 
@@ -447,7 +449,7 @@ documentation range such as `203.0.113.0/24`) or that can't be read leaves every
 audited (`settings.dns.dynamic`). Moving a record needs an agent from this release (`dns.follow`).
 ## Hosts: HomePort's edge and each host's addresses
 
-Two things about a host can't come from its agent in v0, so you set them on *Hosts* (the pencil next to a host):
+On *Hosts* (the pencil next to a host) you say whether HomePort runs there, and can correct the address Rigging found:
 
 - **HomePort's edge runs on this host**, and optionally the edge **container's name** (leave it empty and Rigging
   finds HomePort's container by its image). Only then can a gate route that names a container (`http://sonarr:8989`)
@@ -457,9 +459,14 @@ Two things about a host can't come from its agent in v0, so you set them on *Hos
   address on a network the edge container shares (`http://10.20.80.11:8080`) is matched the same way; the same
   address on another host isn't, since Docker gives out the same private addresses on every host.
 - **This host's addresses**: the IP addresses or host names gate routes use to reach its published ports (for example
-  `192.168.0.10`), separated by commas.
+  `192.168.0.10`), separated by commas. Leave it empty and Rigging uses the one it found, which the field shows.
 
-Both are audited. What happens without them:
+Rigging finds a host's LAN address (private IPv4) from, in order: the agent's own network interfaces when it can see the
+host's (it runs on the host, or in a container on the host's network); what the pairing command read on the host
+(`RIGGING_HOST_ADDRESS`, which goes stale if the address changes); and, failing those, the address the agent connects
+from, unless that is a proxy, Docker or Rigging's own gateway. An address found on two hosts, or typed for another host,
+is used for neither. Changes to what's found are audited (`host.address.detected`), as is what you type. What happens
+without an address:
 
 - **Without the host's addresses**, gate routes to an IP address or host name match no app on this host. Its apps
   show Address "none" and Route "no route" ("No gate route"), as if HomePort had no route for them.

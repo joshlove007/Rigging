@@ -492,6 +492,27 @@ internal sealed partial class DynamicDnsWatcher(
         return (false, null);
     }
 
+    /// <summary>The address service asked when the admin has picked none.</summary>
+    public const string DefaultEchoUrl = "https://api.ipify.org";
+
+    /// <summary>
+    /// The public IPv4 address as found now: from the router, else, when <paramref name="askService"/> (the admin asked
+    /// for it), from the chosen address service or <see cref="DefaultEchoUrl"/>.
+    /// </summary>
+    public async Task<(IPAddress? Address, string? Problem)> DetectAsync(bool askService, CancellationToken ct)
+    {
+        var router = await ReadAddressAsync(new() { Source = WanSource.Router }, ct);
+        if (router.Address is not null || !askService)
+        {
+            return router;
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var saved = await DynamicDnsSettings.GetAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), ct);
+        return await ReadAddressAsync(
+            new() { Enabled = true, Source = WanSource.Echo, EchoUrl = saved.EchoUrl ?? DefaultEchoUrl }, ct);
+    }
+
     /// <summary>This network's public IPv4 address, or why it can't be read.</summary>
     private async Task<(IPAddress? Address, string? Problem)> ReadAddressAsync(DynamicDnsSettings settings, CancellationToken ct)
     {

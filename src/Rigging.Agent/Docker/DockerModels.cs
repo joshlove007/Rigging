@@ -181,6 +181,7 @@ internal sealed class DockerImageConfig
 internal sealed class DockerNetwork
 {
     public string? Name { get; init; }
+    public string? Driver { get; init; }
     public DockerIpam? IPAM { get; init; }
 }
 

@@ -36,11 +36,15 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             ComposeVersion: null,
             DiskFreeBytes(),
             time.GetUtcNow(),
-            Health.Read(info, await OwnMountsAsync(ct)));
+            Health.Read(info, await OwnMountsAsync(ct)),
+            Addresses.Read());
     }
 
     /// <summary>Reads host health; a test swaps in its own files.</summary>
     internal HostHealthReader Health { get; init; } = HostHealthReader.Live;
+
+    /// <summary>Reads the host's own addresses; a test swaps in its own interfaces.</summary>
+    internal HostAddressReader Addresses { get; init; } = HostAddressReader.Live;
 
     // Where the agent's own mounts come from on the host, from its own container's inspect (the hostname Docker gives
     // a container is its short id). Only labels for the disks, so any problem just leaves them out.

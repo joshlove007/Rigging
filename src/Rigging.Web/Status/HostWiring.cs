@@ -1,24 +1,35 @@
 using System.Net;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Rigging.Contracts;
 using Rigging.Web.Audit;
 using Rigging.Web.Data;
 
 namespace Rigging.Web.Status;
 
 /// <summary>
-/// What the admin tells Rigging about a host that its agent doesn't report in v0: whether HomePort's edge runs there
-/// (and in which container), and the host's own addresses, which gate upstreams may use to reach its published ports.
+/// How a host is reached: whether HomePort's edge runs there (and in which container), which only the admin can say,
+/// and the host's own addresses, which gate upstreams may use to reach its published ports.
 /// </summary>
-/// <param name="Addresses">Normalised IP addresses and host names, lower case.</param>
+/// <param name="Addresses">
+/// The ones in use, as normalised IP addresses and host names, lower case: what the admin typed, else what Rigging found.
+/// </param>
 public sealed record HostWiring(bool RunsEdge, string? EdgeContainer, IReadOnlyList<string> Addresses)
 {
     public static readonly HostWiring None = new(false, null, []);
+
+    /// <summary>What Rigging found, whether or not it's in use.</summary>
+    public IReadOnlyList<string> Detected { get; init; } = [];
+
+    /// <summary>True when nothing was typed, so <see cref="Addresses"/> are the ones Rigging found.</summary>
+    public bool FromDetection { get; init; }
+
+    public IReadOnlyList<string> Typed => FromDetection ? [] : Addresses;
 }
 
 /// <summary>
-/// Stores <see cref="HostWiring"/> as settings, <c>host:&lt;id&gt;:edge</c>, <c>host:&lt;id&gt;:edge-container</c> and
-/// <c>host:&lt;id&gt;:addresses</c>, so it needs no schema of its own.
+/// Stores <see cref="HostWiring"/> as settings, <c>host:&lt;id&gt;:edge</c>, <c>host:&lt;id&gt;:edge-container</c>,
+/// <c>host:&lt;id&gt;:addresses</c> (typed) and <c>host:&lt;id&gt;:detected</c>, so it needs no schema of its own.
 /// </summary>
 public static partial class HostWirings
 {
@@ -27,6 +38,10 @@ public static partial class HostWirings
     public static string EdgeContainerKey(string hostId) => $"host:{hostId}:edge-container";
 
     public static string AddressesKey(string hostId) => $"host:{hostId}:addresses";
+
+    public static string DetectedKey(string hostId) => $"host:{hostId}:detected";
+
+    public const string DetectedAction = "host.address.detected";
 
     /// <summary>The wiring of every host that has any, by host id.</summary>
     public static async Task<IReadOnlyDictionary<string, HostWiring>> GetAllAsync(RiggingDb db, CancellationToken ct)
@@ -37,16 +52,43 @@ public static partial class HostWirings
             .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.Ordinal, ct);
 
         var hostIds = settings.Keys.Select(HostIdOf).OfType<string>().Distinct(StringComparer.Ordinal);
-        return hostIds.ToDictionary(id => id, id => Read(settings, id), StringComparer.Ordinal);
+        var wirings = hostIds.ToDictionary(id => id, id => Read(settings, id), StringComparer.Ordinal);
+
+        // A found address is only used when it can't be another host's: not typed for one, and not found on two.
+        var taken = wirings.Values.SelectMany(w => w.Addresses).ToHashSet(StringComparer.Ordinal);
+        var shared = wirings.Values.SelectMany(w => w.Detected).GroupBy(a => a, StringComparer.Ordinal)
+            .Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var (id, wiring) in wirings.Where(w => w.Value.Addresses.Count == 0 && w.Value.Detected.Count > 0).ToList())
+        {
+            var usable = wiring.Detected.Where(a => !taken.Contains(a) && !shared.Contains(a)).ToList();
+            wirings[id] = wiring with { Addresses = usable, FromDetection = usable.Count > 0 };
+        }
+
+        return wirings;
     }
 
-    public static async Task<HostWiring> GetAsync(RiggingDb db, string hostId, CancellationToken ct)
+    public static async Task<HostWiring> GetAsync(RiggingDb db, string hostId, CancellationToken ct) =>
+        (await GetAllAsync(db, ct)).GetValueOrDefault(hostId) ?? HostWiring.None;
+
+    /// <summary>
+    /// Keeps what was found for a host, auditing a change. True when it changed. The caller saves the changes.
+    /// </summary>
+    public static async Task<bool> SetDetectedAsync(RiggingDb db, AgentHost host, IReadOnlyList<string> found, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
-        var keys = new[] { EdgeKey(hostId), EdgeContainerKey(hostId), AddressesKey(hostId) };
-        var settings = await db.Settings.AsNoTracking().Where(s => keys.Contains(s.Key))
-            .ToDictionaryAsync(s => s.Key, s => s.Value, StringComparer.Ordinal, ct);
-        return Read(settings, hostId);
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(found);
+        var value = found.Count == 0 ? null : string.Join(",", found);
+        var key = DetectedKey(host.Id);
+        if ((await db.Settings.FindAsync([key], ct))?.Value == value)
+        {
+            return false;
+        }
+
+        await SetAsync(db, key, value, ct);
+        AuditLog.Add(db, "system", DetectedAction,
+            $"host {host.Name} ({host.Id}): {(value is null ? "no address found now" : $"found {string.Join(", ", found)}")}", null);
+        return true;
     }
 
     /// <summary>
@@ -107,7 +149,7 @@ public static partial class HostWirings
     public static async Task ClearAsync(RiggingDb db, string hostId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
-        var keys = new[] { EdgeKey(hostId), EdgeContainerKey(hostId), AddressesKey(hostId) };
+        var keys = new[] { EdgeKey(hostId), EdgeContainerKey(hostId), AddressesKey(hostId), DetectedKey(hostId) };
         await db.Settings.Where(s => keys.Contains(s.Key)).ExecuteDeleteAsync(ct);
     }
 
@@ -140,7 +182,11 @@ public static partial class HostWirings
         var container = settings.GetValueOrDefault(EdgeContainerKey(hostId));
         var addresses = settings.GetValueOrDefault(AddressesKey(hostId));
         // Stored values were checked when saved; reading them through the same check keeps a hand-edited row harmless.
-        return TryParse(runsEdge, container, addresses, out var wiring) is null ? wiring : new HostWiring(runsEdge, null, []);
+        var typed = TryParse(runsEdge, container, addresses, out var wiring) is null ? wiring : new HostWiring(runsEdge, null, []);
+        return typed with
+        {
+            Detected = LanAddresses.Of((settings.GetValueOrDefault(DetectedKey(hostId)) ?? "").Split(',')),
+        };
     }
 
     private static string? HostIdOf(string key)

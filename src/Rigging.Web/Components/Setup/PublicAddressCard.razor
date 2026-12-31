@@ -4,6 +4,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.DnsRecords.DynamicDnsWatcher PublicIp
 
 <section class="rg-panel" aria-labelledby="public-address">
     <header class="rg-card-head">
@@ -17,12 +18,22 @@
     <MudTextField T="string" @bind-Value="_text" Label="Expected public addresses" Placeholder="203.0.113.7, 2001:db8::7"
                   Variant="Variant.Outlined" Margin="Margin.Dense" Error="@(_error is not null)" ErrorText="@_error" autocomplete="off"
                   Immediate="true" />
-    @if (_suggestion is not null && _saved.Length == 0 && string.IsNullOrWhiteSpace(_text))
+    @if (_saved.Length == 0 && string.IsNullOrWhiteSpace(_text))
     {
-        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
-            Your web addresses resolve to <strong>@_suggestion</strong>.
-            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestionAsync">Use it</MudButton>
-        </MudAlert>
+        @if (_suggestion is not null)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
+                @(_fromRouter ? "Your router says your public IP is" : "Your web addresses resolve to") <strong>@_suggestion</strong>.
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="ml-2" OnClick="UseSuggestionAsync">Use it</MudButton>
+            </MudAlert>
+        }
+        else
+        {
+            <div class="mb-2">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="FindAsync">Find my public IP</MudButton>
+                <span class="rg-muted rg-small ml-2">Asks your router, or else an address service (api.ipify.org unless you chose one), once.</span>
+            </div>
+        }
     }
     <UnsavedChangesBar Dirty="@(_text.Trim() != _saved)" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
 </section>
@@ -37,6 +48,7 @@
     private string? _error;
     private string? _suggestion;
     private bool _busy;
+    private bool _fromRouter;
 
     private void Discard()
     {
@@ -60,6 +72,13 @@
 
         try
         {
+            if ((await PublicIp.DetectAsync(askService: false, _cts.Token)).Address is { } wan)
+            {
+                (_suggestion, _fromRouter) = (wan.ToString(), true);
+                StateHasChanged();
+                return;
+            }
+
             var report = await Status.GetAsync(_cts.Token);
             _suggestion = report.Apps.SelectMany(a => a.Status.Dns).SelectMany(d => d.Addresses)
                 .GroupBy(a => a).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
@@ -68,6 +87,31 @@
         catch (OperationCanceledException)
         {
             // The page closed.
+        }
+    }
+
+    private async Task FindAsync()
+    {
+        _busy = true;
+        try
+        {
+            var (address, problem) = await PublicIp.DetectAsync(askService: true, _cts.Token);
+            if (address is null)
+            {
+                _error = problem;
+                return;
+            }
+
+            _text = address.ToString();
+            await SaveAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _busy = false;
         }
     }
 

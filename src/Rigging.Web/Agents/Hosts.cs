@@ -51,6 +51,9 @@ public sealed class Hosts(AgentConnections connections, HostLocks locks, HostCha
 
         host.Removed = true;
         await db.Inventories.Where(i => i.HostId == hostId).ExecuteDeleteAsync(ct);
+        // So a machine paired again isn't taken to share its address with its old self.
+        var detected = Status.HostWirings.DetectedKey(hostId);
+        await db.Settings.Where(s => s.Key == detected).ExecuteDeleteAsync(ct);
         var admin = await db.Admins.Where(a => a.Id == adminId).Select(a => a.UserName).FirstOrDefaultAsync(ct);
         AgentAudit.Add(db, time, $"admin {admin ?? adminId.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
             "host.removed", AgentAudit.Agent(host.Name, host.Id), address);

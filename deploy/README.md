@@ -74,12 +74,12 @@ if one is compromised, is in [docs/security-model.md](../docs/security-model.md)
    and `gate:read` scopes ([how to make one](../docs/configuration.md#homeport-connection)), then **Test**. Rigging then
    shows each app's web address, gate route, health from the gate and HomePort tab. Without it, those say "unknown".
 
-8. **Tell Rigging how each host is reached.** A newly paired host starts with no addresses and no edge, and its agent
-   can't see either, so until you set them HomePort's routes can't be matched to the apps on it. Open the host under
-   **Hosts**; under **Network** (Rigging suggests the address your HomePort routes already use):
+8. **Check how each host is reached.** Rigging finds a host's LAN address where it can, and can't know which host runs
+   HomePort. Open the host under **Hosts**, under **Network**, and set what's missing or wrong:
 
    - **This host's IP address:** the IP addresses or host names HomePort's gate routes use to reach this host's
-     published ports, separated by commas (for example `192.168.0.10, nas.lan`). This unlocks **IP matching**: a
+     published ports, separated by commas (for example `192.168.0.10, nas.lan`). Leave it empty to use the address
+     Rigging found, which the field shows. This unlocks **IP matching**: a
      route to `http://192.168.0.10:8989` matches the app that publishes port 8989 on that address. Without it, such
      routes match no app.
    - **HomePort runs on this host** (its edge, the gate): turn this on for the one host where HomePort runs. This unlocks
