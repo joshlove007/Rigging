@@ -23,13 +23,14 @@ public sealed partial class ExpiryService(
     private readonly ConcurrentDictionary<string, ExpirySourceResult> _last = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _stop = new();
+    // What each source gave last, a failure's note included: what every list is made from.
+    private readonly ConcurrentDictionary<string, ExpirySourceResult> _current = new(StringComparer.Ordinal);
+
+    // Making a list (dates, warnings, publishing) runs one at a time, so warnings are never raised twice or from dates
+    // that have changed since. It's quick; reading the sources happens before, outside it.
+    private readonly SemaphoreSlim _assemble = new(1, 1);
     private Task<ExpiryReport>? _running;
     private ExpiryReport? _latest;
-
-    // Bumped by every date set or cleared. A list is only published when it read the dates at least as late as the one
-    // shown, so a check that read them before a change can't hide it.
-    private long _datesVersion;
-    private long _publishedVersion = -1;
 
     internal TimeSpan FirstDelay { get; init; } = TimeSpan.FromMinutes(1);
 
@@ -86,12 +87,8 @@ public sealed partial class ExpiryService(
         return cleared ? new(true, "Cleared.") : new(false, "No date was set for it any more.");
     }
 
-    // Rebuilt from the sources' last results with the dates as they are now, without waiting for a check that's running.
-    private Task<ExpiryReport> AfterDateChangeAsync(CancellationToken ct)
-    {
-        Interlocked.Increment(ref _datesVersion);
-        return ComputeAsync(read: false, ct);
-    }
+    // Made again from what the sources gave last, with the dates as they are now; a check that's still reading isn't waited for.
+    private Task<ExpiryReport> AfterDateChangeAsync(CancellationToken ct) => ComputeAsync(read: false, ct);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -142,6 +139,7 @@ public sealed partial class ExpiryService(
     public override void Dispose()
     {
         _stop.Dispose();
+        _assemble.Dispose();
         base.Dispose();
     }
 
@@ -178,42 +176,40 @@ public sealed partial class ExpiryService(
         }
     }
 
-    /// <param name="read">Read every source; otherwise use what each found last.</param>
+    /// <param name="read">Read every source first; otherwise use what each gave last.</param>
     internal async Task<ExpiryReport> ComputeAsync(bool read, CancellationToken ct)
     {
-        var now = time.GetUtcNow();
-        var notes = new List<string>();
-        var results = read
-            ? await Task.WhenAll(_sources.Select(source => ReadAsync(source, now, ct)))
-            : [.. _sources.Select(source => _last.GetValueOrDefault(source.Id) ?? ExpirySourceResult.Empty)];
-        foreach (var (_, sourceNotes) in results)
+        if (read)
         {
-            notes.AddRange(sourceNotes);
-        }
-
-        await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var version = Interlocked.Read(ref _datesVersion);
-        var items = ApplyDates(results.SelectMany(r => r.Items), await ExpiryDates.GetAllAsync(db, ct));
-        var report = new ExpiryReport(now, ExpiryRules.Order(items, now), notes);
-        foreach (var warning in await ExpiryWarnings.RaiseAsync(db, report.Items, now, ct))
-        {
-            LogWarning(warning.Text);
-        }
-
-        lock (_lock)
-        {
-            if (version < _publishedVersion)
+            var sourcesNow = time.GetUtcNow();
+            var results = await Task.WhenAll(_sources.Select(source => ReadAsync(source, sourcesNow, ct)));
+            for (var i = 0; i < _sources.Count; i++)
             {
-                // A date changed after this read them; the list shown already has it.
-                return _latest!;
+                _current[_sources[i].Id] = results[i];
+            }
+        }
+
+        await _assemble.WaitAsync(ct);
+        try
+        {
+            var now = time.GetUtcNow();
+            var results = _sources.Select(source => _current.GetValueOrDefault(source.Id) ?? ExpirySourceResult.Empty).ToList();
+            await using var scope = scopes.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+            var items = ApplyDates(results.SelectMany(r => r.Items), await ExpiryDates.GetAllAsync(db, ct));
+            var report = new ExpiryReport(now, ExpiryRules.Order(items, now), [.. results.SelectMany(r => r.Notes)]);
+            foreach (var warning in await ExpiryWarnings.RaiseAsync(db, report.Items, now, ct))
+            {
+                LogWarning(warning.Text);
             }
 
-            _publishedVersion = version;
             Volatile.Write(ref _latest, report);
+            return report;
         }
-
-        return report;
+        finally
+        {
+            _assemble.Release();
+        }
     }
 
     /// <summary>

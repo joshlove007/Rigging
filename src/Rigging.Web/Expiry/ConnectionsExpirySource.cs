@@ -17,7 +17,6 @@ internal sealed class ConnectionsExpirySource(ConnectionsService connections) : 
 
     public string Id => SourceId;
 
-
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

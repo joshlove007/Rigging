@@ -482,8 +482,8 @@ certificate, 1 day for a 6-day one): certificates renew themselves at about a th
 earlier would come with every healthy renewal. (An agent older than this release doesn't report when a certificate
 started, so 21 days is used.) A threshold longer than the whole life of the thing is skipped, so a 7-day API token only
 warns at 3 days. A renewed certificate, or a later date set by hand, starts the warnings over. Setting or clearing a
-date updates the list at once from the last check, without asking the hosts again. Rigging sees only names and dates, never a secret's value; a date set by
-hand is stored with the item's name and kind and nothing else.
+date updates the list at once from the last check, without asking the hosts again. Rigging sees only names and dates,
+never a secret's value; a date set by hand is stored with the item's name and kind and nothing else.
 
 Where Rigging can act (a sign-in provider, API tokens, a connection's settings) the row links straight to that page;
 otherwise it gives the steps. Rigging doesn't renew certificates or rotate secrets yet (see [plan.md](plan.md)).

@@ -128,6 +128,22 @@ public sealed class ManualDateTests
     }
 
     [Fact]
+    public async Task Saving_a_date_keeps_the_note_that_a_source_couldnt_be_read()
+    {
+        await using var factory = new RiggingFactory();
+        var flaky = new FakeSource(new ExpiryItem("fake:unifi", "Dream Machine", "API key", [], null, ManualDate: true));
+        var service = Service(factory, new ManualTime(), flaky);
+        await service.RefreshAsync(Ct);
+        flaky.Fail = true;
+        await service.RefreshAsync(Ct);
+
+        Assert.True((await service.SetDateAsync("fake:unifi", new DateOnly(2027, 6, 1), ExpiryDateKind.Expires, Josh, Ct)).Ok);
+
+        Assert.Contains(service.Latest!.Notes, n => n.Contains("Showing what it found last", StringComparison.Ordinal));
+        Assert.Equal(ManualDate.EndOf(new DateOnly(2027, 6, 1)), Assert.Single(service.Latest.Items).ExpiresAt);
+    }
+
+    [Fact]
     public async Task A_source_that_fails_keeps_its_last_items_and_says_so()
     {
         await using var factory = new RiggingFactory();

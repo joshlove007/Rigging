@@ -191,6 +191,27 @@ public sealed class TlsExpirySourceTests
     }
 
     [Fact]
+    public async Task The_lifetime_comes_from_whichever_agent_reports_the_start()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var notAfter = now.AddDays(40);
+        var source = new TlsExpirySource(new TlsProbes
+        {
+            // One certificate on two names; the first answer has no start, as an older agent's wouldn't.
+            CertificateAsync = (_, host, port, _) => Task.FromResult<CertificateStatus?>(new(host, port, true, "CN=R11", ["*.example.com"],
+                notAfter, true, null, host == "b.example.com" ? notAfter.AddDays(-47) : null)),
+            IsConnected = _ => true,
+        }, NoPublicUrl());
+
+        var result = await source.CheckAsync(
+            [new TlsTarget("a.example.com", 443, [Photos]), new TlsTarget("b.example.com", 443, [Wiki])], "h1", now, Ct);
+
+        var item = Assert.Single(result.Items);
+        Assert.Equal(TimeSpan.FromDays(47), item.Lifetime);
+        Assert.Equal(11, item.SoonDays);
+    }
+
+    [Fact]
     public void A_name_used_twice_is_checked_once_for_both()
     {
         var merged = TlsExpirySource.Merge(

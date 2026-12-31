@@ -54,7 +54,6 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
 
     public string Id => SourceId;
 
-
     internal TimeSpan ProbeTimeout { get; init; } = TimeSpan.FromSeconds(10);
 
     public async Task<ExpirySourceResult> ReadAsync(ExpiryReadContext context, CancellationToken ct)
@@ -165,7 +164,10 @@ public sealed class TlsExpirySource(TlsProbes probes, PublicUrl publicUrl) : IEx
                         : Array.Empty<string>(),
                 ]);
                 // From the certificate itself, so a short-lived one isn't "soon" for most of its life.
-                TimeSpan? lifetime = status is { NotBefore: { } from, NotAfter: { } to } && to > from ? to - from : null;
+                // (A reading from an older agent has no start: the first one in the group that does is used.)
+                TimeSpan? lifetime = g.Select(r => r.Reading.Status)
+                    .Where(s => s is { NotBefore: { } from, NotAfter: { } to } && to > from)
+                    .Select(s => (TimeSpan?)(s.NotAfter!.Value - s.NotBefore!.Value)).FirstOrDefault();
                 return new ExpiryItem(
                     $"{SourceId}:{Identity(status)}",
                     status.Names.Count > 0 ? status.Names[0] : Display(g.First().Target),

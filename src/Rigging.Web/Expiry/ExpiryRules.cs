@@ -18,8 +18,9 @@ public static class ExpiryRules
     public const int SoonDays = 30;
 
     /// <summary>
-    /// The first threshold for TLS certificates. Let's Encrypt and other ACME certificates renew themselves at about 30
-    /// days left, so a warning then would come with every healthy renewal; at 21 days the renewal is a week late.
+    /// The most a TLS certificate's first threshold can be, and what it is when the lifetime isn't known (an older agent).
+    /// A 90-day Let's Encrypt certificate renews at about 30 days left, so at 21 its renewal is a week late. Use
+    /// <see cref="CertificateSoonDaysFor"/> for a certificate.
     /// </summary>
     public const int CertificateSoonDays = 21;
 
