@@ -52,6 +52,9 @@ internal sealed partial class AlertWatcher(IServiceScopeFactory scopes, AlertSen
         ["apitoken.create"] = (AlertEvent.Credential, "API token created"),
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
+
+        // Its detail is Rigging's own sentence too, and it goes with the same switch as expiry warnings.
+        [Certificates.HomePortCertificates.FailedAction] = (AlertEvent.ExpiryWarning, "A certificate couldn't be renewed"),
     };
 
     /// <summary>The alert for <paramref name="entry"/>, or null when it isn't one that alerts.</summary>

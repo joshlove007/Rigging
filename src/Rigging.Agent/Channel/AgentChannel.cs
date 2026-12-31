@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Certificates;
+using Rigging.Agent.Acme;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
@@ -44,6 +45,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The DNS ops; without it they're refused like any unknown op.</summary>
     internal DnsRecords? Dns { get; init; }
+
+    /// <summary>Gets certificates through ACME DNS-01 (<c>cert.issue</c>); null until the ACME client is set up.</summary>
+    internal CertIssueOperation? Certs { get; init; }
 
     /// <summary>The settings ops; without it they're refused like any unknown op.</summary>
     internal SettingsOperations? Settings { get; init; }
@@ -276,6 +280,11 @@ internal sealed class AgentChannel(
                 var cert = ChannelMessages.ReadBody<CertStatusArgs>(args);
                 return cert is not null && CertificateProbe.IsValidTarget(cert.Host, cert.Port)
                     ? Ok(await operations.CertStatusAsync(cert.Host, cert.Port, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.CertIssue when Certs is not null:
+                return ChannelMessages.ReadBody<CertIssueArgs>(args) is { } issue && CertIssueOperation.IsValid(issue)
+                    ? Ok(await ChangedAsync(Certs.IssueAsync(issue, ct),
+                        r => $"cert.issue {string.Join(' ', issue.Names.Select(ReadCommands.TerminalSafe))}: {(r.Ok ? "issued" : r.Code)}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.DnsList when Dns is not null:
                 return Ok(await Dns.ListAsync(ChannelMessages.ReadBody<DnsListArgs>(args) ?? new(), ct));

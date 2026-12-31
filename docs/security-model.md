@@ -20,7 +20,7 @@ wiring plans (design §5) come in v1.
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `library.deploy`,
+   `arcane.projects`, `router.overview`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete` and `store.recovery`; it reads reverse proxy rules
    with `proxy.rules`.
