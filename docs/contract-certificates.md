@@ -1,7 +1,8 @@
 # Contract C26: certificates for HomePort, through HomePort's API
 
 Status: **Plan.** Registered as C26 in OwnWaters `docs/contracts.md`. Version 1, draft. Nothing here is built until the
-text is agreed by HomePort and signed off by Suite. Josh chose an API over a shared folder (2026-12-30): people set up
+text is agreed by HomePort, signed off by Suite, and Josh OKs the details. His API choice sets the direction; it is not a
+sign-off on this text. Josh chose an API over a shared folder (2026-12-30): people set up
 their hosts in many ways, and Rigging needs an adapter per reverse proxy anyway, so HomePort is one more adapter that
 works on any host.
 
@@ -20,8 +21,10 @@ it and switches to it without a restart.
 
 ## Scope and token
 
-- New, narrow scopes: `certificates:write` and `certificates:read` (status). Rigging's wiring token doesn't get them
-  unless an admin adds them in HomePort.
+- New, narrow scopes: `certificates:write` and `certificates:read`. `certificates:write` is held only by a
+  Rigging-owned service token (`ownerScope: rigging`), and only when an admin adds it in HomePort. `certificates:read`
+  shows status, fingerprints and dates only.
+- No endpoint ever returns or exports a private key.
 - Rigging keeps the token the same way it keeps its other HomePort token today. No private key passes through Rigging,
   its plans, its audit log or its logs.
 - **What `certificates:write` can't do:** turn HTTPS on or off, change the default certificate or TLS settings, upload
@@ -35,7 +38,8 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
 
 1. `POST /api/admin/v1/certificates/requests` with `{ id, names[], newKey? }` returns `{ requestId, csr }`.
    - `id` is a plain lowercase name, `[a-z0-9][a-z0-9-]{0,62}`.
-   - `names`: DNS names only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
+   - `names`: only names within HomePort's configured domains (the same rule C23 uses for hostnames), DNS names
+     only, at most 100, with international names in `xn--` form. `*` is allowed only as the whole
      first label, and IP addresses are refused.
    - HomePort creates a new key (ECDSA P-256 by default) for this request and keeps it pending. The key is stored
      encrypted, outside HomePort's normal backups and exports, and never in a log. The CSR lists exactly `names`.
@@ -46,8 +50,8 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
 2. `PUT /api/admin/v1/certificates/requests/{requestId}/chain` with the full chain as PEM (leaf first, 64 KiB at most)
    returns the result of the checks.
    - HomePort checks that:
-     - the leaf matches the pending key;
-     - the names match `names` as a set (ignoring order and case);
+     - the leaf's public key is that open request's key (the `PUT` is bound to the request id);
+     - the leaf's names are exactly the requested `names`, compared as a set ignoring order and case;
      - the certificate is valid now;
      - the chain leads to a publicly trusted root, or to a CA an admin added in HomePort. Self-signed and Let's Encrypt
        staging chains are refused.
@@ -64,8 +68,8 @@ HomePort `docs/admin-api.md` will hold the exact shapes. This is the agreed outl
 5. `DELETE /api/admin/v1/certificates/{id}` stops using a certificate and destroys its key. It refuses for the last one
    while HTTPS is on.
 
-HomePort audits every change. It sends admins a security alert for a new `id` or new names, but not for a normal
-renewal.
+HomePort audits every change. Each install raises a security alert of the same kind as C23's `trusted-change`. A
+normal renewal of the same `id` and names is marked routine, so admins can quiet it; a new `id` or new names never is.
 
 ## Which certificate wins
 
@@ -100,9 +104,13 @@ certificate, so an admin can still get in.
 Rigging's certificate adapters come in two kinds, behind one interface:
 
 - **CSR adapters** (the target keeps its key): HomePort, and any proxy with a CSR API.
-- **Key-upload adapters** (the target can't make a CSR, for example DSM or Nginx Proxy Manager): the agent on that host
-  creates the key, keeps it in its encrypted secret store, and uploads key and chain through the target's own API. The
-  key never reaches the control plane.
+- **Key-upload adapters** (the target can't make a CSR): the agent on that host creates the key, keeps it in its
+  encrypted secret store, and sends key and chain to the target only over the agent's own authenticated channel to the
+  target's API. The key never reaches the control plane and is never logged, and old keys are deleted after rotation.
+
+CSR is the default wherever a target supports it. Known to need key-upload today: Synology DSM and Nginx Proxy Manager
+(both take a certificate and key upload, not a CSR). Caddy and Traefik usually get their own certificates; for those
+Rigging may help with DNS-01 instead of issuing (to confirm per adapter).
 
 Both report the same status fields, so Settings > Expiring shows them alike.
 
