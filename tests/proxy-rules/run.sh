@@ -163,7 +163,7 @@ REV=2 create || fail "Compose couldn't recreate the project"
 for id in $(ids); do expect '204|304' POST "/containers/$id/start"; done
 for id in $(ids); do expect 204 POST "/containers/$id/restart?t=1"; done
 for id in $(ids); do expect 204 POST "/containers/$id/stop?t=1"; done
-for id in $(ids); do expect 204 DELETE "/containers/$id?v=false"; done
+for id in $(ids); do expect 204 DELETE "/containers/$id"; done
 for net in rgapply_front rgapply_back; do expect 204 DELETE "/networks/$net"; done
 docker volume inspect rgapply_data >/dev/null || fail "Removing took the volume with it"
 nothing_blocked "apply"

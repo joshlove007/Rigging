@@ -16,7 +16,7 @@ public sealed class WriteProbeTests
             var path = request.RequestUri!.AbsolutePath;
             if (request.Method != HttpMethod.Get)
             {
-                Writes.Add($"{request.Method} {path}");
+                Writes.Add($"{request.Method} {path}{request.RequestUri.Query}");
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             }
 
@@ -52,6 +52,8 @@ public sealed class WriteProbeTests
         Assert.Equal(DockerWriteClient.Calls.Count, proxy.Writes.Count);
         // At the daemon's API version, as every other call: an allow-list may only take versioned paths.
         Assert.All(proxy.Writes, w => Assert.Contains(" /v1.45/", w, StringComparison.Ordinal));
+        // Never a query: the proxy can't check one, and force or v on a delete would take volumes with it.
+        Assert.All(proxy.Writes, w => Assert.DoesNotContain("?", w, StringComparison.Ordinal));
     }
 
     [Fact]

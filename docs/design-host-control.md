@@ -28,7 +28,7 @@ itself, from its own registry (A.3). There's no Docker pass-through and no free-
 | `stack.stop` | `project`, optional `service`, `plan` | Stops them (Docker's default timeout, or the service's `stop_grace_period`) | `POST /containers/{id}/stop` |
 | `stack.restart` | `project`, optional `service`, `plan` | Restarts them | `POST /containers/{id}/restart` |
 | `stack.apply` | `project`, `plan` (which carries the rendered config hash and every image digest) | Pulls missing digests, then recreates only services whose config changed: create, inspect, start (v1 §4.1). Also how updates (A.6) and isolation without Arcane (#108) recreate | Pull: `POST /images/create`. Create through the bundled Compose: `up --no-start --no-deps --pull never --no-build`, which needs `POST /containers/create`, `POST /containers/{id}/rename`, `POST /containers/{id}/stop`, `DELETE /containers/{id}`, `POST /networks/create`, `POST /volumes/create` and reads *(confirm the exact set, A.2)*. Start: as `stack.start` |
-| `stack.remove` | `project`, `plan` | Stops and deletes the containers and the networks the project made. **Keeps every volume** (`DELETE /containers/{id}` with `v=false`, so even anonymous volumes stay). Bind-mounted files are never touched | `POST .../stop`, `DELETE /containers/{id}`, `DELETE /networks/{id}` |
+| `stack.remove` | `project`, `plan` | Stops and deletes the containers and the networks the project made. **Keeps every volume** (`DELETE /containers/{id}` with no query, so Docker's defaults apply: `v=0`, so even anonymous volumes stay, and `force=0`). Bind-mounted files are never touched | `POST .../stop`, `DELETE /containers/{id}`, `DELETE /networks/{id}` |
 | `stack.adopt`, `stack.release` | `project`, `plan` | A.5. No Docker writes | Reads only |
 | `stack.rollback` | `project`, `plan` | `stack.apply` with the previous digests the registry kept (A.6) | As `stack.apply` |
 
@@ -73,6 +73,10 @@ secrets, configs, plugins, sessions.
 
 How narrow this really is, said plainly:
 
+- **The proxy ignores query strings.** It matches the path only. So with the `DELETE` rule, anything that can use the
+  proxy can send `DELETE /containers/{ref}?force=1&v=1`, which kills any running container and deletes its anonymous
+  volumes. The proxy can't prevent that. The agent never sends `force` or `v` (Docker's defaults refuse a running
+  container and keep its volumes), and that is all that stands there.
 - A path filter can't read bodies. `POST /containers/create` can ask for a privileged container, and
   `POST /images/create` can also import an image from a URL. The proxy stops exec, build and copy-in even if the agent
   has a bug. `allowbindmountfrom` covers only binds and `local` volumes with `bind` or `rbind` options: its README says
