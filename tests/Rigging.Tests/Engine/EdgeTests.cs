@@ -181,6 +181,8 @@ public sealed class EdgeTests
     [InlineData("photos.example.com", "{env.HOME}", 80)]
     [InlineData("photos.example.com", "localhost", 443)]
     [InlineData("photos.example.com", "photos.example.com", 443)]
+    [InlineData("photos.example.com", "2001:db8::1%{http.request.header.x-t}", 80)]
+    [InlineData("photos.example.com", "fe80::1%a b", 80)]
     public async Task Names_and_destinations_Caddy_would_read_as_something_else_are_refused(string name, string host, int port)
     {
         await using var h = await StartAsync();
@@ -265,7 +267,6 @@ public sealed class EdgeTests
         Assert.True(status.CanFront);
         Assert.Contains("DSM sends https://photos.example.com", made.Message, StringComparison.Ordinal);
         Assert.Contains("DSM rule wasn't made", hand.Message, StringComparison.Ordinal);
-        Assert.Equal([false, true], (await CallAsync<EdgeStatus>(h, AgentOps.EdgeStatus)).Routes.Select(r => r.Front).Order());
         Assert.Equal(2, h.Synology.Rules.Count);
         var front = h.Caddy.Loads.Last()["apps"]!["http"]!["servers"]!["front"]!;
         Assert.Equal(":8081", (string?)front["listen"]![0]);
@@ -275,6 +276,40 @@ public sealed class EdgeTests
 
         Assert.True(removed.Ok, removed.Message);
         Assert.Equal("made by hand", (string?)Assert.Single(h.Synology.Rules.Values)["description"]);
+    }
+
+    [Fact]
+    public async Task While_DSM_cannot_remove_its_rule_nothing_is_removed_and_it_says_why()
+    {
+        await using var h = await StartAsync(synology: true);
+        h.Caddy.Listening.UnionWith([80, 443]);
+        await SetUpAsync(h);
+        var made = await SaveAsync(h, "photos.example.com", "192.168.1.10", 2283, front: true);
+        h.Arcane.Projects = OurProject;
+        var password = h.Synology.Password;
+        h.Synology.Password = "changed";
+
+        var deleted = await CallAsync<ProxyChange>(h, AgentOps.ProxyDelete, new ProxyDeleteArgs(EdgeNames.ConnectionId, made.Id!));
+        var off = await SaveAsync(h, "photos.example.com", "192.168.1.10", 2283, front: false);
+        await CallAsync<EdgeStatus>(h, AgentOps.EdgeRemove);
+        var status = await SettledAsync(h);
+
+        Assert.False(deleted.Ok);
+        Assert.Contains("Nothing was removed", deleted.Message, StringComparison.Ordinal);
+        Assert.False(off.Ok);
+        Assert.Contains("DSM may still send", off.Message, StringComparison.Ordinal);
+        Assert.Equal(EdgeStates.Running, status.State);
+        Assert.Contains("Caddy is still here", status.Problem, StringComparison.Ordinal);
+        Assert.True(Assert.Single(status.Routes).Front);
+        Assert.Single(h.Synology.Rules);
+        Assert.DoesNotContain(h.Arcane.Requests, r => r.Line.StartsWith("DELETE ", StringComparison.Ordinal));
+
+        h.Synology.Password = password;
+        await CallAsync<EdgeStatus>(h, AgentOps.EdgeRemove);
+        status = await SettledAsync(h);
+
+        Assert.Equal(EdgeStates.None, status.State);
+        Assert.Empty(h.Synology.Rules);
     }
 
     [Fact]

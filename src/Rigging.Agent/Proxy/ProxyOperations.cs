@@ -90,14 +90,20 @@ internal sealed partial class ProxyOperations(
         }
 
         var name = (args.Id ?? args.SourceHost ?? "").Trim().TrimEnd('.').ToLowerInvariant();
-        var back = Edge!.BackPort;
-        var (change, removed) = await Edge.DeleteRouteAsync(name, ct);
-        if (removed is { Front: true } && back is { } port)
+        string? note = null;
+        // DSM's rule goes first: were the route gone first, a rule left behind would send the name to a port that
+        // whatever takes it next is then published under, with nothing here to try again from.
+        if (Edge!.IsFront(name) && Edge.BackPort is { } back)
         {
-            await UnfrontAsync(name, port, ct);
+            (var gone, note) = await FrontOffAsync(name, back, ct);
+            if (!gone)
+            {
+                return new(false, $"Nothing was removed, because DSM may still send {name} to Caddy. {note}", EdgeNames.ConnectionId, name);
+            }
         }
 
-        return change;
+        var change = await Edge.DeleteRouteAsync(name, ct);
+        return change with { Message = $"{change.Message} {note}".TrimEnd() };
     }
 
     // Asked for by name, or the only reverse proxy there is.
@@ -108,17 +114,36 @@ internal sealed partial class ProxyOperations(
     {
         var name = args.SourceHost.Trim().TrimEnd('.').ToLowerInvariant();
         var was = edge.IsFront(name);
+        // Only asked of a DSM that's there: a route marked as sent by one that never was couldn't be checked later.
+        var noDsm = args.Front == true && Proxies().Count == 0;
+        if (noDsm)
+        {
+            args = args with { Front = null };
+        }
+
         var change = await edge.SaveRouteAsync(args, ct);
         if (!change.Ok || edge.BackPort is not { } back)
         {
             return change;
         }
 
+        if (noDsm)
+        {
+            return change with { Message = $"{change.Message} There's no DSM connection here to send the name on." };
+        }
+
         if (!edge.IsFront(name))
         {
             if (was)
             {
-                await UnfrontAsync(name, back, ct);
+                var (gone, note) = await FrontOffAsync(name, back, ct);
+                if (!gone)
+                {
+                    await edge.SetFrontAsync(name, true, ct);
+                    return change with { Ok = false, Message = $"{change.Message} But DSM may still send {name} to it. {note}" };
+                }
+
+                return change with { Message = $"{change.Message} {note}".TrimEnd() };
             }
 
             return change;
@@ -131,11 +156,7 @@ internal sealed partial class ProxyOperations(
 
         // Only a new rule, or one Rigging made: DSM's other rules are left as they are.
         var rule = await SaveDsmAsync(new ProxySaveArgs(null, name, "http", "localhost", back, args.Description), ct);
-        if (!rule.Ok && !was)
-        {
-            await edge.NoFrontAsync(name, ct);
-        }
-
+        // The route stays marked either way: DSM may have taken a rule whose answer got lost.
         return change with
         {
             Message = rule.Ok
@@ -144,15 +165,50 @@ internal sealed partial class ProxyOperations(
         };
     }
 
-    /// <summary>Removes the rule Rigging made to send a name on to Caddy, and no other.</summary>
-    public async Task UnfrontAsync(string name, int backPort, CancellationToken ct)
+    /// <summary>Removes the rules Rigging made in DSM that send a name on to Caddy, and no other.</summary>
+    /// <returns>
+    /// <c>Gone</c> when DSM was seen to send the name there no more. Without a DSM connection that can't be seen, so it's
+    /// taken as gone and <c>Note</c> says to look; otherwise <c>Note</c> says why a rule may be left.
+    /// </returns>
+    public async Task<(bool Gone, string? Note)> FrontOffAsync(string name, int backPort, CancellationToken ct)
     {
-        foreach (var rule in (await RulesAsync(ct)).Rules.Where(r => r.ConnectionId != EdgeNames.ConnectionId && r.Owned
-            && r.SourceHost.Equals(name, StringComparison.OrdinalIgnoreCase) && r.SourcePort == 443
-            && r.DestinationHost == "localhost" && r.DestinationPort == backPort))
+        if (Proxies() is not { Count: > 0 } connections)
         {
-            await DeleteDsmAsync(new ProxyDeleteArgs(rule.ConnectionId, rule.Id), ct);
+            return (true, $"There's no DSM connection here any more, so look in DSM for a rule that sends {name} to port {backPort}.");
         }
+
+        foreach (var connection in connections)
+        {
+            List<ProxyRule> rules;
+            try
+            {
+                var marks = Marks();
+                var entries = await WithSessionAsync(connection, (dsm, token) => dsm.ListAsync(token), ct);
+                rules = [.. entries.Select(e => Read(connection, e, marks)).OfType<ProxyRule>().Where(r =>
+                    r.SourceHost.Equals(name, StringComparison.OrdinalIgnoreCase) && r.SourcePort == 443
+                    && EdgeConfig.IsThisComputer(r.DestinationHost) && r.DestinationPort == backPort)];
+            }
+            catch (Exception e) when (IsFailure(e, ct))
+            {
+                return (false, $"{connection.Name}: {Describe(e)}");
+            }
+
+            foreach (var rule in rules.Where(r => r.Owned))
+            {
+                var removed = await DeleteDsmAsync(new ProxyDeleteArgs(connection.Id, rule.Id, name), ct);
+                if (!removed.Ok)
+                {
+                    return (false, $"{connection.Name}: {removed.Message}");
+                }
+            }
+
+            if (rules.Exists(r => !r.Owned))
+            {
+                return (false, $"Its rule in DSM was changed since Rigging made it, so it's left alone. Remove it in DSM, then try again.");
+            }
+        }
+
+        return (true, null);
     }
 
     private async Task<ProxyChange> SaveDsmAsync(ProxySaveArgs args, CancellationToken ct)
