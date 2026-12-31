@@ -1,6 +1,5 @@
 @page "/library/install/ship-directory"
 @attribute [Authorize]
-@using System.Globalization
 @using Rigging.Contracts
 @using Rigging.Web.Agents
 @using Rigging.Web.Auth
@@ -9,6 +8,7 @@
 @implements IDisposable
 @inject LibraryService Library
 @inject DirectoryRecipe DirectoryApp
+@inject DirectoryDrafts Drafts
 @inject SignInSettings SignInSettings
 @inject AgentConnections Agents
 @inject StepUp StepUp
@@ -71,19 +71,29 @@ else
                           Margin="Margin.Dense" Disabled="_busy" autocomplete="off" autocapitalize="none" spellcheck="false" MaxLength="20"
                           Error="@(!string.IsNullOrEmpty(_firstUser) && !DirectoryRecipe.IsFirstUser(_firstUser))"
                           ErrorText="@DirectoryRecipe.FirstUserRule" HelperText="Becomes a SHIP admin" />
-            <MudNumericField T="int" @bind-Value="_ldap" Min="1" Max="65535" Label="LDAP port" Variant="Variant.Outlined" Margin="Margin.Dense"
-                             Disabled="_busy" HideSpinButtons="true" HelperText="389, unless it's taken" />
             <MudNumericField T="int" @bind-Value="_ldaps" Min="1" Max="65535" Label="LDAPS port" Variant="Variant.Outlined" Margin="Margin.Dense"
                              Disabled="_busy" HideSpinButtons="true" HelperText="636, unless it's taken" />
+            @if (_plain)
+            {
+                <MudNumericField T="int" @bind-Value="_ldap" Min="1" Max="65535" Label="LDAP port" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                 Disabled="_busy" HideSpinButtons="true" HelperText="389, unless it's taken" />
+            }
         </div>
+
+        <MudCheckBox T="bool" @bind-Value="_plain" Color="Color.Primary" Disabled="_busy" Dense="true" Class="mb-1"
+                     Label="Also publish plain LDAP (port 389), for an app that can't use LDAPS" />
 
         <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
             The directory name can never be changed after the first start. Check it now.
         </MudAlert>
         <p class="rg-small rg-muted">
-            Creates a project <code>@DirectoryRecipe.Project</code> on @HostName, listening on ports @_ldap and @_ldaps, with its data in a
-            new Docker volume. Rigging only sees ports that containers use: if something else on @HostName has one (a NAS's own directory
-            service, say), the install says so.
+            Creates a project <code>@DirectoryRecipe.Project</code> on @HostName, listening on
+            @(_plain ? $"ports {_ldaps} and {_ldap}" : $"port {_ldaps}"), with its data in a new Docker volume. Rigging only sees ports that
+            containers use: if something else on @HostName has one (a NAS's own directory service, say), the install says so.
+        </p>
+        <p class="rg-small rg-muted">
+            Its certificate names only the directory itself. For apps that connect by @HostName's name or address, add
+            <code>SD_LDAPS_NAMES</code> to the compose file in Arcane afterwards and redeploy.
         </p>
         <p class="rg-small">
             The first person's password is made inside the container, in <code>/data/secrets/users</code>. Rigging never reads it.
@@ -139,7 +149,7 @@ else
         {
             <details class="rg-notes">
                 <summary>Show the compose file it installs</summary>
-                <pre class="rg-code-block"><code>@DirectoryRecipe.Preview(DirectoryApp.Image, _realm!, _firstUser!, _ldap, _ldaps)</code></pre>
+                <pre class="rg-code-block"><code>@DirectoryRecipe.Preview(DirectoryApp.Image, _realm!, _firstUser!, Plain, _ldaps)</code></pre>
             </details>
         }
     </section>
@@ -171,16 +181,6 @@ else
     [SupplyParameterFromQuery(Name = "returnUrl")]
     private string? ReturnUrl { get; set; }
 
-    // Rigging's own, so what was picked is still there after signing in again to confirm it's you.
-    [SupplyParameterFromQuery(Name = "ldap")]
-    private string? LdapQuery { get; set; }
-
-    [SupplyParameterFromQuery(Name = "ldaps")]
-    private string? LdapsQuery { get; set; }
-
-    [SupplyParameterFromQuery(Name = "host")]
-    private string? HostQuery { get; set; }
-
     private readonly CancellationTokenSource _cts = new();
     private LibraryHosts? _hosts;
     private InventorySnapshot? _inventory;
@@ -189,6 +189,7 @@ else
     private string? _firstUser;
     private int _ldap = DirectoryRecipe.LdapPort;
     private int _ldaps = DirectoryRecipe.LdapsPort;
+    private bool _plain;
     private string? _back;
     private string? _madeFor;
     private bool _unusable;
@@ -198,7 +199,9 @@ else
 
     private string HostName => _hosts?.Hosts.FirstOrDefault(h => h.HostId == _hostId)?.HostName ?? "the host";
 
-    private bool Valid => DirectoryRecipe.IsRealm(_realm) && DirectoryRecipe.IsFirstUser(_firstUser) && DirectoryRecipe.ArePorts(_ldap, _ldaps);
+    private int? Plain => _plain ? _ldap : null;
+
+    private bool Valid => DirectoryRecipe.IsRealm(_realm) && DirectoryRecipe.IsFirstUser(_firstUser) && DirectoryRecipe.ArePorts(Plain, _ldaps);
 
     private bool Installed => _inventory?.Containers.Any(c => c.Compose?.Project == DirectoryRecipe.Project) == true;
 
@@ -226,10 +229,13 @@ else
             var hosts = await Library.FindHostsAsync(_cts.Token);
             if (hosts.Hosts.Count > 0)
             {
-                await SelectHostAsync((hosts.Hosts.FirstOrDefault(h => h.HostId == HostQuery) ?? hosts.Hosts[0]).HostId);
-                if (Port(LdapQuery) is { } ldap && Port(LdapsQuery) is { } ldaps && _hostId == HostQuery)
+                // What was picked here before signing in again to confirm it's you; a link can't set any of it.
+                var draft = Drafts.Take(await SessionIdAsync());
+                var host = hosts.Hosts.FirstOrDefault(h => h.HostId == draft?.HostId);
+                await SelectHostAsync((host ?? hosts.Hosts[0]).HostId);
+                if (host is not null)
                 {
-                    (_ldap, _ldaps) = (ldap, ldaps);
+                    (_plain, _ldap, _ldaps) = (draft!.Plain, draft.Ldap, draft.Ldaps);
                 }
             }
 
@@ -240,9 +246,6 @@ else
         {
             // The page closed.
         }
-
-        static int? Port(string? text) =>
-            int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535 ? port : null;
     }
 
     private async Task SelectHostAsync(string hostId)
@@ -274,9 +277,6 @@ else
     {
         ["realm"] = DirectoryRecipe.IsRealm(_realm) ? _realm : null,
         ["firstUser"] = DirectoryRecipe.IsFirstUser(_firstUser) ? _firstUser : null,
-        ["ldap"] = _ldap.ToString(CultureInfo.InvariantCulture),
-        ["ldaps"] = _ldaps.ToString(CultureInfo.InvariantCulture),
-        ["host"] = _hostId,
         ["returnUrl"] = _back,
     });
 
@@ -320,6 +320,7 @@ else
             var session = await SessionIdAsync();
             if (!StepUp.IsFresh(session))
             {
+                Drafts.Save(session, new(_hostId!, _plain, _ldap, _ldaps));
                 _stepUp = await StepUp.HowAsync(session, Here(), _cts.Token);
                 return;
             }
@@ -329,7 +330,7 @@ else
             _result = new LibraryDeployResult(true, LibraryStates.Deploying);
             StateHasChanged();
             // Not the page's token: leaving the page mustn't stop an install being followed and audited.
-            _result = await Library.InstallDirectoryAsync(_hostId!, _realm!, _firstUser!, _ldap, _ldaps, actor, session,
+            _result = await Library.InstallDirectoryAsync(_hostId!, _realm!, _firstUser!, Plain, _ldaps, actor, session,
                 result => _ = InvokeAsync(() =>
                 {
                     _result = result;

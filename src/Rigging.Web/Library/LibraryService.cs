@@ -245,7 +245,7 @@ internal sealed class LibraryService(
     /// against, under a name that can't change, so it needs a fresh step-up (OwnWaters contract C28).
     /// </summary>
     public async Task<LibraryDeployResult> InstallDirectoryAsync(
-        string hostId, string realm, string firstUser, int ldap, int ldaps, Actor actor, string? sessionId,
+        string hostId, string realm, string firstUser, int? ldap, int ldaps, Actor actor, string? sessionId,
         Action<LibraryDeployResult>? progress, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
@@ -262,7 +262,7 @@ internal sealed class LibraryService(
 
         if (!DirectoryRecipe.IsRealm(realm) || !DirectoryRecipe.IsFirstUser(firstUser) || !DirectoryRecipe.ArePorts(ldap, ldaps))
         {
-            return Refused("Check the directory name, the user name and the two ports.");
+            return Refused("Check the directory name, the user name and the ports.");
         }
 
         await using var scope = scopes.CreateAsyncScope();
@@ -272,7 +272,8 @@ internal sealed class LibraryService(
             return Refused("There's no such host.");
         }
 
-        var what = $"{DirectoryRecipe.Project} for {realm}, first user {firstUser}, ports {ldap} and {ldaps}, "
+        var ports = ldap is null ? $"port {ldaps}" : $"ports {ldap} and {ldaps}";
+        var what = $"{DirectoryRecipe.Project} for {realm}, first user {firstUser}, {ports}, "
             + AgentAudit.Agent(host.Name, host.Id);
         return await DeployRecipeAsync(
             db, host.Id, DirectoryRecipe.Project, directory.Compose(realm, firstUser, ldap, ldaps), what, actor, progress, ct);

@@ -106,6 +106,33 @@ public sealed class DirectoryInstallTests
     }
 
     [Fact]
+    public void Plain_LDAP_is_published_only_when_asked_for()
+    {
+        var compose = Released.Compose(Realm, Person, null, 636);
+
+        Assert.DoesNotContain("389", compose, StringComparison.Ordinal);
+        var (document, problem) = ComposeYaml.ToDocument(compose);
+        Assert.Null(problem);
+        using var read = JsonDocument.Parse(document!);
+        var service = Assert.Single(read.RootElement.GetProperty("services").EnumerateObject()).Value;
+        Assert.Equal(["636:636"], service.GetProperty("ports").EnumerateArray().Select(p => p.GetString()));
+        Assert.Equal(((int?)null, 636), Released.Read(DirectoryRecipe.Project, compose));
+        Assert.Null(DirectoryRecipe.Conflict([FakeDocker.Container("ldap", "example/ldap", ports: [new("0.0.0.0", 389, 389, "tcp")])], null, 636));
+    }
+
+    [Fact]
+    public void The_choices_kept_for_one_return_are_for_that_session_only()
+    {
+        var drafts = new DirectoryDrafts(TimeProvider.System);
+        drafts.Save("one", new("h1", true, 389, 636));
+
+        Assert.Null(drafts.Take("two"));
+        Assert.Null(drafts.Take(null));
+        Assert.Equal(new DirectoryDraft("h1", true, 389, 636), drafts.Take("one"));
+        Assert.Null(drafts.Take("one"));
+    }
+
+    [Fact]
     public void Only_exactly_that_file_is_deployed()
     {
         var compose = Released.Compose(Realm, Person, 389, 636);
@@ -216,7 +243,7 @@ public sealed class DirectoryInstallTests
         Assert.DoesNotContain("Rigging can't use", page, StringComparison.Ordinal);
 
         var elsewhere = await client.GetStringAsync(new Uri(
-            "/library/install/ship-directory?realm=Bad%22Name&returnUrl=https%3A%2F%2Fevil.example%2Fx&ldap=nonsense", UriKind.Relative), Ct);
+            "/library/install/ship-directory?realm=Bad%22Name&returnUrl=https%3A%2F%2Fevil.example%2Fx", UriKind.Relative), Ct);
         Assert.Contains("Rigging can't use", WebUtility.HtmlDecode(elsewhere), StringComparison.Ordinal);
         Assert.DoesNotContain("evil.example", Regex.Replace(elsewhere, "<!--.*?-->", "", RegexOptions.Singleline), StringComparison.Ordinal);
         Assert.DoesNotContain("Back to SHIP", elsewhere, StringComparison.Ordinal);
@@ -244,11 +271,11 @@ public sealed class DirectoryInstallTests
         Assert.Equal(LibraryStates.Refused, injected.State);
         Assert.Equal(asked, h.Arcane.Requests.Count);
 
-        var installed = await library.InstallDirectoryAsync(h.HostId, Realm, Person, 389, 636, EngineHarness.Admin, session, null, h.Ct);
+        var installed = await library.InstallDirectoryAsync(h.HostId, Realm, Person, null, 636, EngineHarness.Admin, session, null, h.Ct);
         Assert.Equal(LibraryStates.Running, installed.State);
         var created = h.Arcane.Requests.First(r => r.Body.Contains("composeContent", StringComparison.Ordinal)).Body;
         var sent = JsonElement.Parse(Regex.Match(created, @"\{""name"".*\}").Value);
-        Assert.Equal(Released.Compose(Realm, Person, 389, 636), sent.GetProperty("composeContent").GetString());
+        Assert.Equal(Released.Compose(Realm, Person, null, 636), sent.GetProperty("composeContent").GetString());
         var env = sent.GetProperty("envContent").GetString()!;
         Assert.Matches("RIGGING_VOLUME_SUFFIX='[0-9a-f]{6}'", env);
         Assert.Matches("RIGGING_NETWORK_SUFFIX='[0-9a-f]{6}'", env);

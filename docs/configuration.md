@@ -929,10 +929,16 @@ https://<rigging>/library/install/ship-directory?realm=home.example.com&firstUse
 Rigging pins that image and turns it on.
 
 The link only fills in the boxes, and nothing in it is secret. You check the directory name (**it can never be changed
-later**), the first person's user name and the two ports, click **Install** and confirm it's you with your second factor.
-Rigging installs the project `ship-directory` through Arcane, with a new volume for `/data`. It picks 389 and 636, or
-3890 and 6360 when a container already has one. It can't see a port that a program outside Docker holds; the install
-then fails and says so, and you remove the project in Arcane before trying other ports.
+later**), the first person's user name and the port, click **Install** and confirm it's you with your second factor.
+Rigging installs the project `ship-directory` through Arcane, with a new volume for `/data`.
+
+Only LDAPS is published, on 636. Tick **Also publish plain LDAP** for an app that can't use LDAPS and needs 389
+(StartTLS). When a container already has 636 or 389, Rigging picks 6360 or 3890. It can't see a port that a program
+outside Docker holds; the install then fails and says so, and you remove the project in Arcane before trying other ports.
+
+The directory's certificate names only `dc1.<directory name>`, `dc1` and `localhost`. For apps that connect by the
+computer's name or address, add `SD_LDAPS_NAMES` (for example `nas.example.com,192.168.1.10`) under the service's
+`environment` in Arcane and redeploy.
 
 The first person's password is made inside the container, in `/data/secrets/users`. Rigging never reads it:
 
@@ -943,7 +949,7 @@ docker exec ship-directory cat /data/secrets/users/<user name>.password
 **Back to SHIP** is offered only when the link's `returnUrl` has the same scheme, host and port as the address saved for
 SHIP under **Settings > Sign-in**. With no SHIP sign-in saved, go back to SHIP yourself.
 
-This is the apps-only profile (LDAP and LDAPS). The full domain controller needs a network of its own and isn't offered.
+This is the apps-only profile (LDAPS, and LDAP if you ask). The full domain controller needs a network of its own and isn't offered.
 
 ### Your own compose file
 

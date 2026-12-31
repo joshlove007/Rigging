@@ -74,9 +74,9 @@ internal sealed partial class LibraryInstaller(
         return Status(job, true);
     }
 
-    // It listens on the two ports every directory wants, so say which one is taken, before making a project when we can.
+    // It listens on ports a directory or a NAS may already hold, so say so, before making a project when we can.
     private async Task<string> DeployDirectoryAsync(
-        ArcaneSettings settings, int ldap, int ldaps, string compose, string? env, CancellationToken ct)
+        ArcaneSettings settings, int? ldap, int ldaps, string compose, string? env, CancellationToken ct)
     {
         if (DirectoryRecipe.Conflict((await docker().InventoryListAsync(ct)).Containers, ldap, ldaps) is { } conflict)
         {
@@ -89,8 +89,9 @@ internal sealed partial class LibraryInstaller(
         }
         catch (ArcaneException e) when (PortTaken(e.Detail))
         {
+            var ports = ldap is null ? $"{ldaps}" : $"{ldap} or {ldaps}";
             throw new ArcaneException(
-                $"Port {ldap} or {ldaps} is already in use on this computer. In Arcane, remove the project "
+                $"Port {ports} is already in use on this computer. In Arcane, remove the project "
                 + $"{DirectoryRecipe.Project}, then pick other ports and install again.", e.Detail);
         }
     }
