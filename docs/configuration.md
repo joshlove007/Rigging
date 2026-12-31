@@ -428,8 +428,17 @@ Both are audited. What happens without them:
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
 
-- Add HomePort's origin on **Settings > Address and framing**, for example `https://homeport.example.com` (the page
-  offers your connected HomePort in one click), or put it in `Rigging:FrameAncestors` and restart Rigging.
+- Pair it from HomePort (Dock section 10): HomePort opens Rigging's pairing page, `/connect/dock` (the manifest names
+  it as `pairing.url`). A Rigging admin who has just confirmed it's them sees HomePort's address, ticks what it may do
+  (follow its light or dark mode, keep its address in step, show Rigging's menu, include Rigging in its search, open
+  its search with Ctrl+K) and whether everything works inside it, then chooses **Allow** or **Cancel**. Allow adds the
+  site to **Settings > Address and framing**, keeps what was ticked, is audited and raises an alert. Pairing again
+  starts from what the site may do now, so it never quietly gets more. A site served through its own gate
+  (`gated=1`) must be https and on the same site as Rigging, or the request is cancelled at once. Removing the site
+  unpairs it.
+- Or add HomePort's origin by hand on **Settings > Address and framing**, for example `https://homeport.example.com`
+  (the page offers your connected HomePort in one click), or put it in `Rigging:FrameAncestors` and restart Rigging.
+  A site added by hand may use everything.
 - Run both on the **same site**, over https: for example `rigging.example.com` inside `homeport.example.com`. Rigging's
   session cookie is `SameSite=Strict`, so a browser only sends it into the frame when HomePort and Rigging share the
   registrable domain (`example.com`). On different sites the frame always looks signed out. HomePort asks you to
@@ -454,8 +463,8 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   "Confirm it's you" step and confirmation stays as it is, and a new API token or new recovery codes still show once,
   with a Copy button. A step that needs a provider's own sign-in (linking an account, or confirming it's you with
   the provider) opens that sign-in in a new tab, because providers won't show it inside a frame.
-- Two pages stay top-level only: sign-in, and **Address and framing**, since that page decides who may frame
-  Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
+- Three pages stay top-level only: sign-in, **Address and framing** and the pairing page, since those two decide who
+  may frame Rigging. When the frame lands on the sign-in page, it shows "Open Rigging in a new tab to sign in" instead. Sign in
   there, then reload the tab in HomePort. HomePort can send the frame to any page (its search, a link in HomePort),
   except sign-in and its links, sign-out, **Address and framing**, the pairing page, and any link that acts or opens
   a dialog by itself (such as `?do=`). The account, token, sign-in settings, users and alerts pages are only open to it
