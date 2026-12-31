@@ -32,6 +32,7 @@
         <p class="rg-strong">What's next</p>
         <ol class="rg-steps">
             <li>On your router, forward port 443 to this host. With UniFi connected, the <a href="/network">Network page</a> can add the forward for you.</li>
+            <li>Get a certificate. With HomePort in front of your apps and connected, Rigging <a href="/settings/expiring#certificates">gets and renews it</a>, one name at a time. Otherwise the proxy in front of your apps needs its own.</li>
             <li>Rig an app from its page, and it gets an address such as <code>app.@done.Zone</code>.</li>
         </ol>
         <MudButton Variant="Variant.Text" OnClick="StartOver">Add another name</MudButton>
@@ -71,7 +72,7 @@
                 <li>The name is borrowed, not owned: DuckDNS can take it back. It's a good free start, and you can move to your own domain later.</li>
                 <li>It isn't for email. DuckDNS can't hold the records mail needs.</li>
                 <li>Visitors reach you through port 443 on your router. If your internet provider shares one address among customers (carrier-grade NAT), port forwards can't work.</li>
-                <li>Certificates for DuckDNS names are coming. Until then, the proxy in front of your apps needs its own.</li>
+                <li>Each name needs its own certificate: DuckDNS can't prove a wildcard certificate together with the name itself.</li>
             </ul>
         </details>
     }

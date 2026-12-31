@@ -203,7 +203,7 @@ else if (_options is { } options)
         <div>
             <section class="rg-panel mb-3" aria-labelledby="address">
                 <h2 id="address" class="rg-panel-title">Web address</h2>
-                <MudTextField T="string" @bind-Value="_host" Immediate="true" Label="Web address" Placeholder="photos.example.com" Variant="Variant.Outlined"
+                <MudTextField T="string" @bind-Value="_host" Immediate="true" Label="Address people will open" Placeholder="photos.example.com" Variant="Variant.Outlined"
                               Margin="Margin.Dense" HelperText="Where people will open it." Disabled="_record is not null" autocomplete="off" />
                 <MudSwitch T="bool" Value="@MakesDns" ValueChanged="@(on => _dns = on)" Color="Color.Primary"
                            Label="Make the DNS record if the name doesn't resolve yet" Disabled="@(options.Zones.Count == 0)" />

@@ -753,7 +753,8 @@ No domain? Add a **DuckDNS (free)** DNS connection under **Connections**: sign i
 add a name such as `myhome`, and enter the name and your token. Apps are then published as `app.myhome.duckdns.org`.
 Every name under `myhome.duckdns.org` shares its address, so Rigging sets that address only when the name has none, and
 removing an app leaves it. Forward port 443 on your router to the host that serves your apps. The host's agent keeps the
-token and sends it only to `www.duckdns.org`. Rigging doesn't get certificates yet.
+token and sends it only to `www.duckdns.org`. Rigging gets certificates for these names only for HomePort (**Settings >
+Expiring**), one name per certificate; otherwise the proxy in front of your apps needs its own.
 
 ## DNS records (Azure DNS)
 
