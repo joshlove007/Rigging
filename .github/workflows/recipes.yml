@@ -33,14 +33,14 @@ jobs:
       fail-fast: false
       matrix:
         recipe: ${{ fromJSON(needs.list.outputs.recipes) }}
-    env:
-      FILE: ${{ runner.temp }}/compose.yaml
     steps:
       - uses: actions/checkout@v7
       - name: Write the compose file and its passwords as the agent would
         env:
           RECIPE: ${{ matrix.recipe }}
         run: |
+          FILE="$RUNNER_TEMP/compose.yaml"
+          echo "FILE=$FILE" >> "$GITHUB_ENV"
           sed -e 's/{{project}}/recipe/g' -e 's/{{port}}/18080/g' "src/Rigging.Contracts/Library/Recipes/$RECIPE.yaml" > "$FILE"
           : > "$RUNNER_TEMP/env"
           for name in $(grep -oE '\$\{RIGGING_[A-Z0-9_]+\}' "$FILE" | tr -d '${}' | sort -u); do
