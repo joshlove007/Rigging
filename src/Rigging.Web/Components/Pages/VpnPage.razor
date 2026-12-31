@@ -261,7 +261,7 @@ else
     private async Task RestartAsync(VpnHost host, VpnContainer vpn)
     {
         var name = vpn.Container.Name;
-        var riders = vpn.Riders.Where(r => r.State is ContainerState.Running or ContainerState.Restarting).Select(r => r.Name).ToList();
+        var riders = vpn.Riders.Where(r => r.Restarts).Select(r => r.Name).ToList();
         if (!await Confirm.AskAsync($"Restart {name}?",
                 riders.Count == 0 ? "Its connection drops for a moment."
                     : $"{name} restarts first, then {string.Join(", ", riders)}. They're unavailable for a moment.",

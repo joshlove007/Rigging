@@ -38,6 +38,17 @@ public static class VpnContainers
         return (tag < 0 ? name : name[..tag]).Equals("gluetun", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Whether a restart of its VPN restarts this app too: it runs, or Docker couldn't start it (as happens while the
+    /// container whose network it uses is down). One somebody stopped stays stopped.
+    /// </summary>
+    public static bool RestartsWithItsVpn(ContainerInfo rider)
+    {
+        ArgumentNullException.ThrowIfNull(rider);
+        return rider.State is ContainerState.Running or ContainerState.Restarting
+            || (rider.State is ContainerState.Exited or ContainerState.Created && rider.Runtime?.StartFailed == true);
+    }
+
     private static readonly string[] VpnWords = ["vpn", "wireguard", "nordlynx"];
 
     private static bool SaysVpn(string image)

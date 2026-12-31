@@ -15,13 +15,18 @@ public sealed class VpnRestartTests
     public async Task The_vpn_restarts_first_then_the_apps_on_its_network_and_stopped_ones_stay_stopped()
     {
         await using var h = await StartAsync();
-        h.Docker.Containers = () => [Vpn(), Rider("qbittorrent"), Rider("sonarr"), Rider("old", ContainerState.Exited)];
+        h.Docker.Containers = () =>
+        [
+            Vpn(), Rider("qbittorrent"), Rider("sonarr"), Rider("old", ContainerState.Exited),
+            Rider("radarr", ContainerState.Exited) with { Runtime = new ContainerRuntime(0, false, null, null, true) },
+        ];
 
         var result = await RestartAsync(h);
 
         Assert.True(result.Ok, result.Message);
-        Assert.Equal("Restarted gluetun, then qbittorrent, sonarr. Left old stopped.", result.Message);
-        Assert.Equal(["id-gluetun", "id-qbittorrent", "id-sonarr"], Restarted(h));
+        // One Docker couldn't start restarts too; one that was stopped stays so.
+        Assert.Equal("Restarted gluetun, then qbittorrent, radarr, sonarr. Didn't restart old: not running before.", result.Message);
+        Assert.Equal(["id-gluetun", "id-qbittorrent", "id-radarr", "id-sonarr"], Restarted(h));
         var audit = await AgentTestHost.WithDbAsync(h.App, db => db.Audit.AsNoTracking().Where(a => a.Action.StartsWith("vpn.restart")).OrderBy(a => a.Id).ToListAsync(h.Ct));
         Assert.Equal(["vpn.restart", "vpn.restart.result"], audit.Select(a => a.Action));
         Assert.All(audit, a => Assert.Equal(EngineHarness.Admin.Name, a.Actor));

@@ -39,10 +39,9 @@ internal sealed class VpnRestart(
         var vpn = VpnContainers.Find(inventory).FirstOrDefault(c => c.Name == container)
             ?? throw new AgentRefusal("This host has no VPN container by that name.");
         var joined = inventory.Containers.Where(c => VpnContainers.Joins(c, vpn)).OrderBy(c => c.Name, StringComparer.Ordinal).ToList();
-        // A stopped app was someone's choice: it stays stopped.
         var plan = new Plan(
-            [.. joined.Where(c => c.State is ContainerState.Running or ContainerState.Restarting)],
-            [.. joined.Where(c => c.State is not (ContainerState.Running or ContainerState.Restarting)).Select(c => c.Name)]);
+            [.. joined.Where(VpnContainers.RestartsWithItsVpn)],
+            [.. joined.Where(c => !VpnContainers.RestartsWithItsVpn(c)).Select(c => c.Name)]);
         if (plan.Riders.Prepend(vpn).Any(c => AppActions.IsProtected(c.Image.Reference)))
         {
             throw new AgentRefusal("Rigging doesn't restart itself or Arcane this way: the restart would cut off what's doing it.");
@@ -120,5 +119,5 @@ internal sealed class VpnRestart(
 
     private static string Said(ContainerInfo vpn, List<string> riders, IReadOnlyList<string> left, string note) =>
         $"Restarted {vpn.Name}{(riders.Count == 0 ? "" : $", then {string.Join(", ", riders)}")}.{note}"
-        + (left.Count == 0 ? "" : $" Left {string.Join(", ", left)} stopped.");
+        + (left.Count == 0 ? "" : $" Didn't restart {string.Join(", ", left)}: not running before.");
 }

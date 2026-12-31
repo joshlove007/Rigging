@@ -24,7 +24,8 @@ public enum TunnelState
 
 /// <summary>A container that uses a VPN container's network.</summary>
 /// <param name="LostNetwork">It runs, but the VPN container restarted or stopped since, so it has no network.</param>
-public sealed record VpnRider(string Id, string Name, ContainerState State, bool LostNetwork);
+/// <param name="Restarts">A restart of the VPN restarts it too.</param>
+public sealed record VpnRider(string Id, string Name, ContainerState State, bool LostNetwork, bool Restarts);
 
 /// <summary>One VPN container and who rides it.</summary>
 public sealed record VpnContainer(ContainerInfo Container, TunnelState State, IReadOnlyList<VpnRider> Riders);
@@ -44,7 +45,7 @@ public static class VpnRules
         return [.. VpnContainers.Find(inventory).Select(vpn => new VpnContainer(
             vpn, State(vpn, Reading(report, vpn.Name)),
             [.. inventory.Containers.Where(c => VpnContainers.Joins(c, vpn)).OrderBy(c => c.Name, StringComparer.Ordinal)
-                .Select(c => new VpnRider(c.Id, c.Name, c.State, LostNetwork(c, vpn)))]))];
+                .Select(c => new VpnRider(c.Id, c.Name, c.State, LostNetwork(c, vpn), VpnContainers.RestartsWithItsVpn(c)))]))];
     }
 
     public static VpnReading? Reading(VpnReport? report, string container) =>
