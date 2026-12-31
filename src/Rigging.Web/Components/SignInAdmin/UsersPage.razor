@@ -20,7 +20,7 @@
         <MudPaper Outlined="true" Class="pa-6 rg-settings">
             <MudSimpleTable Dense="true">
                 <thead>
-                    <tr><th></th><th>Name</th><th>Signs in with</th><th>Last sign-in (UTC)</th><th>State</th><th></th></tr>
+                    <tr><th></th><th>Name</th><th>Signs in with</th><th>Last sign-in</th><th>State</th><th></th></tr>
                 </thead>
                 <tbody>
                     @foreach (var user in _users)
@@ -32,7 +32,14 @@
                                 <div class="rg-muted">@user.Admin.UserName@(user.Admin.Email is { } email ? $" · {email}" : "")</div>
                             </td>
                             <td>@user.Methods</td>
-                            <td class="rg-nowrap">@(user.Admin.LastSignInAt?.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "Never")</td>
+                            <td class="rg-nowrap">@if (user.Admin.LastSignInAt is { } last)
+                                {
+                                    <LocalTime Value="@last.UtcDateTime" Focusable="false" />
+                                }
+                                else
+                                {
+                                    <span>Never</span>
+                                }</td>
                             <td>
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(user.Admin)">@State(user.Admin)</MudChip>
                             </td>

@@ -7,21 +7,22 @@
 
 <PageTitle>Audit log · Rigging</PageTitle>
 
-<PageHeader Title="Audit log" Subtitle="Every change and sign-in, newest first. Hover over an entry for its technical name." />
+<PageHeader Title="Audit log" Subtitle="Every change and sign-in, newest first. Hover over an entry for its technical name, or a detail for its id." />
 
 <MudTable T="AuditEntry" ServerData="LoadAsync" Dense="true" Hover="true" Outlined="true" Elevation="0" RowsPerPage="25">
     <HeaderContent>
-        <MudTh>When (UTC)</MudTh>
+        <MudTh>When</MudTh>
         <MudTh>Who</MudTh>
         <MudTh>What happened</MudTh>
         <MudTh>Details</MudTh>
         <MudTh>From</MudTh>
     </HeaderContent>
     <RowTemplate>
-        <MudTd DataLabel="When (UTC)" Class="rg-nowrap">@context.At.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)</MudTd>
-        <MudTd DataLabel="Who">@context.Actor</MudTd>
+        <MudTd DataLabel="When" Class="rg-nowrap"><LocalTime Value="@context.At.UtcDateTime" Focusable="false" /></MudTd>
+        <MudTd DataLabel="Who">@Who(context.Actor)</MudTd>
         <MudTd DataLabel="What happened"><span title="@context.Action">@Describe(context.Action)</span></MudTd>
-        <MudTd DataLabel="Details" Class="rg-wrap">@context.Details</MudTd>
+        @{ var (details, id) = SplitDetails(context.Details); }
+        <MudTd DataLabel="Details" Class="rg-wrap"><span title="@id">@details</span></MudTd>
         <MudTd DataLabel="From">@context.Address</MudTd>
     </RowTemplate>
     <NoRecordsContent>
@@ -90,7 +91,73 @@
         ["expiry.warning"] = "Expiry warning",
         ["expiry.date.set"] = "Expiry date set",
         ["expiry.date.cleared"] = "Expiry date cleared",
+        ["admin.jit-created"] = "Admin made at first sign-in",
+        ["admin.registered"] = "Admin asked to join",
+        ["admin.password.changed"] = "Password changed",
+        ["admin.password.recovery"] = "Password reset link sent",
+        ["admin.totp.recovery-code"] = "Signed in with a recovery code",
+        ["admin.stepup"] = "Identity confirmed",
+        ["admin.stepup.failed"] = "Identity not confirmed",
+        ["admin.signout.provider"] = "Signed out by the sign-in provider",
+        ["admin.authorization.expired"] = "Access ended by the sign-in provider",
+        ["admin.authorization.grace"] = "Access kept while the sign-in provider is down",
+        ["admin.recheck.ended"] = "Access ended after a check",
+        ["apitoken.create"] = "API token made",
+        ["apitoken.revoke"] = "API token revoked",
+        ["apitoken.refused"] = "API token refused",
+        ["apitoken.throttled"] = "API token slowed down",
+        ["connections.save"] = "Connection saved",
+        ["connections.save.refused"] = "Connection not saved",
+        ["connections.delete"] = "Connection removed",
+        ["settings.portal"] = "Portal saved",
+        ["settings.portal.removed"] = "Portal removed",
+        ["settings.signin.provider"] = "Sign-in provider saved",
+        ["settings.signin.certificate"] = "Sign-in certificate made",
+        ["settings.signin.imported"] = "Sign-in providers imported",
+        ["settings.signin.auto"] = "Automatic sign-in provider changed",
+        ["settings.signin.ldap"] = "Directory sign-in saved",
+        ["settings.signin.ldap-ca"] = "Directory certificate saved",
+        ["settings.signin.local"] = "Local sign-in changed",
+        ["settings.signin.page"] = "Sign-in page changed",
+        ["signin.sso.disabled"] = "External sign-in switched off",
+        ["signin.sso.enabled"] = "External sign-in switched on",
+        ["store.recovery.show"] = "Recovery key shown",
+        ["store.recovery.saved"] = "Recovery key marked as saved",
+        ["store.recovery.replace"] = "Recovery key replaced",
+        ["store.recovery.unlock"] = "Secret store unlock tried",
+        ["azure.signin"] = "Azure sign-in started",
+        ["azure.create"] = "Azure DNS setup started",
+        ["azure.create.result"] = "Azure DNS set up",
+        ["azure.create.failed"] = "Azure DNS setup failed",
+        ["dns.txt.saved"] = "DNS TXT record change asked",
+        ["dns.txt.saved.result"] = "DNS TXT record saved",
+        ["dns.txt.saved.refused"] = "DNS TXT record not saved",
+        ["proxy.rule.saved"] = "Proxy rule change asked",
+        ["proxy.rule.saved.result"] = "Proxy rule saved",
+        ["proxy.rule.saved.failed"] = "Proxy rule not saved",
+        ["proxy.rule.removed"] = "Proxy rule removal asked",
+        ["proxy.rule.removed.result"] = "Proxy rule removed",
+        ["proxy.rule.removed.failed"] = "Proxy rule not removed",
+        ["wiring.unwire-dropped"] = "Unrig plan dropped",
     };
+
+    /// <summary>Who did it, in words: an entry made before anyone signed in (a failed sign-in, say) says so.</summary>
+    internal static string Who(string actor) => actor == "anonymous" ? "Not signed in" : actor;
+
+    /// <summary>
+    /// The details without the internal id some end with (<c>[wiring:host:compose:app]</c>), and that id for the hover.
+    /// The id stays in the stored entry: the app page finds its history by it.
+    /// </summary>
+    internal static (string? Details, string? Id) SplitDetails(string? details)
+    {
+        if (details is null || !details.EndsWith(']'))
+        {
+            return (details, null);
+        }
+
+        var open = details.LastIndexOf(" [", StringComparison.Ordinal);
+        return open < 0 ? (details, null) : (details[..open].TrimEnd(), details[(open + 1)..]);
+    }
 
     internal static string Describe(string action) => Actions.GetValueOrDefault(action) ?? action;
 

@@ -114,7 +114,8 @@
             @* Only shown docked on a narrow screen, where the header that opens the menu is gone. *@
             <MudButton Class="rg-dock-menu" Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Menu"
                        OnClick="ToggleDrawer">Menu</MudButton>
-            @Body
+            @* Times on every page in the viewer's own time zone (UX-016). *@
+            <BrowserZone>@Body</BrowserZone>
         </MudContainer>
     </MudMainContent>
 </MudLayout>

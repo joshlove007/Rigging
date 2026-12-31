@@ -1,0 +1,44 @@
+@* Asks the browser for its time zone once the page is live and hands it to every LocalTime inside. Until then (and
+   while prerendering) times show in UTC. While live it also ticks once a minute, one timer for the whole page, so
+   times in words ("3 minutes ago") move on. Taken from HomePort (Components/Admin/BrowserZone.razor). *@
+@implements IDisposable
+@inject IJSRuntime JS
+@inject TimeProvider Time
+
+<CascadingValue Value="_zone"><CascadingValue Value="this" IsFixed="true">@ChildContent</CascadingValue></CascadingValue>
+
+@code {
+    private BrowserTimeZone _zone = BrowserTimeZone.Utc;
+    private ITimer? _timer;
+
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>Raised once a minute while the page is live (on a timer thread).</summary>
+    public event Action? Ticked;
+
+    private sealed record Reply(string? Zone, int Offset);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        _timer = Time.CreateTimer(_ => Ticked?.Invoke(), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+        try
+        {
+            await using var module = await JS.InvokeAsync<IJSObjectReference>("import", $"./{Assets["js/time.js"]}");
+            var reply = await module.InvokeAsync<Reply>("zone");
+            _zone = BrowserTimeZone.From(reply.Zone, reply.Offset);
+            StateHasChanged();
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            // Times stay in UTC, and say so.
+        }
+    }
+
+    public void Dispose() => _timer?.Dispose();
+}

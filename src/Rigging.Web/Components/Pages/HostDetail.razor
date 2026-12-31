@@ -179,11 +179,15 @@ else
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-2">
                     <p>
-                        This is the recovery key for this host's secret store, and Rigging won't show it again. Keep it
-                        somewhere safe, such as your password manager, and not with the host's backups: together with a
-                        backup of the state folder it opens every secret.
+                        This is the recovery key for this host's secret store. Keep it somewhere safe, such as your
+                        password manager, and not with the host's backups: together with a backup of the state folder it
+                        opens every secret.
                     </p>
-                    <p class="mt-2"><code class="rg-strong" aria-label="Recovery key">@key</code></p>
+                    <p class="mt-2">
+                        Until you press "I've saved it", Rigging offers to show it again here. After that it can't: if it's
+                        lost, use Replace recovery key.
+                    </p>
+                    <CopyBox Value="@key" Label="Recovery key" />
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2" Disabled="_recoveryBusy" OnClick="SavedRecoveryAsync">I've saved it</MudButton>
                 </MudAlert>
             }
@@ -604,7 +608,7 @@ else
     {
         var confirmed = await Confirm.AskAsync(
             "Replace the recovery key?",
-            "Rigging makes a new recovery key and shows it once. The current one stops working straight away, so only the new one can unlock this host's secrets.",
+            "Rigging makes a new recovery key and shows it to you. The current one stops working straight away, so only the new one can unlock this host's secrets.",
             "Replace", "Cancel");
         if (confirmed)
         {
