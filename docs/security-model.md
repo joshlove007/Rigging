@@ -22,8 +22,8 @@ wiring plans (design §5) come in v1.
    `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
-   `proxy.delete`, `router.forward.save`, `router.forward.delete` and `store.recovery`; it reads reverse proxy rules
-   with `proxy.rules`.
+   `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery` and the `alerts.*` ops of its own
+   alert target (below); it reads reverse proxy rules with `proxy.rules` and its alert target with `alerts.get`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
 3. **Redacted by construction.** The agent reports names, states, images, ports, networks, mounts, label keys and risk
@@ -115,6 +115,23 @@ What it doesn't protect against: the agent must open its store without anyone ty
 as the agent's user, or as root on the host, can read the machine key and every secret, as it could before. And by
 the machine key sits in the state folder, so a backup of the whole folder can open the store on its own. Leave
 `secret-store.key` out of backups kept elsewhere, and keep the recovery key.
+
+## The agent's own alerts
+
+Each agent can keep its own alert target (ntfy, Pushover or email) and send alerts to it itself, so a compromised
+control plane can't hide what's done on a host (FEAT-008, [design-host-control.md](design-host-control.md) A.4).
+
+- The target, its secrets included, lives in the agent's secret store under the reserved prefix `rigging/`. Only the
+  agent writes those entries: `connections.save` and every other op that takes a name or a sealed secret refuses them,
+  and the store itself refuses them from any other caller.
+- A target counts as working only once a test alert reached a person: the test carries a code the admin types back
+  (five tries, 30 minutes). Container writes (stage 2) need a working target.
+- Moving or removing a working target is a widening change: the agent records the time on its own clock, warns the
+  current target at once, and puts the change in effect only after 15 minutes, telling the old target again then. A
+  new target must also have passed its test. Cancelling a waiting change works at once.
+- Saving or removing a target from the UI needs a fresh step-up. Testing, typing the code and cancelling don't.
+- What the agent sends goes only to https addresses (ntfy, Pushover) or the mail server given, never to loopback,
+  link-local or metadata addresses, and to LAN addresses only when the target allows it. Messages hold no secrets.
 
 ## DNS writes (optional)
 

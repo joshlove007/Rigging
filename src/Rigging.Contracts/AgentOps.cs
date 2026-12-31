@@ -71,6 +71,24 @@ public static class AgentOps
     /// </summary>
     public const string StoreRecovery = "store.recovery";
 
+    /// <summary>The agent's own alert target, without its secrets, and its latest deliveries.</summary>
+    public const string AlertsGet = "alerts.get";
+
+    /// <summary>Saves a new alert target as a pending change (test first, and 15 minutes when one already works).</summary>
+    public const string AlertsSave = "alerts.save";
+
+    /// <summary>Sends a test alert with a code to the pending target, or to the one in effect.</summary>
+    public const string AlertsTest = "alerts.test";
+
+    /// <summary>Takes the test alert's code, which makes the target count as working.</summary>
+    public const string AlertsConfirm = "alerts.confirm";
+
+    /// <summary>Asks to remove the alert target, which takes 15 minutes, with a warning to it.</summary>
+    public const string AlertsRemove = "alerts.remove";
+
+    /// <summary>Drops a pending change to the alert target, at once.</summary>
+    public const string AlertsCancel = "alerts.cancel";
+
     /// <summary>
     /// Asks each of the host's images' registries, read only and without signing in, which digest its tag points at now.
     /// </summary>
@@ -80,6 +98,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
+        AlertsGet,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -87,6 +106,7 @@ public static class AgentOps
     {
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, SettingsSet, LibraryDeploy, ArcaneAction, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
+        AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
