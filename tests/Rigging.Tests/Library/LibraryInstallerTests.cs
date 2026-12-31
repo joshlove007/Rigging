@@ -51,6 +51,29 @@ public sealed class LibraryInstallerTests : IDisposable
         Assert.Matches("^RIGGING_NETWORK_SUFFIX='[0-9a-f]{6}'\n?$", sent.GetProperty("envContent").GetString());
     }
 
+    // UX-025: which of the two didn't answer.
+    [Theory]
+    [InlineData(true, "The agent couldn't reach Arcane at http://arcane.test:3552. ")]
+    [InlineData(false, "The agent couldn't reach Docker on this host.")]
+    public async Task A_failed_job_says_whether_Arcane_or_Docker_didnt_answer(bool arcaneDown, string says)
+    {
+        var docker = new FakeDocker { Containers = () => arcaneDown ? [] : throw new HttpRequestException("Connection refused") };
+        using var library = new LibraryInstaller(() => new ArcaneSettings("http://arcane.test:3552", null, ApiKey: "k"),
+            () => docker, new NoAnswer(), _jobs, TextWriter.Null);
+
+        var started = library.Request(new("who", _compose, LibraryRules.Hash(_compose)))!;
+        var done = await _jobs.WaitAsync(started.Code!, TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal(JobStates.Failed, done.State);
+        Assert.StartsWith(says, done.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class NoAnswer : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            throw new HttpRequestException("Connection refused");
+    }
+
     private JsonElement Sent() => JsonElement.Parse(Regex.Match(_arcane.Requests[0].Body, @"\{""name"".*\}").Value);
 
     [Fact]

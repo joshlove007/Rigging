@@ -103,9 +103,18 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
                 OperationCanceledException => stopping.IsCancellationRequested
                     ? "The agent stopped before it finished. Check the result."
                     : "It took too long. Check the result.",
-                _ => "The agent couldn't reach Arcane or Docker. Check that Arcane is running, and its address in Settings under Container managers.",
+                ArcaneUnreachableException => e.Message,
+                // Arcane's connection errors are the ones above, so this one is Docker's.
+                HttpRequestException or IOException => "The agent couldn't reach Docker on this host.",
+                _ => "Something went wrong on the agent. Its log says why.",
             };
-            if ((e is ArcaneException arcane ? arcane.Detail : e.Message) is { } detail)
+            var said = e switch
+            {
+                ArcaneException arcane => arcane.Detail,
+                ArcaneUnreachableException => e.InnerException?.Message,
+                _ => e.Message,
+            };
+            if (said is { } detail)
             {
                 await LogAsync($"{what}: {ReadCommands.TerminalSafe(detail)}");
             }
