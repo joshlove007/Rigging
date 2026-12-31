@@ -9,9 +9,16 @@ Rigging shows that health and checks apps itself only where HomePort can't.
 
 `GET /api/admin/v1/gate/health` on HomePort, with scope `gate:read` (already on Rigging's wiring token).
 
-The answer has `gateOn`, and per app: `id`, `host`, `pathPrefix`, `enabled`, `maintenance` and `health`, which holds
-`status` (`up`, `down` or `unknown`), `statusCode`, `problem`, `checked` and `served`. HomePort `docs/admin-api.md` is
-the source of truth for the shape.
+The answer has `gateOn` and a list of apps called `items`. Each item has `id`, `host`, `pathPrefix`, `enabled`,
+`maintenance` and `health`, which holds `status` (`up`, `down` or `unknown`), `statusCode`, `problem`, `checked` and
+`served`. HomePort `docs/gate.md` ("Automating the gate") is the source of truth for the shape.
+
+### What `unknown` means
+
+HomePort lists every gate app, including disabled ones and ones it isn't serving. Those stay `unknown` for good, and
+every app is `unknown` for a moment after HomePort restarts. Rigging doesn't probe a listed app itself. When `enabled`
+or `served` is false, Rigging shows "not checked by HomePort", not a fault. Otherwise, `unknown` shows as "waiting for
+HomePort's first check".
 
 HomePort sends a GET to each app's backend URL once a minute with a 5 second limit. Any HTTP answer counts as `up`,
 even a 500. Rigging may show a 5xx `statusCode` as a warning, but it doesn't change HomePort's status.
