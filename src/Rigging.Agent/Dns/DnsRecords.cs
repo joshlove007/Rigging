@@ -358,6 +358,23 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         File.Move(temp, FollowPath, overwrite: true);
     }
 
+    // For writes a move mustn't wait on: an unwritable state folder shouldn't stop it just when the address changes.
+    private bool TryWriteFollow(FollowState state)
+    {
+        try
+        {
+            WriteFollow(state);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    // The addresses read as this network's since the agent started, in case they couldn't be saved. Use under _followLock.
+    private readonly HashSet<string> _homeRead = new(StringComparer.Ordinal);
+
     // The list as it is now: keeps whose wait is over take effect (and are alerted) first.
     private FollowState Follow()
     {
@@ -371,12 +388,18 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 return state;
             }
 
-            state = state with
+            var applied = state with
             {
                 Names = [.. state.Names.Union(due.Select(d => d.Name), StringComparer.Ordinal)],
                 Pending = [.. state.Pending.Except(due)],
             };
-            WriteFollow(state);
+            if (!TryWriteFollow(applied))
+            {
+                // They keep waiting; the records already listed still move.
+                return state;
+            }
+
+            state = applied;
             foreach (var d in due)
             {
                 Alert?.Invoke(new(
@@ -418,6 +441,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     {
         lock (_followLock)
         {
+            _homeRead.Add(address);
             if (TryReadFollow() is not { } state)
             {
                 return;
@@ -429,7 +453,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
                 return;
             }
 
-            WriteFollow(state with { Home = [.. seen.Where(a => a != address).Append(address).TakeLast(HomeKept)] });
+            TryWriteFollow(state with { Home = [.. seen.Where(a => a != address).Append(address).TakeLast(HomeKept)] });
         }
     }
 
@@ -437,7 +461,7 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
     {
         lock (_followLock)
         {
-            return ReadFollow().Home?.Contains(address.ToString()) == true;
+            return _homeRead.Contains(address.ToString()) || ReadFollow().Home?.Contains(address.ToString()) == true;
         }
     }
 

@@ -37,15 +37,16 @@ public static class PairingCommands
         }
 
         const string state = PairingCodes.StateFolder;
-        // Docker would create a missing state folder owned by root, which the agent (not root) can't write to. The image
-        // is fetched before the old container goes, so a failed download leaves a running agent alone.
+        // Docker would create a missing state folder owned by root, which the agent (not root) can't write to, so it's made
+        // first, once it's known that Compose doesn't run the agent. The image is fetched before the old container goes,
+        // so a failed download leaves a running agent alone.
         var run = $"sudo docker run -d --name {Container} --restart unless-stopped --group-add \"$(stat -c %g {Socket})\" "
             + $"-v {Socket}:{Socket}:ro -v {state}:/state "
             // The host's LAN address, which a container can't see for itself (HostAddressReader in the agent).
             + "-e RIGGING_HOST_ADDRESS=\"$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p')\" "
             + $"{image} run --url '{url}' --code {code}";
-        return $"sudo install -d -o {PairingCodes.AgentUid} -m 700 {state} && sudo docker pull {image} && "
-            + Shell("sudo ", run, url, code);
+        return $"sudo docker pull {image} && "
+            + Shell("sudo ", run, url, code, $"sudo install -d -o {PairingCodes.AgentUid} -m 700 {state}");
     }
 
     /// <summary>
@@ -77,9 +78,12 @@ public static class PairingCommands
     }
 
     // What follows a successful pull in a POSIX shell. Each step runs only if the one before it worked.
-    private static string Shell(string sudo, string run, string url, string code) =>
-        $"composed=$({sudo}{FindComposed}) && if [ -n \"$composed\" ]; then echo '{LeftToCompose(url, code)}'; "
-        + $"else {sudo}docker rm -f {Container} >/dev/null 2>&1; {run} && {sudo}docker logs -f {Container}; fi";
+    private static string Shell(string sudo, string run, string url, string code, string? prepare = null)
+    {
+        var replace = $"{sudo}docker rm -f {Container} >/dev/null 2>&1; {run} && {sudo}docker logs -f {Container}";
+        return $"composed=$({sudo}{FindComposed}) && if [ -n \"$composed\" ]; then echo '{LeftToCompose(url, code)}'; "
+            + $"else {(prepare is null ? replace : $"{prepare} && {{ {replace}; }}")}; fi";
+    }
 
     // Printed by the command itself, inside single quotes: the address has none (PairingCodes.CommandUrl).
     private static string LeftToCompose(string url, string code) =>
