@@ -1081,6 +1081,13 @@ a.rg-list-row:hover {
   overflow-x: auto;
 }
 
+/* A scrolling table must hold its screen reader text (.rg-visually-hidden is absolute) too, or a column off to the
+   side widens the whole page on a phone. */
+.rg-table-scroll,
+.mud-table-container {
+  position: relative;
+}
+
 .rg-table {
   width: 100%;
   border-collapse: collapse;
