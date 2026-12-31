@@ -14,11 +14,11 @@ internal static class SecurityHeaders
 
     /// <summary>
     /// Paths (and everything under them) that always send <c>frame-ancestors 'none'</c>: sign-in (providers won't be
-    /// framed, and <see cref="Auth.FramedSignIn"/> covers a framed request) and Address and framing, which decides who
-    /// may frame Rigging. Every other page, account, token and sign-in settings included, sends the docking list, so
+    /// framed, and <see cref="Auth.FramedSignIn"/> covers a framed request), and Address and framing and the Dock pairing
+    /// page, which decide who may frame Rigging. Every other page, account, token and sign-in settings included, sends the docking list, so
     /// only a site on it can frame them (Josh's call, 2026-12-31).
     /// </summary>
-    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/address"];
+    public static readonly string[] TopLevelOnlyPaths = ["/signin", "/settings/address", Dock.DockPairingNames.PagePath];
 
     /// <summary>
     /// Pages only a site with full-app framing (Dock §12.2) may frame: they send that shorter list

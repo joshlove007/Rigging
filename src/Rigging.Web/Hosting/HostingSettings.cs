@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
@@ -17,6 +18,12 @@ public sealed record HostingEntry(string Value, bool FromCompose)
     /// </summary>
     public bool FullApp { get; init; } = true;
 }
+
+/// <summary>
+/// What Rigging's admin approved for a Dock host on the pairing page (protocol §10): the capabilities it may use, whether
+/// its own gate serves Rigging (§13.7), and who paired it when. A site added by hand has none: it may use them all.
+/// </summary>
+public sealed record DockApproval(string Origin, string Name, IReadOnlyList<string> Capabilities, bool Gated, DateTimeOffset PairedAt, string PairedBy);
 
 /// <summary>What a change on Settings › Address and framing did.</summary>
 public enum HostingOutcome
@@ -62,6 +69,11 @@ public sealed partial class HostingSettings : IDisposable
 
     /// <summary>Compose's sites, of those in <see cref="SecurityHeaders.FrameAncestorsSetting"/>, with full-app framing off.</summary>
     public const string LimitedAncestorsSetting = "Rigging:FrameAncestorsLimited";
+
+    /// <summary>What the pairing page approved for each host, as JSON (<see cref="DockApproval"/>).</summary>
+    internal const string DockApprovalsKey = "hosting.dock-approvals";
+
+    private static readonly JsonSerializerOptions ApprovalJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>Frame ancestors and trusted proxies saved here, each; Compose's don't count.</summary>
     public const int MaxEntries = 20;
@@ -112,7 +124,16 @@ public sealed partial class HostingSettings : IDisposable
 
     private sealed record State(
         IReadOnlyList<HostingEntry> Ancestors, string AncestorsCsp, string FullAppCsp, IReadOnlySet<string> Limited,
-        IReadOnlyList<HostingEntry> Proxies, IReadOnlyList<IPNetwork> ProxyNetworks, Uri? Previous);
+        IReadOnlyList<HostingEntry> Proxies, IReadOnlyList<IPNetwork> ProxyNetworks, Uri? Previous)
+    {
+        public IReadOnlyList<DockApproval> Approvals { get; init; } = [];
+    }
+
+    /// <summary>What the pairing page approved, for the sites that may still frame Rigging.</summary>
+    public IReadOnlyList<DockApproval> DockApprovals => _state.Approvals;
+
+    /// <summary>What the pairing page approved for <paramref name="origin"/>; null when it was added by hand or isn't paired.</summary>
+    public DockApproval? ApprovalFor(string? origin) => _state.Approvals.FirstOrDefault(a => a.Origin == origin);
 
     /// <summary>The frame ancestors in effect as a CSP source list, <c>'none'</c> when there are none.</summary>
     public string FrameAncestors => _state.AncestorsCsp;
@@ -154,7 +175,7 @@ public sealed partial class HostingSettings : IDisposable
         await using var scope = _scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var rows = await db.Settings.AsNoTracking()
-            .Where(s => s.Key == FrameAncestorsKey || s.Key == LimitedAncestorsKey || s.Key == TrustedProxiesKey || s.Key == PublicUrlKey || s.Key == PreviousPublicUrlKey)
+            .Where(s => s.Key == FrameAncestorsKey || s.Key == LimitedAncestorsKey || s.Key == DockApprovalsKey || s.Key == TrustedProxiesKey || s.Key == PublicUrlKey || s.Key == PreviousPublicUrlKey)
             .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
 
         var ancestors = new List<string>();
@@ -204,7 +225,107 @@ public sealed partial class HostingSettings : IDisposable
             : null;
 
         _publicUrl.UseSaved(saved);
-        _state = Build(ancestors, limited, proxies, previous);
+        var state = Build(ancestors, limited, proxies, previous);
+        _state = state with { Approvals = [.. ReadApprovals(rows.GetValueOrDefault(DockApprovalsKey)).Where(a => state.Ancestors.Any(e => e.Value == a.Origin))] };
+    }
+
+    // What's stored, skipping anything unreadable: an approval that can't be read is no approval (all capabilities, as
+    // for a site added by hand, which is what it was before pairing).
+    private static List<DockApproval> ReadApprovals(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        try
+        {
+            return [.. (JsonSerializer.Deserialize<List<DockApproval>>(json, ApprovalJson) ?? [])
+                .Where(a => a is { Origin: not null, Capabilities: not null } && CheckFrameAncestor(a.Origin, out var o) is null && o == a.Origin)
+                .Select(a => a with { Name = a.Name ?? string.Empty, PairedBy = a.PairedBy ?? string.Empty, Capabilities = [.. a.Capabilities.Where(c => c is not null)] })
+                .DistinctBy(a => a.Origin)];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Pairs a Dock host as Rigging's admin approved it on the pairing page (§10): it may frame Rigging, with the approved
+    /// capabilities, and with or without everything working inside (Compose's sites keep Compose's choice). A host
+    /// already paired is approved again in place (§10.9): what's approved now replaces what was. Always needs a fresh
+    /// confirmation, is audited and raises a security alert. Says whether everything works inside it now.
+    /// </summary>
+    public async Task<(HostingResult Result, bool FullApp)> PairAsync(
+        string origin, string name, IReadOnlyList<string> capabilities, bool gated, bool fullApp, Actor actor, string? sessionId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        ArgumentNullException.ThrowIfNull(capabilities);
+        if (CheckFrameAncestor(origin, out var canonical) is { } problem)
+        {
+            return (new(HostingOutcome.Refused, problem), false);
+        }
+
+        await _gate.WaitAsync(ct);
+        try
+        {
+            await LoadAsync(CancellationToken.None);
+            var entry = _state.Ancestors.FirstOrDefault(e => e.Value == canonical);
+            if (entry is null && _state.Ancestors.Count(e => !e.FromCompose) >= MaxEntries)
+            {
+                return (new(HostingOutcome.Refused, $"Rigging keeps up to {MaxEntries} sites. Remove one on Settings › Address and framing first."), false);
+            }
+
+            if (!_stepUp.IsFresh(sessionId))
+            {
+                return (new(HostingOutcome.NeedsStepUp), false);
+            }
+
+            // From here on nothing is cancelled: a closed tab mustn't stop a pairing half way, or the cache after it.
+            var approved = string.Join(' ', capabilities);
+            await using (var scope = _scopes.CreateAsyncScope())
+            {
+                var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+                if (entry is null)
+                {
+                    await HomePortSettings.WriteAsync(db, FrameAncestorsKey, s =>
+                    {
+                        var saved = Split(s.Value).ToList();
+                        saved.RemoveAll(v => v == canonical);
+                        saved.Add(canonical);
+                        s.Value = string.Join(' ', saved);
+                    }, actor.Name, actor.Address, "settings.hosting.frame-ancestor.added", $"{canonical} may show Rigging in a frame (paired)", CancellationToken.None);
+                }
+
+                var limitedNow = _state.Limited.Contains(canonical);
+                if (entry is not { FromCompose: true } && limitedNow == fullApp)
+                {
+                    await WriteLimitedAsync(db, canonical, limit: !fullApp, actor, fullApp
+                        ? $"everything works inside {canonical}, the account, token, sign-in settings, users and alerts pages included (paired)"
+                        : $"the account, token, sign-in settings, users and alerts pages don't show inside {canonical} (paired)");
+                }
+
+                var approval = new DockApproval(canonical, name, [.. capabilities], gated, DateTimeOffset.UtcNow, actor.Name);
+                await HomePortSettings.WriteAsync(db, DockApprovalsKey, s =>
+                {
+                    var list = ReadApprovals(s.Value);
+                    list.RemoveAll(a => a.Origin == canonical);
+                    list.Add(approval);
+                    s.Value = JsonSerializer.Serialize(list, ApprovalJson);
+                }, actor.Name, actor.Address, "dock.paired",
+                    $"{canonical} paired{(gated ? " through its own gate" : string.Empty)}, may use: {(approved.Length == 0 ? "nothing besides showing Rigging" : approved)}",
+                    CancellationToken.None);
+            }
+
+            await LoadAsync(CancellationToken.None);
+            await AlertAsync(new("dock.paired", $"{actor.Name} paired {canonical} with Rigging{(gated ? ", served through its own gate" : string.Empty)}.", actor.Name), CancellationToken.None);
+            return (new(HostingOutcome.Saved), IsFullApp(canonical));
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>
@@ -550,6 +671,17 @@ public sealed partial class HostingSettings : IDisposable
 
                     s.Value = saved.Count == 0 ? null : string.Join(' ', saved);
                 }, actor.Name, actor.Address, action, details, CancellationToken.None);
+            }
+
+            if (key == FrameAncestorsKey && !add && _state.Approvals.Any(a => a.Origin == value))
+            {
+                await using var scope = _scopes.CreateAsyncScope();
+                await HomePortSettings.WriteAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), DockApprovalsKey, s =>
+                {
+                    var list = ReadApprovals(s.Value);
+                    list.RemoveAll(a => a.Origin == value);
+                    s.Value = list.Count == 0 ? null : JsonSerializer.Serialize(list, ApprovalJson);
+                }, actor.Name, actor.Address, "dock.unpaired", $"{value} is no longer paired", CancellationToken.None);
             }
 
             if (key == FrameAncestorsKey && _state.Limited.Contains(value))

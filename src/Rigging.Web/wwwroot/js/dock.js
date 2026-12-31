@@ -35,6 +35,12 @@ const hosts = (meta?.content ?? '').split(' ').filter(o => /^https?:\/\/[^/\s]+$
 // The hosts where everything works inside (full-app framing, §12.2): Rigging's admin's choice per host, on Settings >
 // Address and framing. Reported in dock:hello to that host only.
 const fullAppHosts = (document.querySelector('meta[name="rigging-dock-full-app"]')?.content ?? '').split(' ').filter(o => hosts.includes(o));
+// What the pairing page approved for each host (§10.5): a host paired there uses only those; one added by hand, all.
+const approved = new Map((document.querySelector('meta[name="rigging-dock-capabilities"]')?.content ?? '').split(' ')
+  .map(pair => pair.split('='))
+  .filter(([origin, tokens]) => hosts.includes(origin) && typeof tokens === 'string')
+  .map(([origin, tokens]) => [origin, tokens.split(',').filter(t => CAPABILITIES.includes(t))]));
+const capabilitiesFor = origin => approved.get(origin) ?? CAPABILITIES;
 // On by default: the menu moves into the host's bar. The page leaves the tag out when an admin keeps Rigging's side
 // menu (Settings > Portals).
 const navInHost = document.querySelector('meta[name="rigging-dock-nav"]')?.content === 'host';
@@ -62,7 +68,9 @@ function sayHello() {
     setTimeout(() => {
       if (host === null) {
         // Each host hears only its own fullApp: the browser delivers a message only if the parent has that origin.
-        for (const origin of hosts) window.parent.postMessage({ ...hello, fullApp: fullAppHosts.includes(origin) }, origin);
+        for (const origin of hosts) {
+          window.parent.postMessage({ ...hello, capabilities: capabilitiesFor(origin), fullApp: fullAppHosts.includes(origin) }, origin);
+        }
       }
     }, delay);
   }
@@ -114,7 +122,7 @@ function onMessage(event) {
 function onWelcome(message, origin) {
   if (host !== null) return; // a repeated welcome answers a repeated hello; the first one counts
   if (message.version !== WIRE_VERSION || !Array.isArray(message.granted)) return;
-  const tokens = message.granted.filter(t => typeof t === 'string' && TOKEN.test(t) && CAPABILITIES.includes(t));
+  const tokens = message.granted.filter(t => typeof t === 'string' && TOKEN.test(t) && capabilitiesFor(origin).includes(t));
   if (message.theme !== undefined && (message.theme === null || typeof message.theme !== 'object')) return;
   host = origin;
   granted = tokens;
