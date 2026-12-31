@@ -90,7 +90,7 @@ reads this from Rigging, never from the container manager.
 ```json
 {
   "generatedAt": "2026-12-31T08:59:20Z",
-  "instanceId": "inst_q4m8w2z7c1",
+  "instanceId": "inst_Qm7vX2kP9sLw4TzR8bNc1A",
   "caller": { "tokenId": "tok_7f3k", "scopes": ["status:read"], "expiresAt": "2027-04-30T00:00:00Z" },
   "items": [
     {
@@ -171,17 +171,20 @@ minute. The list isn't paged: it's the whole snapshot.
   and HomePort gets a `200`. So one offline host never stops the `304`s for the others, and a `304` is never stale.
 
 **Which Rigging is this?** (*Amendment, needs HomePort review and Suite sign-off.*) Each Rigging install has an
-`instanceId`: **128 random bits from a cryptographically secure random generator**, made once on first start. It's
+`instanceId`: **128 random bits from a cryptographically secure random generator**, made once on first start and
+written as `inst_` plus 22 base64url characters. It's
 never derived from anything secret or guessable: no machine id, host name, key or time goes into it. It's kept in
 Rigging's database, so it survives restarts and restores, and it isn't secret. It's in the status answer and in
 **`GET /api/v1/instance`**, the one call that needs no token:
 
 ```json
-{ "instanceId": "inst_q4m8w2z7c1" }
+{ "instanceId": "inst_Qm7vX2kP9sLw4TzR8bNc1A" }
 ```
 
 It returns `instanceId` and nothing else: no name, version, host names, host count or settings. It's rate-limited to
-30 calls a minute per address; over that is `429 status.throttled` with `Retry-After`.
+30 calls a minute per address; over that is `429 status.throttled` with `Retry-After`. *Build note:* the limit keys
+on the real client address after `Rigging:TrustedProxies` (as for tokens), and the limiter's memory is bounded, so a
+flood of addresses can't grow it without limit.
 
 *Recommended for HomePort:* when an Admin changes the Rigging address, HomePort first calls `GET /api/v1/instance` at
 the new address, without a token, and compares `instanceId` with the one it stored when the two were connected. Only
@@ -237,9 +240,12 @@ combined with any other scope, and never with a write scope (a token asking for 
   - While that record stands, Rigging doesn't hand over a token by itself, not even after a HomePort restore.
   - **Reconnecting in HomePort** clears it: a later `GET` whose `connectedAt` is newer than the recorded `removedAt`.
     A restore from a backup made before the Remove brings back an older `connectedAt`, so the record stands.
-  - **Reconnecting in Rigging** clears it too, and allows one handover even though HomePort still says
+  - **Reconnect in Rigging** clears it too, and allows one handover even though HomePort still says
     `removedByAdmin: true`, because an Admin just asked for it. HomePort sets `removedByAdmin` back to false when it
-    stores that token.
+    stores that token. The action needs a Rigging Admin and a fresh step-up (**Confirm it's you**), and it's in the
+    audit log.
+  - **Nothing else clears it.** A `GET` showing `none` without `removedByAdmin` is never enough, since a restore looks
+    exactly like that. Only `connectedAt` later than the recorded `removedAt`, or the Admin's Reconnect in Rigging.
   - Rigging compares only HomePort's two timestamps with each other, never with its own clock, so a clock difference
     between the two apps doesn't matter.
   - This replaces the earlier rule that Rigging may re-send by itself after a restore.
