@@ -235,7 +235,18 @@ else
                             @foreach (var item in store.Items)
                             {
                                 <tr>
-                                    <td data-label="Secret"><code>@item.Name</code></td>
+                                    <td data-label="Secret">
+                                        @* A connection's secret is stored under a path; its connection's name says more. *@
+                                        @if (item.Name.StartsWith("connections/", StringComparison.Ordinal)
+                                            && item.UsedBy.FirstOrDefault(u => u.Kind == SecretUses.Connection) is { } connection)
+                                        {
+                                            <span title="@item.Name">@connection.Name</span>
+                                        }
+                                        else
+                                        {
+                                            <code>@item.Name</code>
+                                        }
+                                    </td>
                                     <td data-label="Kind">@KindLabel(item.Kind)</td>
                                     <td data-label="Used by">@(item.UsedBy.Count == 0 ? "nothing" : string.Join(", ", item.UsedBy.Select(u => u.Name)))</td>
                                     <td data-label="Changed" class="rg-small">@Format.Ago(item.UpdatedAt, Time.GetUtcNow())</td>
