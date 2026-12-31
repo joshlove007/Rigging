@@ -240,7 +240,12 @@ combined with any other scope, and never with a write scope (a token asking for 
   - Rigging also records a removal on HomePort's refusals of Rigging's own HomePort token. HomePort has three `401`
     codes, and `401 auth.token-revoked` wins when a token is both revoked and expired:
     - `401 auth.token-revoked`, from any call: an Admin revoked a genuine token. Rigging records a removal, unless the
-      revoke came from Rigging's own unpair, which it ignores.
+      revoke came from Rigging's own unpair, which it ignores. It counts **only for the current HomePort service
+      token** (the one Rigging makes the credential calls with), and only on calls made with that token. A revoked
+      Logbook token, a separate read token, or a service token Rigging has already replaced never counts. The
+      Logbook routes only ever answer `auth.token-refused`, never the new codes. HomePort's
+      [docs/admin-api.md](https://github.com/joshlove007/HomePort/blob/a13dfe0f/docs/admin-api.md) (HomePort #296) is
+      the contract of record for these codes.
     - `401 auth.token-expired`: a genuine token that expired. Rigging shows **Problem** with "reconnect needed",
       records no removal, and keeps its `status:read` token.
     - `401 auth.token-refused`: everything else (an unknown token, a disallowed address, an Admin who's briefly locked
