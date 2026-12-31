@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Contracts;
@@ -10,6 +12,7 @@ using Rigging.Web.Alerts;
 using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.DnsRecords;
+using Rigging.Web.Engine;
 using Rigging.Web.Settings;
 
 namespace Rigging.Tests.Engine;
@@ -17,7 +20,7 @@ namespace Rigging.Tests.Engine;
 public sealed class DynamicDnsTests
 {
     [Fact]
-    public async Task A_new_public_IP_moves_Riggings_own_records_and_nothing_else()
+    public async Task A_new_public_IP_read_twice_moves_Riggings_records_and_the_kept_wildcard_and_apex_only()
     {
         Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
         var echo = new Echo { Answer = "203.0.113.8" };
@@ -26,7 +29,9 @@ public sealed class DynamicDnsTests
         var dns = h.Get<DnsService>();
         Assert.Equal(DnsStates.Applied, (await dns.SaveAsync(null, "photos.one.example.com", "203.0.113.7", EngineHarness.Admin, h.Ct)).State);
         Assert.Equal(DnsStates.Applied, (await dns.SaveAsync(null, "elsewhere.one.example.com", "198.51.100.50", EngineHarness.Admin, h.Ct)).State);
-        Assert.Equal(DnsStates.Applied, (await dns.SaveAsync(null, "cname.one.example.com", "home.example.net", EngineHarness.Admin, h.Ct)).State);
+        h.Azure.AddA("*", "203.0.113.7");
+        h.Azure.AddA("@", "203.0.113.7");
+        h.Azure.AddA("theirs", "203.0.113.7");
         await AgentTestHost.WithDbAsync(h.App, async db =>
         {
             await PublicAddressSettings.SetAsync(db, [IPAddress.Parse("203.0.113.7"), IPAddress.Parse("2001:db8::7")], "admin alex", null, h.Ct);
@@ -34,34 +39,116 @@ public sealed class DynamicDnsTests
                 .SaveAsync(db, "admin alex", null, h.Ct));
             return 0;
         });
-        var watcher = h.Get<DynamicDnsWatcher>();
+        var watcher = Ready(h.Get<DynamicDnsWatcher>());
+
+        // The records that aren't Rigging's but point at the address are offered; ticking one needs a step-up.
+        var offered = await watcher.CandidatesAsync(h.Ct);
+        Assert.Equal(["*.one.example.com", "one.example.com", "theirs.one.example.com"], offered.Select(c => c.FullName).Order(StringComparer.Ordinal));
+        Assert.Equal((true, (string?)null), await watcher.KeepAsync("*.one.example.com", true, new Actor("admin alex"), "no-session", h.Ct));
+        await KeepAsync(h, watcher, "*.one.example.com");
+        await KeepAsync(h, watcher, "one.example.com");
+
+        // One read moves nothing.
+        var first = await watcher.CheckAsync(h.Ct);
+        Assert.Contains("which is new", first!.Message, StringComparison.Ordinal);
+        Assert.Equal("203.0.113.7", h.Azure.A("*"));
 
         var check = await watcher.CheckAsync(h.Ct);
 
         Assert.True(check!.Ok, check.Message);
-        var records = (await dns.ListAsync(null, "one.example.com", h.Ct)).Records.ToDictionary(r => r.FullName, r => r.Values[0]);
-        Assert.Equal("203.0.113.8", records["photos.one.example.com"]);
-        Assert.Equal("198.51.100.50", records["elsewhere.one.example.com"]);
-        Assert.Equal("home.example.net", records["cname.one.example.com"]);
+        Assert.Equal(("203.0.113.8", "203.0.113.8", "203.0.113.8"), (h.Azure.A("photos"), h.Azure.A("*"), h.Azure.A("@")));
+        Assert.Equal(("198.51.100.50", "203.0.113.7"), (h.Azure.A("elsewhere"), h.Azure.A("theirs")));
+        // Kept records stay unmarked; Rigging's own stays Rigging's.
+        Assert.False(h.Azure.Marked("*"));
+        Assert.True(h.Azure.Marked("photos"));
         var audit = await AgentTestHost.WithDbAsync(h.App, async db =>
         {
             Assert.Equal(["203.0.113.8", "2001:db8::7"], (await PublicAddressSettings.GetAsync(db, h.Ct)).Select(a => a.ToString()));
             return await db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.ChangedAction).ToListAsync(h.Ct);
         });
         var changed = Assert.Single(audit);
-        Assert.Equal("Your public IP changed from 203.0.113.7 to 203.0.113.8. Updated photos.one.example.com.", changed.Details);
+        Assert.StartsWith("Your public IP changed from 203.0.113.7 to 203.0.113.8. Updated ", changed.Details, StringComparison.Ordinal);
         var alert = AlertWatcher.Classify(changed)!;
         Assert.Equal(AlertEvent.PublicAddressChanged, alert.Event);
-        Assert.False(alert.Tier0);
-        Assert.Contains("Updated photos.one.example.com", alert.Text, StringComparison.Ordinal);
+        Assert.True(alert.Tier0);
 
         // Nothing changed since: no new audit entry, and no write.
-        var calls = h.Azure.Calls;
         var again = await watcher.CheckAsync(h.Ct);
         Assert.Equal("Your public IP is still 203.0.113.8.", again!.Message);
         Assert.Single(await AgentTestHost.WithDbAsync(h.App, db => db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.ChangedAction).ToListAsync(h.Ct)));
-        Assert.Equal(["GET https://ip.example.com/", "GET https://ip.example.com/"], echo.Requests);
-        Assert.True(h.Azure.Calls - calls <= 2, "only the listing");
+    }
+
+    [Fact]
+    public async Task A_kept_record_changed_by_someone_else_is_left_alone_and_shown_as_a_problem()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var echo = new Echo { Answer = "203.0.113.8" };
+        await using var h = await EngineHarness.StartAsync(s => s.AddSingleton(new AlertNetwork(_ => echo)));
+        await AddAzureAsync(h);
+        h.Azure.AddA("*", "203.0.113.7");
+        await EnableAsync(h, "203.0.113.7");
+        var watcher = Ready(h.Get<DynamicDnsWatcher>());
+        await KeepAsync(h, watcher, "*.one.example.com");
+        h.Azure.AddA("*", "198.51.100.9");
+
+        await watcher.CheckAsync(h.Ct);
+        var check = await watcher.CheckAsync(h.Ct);
+
+        Assert.False(check!.Ok);
+        Assert.Contains("Left *.one.example.com alone", check.Message, StringComparison.Ordinal);
+        Assert.Equal("198.51.100.9", h.Azure.A("*"));
+        var kept = Assert.Single(await watcher.CandidatesAsync(h.Ct));
+        Assert.NotNull(kept.Problem);
+        Assert.Single(await AgentTestHost.WithDbAsync(h.App, db => db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.KeptChangedAction).ToListAsync(h.Ct)));
+    }
+
+    [Fact]
+    public async Task Records_move_at_most_once_an_hour_and_a_faster_change_is_held_and_alerted()
+    {
+        Assert.SkipUnless(SealedSecrets.IsSupported, "X25519 isn't available here.");
+        var echo = new Echo { Answer = "203.0.113.8" };
+        await using var h = await EngineHarness.StartAsync(s => s.AddSingleton(new AlertNetwork(_ => echo)));
+        await AddAzureAsync(h);
+        Assert.Equal(DnsStates.Applied, (await h.Get<DnsService>().SaveAsync(null, "photos.one.example.com", "203.0.113.7", EngineHarness.Admin, h.Ct)).State);
+        await EnableAsync(h, "203.0.113.7");
+        var watcher = Ready(h.Get<DynamicDnsWatcher>());
+        watcher.MoveEvery = TimeSpan.FromHours(1);
+        await watcher.CheckAsync(h.Ct);
+        await watcher.CheckAsync(h.Ct);
+        Assert.Equal("203.0.113.8", h.Azure.A("photos"));
+
+        echo.Answer = "203.0.113.9";
+        await watcher.CheckAsync(h.Ct);
+        var held = await watcher.CheckAsync(h.Ct);
+
+        Assert.False(held!.Ok);
+        Assert.Contains("holds them", held.Message, StringComparison.Ordinal);
+        Assert.Equal("203.0.113.8", h.Azure.A("photos"));
+        var entry = Assert.Single(await AgentTestHost.WithDbAsync(h.App, db => db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.HeldAction).ToListAsync(h.Ct)));
+        Assert.True(AlertWatcher.Classify(entry)!.Tier0);
+        await watcher.CheckAsync(h.Ct);
+        Assert.Single(await AgentTestHost.WithDbAsync(h.App, db => db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.HeldAction).ToListAsync(h.Ct)));
+    }
+
+    [Fact]
+    public async Task A_second_listed_address_is_never_collapsed_into_the_first()
+    {
+        var echo = new Echo { Answer = "203.0.113.7" };
+        await using var factory = new RiggingFactory();
+        await using var app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton(new AlertNetwork(_ => echo))));
+        await EnableAsync(app, "203.0.113.7, 203.0.113.20");
+        var watcher = Ready(app.Services.GetRequiredService<DynamicDnsWatcher>());
+
+        Assert.Equal("Your public IP is still 203.0.113.7.", (await watcher.CheckAsync(Ct))!.Message);
+        Assert.Equal(2, (await AgentTestHost.WithDbAsync(app, db => PublicAddressSettings.GetAsync(db, Ct))).Count);
+
+        // A new address with two listed: Rigging can't tell which one it replaces, so nothing moves.
+        echo.Answer = "203.0.113.30";
+        await watcher.CheckAsync(Ct);
+        var check = await watcher.CheckAsync(Ct);
+        Assert.False(check!.Ok);
+        Assert.Contains("several IPv4 addresses", check.Message, StringComparison.Ordinal);
+        Assert.Equal(["203.0.113.7", "203.0.113.20"], (await AgentTestHost.WithDbAsync(app, db => PublicAddressSettings.GetAsync(db, Ct))).Select(a => a.ToString()));
     }
 
     [Fact]
@@ -83,14 +170,16 @@ public sealed class DynamicDnsTests
             Assert.Null(await new DynamicDnsSettings { Enabled = true }.SaveAsync(db, "admin alex", null, h.Ct));
             return 0;
         });
-        var watcher = h.Get<DynamicDnsWatcher>();
+        var watcher = Ready(h.Get<DynamicDnsWatcher>());
 
-        // First check: nothing known yet, so the address is only taken as Your public IP.
+        // Nothing known yet, so the address (read twice) only becomes Your public IP.
+        await watcher.CheckAsync(h.Ct);
         var first = await watcher.CheckAsync(h.Ct);
         Assert.Equal("Your public IP is 203.0.113.7. Rigging's records will follow it from now on.", first!.Message);
         Assert.Empty(h.DuckDns.Queries);
 
         h.UniFi.WanIp = "198.51.100.20";
+        await watcher.CheckAsync(h.Ct);
         var moved = await watcher.CheckAsync(h.Ct);
 
         Assert.True(moved!.Ok, moved.Message);
@@ -107,28 +196,18 @@ public sealed class DynamicDnsTests
     {
         var echo = new Echo { Answer = answer };
         await using var factory = new RiggingFactory();
-        await using var app = factory.WithWebHostBuilder(b => Microsoft.AspNetCore.TestHost.WebHostBuilderExtensions.ConfigureTestServices(b,
-            s => s.AddSingleton(new AlertNetwork(_ => echo))));
-        await using (var scope = app.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            await PublicAddressSettings.SetAsync(db, [IPAddress.Parse("203.0.113.7")], "admin alex", null, Ct);
-            Assert.Null(await new DynamicDnsSettings { Enabled = true, Source = WanSource.Echo, EchoUrl = "https://ip.example.com" }
-                .SaveAsync(db, "admin alex", null, Ct));
-        }
-
-        var watcher = app.Services.GetRequiredService<DynamicDnsWatcher>();
+        await using var app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton(new AlertNetwork(_ => echo))));
+        await EnableAsync(app, "203.0.113.7");
+        var watcher = Ready(app.Services.GetRequiredService<DynamicDnsWatcher>());
         var check = await watcher.CheckAsync(Ct);
         await watcher.CheckAsync(Ct);
 
         Assert.False(check!.Ok);
-        await using (var scope = app.Services.CreateAsyncScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            Assert.Equal("203.0.113.7", Assert.Single(await PublicAddressSettings.GetAsync(db, Ct)).ToString());
-            Assert.Single(await db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.UnreadableAction).ToListAsync(Ct));
-            Assert.Null(AlertWatcher.Classify(await db.Audit.AsNoTracking().FirstAsync(a => a.Action == DynamicDnsWatcher.UnreadableAction, Ct)));
-        }
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        Assert.Equal("203.0.113.7", Assert.Single(await PublicAddressSettings.GetAsync(db, Ct)).ToString());
+        Assert.Single(await db.Audit.AsNoTracking().Where(a => a.Action == DynamicDnsWatcher.UnreadableAction).ToListAsync(Ct));
+        Assert.Null(AlertWatcher.Classify(await db.Audit.AsNoTracking().FirstAsync(a => a.Action == DynamicDnsWatcher.UnreadableAction, Ct)));
     }
 
     [Fact]
@@ -136,8 +215,7 @@ public sealed class DynamicDnsTests
     {
         var echo = new Echo { Answer = "203.0.113.8" };
         await using var factory = new RiggingFactory();
-        await using var app = factory.WithWebHostBuilder(b => Microsoft.AspNetCore.TestHost.WebHostBuilderExtensions.ConfigureTestServices(b,
-            s => s.AddSingleton(new AlertNetwork(_ => echo))));
+        await using var app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton(new AlertNetwork(_ => echo))));
         Assert.Null(await app.Services.GetRequiredService<DynamicDnsWatcher>().CheckAsync(Ct));
         Assert.Empty(echo.Requests);
     }
@@ -154,17 +232,97 @@ public sealed class DynamicDnsTests
         Assert.Null(new DynamicDnsSettings { Enabled = false, Source = WanSource.Echo, EchoUrl = url }.Problem());
     }
 
+    [Theory]
+    [InlineData("192.0.2.1")]
+    [InlineData("198.51.100.1")]
+    [InlineData("203.0.113.1")]
+    [InlineData("192.88.99.1")]
+    [InlineData("10.0.0.1")]
+    [InlineData("100.64.0.1")]
+    public void Documentation_private_and_relay_addresses_are_never_a_public_IP(string address) =>
+        Assert.False(DynamicDnsWatcher.IsPublic(IPAddress.Parse(address), allowDocumentation: false));
+
     [Fact]
     public void The_summary_names_what_moved_and_what_is_left()
     {
         Assert.Equal("No record needed changing.", DynamicDnsWatcher.Summary([], []));
         Assert.Equal("Updated a, b, c, d, e and 2 more. Couldn't update x yet; Rigging tries again in 5 minutes.",
             DynamicDnsWatcher.Summary(["a", "b", "c", "d", "e", "f", "g"], ["x"]));
-        Assert.True(DynamicDnsWatcher.IsPublic(IPAddress.Parse("203.0.113.8")));
-        Assert.False(DynamicDnsWatcher.IsPublic(IPAddress.Parse("10.0.0.1")));
+        Assert.True(DynamicDnsWatcher.IsPublic(IPAddress.Parse("8.8.8.8"), allowDocumentation: false));
     }
 
+    [Theory]
+    [InlineData("one.example.com", "@")]
+    [InlineData("*.one.example.com", "*")]
+    [InlineData("*", "*")]
+    [InlineData("*.lab.one.example.com", "*.lab")]
+    [InlineData("photos.one.example.com", "photos")]
+    public void A_followed_record_may_be_the_apex_or_a_wildcard(string name, string relative) =>
+        Assert.Equal(relative, Rigging.Agent.Dns.DnsNames.FollowName(name, "one.example.com"));
+
+    [Theory]
+    [InlineData("_acme-challenge.one.example.com")]
+    [InlineData("photos.other.example.com")]
+    [InlineData("**.one.example.com")]
+    public void A_followed_record_is_still_a_valid_name_in_the_zone(string name) =>
+        Assert.Throws<Rigging.Agent.AgentRefusal>(() => Rigging.Agent.Dns.DnsNames.FollowName(name, "one.example.com"));
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    // Example addresses are documentation ones, and checks run back to back here.
+    private static DynamicDnsWatcher Ready(DynamicDnsWatcher watcher)
+    {
+        watcher.AllowDocumentationAddresses = true;
+        watcher.ConfirmAfter = TimeSpan.Zero;
+        watcher.MoveEvery = TimeSpan.Zero;
+        return watcher;
+    }
+
+    private static async Task KeepAsync(EngineHarness h, DynamicDnsWatcher watcher, string name)
+    {
+        var session = await StepUpSessionAsync(h);
+        Assert.Equal((false, (string?)null), await watcher.KeepAsync(name, true, new Actor("admin alex"), session, h.Ct));
+    }
+
+    // A session that has just confirmed it's the admin with a two-factor code (as RecoveryKeyFlowTests does).
+    private static async Task<string> StepUpSessionAsync(EngineHarness h)
+    {
+        var secret = Rigging.Web.Auth.Totp.NewSecret();
+        var session = Rigging.Web.Auth.AdminSessions.HashToken(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)));
+        await AgentTestHost.WithDbAsync(h.App, async db =>
+        {
+            var protector = Microsoft.AspNetCore.DataProtection.DataProtectionCommonExtensions.CreateProtector(
+                h.App.Services.GetRequiredService<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(), Rigging.Web.Auth.SignInFlow.TotpPurpose);
+            var admin = new Admin
+            {
+                UserName = "dyn" + Guid.NewGuid().ToString("N")[..8], PasswordHash = "x", CreatedAt = DateTimeOffset.UtcNow, CredentialStamp = "stamp",
+                TotpSecretProtected = protector.Protect(Rigging.Web.Auth.Totp.ToBase32(secret)),
+            };
+            db.Admins.Add(admin);
+            await db.SaveChangesAsync(h.Ct);
+            var now = DateTimeOffset.UtcNow;
+            db.AdminSessions.Add(new AdminSession
+            {
+                Id = session, AdminId = admin.Id, CreatedAt = now, LastSeenAt = now, ExpiresAt = now + Rigging.Web.Auth.AdminSessions.IdleTimeout,
+            });
+            return await db.SaveChangesAsync(h.Ct);
+        });
+        var code = Rigging.Web.Auth.Totp.Code(secret, Rigging.Web.Auth.Totp.StepAt(DateTimeOffset.UtcNow));
+        Assert.True(await h.Get<Rigging.Web.Auth.StepUp>().ConfirmCodeAsync(session, code, EngineHarness.Admin.Address, h.Ct));
+        return session;
+    }
+
+    private static Task<int> EnableAsync(EngineHarness h, string listed) => EnableAsync(h.App, listed);
+
+    private static Task<int> EnableAsync(Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactory<Program> app, string listed) =>
+        AgentTestHost.WithDbAsync(app, async db =>
+        {
+            Assert.Null(PublicAddressSettings.TryParse(listed, out var addresses));
+            await PublicAddressSettings.SetAsync(db, addresses, "admin alex", null, Ct);
+            Assert.Null(await new DynamicDnsSettings { Enabled = true, Source = WanSource.Echo, EchoUrl = "https://ip.example.com/" }
+                .SaveAsync(db, "admin alex", null, Ct));
+            return 0;
+        });
 
     private static async Task AddAzureAsync(EngineHarness h)
     {

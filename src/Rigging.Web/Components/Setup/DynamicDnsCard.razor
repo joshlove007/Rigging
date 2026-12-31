@@ -1,4 +1,7 @@
 @using Rigging.Web.DnsRecords
+@using Rigging.Web.Auth
+@implements IDisposable
+@inject StepUp StepUp
 @inject IServiceScopeFactory Scopes
 @inject DynamicDnsWatcher Watcher
 @inject StatusService Status
@@ -12,9 +15,9 @@
         <StatusBadge Label="@Badge.Label" Status="@Badge.Tone" />
     </header>
     <p class="rg-uses">
-        When your internet provider gives you a new public IP, Rigging moves its own records (and your DuckDNS names) from
-        the old address to the new one, and updates Your public IP. It checks every 5 minutes. Records it didn't make are
-        left alone. IPv4 only.
+        When your internet provider gives you a new public IP, Rigging moves its own records, the ones you tick below and
+        your DuckDNS names from the old address to the new one, and updates Your public IP. It checks every 5 minutes,
+        moves only after reading the same new address twice, at most once an hour, and alerts every time. IPv4 only.
     </p>
     <MudSwitch T="bool" @bind-Value="_enabled" Color="Color.Primary" Label="Keep my records pointed at my public IP" />
     @if (_enabled)
@@ -43,6 +46,42 @@
             @(_checking ? "Checking..." : "Check now")
         </MudButton>
     }
+    @if (_saved.Enabled && !Dirty)
+    {
+        <h3 class="rg-subtitle mt-4">Also keep these records on my address</h3>
+        @if (_stepUp is { } need)
+        {
+            <StepUpPrompt Need="need" Busy="_keeping" OnConfirm="ConfirmAsync" OnCancel="CancelStepUp" />
+        }
+        @if (_candidates is null)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+        }
+        else if (_candidates.Count == 0)
+        {
+            <p class="rg-muted rg-small">
+                No other A records point at your public IP. Records Rigging made follow it anyway.
+            </p>
+        }
+        else
+        {
+            <p class="rg-muted rg-small">
+                Records Rigging didn't make that point at your public IP now, such as a <code>*</code> wildcard or the
+                domain itself. Tick one and it moves with Rigging's own. Ticking asks you to confirm it's you.
+            </p>
+            @foreach (var c in _candidates)
+            {
+                <div class="d-flex align-center gap-2">
+                    <MudCheckBox T="bool" Value="c.Kept" Disabled="_keeping" Color="Color.Primary"
+                                 ValueChanged="@(on => KeepAsync(c.FullName, on))" Label="@($"{c.FullName} ({c.Value ?? "several addresses"})")" />
+                    @if (c.Problem is { } problem)
+                    {
+                        <StatusBadge Label="Problem" Status="Tone.Bad" Title="@problem" Detail="changed outside Rigging" />
+                    }
+                </div>
+            }
+        }
+    }
     <UnsavedChangesBar Dirty="Dirty" Busy="_busy" OnSave="SaveAsync" OnDiscard="Discard" />
 </section>
 
@@ -58,8 +97,14 @@
     private bool _busy;
     private bool _checking;
     private DynamicDnsCheck? _check;
+    private IReadOnlyList<KeepCandidate>? _candidates;
+    private StepUpNeed? _stepUp;
+    private (string Name, bool On)? _afterStepUp;
+    private bool _keeping;
+    private readonly CancellationTokenSource _cts = new();
 
-    private DynamicDnsSettings Form => new()
+    // From what's saved, so saving the card keeps the ticked records.
+    private DynamicDnsSettings Form => _saved with
     {
         Enabled = _enabled,
         Source = _source,
@@ -79,6 +124,96 @@
         Load(await DynamicDnsSettings.GetAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), CancellationToken.None));
         _check = Watcher.Last;
     }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && _saved.Enabled)
+        {
+            await LoadCandidatesAsync();
+        }
+    }
+
+    private async Task LoadCandidatesAsync()
+    {
+        try
+        {
+            _candidates = await Watcher.CandidatesAsync(_cts.Token);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    private async Task KeepAsync(string name, bool on)
+    {
+        _keeping = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/dns"), forceLoad: true);
+                return;
+            }
+
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+            var (needsStepUp, problem) = await Watcher.KeepAsync(name, on, actor, session, CancellationToken.None);
+            if (needsStepUp)
+            {
+                _stepUp = await StepUp.HowAsync(session, "/settings/dns", CancellationToken.None);
+                _afterStepUp = (name, on);
+                return;
+            }
+
+            if (problem is not null)
+            {
+                Snackbar.Add(problem, Severity.Error);
+            }
+            else
+            {
+                Snackbar.Add(on ? $"{name} follows your public IP now" : $"{name} no longer follows your public IP", Severity.Normal);
+            }
+
+            await LoadCandidatesAsync();
+        }
+        finally
+        {
+            _keeping = false;
+        }
+    }
+
+    private async Task ConfirmAsync(string? code)
+    {
+        _keeping = true;
+        bool confirmed;
+        try
+        {
+            var session = (await AuthenticationState).User.FindFirst(AdminClaims.SessionId)?.Value;
+            confirmed = await StepUp.ConfirmCodeAsync(session, code, Client.Address, CancellationToken.None);
+        }
+        finally
+        {
+            _keeping = false;
+        }
+
+        if (!confirmed)
+        {
+            Snackbar.Add("That code didn't work. Wait for the next one, then try again.", Severity.Error);
+            return;
+        }
+
+        var again = _afterStepUp;
+        (_stepUp, _afterStepUp) = (null, null);
+        if (again is { } todo)
+        {
+            await KeepAsync(todo.Name, todo.On);
+        }
+    }
+
+    private void CancelStepUp() => (_stepUp, _afterStepUp) = (null, null);
+
+    public void Dispose() => _cts.Cancel();
 
     private void Load(DynamicDnsSettings saved)
     {
@@ -126,6 +261,7 @@
         if (_saved.Enabled)
         {
             await CheckNowAsync();
+            await LoadCandidatesAsync();
         }
         else
         {

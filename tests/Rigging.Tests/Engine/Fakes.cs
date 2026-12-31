@@ -22,6 +22,15 @@ internal sealed class FakeAzure : HttpMessageHandler
     public void Add(string key, string cname) =>
         Records[key] = ($"e{++_etag}", new JsonObject { ["TTL"] = 60, ["CNAMERecord"] = new JsonObject { ["cname"] = cname } });
 
+    /// <summary>An A record someone else made (no Rigging mark).</summary>
+    public void AddA(string name, string ip) =>
+        Records["A/" + name] = ($"e{++_etag}", new JsonObject { ["TTL"] = 3600, ["ARecords"] = new JsonArray(new JsonObject { ["ipv4Address"] = ip }) });
+
+    public string? A(string name) =>
+        Records.TryGetValue("A/" + name, out var r) ? (string?)r.Properties["ARecords"]![0]!["ipv4Address"] : null;
+
+    public bool Marked(string name) => Records.TryGetValue("A/" + name, out var r) && r.Properties["metadata"] is not null;
+
     public string? Cname(string name) =>
         Records.TryGetValue("CNAME/" + name, out var r) ? (string?)r.Properties["CNAMERecord"]!["cname"] : null;
 

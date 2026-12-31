@@ -105,9 +105,15 @@ internal sealed class AzureDnsClient(DnsSettings settings, HttpClient http, Time
     /// Writes the record set. With no <paramref name="etag"/> it must not exist yet; with one it must be unchanged.
     /// </summary>
     public async Task PutAsync(
-        string type, string name, string target, long ttl, string tag, string? etag, CancellationToken ct)
+        string type, string name, string target, long ttl, string? tag, string? etag, CancellationToken ct)
     {
-        var properties = new JsonObject { ["TTL"] = ttl, ["metadata"] = new JsonObject { [Metadata] = tag } };
+        // No tag: a record that isn't Rigging's stays without Rigging's mark.
+        var properties = new JsonObject { ["TTL"] = ttl };
+        if (tag is not null)
+        {
+            properties["metadata"] = new JsonObject { [Metadata] = tag };
+        }
+
         if (type == "CNAME")
         {
             properties["CNAMERecord"] = new JsonObject { ["cname"] = target };

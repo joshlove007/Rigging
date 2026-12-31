@@ -303,6 +303,99 @@ internal sealed partial class DnsRecords(AgentSettings settings, string stateDir
         }
     }
 
+    /// <summary>
+    /// Dynamic DNS: moves one A record from <see cref="DnsFollowArgs.From"/> to <see cref="DnsFollowArgs.To"/>, whoever
+    /// made it, the zone apex and wildcards included. Only while it holds exactly <c>From</c> (checked against the
+    /// record's ETag, so a change made meanwhile wins), never a CNAME or a record with several addresses. A DuckDNS name
+    /// moves only while it resolves to exactly <c>From</c>.
+    /// </summary>
+    public async Task<DnsChange> FollowAsync(DnsFollowArgs args, CancellationToken ct)
+    {
+        DnsChange Result(string state, string message) => new(state, args.Name, "A", args.To, message);
+        if (!IPAddress.TryParse(args.From, out var from) || from.AddressFamily != AddressFamily.InterNetwork
+            || !IPAddress.TryParse(args.To, out var to) || to.AddressFamily != AddressFamily.InterNetwork)
+        {
+            return Result(DnsStates.Refused, "Dynamic DNS moves IPv4 addresses only.");
+        }
+
+        if (PickDuck(args.Zone, null) is { } duck)
+        {
+            await _duck.WaitAsync(ct);
+            try
+            {
+                if (await Duck!.ResolveAsync(duck.Name, ct) is not { } current)
+                {
+                    return Result(DnsStates.Refused, $"{duck.Zone} couldn't be looked up, so its address was left alone.");
+                }
+
+                var v4 = current.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
+                if (v4.Count == 1 && v4[0].Equals(to))
+                {
+                    return Result(DnsStates.Unchanged, "Already in place.");
+                }
+
+                if (v4.Count != 1 || !v4[0].Equals(from))
+                {
+                    return Result(DnsStates.Refused, $"{duck.Zone} doesn't point at {from} any more, so it was left alone.");
+                }
+
+                using var writing = new CancellationTokenSource(WriteLimit);
+                var answer = await Duck!.AddressAsync(duck.Name, duck.Token, to, writing.Token);
+                if (answer.State != DnsStates.Refused)
+                {
+                    _duckSet[duck.Zone] = time.GetUtcNow();
+                }
+
+                return Result(answer.State, answer.State == DnsStates.Applied ? $"{duck.Zone} now points at {to}." : answer.Message);
+            }
+            finally
+            {
+                _duck.Release();
+            }
+        }
+
+        var (dns, problem) = Pick(args.Zone, args.Name);
+        if (dns is null)
+        {
+            return Result(DnsStates.Refused, problem);
+        }
+
+        var wrote = false;
+        try
+        {
+            var name = DnsNames.FollowName(args.Name, dns.Zone);
+            var fqdn = name == "@" ? dns.Zone : $"{name}.{dns.Zone}";
+            using var azure = Client(dns);
+            if (await azure.GetAsync("A", name, ct) is not { } current)
+            {
+                return Result(DnsStates.Refused, $"{fqdn} has no A record any more.") with { Name = fqdn };
+            }
+
+            if (current.Target == to.ToString())
+            {
+                return Result(DnsStates.Unchanged, "Already in place.") with { Name = fqdn };
+            }
+
+            if (current.Target != from.ToString())
+            {
+                return Result(DnsStates.Refused, $"{fqdn} doesn't point at {from} any more, so it was left alone.") with { Name = fqdn };
+            }
+
+            // Rigging's own stays Rigging's (with a new mark); anyone else's gets no mark.
+            var tag = current.Tag is { } mark && Owns(dns.Zone, "A", name, current.Target, current.Ttl, mark)
+                ? Mark(dns.Zone, "A", name, to.ToString(), current.Ttl)
+                : null;
+            using var writing = new CancellationTokenSource(WriteLimit);
+            wrote = true;
+            await azure.PutAsync("A", name, to.ToString(), current.Ttl, tag, current.ETag, writing.Token);
+            return Result(DnsStates.Applied, $"{fqdn} now points at {to}.") with { Name = fqdn };
+        }
+        catch (Exception e) when (IsAzureFailure(e, CancellationToken.None))
+        {
+            return wrote && Lost(e) ? Result(DnsStates.Unknown, Unconfirmed) : Result(DnsStates.Refused, Describe(e));
+        }
+    }
+
     /// <summary>A DuckDNS name's TXT record, which certificate challenges use.</summary>
     public async Task<DnsChange> TextAsync(DnsTxtArgs args, CancellationToken ct)
     {

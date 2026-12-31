@@ -295,6 +295,10 @@ internal sealed class AgentChannel(
                 }
 
                 return Ok(await ChangedAsync(Dns.UpsertAsync(dns, ct), c => $"dns.upsert {c.Name} {c.Type} {c.Target}: {c.State}. {c.Message}"));
+            case AgentOps.DnsFollow when Dns is not null:
+                return ChannelMessages.ReadBody<DnsFollowArgs>(args) is { Zone.Length: > 0 and <= 253, Name.Length: > 0 and <= 253, From.Length: > 0 and <= 15, To.Length: > 0 and <= 15 } follow
+                    ? Ok(await ChangedAsync(Dns.FollowAsync(follow, ct), c => $"dns.follow {c.Name} {c.Type} {c.Target}: {c.State}. {c.Message}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.DnsTxt when Dns is not null:
                 return ChannelMessages.ReadBody<DnsTxtArgs>(args) is { Zone.Length: > 0 and <= 253 } txt
                     && (txt.Value?.Length ?? 0) <= 255

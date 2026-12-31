@@ -54,6 +54,7 @@ internal sealed partial class AlertWatcher(
         [AlertSettingsStore.SavedAction] = (AlertEvent.AlertsChanged, "Alert settings changed"),
         [ExpiryWarnings.Action] = (AlertEvent.ExpiryWarning, "Something is about to expire"),
         [DnsRecords.DynamicDnsWatcher.ChangedAction] = (AlertEvent.PublicAddressChanged, "Your public IP changed"),
+        [DnsRecords.DynamicDnsWatcher.HeldAction] = (AlertEvent.PublicAddressChanged, "Dynamic DNS held a change"),
         [Backups.BackupService.FailedAction] = (AlertEvent.BackupFailed, "Rigging's database backup failed"),
     };
 

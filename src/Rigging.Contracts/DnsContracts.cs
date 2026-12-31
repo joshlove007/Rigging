@@ -40,6 +40,13 @@ public sealed record DnsDeleteArgs(string Name, string Type, string? Zone = null
 /// <param name="Zone">Such as <c>myhome.duckdns.org</c>.</param>
 public sealed record DnsTxtArgs(string Zone, string? Value = null);
 
+/// <summary>
+/// <c>dns.follow</c>: points the A record <see cref="Name"/> (a full name, <c>@</c>-free: the zone itself for the apex,
+/// <c>*.zone</c> for the wildcard) in <see cref="Zone"/> at <see cref="To"/>, only if it holds exactly one address and
+/// that is <see cref="From"/>. A record Rigging didn't make keeps having no Rigging mark.
+/// </summary>
+public sealed record DnsFollowArgs(string Zone, string Name, string From, string To);
+
 public static class DnsStates
 {
     public const string Applied = "applied";

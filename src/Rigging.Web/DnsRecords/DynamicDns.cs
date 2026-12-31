@@ -7,6 +7,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Web.Alerts;
 using Rigging.Web.Agents;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.Network;
@@ -36,6 +37,9 @@ public sealed record DynamicDnsSettings
 
     /// <summary>For <see cref="WanSource.Echo"/>: an https address that answers with the caller's IP, such as <c>https://api.ipify.org</c>.</summary>
     public string? EchoUrl { get; init; }
+
+    /// <summary>A records Rigging didn't make that follow the public IP too (full names, <c>*.zone</c> and the zone itself allowed).</summary>
+    public IReadOnlyList<string> Keep { get; init; } = [];
 
     /// <summary>What's wrong with these settings, or null.</summary>
     public string? Problem()
@@ -87,19 +91,28 @@ public sealed record DynamicDnsSettings
 /// <summary>The latest check, for the page.</summary>
 public sealed record DynamicDnsCheck(DateTimeOffset At, bool Ok, string Message, string? Address = null);
 
+/// <summary>An A record that isn't Rigging's, offered on the card to keep on the public IP; <see cref="Problem"/> when a kept one moved elsewhere.</summary>
+public sealed record KeepCandidate(string Zone, string FullName, string? Value, bool Kept, string? Problem);
+
 /// <summary>
-/// Watches this network's public IPv4 address and, when it changes, points Rigging's own A records (and DuckDNS names)
-/// that pointed at the old one at the new one, updates "Your public IP", audits it and alerts. Records Rigging didn't
-/// make, or that point anywhere else, are never touched. One that can't be updated is retried on every check until it is.
+/// Watches this network's public IPv4 address. When a new one is read twice in a row, at least
+/// <see cref="ConfirmAfter"/> apart, and records haven't moved in the last <see cref="MoveEvery"/>, it points
+/// Rigging's own A records, the records the admin chose to keep on the address (the wildcard and apex included) and
+/// DuckDNS names from the old address to the new one, updates "Your public IP", audits it and sends a tier-0 alert.
+/// A record moves only while it holds exactly the old address (the agent checks, against the record's ETag), so an edit
+/// made meanwhile wins. A move that failed is retried on every check until it's done.
 /// </summary>
-public sealed partial class DynamicDnsWatcher(
-    IServiceScopeFactory scopes, NetworkService network, DnsService dns, IHttpClientFactory http, TimeProvider time,
+internal sealed partial class DynamicDnsWatcher(
+    IServiceScopeFactory scopes, NetworkService network, DnsService dns, IHttpClientFactory http, StepUp stepUp, TimeProvider time,
     ILogger<DynamicDnsWatcher> log) : BackgroundService
 {
     public const string StateKey = "dns.dynamic.state";
     public const string ChangedAction = "dns.public-address.changed";
+    public const string HeldAction = "dns.public-address.held";
     public const string RetriedAction = "dns.public-address.retried";
     public const string UnreadableAction = "dns.public-address.unreadable";
+    public const string KeptChangedAction = "dns.public-address.kept-changed";
+    public const string KeepAction = "settings.dns.dynamic.keep";
     public const string Actor = "system (dynamic DNS)";
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
     private const int MaxEchoBytes = 256;
@@ -109,10 +122,25 @@ public sealed partial class DynamicDnsWatcher(
 
     internal TimeSpan FirstDelay { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>A new address must be read again at least this much later before anything moves.</summary>
+    internal TimeSpan ConfirmAfter { get; set; } = TimeSpan.FromMinutes(4);
+
+    /// <summary>Records move at most once in this long; a change sooner is held, and alerted.</summary>
+    internal TimeSpan MoveEvery { get; set; } = TimeSpan.FromHours(1);
+
     public DynamicDnsCheck? Last => Volatile.Read(ref _last);
 
-    /// <summary>Old addresses whose records still have to move, and whether the last read failed.</summary>
-    internal sealed record State(List<string> Pending, bool Failing);
+    /// <summary>
+    /// What a check remembers: old addresses whose records still have to move, whether the last read failed, a new
+    /// address waiting for its second read, when records last moved, an address held by the cap, kept records that
+    /// were changed elsewhere, and whether a read was refused for several listed addresses.
+    /// </summary>
+    internal sealed record State(
+        List<string> Pending, bool Failing, string? Candidate = null, DateTimeOffset? CandidateAt = null,
+        DateTimeOffset? LastMove = null, string? Held = null, List<string>? Problems = null, bool Several = false)
+    {
+        public List<string> Problems { get; init; } = Problems ?? [];
+    }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -154,6 +182,7 @@ public sealed partial class DynamicDnsWatcher(
             }
 
             var state = await ReadStateAsync(db, ct);
+            var now = time.GetUtcNow();
             var (address, problem) = await ReadAddressAsync(settings, ct);
             if (address is null)
             {
@@ -164,47 +193,116 @@ public sealed partial class DynamicDnsWatcher(
                     await WriteStateAsync(db, state with { Failing = true }, ct);
                 }
 
-                return Done(new(time.GetUtcNow(), false, problem!));
+                return Done(new(now, false, problem!));
             }
 
+            state = state with { Failing = false };
+            var text = address.ToString();
             var expected = await PublicAddressSettings.GetAsync(db, ct);
-            var old = expected.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
-            var changed = !old.Contains(address);
-            var pending = state.Pending.Union(old.Where(a => !a.Equals(address)).Select(a => a.ToString()), StringComparer.Ordinal)
-                .Where(a => a != address.ToString()).ToList();
-            if (changed)
+            var listed = expected.Where(a => a.AddressFamily == AddressFamily.InterNetwork).ToList();
+            if (listed.Contains(address))
             {
-                // The new IPv4 address replaces the old ones; IPv6 addresses stay as they were.
-                await PublicAddressSettings.SetAsync(db,
-                    [address, .. expected.Where(a => a.AddressFamily != AddressFamily.InterNetwork)], Actor, null, ct);
+                // Not new. Only moves still owed from an earlier change are retried.
+                state = state with { Candidate = null, CandidateAt = null, Held = null, Several = false };
+                if (state.Pending.Count == 0)
+                {
+                    await WriteStateAsync(db, state, ct);
+                    return Done(new(now, true, $"Your public IP is still {text}.", text));
+                }
+
+                return await MoveAsync(db, settings, state, address, changed: null, ct);
             }
 
-            if (pending.Count == 0)
+            if (listed.Count > 1)
             {
-                await WriteStateAsync(db, new([], false), ct);
-                return Done(new(time.GetUtcNow(), true, changed
-                    ? $"Your public IP is {address}. Rigging's records will follow it from now on."
-                    : $"Your public IP is still {address}.", address.ToString()));
+                // Several listed: Rigging can't tell which one this replaces, so it moves nothing.
+                if (!state.Several)
+                {
+                    AgentAudit.Add(db, time, Actor, UnreadableAction,
+                        $"Your public IP reads {text}, and Your public IP lists several IPv4 addresses, so Rigging can't tell which one changed. Nothing moved.", null);
+                }
+
+                await WriteStateAsync(db, state with { Several = true }, ct);
+                return Done(new(now, false, $"Your public IP reads {text}, but Your public IP lists several IPv4 addresses, "
+                    + "so Rigging can't tell which one it replaces. Dynamic DNS follows one: list only that one.", text));
             }
 
-            var (updated, failed) = await MoveRecordsAsync(pending, address, ct);
-            await WriteStateAsync(db, new(failed.Count == 0 ? [] : pending, false), ct);
-            var what = Summary(updated, failed);
-            if (changed || updated.Count > 0)
+            if (state.Candidate != text || state.CandidateAt is not { } first || first > now)
             {
-                // Rigging's own words: the alert (AlertWatcher) quotes them.
-                AgentAudit.Add(db, time, Actor, changed ? ChangedAction : RetriedAction,
-                    changed ? $"Your public IP changed from {string.Join(", ", pending)} to {address}. {what}" : what, null);
-                await db.SaveChangesAsync(CancellationToken.None);
+                await WriteStateAsync(db, state with { Candidate = text, CandidateAt = now }, ct);
+                return Done(new(now, true, $"Your public IP reads {text}, which is new. Rigging reads it again in 5 minutes "
+                    + "and moves your records only if it still says the same.", text));
             }
 
-            return Done(new(time.GetUtcNow(), failed.Count == 0,
-                $"Your public IP is {address}. {what}", address.ToString()));
+            if (now - first < ConfirmAfter)
+            {
+                return Done(new(now, true, $"Your public IP reads {text} again. Rigging confirms it on the next check, at least "
+                    + $"{(int)Math.Ceiling((ConfirmAfter - (now - first)).TotalMinutes)} minutes from now.", text));
+            }
+
+            if (state.LastMove is { } moved && now - moved < MoveEvery && now >= moved)
+            {
+                var until = moved + MoveEvery;
+                if (state.Held != text)
+                {
+                    // Rigging's own words: the tier-0 alert (AlertWatcher) quotes them.
+                    AgentAudit.Add(db, time, Actor, HeldAction,
+                        $"Your public IP now reads {text}, less than {SpanWords(MoveEvery)} after Rigging last moved your records, "
+                        + $"so it held them. They move at {until.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)} UTC if it still reads the same.", null);
+                }
+
+                await WriteStateAsync(db, state with { Held = text }, ct);
+                return Done(new(now, false, $"Your public IP now reads {text}, but records moved less than {SpanWords(MoveEvery)} ago, "
+                    + $"so Rigging holds them until {until.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)}.", text));
+            }
+
+            // Confirmed and allowed: the new address replaces the old one; IPv6 addresses stay as they were.
+            await PublicAddressSettings.SetAsync(db, [address, .. expected.Where(a => a.AddressFamily != AddressFamily.InterNetwork)], Actor, null, ct);
+            state = state with { Candidate = null, CandidateAt = null, Held = null };
+            if (listed.Count == 0)
+            {
+                await WriteStateAsync(db, state, ct);
+                return Done(new(now, true, $"Your public IP is {text}. Rigging's records will follow it from now on.", text));
+            }
+
+            var old = listed[0].ToString();
+            state = state with { Pending = [.. state.Pending.Union([old], StringComparer.Ordinal).Where(a => a != text)], LastMove = now };
+            return await MoveAsync(db, settings, state, address, changed: old, ct);
         }
         finally
         {
             _one.Release();
         }
+    }
+
+    private static string SpanWords(TimeSpan span) =>
+        span.TotalHours >= 1 && span.TotalHours % 1 == 0 ? (span.TotalHours == 1 ? "an hour" : $"{span.TotalHours:0} hours") : $"{span.TotalMinutes:0} minutes";
+
+    private async Task<DynamicDnsCheck> MoveAsync(
+        RiggingDb db, DynamicDnsSettings settings, State state, IPAddress address, string? changed, CancellationToken ct)
+    {
+        var (updated, failed, problems) = await MoveRecordsAsync(state.Pending, address, settings.Keep, ct);
+        var fresh = problems.Except(state.Problems, StringComparer.Ordinal).ToList();
+        foreach (var name in fresh)
+        {
+            AgentAudit.Add(db, time, Actor, KeptChangedAction,
+                $"{name} was changed outside Rigging, so dynamic DNS left it alone. Untick it, or point it back at your public IP.", null);
+        }
+
+        var what = Summary(updated, failed, problems);
+        if (changed is not null || updated.Count > 0)
+        {
+            // Rigging's own words: the alert (AlertWatcher) quotes them.
+            AgentAudit.Add(db, time, Actor, changed is not null ? ChangedAction : RetriedAction,
+                changed is not null ? $"Your public IP changed from {changed} to {address}. {what}" : what, null);
+        }
+
+        await WriteStateAsync(db, state with
+        {
+            Pending = failed.Count == 0 ? [] : state.Pending,
+            Problems = [.. state.Problems.Union(problems, StringComparer.Ordinal)],
+        }, ct);
+        return Done(new(time.GetUtcNow(), failed.Count == 0 && problems.Count == 0, $"Your public IP is {address}. {what}", address.ToString()));
     }
 
     private DynamicDnsCheck Done(DynamicDnsCheck check)
@@ -213,13 +311,18 @@ public sealed partial class DynamicDnsWatcher(
         return check;
     }
 
-    internal static string Summary(IReadOnlyList<string> updated, IReadOnlyList<string> failed)
+    internal static string Summary(IReadOnlyList<string> updated, IReadOnlyList<string> failed, IReadOnlyList<string>? problems = null)
     {
         var text = new StringBuilder();
         text.Append(updated.Count == 0 ? "No record needed changing." : $"Updated {Names(updated)}.");
         if (failed.Count > 0)
         {
             text.Append(CultureInfo.InvariantCulture, $" Couldn't update {Names(failed)} yet; Rigging tries again in 5 minutes.");
+        }
+
+        if (problems is { Count: > 0 })
+        {
+            text.Append(CultureInfo.InvariantCulture, $" Left {Names(problems)} alone: changed outside Rigging.");
         }
 
         return text.ToString();
@@ -229,13 +332,16 @@ public sealed partial class DynamicDnsWatcher(
             : string.Join(", ", names.Take(5)) + $" and {names.Count - 5} more";
     }
 
-    // Rigging's own A records that point at an old address, and DuckDNS names that do.
-    private async Task<(List<string> Updated, List<string> Failed)> MoveRecordsAsync(
-        IReadOnlyList<string> pending, IPAddress address, CancellationToken ct)
+    // Rigging's own A records, the kept ones, and DuckDNS names, that point at an old address; each moves only while
+    // it's still exactly that (dns.follow checks on the agent).
+    private async Task<(List<string> Updated, List<string> Failed, List<string> Problems)> MoveRecordsAsync(
+        IReadOnlyList<string> pending, IPAddress address, IReadOnlyList<string> keep, CancellationToken ct)
     {
         var updated = new List<string>();
         var failed = new List<string>();
+        var problems = new List<string>();
         var actor = new Actor(Actor);
+        var to = address.ToString();
         foreach (var zone in await dns.ZonesAsync(ct))
         {
             var view = await dns.ListAsync(zone.Host.Id, zone.Zone, ct);
@@ -245,16 +351,131 @@ public sealed partial class DynamicDnsWatcher(
                 continue;
             }
 
-            var duck = zone.Zone.EndsWith(".duckdns.org", StringComparison.OrdinalIgnoreCase);
-            foreach (var record in view.Records.Where(r => r.Type == "A" && r.Values.Count == 1 && pending.Contains(r.Values[0])
-                && (r.Owner == DnsRecordOwner.Rigging || (duck && r.Name == "@"))))
+            var duck = IsDuck(zone.Zone);
+            foreach (var record in view.Records.Where(r => r.Type == "A"))
             {
-                var change = await dns.SaveAsync(zone.Host.Id, record.FullName, address.ToString(), actor, ct);
-                (change.State is DnsStates.Applied or DnsStates.Unchanged ? updated : failed).Add(record.FullName);
+                var kept = keep.Contains(record.FullName, StringComparer.Ordinal);
+                var ours = record.Owner == DnsRecordOwner.Rigging || kept || (duck && record.Name == "@");
+                if (!ours)
+                {
+                    continue;
+                }
+
+                if (record.Values.Count != 1 || !pending.Contains(record.Values[0]))
+                {
+                    // A kept record that's on neither address was changed by someone else: shown, never overwritten.
+                    if (kept && !(record.Values.Count == 1 && record.Values[0] == to))
+                    {
+                        problems.Add(record.FullName);
+                    }
+
+                    continue;
+                }
+
+                var change = await dns.FollowAsync(zone.Host.Id, zone.Zone, record.FullName, record.Values[0], to, actor, ct);
+                if (change.State is DnsStates.Applied or DnsStates.Unchanged)
+                {
+                    updated.Add(record.FullName);
+                }
+                else if (change.State == DnsStates.Refused && change.Message?.Contains("doesn't point at", StringComparison.Ordinal) == true)
+                {
+                    // Changed between the listing and the write: the edit wins, and a kept one is shown as a problem.
+                    if (kept)
+                    {
+                        problems.Add(record.FullName);
+                    }
+                }
+                else
+                {
+                    failed.Add(record.FullName);
+                }
             }
         }
 
-        return (updated, failed);
+        return (updated, failed, problems);
+    }
+
+    private static bool IsDuck(string zone) => zone.EndsWith(".duckdns.org", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The A records in Rigging's zones that aren't Rigging's own and point at Your public IP, plus every kept one, for
+    /// the card's "Also keep these records" list. The wildcard and the apex are offered like any other.
+    /// </summary>
+    public async Task<IReadOnlyList<KeepCandidate>> CandidatesAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var settings = await DynamicDnsSettings.GetAsync(db, ct);
+        var state = await ReadStateAsync(db, ct);
+        var addresses = (await PublicAddressSettings.GetAsync(db, ct)).Where(a => a.AddressFamily == AddressFamily.InterNetwork)
+            .Select(a => a.ToString()).ToHashSet(StringComparer.Ordinal);
+        var list = new List<KeepCandidate>();
+        foreach (var zone in (await dns.ZonesAsync(ct)).Where(z => !IsDuck(z.Zone)))
+        {
+            var view = await dns.ListAsync(zone.Host.Id, zone.Zone, ct);
+            foreach (var record in view.Records.Where(r => r.Type == "A" && r.Owner != DnsRecordOwner.Rigging))
+            {
+                var kept = settings.Keep.Contains(record.FullName, StringComparer.Ordinal);
+                var value = record.Values.Count == 1 ? record.Values[0] : null;
+                if (kept || (value is not null && addresses.Contains(value)))
+                {
+                    var problem = kept && (value is null || !addresses.Contains(value)) || state.Problems.Contains(record.FullName)
+                        ? "Changed outside Rigging: it points elsewhere now, so it's left alone."
+                        : null;
+                    list.Add(new(zone.Zone, record.FullName, value, kept, problem));
+                }
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Ticks or unticks a record to keep on the public IP. Ticking one Rigging didn't make lets dynamic DNS rewrite it,
+    /// so it needs a fresh step-up (<paramref name="session"/>); both are audited.
+    /// </summary>
+    /// <returns>Whether a step-up is needed first, and why it was refused, if it was.</returns>
+    public async Task<(bool NeedsStepUp, string? Problem)> KeepAsync(string fullName, bool keep, Actor actor, string? session, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var name = (fullName ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        if (keep && !stepUp.IsFresh(session))
+        {
+            return (true, null);
+        }
+
+        if (keep && !(await CandidatesAsync(ct)).Any(c => c.FullName == name))
+        {
+            return (false, $"{name} isn't an A record on your public IP in one of Rigging's zones.");
+        }
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await _one.WaitAsync(ct);
+        try
+        {
+            var settings = await DynamicDnsSettings.GetAsync(db, ct);
+            var list = settings.Keep.Where(k => k != name).ToList();
+            if (keep)
+            {
+                list.Add(name);
+            }
+
+            await HomePortSettings.WriteAsync(db, DynamicDnsSettings.Key,
+                s => s.Value = JsonSerializer.Serialize(settings with { Keep = list }), actor.Name, actor.Address, KeepAction,
+                keep ? $"keep {name} on the public IP" : $"stop keeping {name} on the public IP", ct);
+            if (!keep)
+            {
+                var state = await ReadStateAsync(db, ct);
+                await WriteStateAsync(db, state with { Problems = [.. state.Problems.Where(p => p != name)] }, ct);
+            }
+        }
+        finally
+        {
+            _one.Release();
+        }
+
+        return (false, null);
     }
 
     /// <summary>This network's public IPv4 address, or why it can't be read.</summary>
@@ -331,7 +552,19 @@ public sealed partial class DynamicDnsWatcher(
     }
 
     /// <summary>A public unicast IPv4 address: not private, CGNAT, loopback, link-local or multicast.</summary>
-    internal static bool IsPublic(IPAddress address) => AlertNetwork.IsAllowed(address, allowLan: false);
+    internal bool IsPublic(IPAddress address) => IsPublic(address, AllowDocumentationAddresses);
+
+    internal static bool IsPublic(IPAddress address, bool allowDocumentation) =>
+        AlertNetwork.IsAllowed(address, allowLan: false) && (allowDocumentation || !NotRoutable.Any(n => n.Contains(address)));
+
+    /// <summary>For tests only, whose example addresses are all documentation ones.</summary>
+    internal bool AllowDocumentationAddresses { get; set; }
+
+    // Documentation and 6to4 relay ranges: never anyone's public IP, so an answer in one is refused.
+    private static readonly IPNetwork[] NotRoutable =
+    [
+        IPNetwork.Parse("192.0.2.0/24"), IPNetwork.Parse("198.51.100.0/24"), IPNetwork.Parse("203.0.113.0/24"), IPNetwork.Parse("192.88.99.0/24"),
+    ];
 
     private static async Task<State> ReadStateAsync(RiggingDb db, CancellationToken ct)
     {

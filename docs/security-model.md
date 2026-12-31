@@ -20,7 +20,7 @@ wiring plans (design §5) come in v1.
    through Arcane ([Library installs and app actions](#library-installs-and-app-actions-optional)).
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `dns.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `library.deploy`,
+   `arcane.projects`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `dns.follow`, `library.deploy`,
    `arcane.action`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete` and `store.recovery`; it reads reverse proxy rules
    with `proxy.rules`.
@@ -238,6 +238,11 @@ other's keys.
 
 - Pairing trusts the control plane at that moment. The 6-word check is what makes that safe, so do it.
 - TLS is what keeps the channel private. Put Rigging behind HTTPS when agents connect over a network you don't own.
+- `dns.follow` (dynamic DNS) rewrites one A record, whoever made it and including the zone apex and a wildcard, from
+  one IPv4 address to another, only while it holds exactly the first (checked with the record's ETag) and never a
+  CNAME. A record that isn't Rigging's stays without Rigging's mark. The control plane only asks for records that are
+  Rigging's own or that an admin ticked after a step-up, after reading the same new address twice, at most once an
+  hour, and every move is a tier-0 alert.
 - `images.updates` has the agent ask the registries of its own containers' images which digest each tag points at:
   a manifest `HEAD` over HTTPS, with an anonymous pull token where the registry asks for one (from the token address
   the registry names, HTTPS only, and refused when it's on another host that resolves to a loopback, private, link-local, ULA, CGNAT or multicast address, checked on the address actually dialled). It sends no credentials and keeps no cookies, and the control plane can't name a registry or image: the

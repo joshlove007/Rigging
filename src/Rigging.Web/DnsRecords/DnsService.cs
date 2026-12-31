@@ -97,6 +97,10 @@ public sealed class DnsService(
         ChangeAsync(hostId, AgentOps.DnsUpsert, new DnsUpsertArgs(name, target, CreateOnly: true), name, target,
             "dns.record.saved", actor, ct);
 
+    /// <summary>Dynamic DNS: moves one A record from <paramref name="from"/> to <paramref name="to"/>, only while it's exactly <paramref name="from"/>.</summary>
+    public Task<DnsChange> FollowAsync(string hostId, string zone, string name, string from, string to, Actor actor, CancellationToken ct) =>
+        ChangeAsync(hostId, AgentOps.DnsFollow, new DnsFollowArgs(zone, name, from, to), name, $"{from} -> {to}", "dns.record.followed", actor, ct);
+
     /// <summary>Sets, or with null clears, the TXT record of a DuckDNS name such as <c>myhome.duckdns.org</c>.</summary>
     public async Task<DnsChange> SetTxtAsync(string zone, string? value, Actor actor, CancellationToken ct) =>
         await FindZoneAsync(zone, ct) is var (host, _)
