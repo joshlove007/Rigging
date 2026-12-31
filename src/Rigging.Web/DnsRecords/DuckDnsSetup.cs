@@ -132,19 +132,17 @@ public sealed partial class DuckDnsSetup(IServiceScopeFactory scopes, Connection
             return new(false, saved.Message);
         }
 
-        IReadOnlyList<IPAddress> expected;
         string target;
         await using (var scope = scopes.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-            expected = await PublicAddressSettings.GetAsync(db, ct);
             target = await PublicAddressSettings.DuckDnsTargetAsync(db, ct);
         }
 
         var change = await dns.SaveAsync(hostId, zone, target, actor, CancellationToken.None);
         if (change.State is DnsStates.Applied or DnsStates.Unchanged)
         {
-            return await DescribeAsync(hostId, zone, target, expected, ct);
+            return await DescribeAsync(hostId, zone, target, ct);
         }
 
         if (TokenRefused(change))
@@ -163,9 +161,9 @@ public sealed partial class DuckDnsSetup(IServiceScopeFactory scopes, Connection
             + "Try Set address on the DNS page in a minute.", zone, Warning: true);
     }
 
-    // Says where the name points now, as the agent looks it up, and whether that's the public IP Settings expects.
-    private async Task<DuckDnsSetupResult> DescribeAsync(
-        string hostId, string zone, string target, IReadOnlyList<IPAddress> expected, CancellationToken ct)
+    // Says where the name points now, as the agent looks it up. "auto" means Settings expects no IPv4 address, so there
+    // is nothing to compare the one DuckDNS saw against.
+    private async Task<DuckDnsSetupResult> DescribeAsync(string hostId, string zone, string target, CancellationToken ct)
     {
         var view = await dns.ListAsync(hostId, zone, ct);
         var resolved = view.Records.Where(r => r.FullName == zone).SelectMany(r => r.Values)
@@ -183,13 +181,6 @@ public sealed partial class DuckDnsSetup(IServiceScopeFactory scopes, Connection
         {
             return new(true, $"DuckDNS set {zone} to the address it saw this host's agent call from, but Rigging couldn't "
                 + "look it up yet. Check the DNS page in a few minutes.", zone, AddressSet: true, Warning: true);
-        }
-
-        if (expected.Count > 0 && !resolved.Any(expected.Contains))
-        {
-            return new(true, $"{zone} now points at {shown}, the address DuckDNS saw this host's agent call from. That "
-                + $"isn't one of the public IPs in Settings ({PublicAddressSettings.Format(expected)}): check the agent "
-                + "doesn't go out through a VPN or a second line.", zone, AddressSet: true, Warning: true);
         }
 
         return new(true, $"{zone} now points at {shown}, the address DuckDNS saw this host's agent call from.", zone, AddressSet: true);

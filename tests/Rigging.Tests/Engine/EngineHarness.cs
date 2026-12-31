@@ -62,6 +62,22 @@ internal sealed class EngineHarness : IAsyncDisposable
     /// <summary>What the agent sent to its own alert target.</summary>
     internal System.Collections.Concurrent.ConcurrentQueue<Rigging.Agent.Alerts.AgentAlert> AgentAlerts { get; } = new();
 
+    /// <summary>What the agent's own address services answer: one for all, or each by host name (null is no answer).</summary>
+    public string HomeIp { get; set; } = "203.0.113.7";
+
+    internal Dictionary<string, string?> HomeIpByService { get; } = new(StringComparer.Ordinal);
+
+    private sealed class AddressServices(EngineHarness h) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var answer = h.HomeIpByService.TryGetValue(request.RequestUri!.Host, out var own) ? own : h.HomeIp;
+            return Task.FromResult(answer is null
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable)
+                : new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent(answer + "\n") });
+        }
+    }
+
     public Dictionary<string, string> AgentEnvironment { get; } = new(StringComparer.Ordinal);
 
     public CancellationToken Ct => _stop.Token;
@@ -97,7 +113,8 @@ internal sealed class EngineHarness : IAsyncDisposable
         var duck = new DuckDns(h.DuckDns, h.DuckDns.ResolveAsync);
         var dns = new DnsRecords(settings, state.Directory, h.Azure, TimeProvider.System)
         {
-            Connections = store, Duck = duck, AlertsWorking = () => h.AgentAlertsWorking, Alert = h.AgentAlerts.Enqueue, KeepDelay = TimeSpan.Zero,
+            Connections = store, Duck = duck, Home = new HomeAddress(new AddressServices(h), TimeProvider.System) { CacheFor = TimeSpan.Zero },
+            AlertsWorking = () => h.AgentAlertsWorking, Alert = h.AgentAlerts.Enqueue, KeepDelay = TimeSpan.Zero,
         };
         h.AgentDns = dns;
         h.Dns = dns;
