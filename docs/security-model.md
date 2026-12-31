@@ -22,9 +22,9 @@ wiring plans (design §5) come in v1.
    turned it on, through a second small client that can only start, stop, restart and delete an
    [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
-   `cert.status`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
+   `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
-   `arcane.action`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
+   `compose.deploy`, `arcane.action`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`
    and `stack.settings` (below); it reads reverse proxy rules
@@ -73,7 +73,8 @@ which is acceptable because secrets on the channel are sealed to the agent's key
 
 - The agent runs as a non-root user (uid 1654). It gets the Docker socket's **group**, not root.
 - The socket is mounted read-only, but that only protects the socket file. **Anything that can talk to Docker is root
-  on that host**, so the agent is kept small, has no third-party packages, and only reads from Docker.
+  on that host**, so the agent is kept small, has one third-party package (YamlDotNet, to read compose files), and only
+  reads from Docker unless you turn its own changes on (rule 1 above).
 - The agent's keys live in its state folder (`/state`), in files only its own user can read.
 - Its secrets are in its encrypted [secret store](#the-agents-secret-store) there too.
 - The host policy file (`policy.yaml`, design §5.4) isn't used yet. The read-only mount of the host's root
@@ -244,13 +245,41 @@ and no contact address is sent. Let's Encrypt's production directory is the defa
 
 ## Library installs and app actions (optional)
 
-An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, and start, stop, restart or
-redeploy the apps on its host ([configuration.md](configuration.md#arcane)). The agent takes only the exact text of a
-built-in recipe, so the control plane chooses no more than the recipe, the project name and the port; for actions it
+An agent with an Arcane key can install Uptime Kuma or whoami as a new Arcane project, deploy an admin's own compose
+file as one (below), and start, stop, restart or redeploy the apps on its host
+([configuration.md](configuration.md#arcane)). For a recipe the agent takes only its exact built-in text, so the control
+plane chooses no more than the recipe, the project name and the port; for actions it
 names an app, and the agent finds that app's containers itself. It refuses to stop Rigging or Arcane, and to redeploy
 an app whose containers keep data in their writable layers (which a recreate loses) unless the admin chose "Redeploy
 anyway" ([design.md §4.3](design.md#43-operations)). Arcane, and any
 key that can deploy through it, are as powerful as root on that host.
+
+### Your own compose file
+
+This is the one place the control plane sends a compose file, so the agent is the guard
+([design-host-control.md](design-host-control.md) A.3):
+
+- **A list of what's allowed, checked on the agent.** Anything else is refused: privileged, host namespaces, devices,
+  added capabilities, weakened security options, the Docker socket, builds, file-based secrets and configs, other files,
+  external or specially configured volumes and networks, and every setting the agent doesn't know. There's no "install it
+  anyway" for these.
+- **Folders and volumes are the app's own.** A folder must be inside `<allowed folder>/<project>`, which the agent has to
+  see, with no files or links in it yet and no other container using it. No mounted folder may sit inside another that
+  the file lets an app write, or that app could swap it for a link to anywhere. Volumes and networks, the default one
+  too, get a random ending: Compose takes over one that already has the name, so none is ever reused or joined.
+- **What runs is what was checked.** The agent resolves every variable from the pasted `.env` itself, checks the result,
+  and writes a new compose file from it; the pasted text never reaches Arcane. After the start it checks the containers
+  in Docker, and alerts if one has more access than was checked.
+- **Secrets.** The file and `.env` are sealed to the agent's key on the channel. The control plane holds them only while
+  the page is open, and never stores, logs or audits them. No `.env` value goes into the agent's log, its alerts or any
+  answer; Arcane's progress and error text for these deploys is dropped, not logged. Arcane keeps the `.env`, as it does
+  for any project.
+- **Never silent.** Each deploy sends the agent's own alert, when the host has a target.
+
+What a compromised control plane gains: it can run any published image on the host that passes these checks, with its
+own new volumes, on a network of its own and with published ports, as the host control design accepts. It can't reach
+the host, other apps' folders, volumes or networks this way. These checks trust Arcane to run the file it was given.
+Arcane adds its own global variables to every project's containers, these included, so don't keep secrets there.
 
 ## Router (optional)
 
@@ -342,7 +371,7 @@ other's keys.
 
 | Part | What the attacker gets | What they still can't do |
 | --- | --- | --- |
-| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes, start, stop, restart and redeploy of the host's apps (through Arcane, or the agent's own start, stop, restart and remove where turned on), and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet, or a new one by replacing it. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
+| **Control plane** | The redacted inventory of every host, admin password hashes, the HomePort token. Through agents: A and CNAME records Rigging made (or new ones) in the configured zone, installs of the built-in recipes and of compose files that pass the agent's checks, start, stop, restart and redeploy of the host's apps (through Arcane, or the agent's own start, stop, restart and remove where turned on), and settings (it can point Arcane at another address, but a saved key never follows it there). A host's secret-store recovery key, if no admin has saved it yet, or a new one by replacing it. | Run anything else on a host, touch records Rigging didn't create, or read the secrets in an agent's store. A recovery key opens nothing without a copy of that host's state folder. |
 | **A backup of an agent's state folder** | With `secret-store.key` in it, every secret that agent keeps. | Without that key file: read any secret, unless they also have the recovery key. |
 | **Agent, or its image** | Root on that one host, the same as anything holding the Docker socket. | Reach other hosts through Rigging. Each host has its own keys. |
 | **Network or reverse proxy** | Can read the redacted traffic between agent and control plane, and can cut it. | Forge, change or replay a message, or pose as either side after pairing. |

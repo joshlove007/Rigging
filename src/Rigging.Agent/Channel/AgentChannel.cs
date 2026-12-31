@@ -57,7 +57,7 @@ internal sealed class AgentChannel(
     /// <summary>The settings ops; without it they're refused like any unknown op.</summary>
     internal SettingsOperations? Settings { get; init; }
 
-    /// <summary>The Library op; without it it's refused like any unknown op.</summary>
+    /// <summary>The Library and compose ops; without it they're refused like any unknown op.</summary>
     internal LibraryInstaller? Library { get; init; }
 
     /// <summary>The Arcane app ops.</summary>
@@ -431,6 +431,16 @@ internal sealed class AgentChannel(
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
                     ? Ok(result)
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ComposeCheck when Library is not null:
+                return ChannelMessages.ReadBody<ComposeArgs>(args) is { Project: not null } pasted
+                    && await Library.CheckAsync(pasted, ct) is { } checkedFile
+                    ? Ok(checkedFile)
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ComposeDeploy when Library is not null:
+                return ChannelMessages.ReadBody<ComposeArgs>(args) is { Project: not null } mine
+                    && await Library.ComposeAsync(mine, ct) is { } deployed
+                    ? Ok(await ChangedAsync(Task.FromResult(deployed), r => $"compose.deploy {mine.Project}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.RouterOverview when Router is not null:
                 return Ok(await Router.OverviewAsync(ChannelMessages.ReadBody<RouterArgs>(args) ?? new RouterArgs(), ct));

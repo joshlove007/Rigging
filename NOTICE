@@ -12,3 +12,5 @@ The Sora and Inter typefaces used for the outlined text in docs/branding are lic
 The web UI ships the Inter typeface (Copyright (c) 2016 The Inter Project Authors) as
 src/Rigging.Web/wwwroot/fonts/InterVariable.woff2, under the SIL Open Font License 1.1; the licence is next to it in
 LICENSE-Inter.txt.
+
+The web and agent images include YamlDotNet (Copyright (c) Antoine Aubry and contributors), under the MIT licence.

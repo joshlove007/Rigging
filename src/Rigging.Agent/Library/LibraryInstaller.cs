@@ -4,7 +4,7 @@ using Rigging.Contracts;
 namespace Rigging.Agent.Library;
 
 /// <summary><c>library.deploy</c>: installs exactly a bundled recipe's text as a new project through Arcane.</summary>
-internal sealed class LibraryInstaller(
+internal sealed partial class LibraryInstaller(
     Func<ArcaneSettings> arcane, Func<IAgentOperations> docker, HttpMessageHandler handler, AgentJobs jobs, TextWriter log)
     : IDisposable
 {
@@ -65,7 +65,8 @@ internal sealed class LibraryInstaller(
         return new(configured, state, job.Id, job.State == JobStates.Running ? null : job.Message);
     }
 
-    private async Task<string> DeployAsync(ArcaneSettings settings, string project, string compose, CancellationToken ct)
+    private async Task<string> DeployAsync(
+        ArcaneSettings settings, string project, string compose, CancellationToken ct, string? env = null, TextWriter? progress = null)
     {
         // Compose would adopt, and could replace, containers of a project by this name that Arcane doesn't know.
         if ((await ContainersAsync(project, ct)).Count > 0)
@@ -75,14 +76,14 @@ internal sealed class LibraryInstaller(
 
         using var http = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
         var client = new ArcaneClient(http, new Uri(settings.Url!), settings.Environment, settings.ReadApiKey()!);
-        var id = await client.CreateProjectAsync(project, compose, ct);
-        await client.UpAsync(id, log, ct);
+        var id = await client.CreateProjectAsync(project, compose, ct, env);
+        await client.UpAsync(id, progress ?? log, ct);
 
         // Arcane's word isn't enough: Docker must show the containers running.
         for (var attempt = 0; ; attempt++)
         {
             var containers = await ContainersAsync(project, ct);
-            if (containers.Count > 0 && containers.All(c => c.State == ContainerState.Running))
+            if (containers.Any(c => c.State == ContainerState.Running) && containers.All(c => c.State == ContainerState.Running || IsFinishedStep(c)))
             {
                 return $"{project} is running.";
             }
@@ -91,12 +92,17 @@ internal sealed class LibraryInstaller(
             {
                 throw new ArcaneException(containers.Count == 0
                     ? "Arcane said it deployed, but this host has no containers for it. Is the Arcane environment this host?"
-                    : "Deployed, but the container isn't running. Check its log in Arcane.");
+                    : "Deployed, but a container isn't running. Check its log in Arcane.");
             }
 
             await Task.Delay(VerifyDelay, ct);
         }
     }
+
+    // A one-off step, such as a database migration, that ran and finished.
+    private static bool IsFinishedStep(ContainerInfo container) =>
+        container is { State: ContainerState.Exited, ExitCode: 0 }
+        && (container.RestartPolicy == "no" || container.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal));
 
     // The label too: Compose is null when a service name fails the label check, though the project is still taken.
     private async Task<List<ContainerInfo>> ContainersAsync(string project, CancellationToken ct) =>

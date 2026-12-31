@@ -261,8 +261,6 @@ internal static class ChannelCommands
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
-            using var library = new LibraryInstaller(
-                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
             using var backups = new AppBackupOperations(
@@ -272,10 +270,17 @@ internal static class ChannelCommands
             var alertLoop = alerts.RunAsync(stop.Token);
             dns.AlertsWorking = () => alerts.IsWorking;
             dns.Alert = alerts.Send;
-            using var dockerWrites = DockerWriteClient.FromEnvironment();
             var hostControl = new HostControlSettings(secrets, alerts, TimeProvider.System);
             var hostControlLoop = hostControl.RunAsync(stop.Token);
+            using var library = new LibraryInstaller(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out)
+            {
+                Folders = () => hostControl.Current().Folders,
+                Unseal = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, ComposeArgs.Context(pairing.HostId)),
+                Alert = alerts.Send,
+            };
             var homeLoop = dns.WatchHomeAsync(stop.Token);
+            using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
                 hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System)
             {

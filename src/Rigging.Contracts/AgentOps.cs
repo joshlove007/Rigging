@@ -3,7 +3,7 @@ namespace Rigging.Contracts;
 /// <summary>
 /// The agent's named operations (docs/design.md §4.3). There's nothing else: no shell, no Docker passthrough, and the
 /// agent's inventory client can't send anything but GET requests. The changes go through Azure DNS (the configured zone,
-/// and only Rigging's own records), Arcane (bundled recipes and lifecycle actions) and, where an admin turned it on,
+/// and only Rigging's own records), Arcane (bundled recipes, checked compose files and lifecycle actions) and, where an admin turned it on,
 /// the agent's own start, stop, restart and remove of adopted projects (docs/design-host-control.md).
 /// </summary>
 public static class AgentOps
@@ -46,6 +46,12 @@ public static class AgentOps
 
     /// <summary>Installs a bundled recipe through Arcane, or says how an install is doing.</summary>
     public const string LibraryDeploy = "library.deploy";
+
+    /// <summary>Checks an admin's own compose file and says what it would do. Changes nothing.</summary>
+    public const string ComposeCheck = "compose.check";
+
+    /// <summary>Deploys an admin's own compose file through Arcane, after the agent's own checks.</summary>
+    public const string ComposeDeploy = "compose.deploy";
 
     public const string ArcaneProjects = "arcane.projects";
 
@@ -145,13 +151,13 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, ArcaneBackups,
+        AlertsGet, DnsFollowList, StackStatus, ArcaneBackups, ComposeCheck,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
     public static readonly IReadOnlySet<string> Changes = new HashSet<string>(StringComparer.Ordinal)
     {
-        DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
+        DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
         StackStart, StackStop, StackRestart, StackRemove,
