@@ -30,6 +30,9 @@ internal sealed class FakeAcmeServer : HttpMessageHandler
 
     public string ChainPem { get; set; } = "";
 
+    /// <summary>Asks to prove these names instead of the order's (a CA that answers for another name), when set.</summary>
+    public string? ForeignName { get; set; }
+
     /// <summary>Signs the finalized CSR instead of answering <see cref="ChainPem"/>, when set.</summary>
     public Func<byte[], string>? Sign { get; set; }
 
@@ -114,7 +117,7 @@ internal sealed class FakeAcmeServer : HttpMessageHandler
 
                 foreach (var identifier in payload!["identifiers"]!.AsArray())
                 {
-                    var value = (string)identifier!["value"]!;
+                    var value = ForeignName ?? (string)identifier!["value"]!;
                     var id = $"{++_counter}";
                     var wildcard = value.StartsWith("*.", StringComparison.Ordinal);
                     _authz[id] = new JsonObject

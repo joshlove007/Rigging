@@ -133,6 +133,18 @@ internal sealed class AcmeClient(
                     name = name[2..];
                 }
 
+                // Only a record for a name this order asked for: RFC 8555 §7.1.4 sends a wildcard's name without "*."
+                // and with "wildcard": true.
+                var asked = authz["wildcard"]?.GetValueKind() == System.Text.Json.JsonValueKind.True
+                    || ((string?)authz["identifier"]?["value"])?.TrimStart().StartsWith("*.", StringComparison.Ordinal) == true
+                        ? "*." + name
+                        : name;
+                if ((string?)authz["identifier"]?["type"] != "dns"
+                    || !order.Names.Any(n => string.Equals(n.Trim().TrimEnd('.'), asked, StringComparison.OrdinalIgnoreCase)))
+                {
+                    throw new AcmeFailure("acme.bad-answer", "The CA asked to prove a name this order didn't ask for.");
+                }
+
                 var challenge = (authz["challenges"] as JsonArray ?? []).OfType<JsonObject>()
                     .FirstOrDefault(c => (string?)c["type"] == "dns-01")
                     ?? throw new AcmeFailure("acme.no-dns-challenge", $"The CA offered no DNS-01 challenge for {name}.");

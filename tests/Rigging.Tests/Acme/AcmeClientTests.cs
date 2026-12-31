@@ -56,6 +56,23 @@ public sealed class AcmeClientTests : IDisposable
         Assert.Equal(stored.Value, Assert.Single(_store.List(StoredAcmeAccountKeys.Prefix)).Value);
     }
 
+    [Theory]
+    [InlineData("victim.example.net")]
+    [InlineData("*.app.example.com")]
+    public async Task An_authorization_for_a_name_the_order_didnt_ask_for_is_refused_before_any_record(string foreign)
+    {
+        var (client, ca, _) = Make();
+        var (csr, chain, _) = FakeAcmeServer.Make("app.example.com");
+        ca.ChainPem = chain;
+        ca.ForeignName = foreign;
+
+        var result = await client.IssueAsync(new AcmeOrder(csr, ["app.example.com"], FakeAcmeServer.Directory), _dns, Ct);
+
+        Assert.False(result.Ok);
+        Assert.Equal("acme.bad-answer", result.ErrorCode);
+        Assert.Empty(_dns.Presented);
+    }
+
     [Fact]
     public async Task A_bad_nonce_is_retried_with_the_fresh_one()
     {
