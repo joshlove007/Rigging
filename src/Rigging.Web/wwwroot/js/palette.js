@@ -212,7 +212,14 @@
     [opener, document.querySelector('[data-rg-palette-open]')].find(focusable)?.focus();
   };
 
+  // A MudBlazor dialog sits above the switcher (z-index 1400 over 1350) and owns focus and Escape, so the switcher
+  // waits until it's closed instead of opening hidden behind it.
+  const dialogOpen = () => document.querySelector('.mud-dialog-container') !== null;
+
   const open = () => {
+    if (dialogOpen()) {
+      return;
+    }
     if (isOpen()) {
       input.focus();
       return;
@@ -347,6 +354,9 @@
       return;
     }
     if (isShortcut(event)) {
+      if (!isOpen() && dialogOpen()) {
+        return;
+      }
       event.preventDefault();
       if (isOpen()) {
         close(true);

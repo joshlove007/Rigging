@@ -77,4 +77,24 @@ public sealed class PaletteTests(ApiFixture fixture) : IClassFixture<ApiFixture>
             await WithDbAsync(fixture.App, db => DockSettings.SetSearchCoverageAsync(db, SearchCoverage.Everything, "admin test", null, Ct));
         }
     }
+
+    /// <summary>
+    /// MudBlazor dialogs sit above the switcher and own focus and Escape, so Ctrl+K and the pill leave the switcher shut
+    /// while one is open (review on #115). There's no browser test runner here, so this checks the guard is in place.
+    /// </summary>
+    [Fact]
+    public void The_switcher_stays_shut_while_a_dialog_is_open()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Rigging.slnx")))
+        {
+            root = root.Parent;
+        }
+
+        Assert.NotNull(root);
+        var script = File.ReadAllText(Path.Combine(root.FullName, "src", "Rigging.Web", "wwwroot", "js", "palette.js"));
+        Assert.Contains("const dialogOpen = () => document.querySelector('.mud-dialog-container') !== null;", script, StringComparison.Ordinal);
+        Assert.Matches(@"const open = \(\) => \{\s*if \(dialogOpen\(\)\) \{\s*return;", script);
+        Assert.Matches(@"if \(isShortcut\(event\)\) \{\s*if \(!isOpen\(\) && dialogOpen\(\)\) \{\s*return;", script);
+    }
 }
