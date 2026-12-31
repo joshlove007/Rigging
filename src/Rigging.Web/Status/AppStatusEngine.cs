@@ -12,12 +12,14 @@ public static class AppStatusEngine
 {
     /// <param name="dns">Resolved addresses per host name (empty: doesn't resolve; missing: not checked).</param>
     /// <param name="certificates">The agent's <c>cert.status</c> per host name (missing: not checked).</param>
+    /// <param name="backups">What Arcane has backed up, per host id (missing: unknown).</param>
     public static IReadOnlyList<AppStatus> Compute(
         IReadOnlyList<HostInventory> hosts,
         HomePortSnapshot? homePort,
         IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> dns,
         IReadOnlyDictionary<string, CertificateStatus> certificates,
-        StatusOptions options)
+        StatusOptions options,
+        IReadOnlyDictionary<string, HostBackups>? backups = null)
     {
         ArgumentNullException.ThrowIfNull(hosts);
         ArgumentNullException.ThrowIfNull(dns);
@@ -54,6 +56,8 @@ public static class AppStatusEngine
             var address = Address(homePort, gateMatches, app.App.Containers);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
 
+            var health = StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts);
+
             return new AppStatus(
                 app.Host.HostId,
                 app.App.Id,
@@ -67,11 +71,25 @@ public static class AppStatusEngine
                 Route(address, routes),
                 StatusColumns.Tab(homePort, address.Hosts, routes),
                 StatusColumns.SignIn(recognized),
-                StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts),
-                new BackupStatus(BackupState.Unknown, "Backups: unknown"),
-                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))]);
+                health,
+                BackupStatuses.Of(backups?.GetValueOrDefault(app.Host.HostId), app.App.Id, options.Now),
+                [.. app.App.Containers.SelectMany(c => StatusColumns.Exposure(c, servedRoutes.Count > 0, options.Index, publicSubnets[app.Host]))])
+            {
+                // Not while the gate's routes are unknown: one of them may lead here.
+                StoppedOnPurpose = health.Overall == HealthVerdict.NotRunning && upstreamHosts is not null
+                    // A route that only may lead here counts too: better listed than a dead address hidden.
+                    && !gateMatches.Any(m => m.Gate.Enabled)
+                    && app.App.Containers.All(StoppedCleanly),
+            };
         })];
     }
+
+    // Exit 0, or the signals a stop sends (SIGTERM, then SIGKILL). A crash, or an exit code Rigging wasn't told, isn't;
+    // nor is the out-of-memory killer or a start Docker couldn't make. The killer exits 137 too, so that one needs the
+    // runtime facts, which older agents don't send.
+    private static bool StoppedCleanly(ContainerInfo container) =>
+        container is { State: ContainerState.Exited, Inspected: true, ExitCode: 0 or 137 or 143 }
+        && (container.Runtime is { OomKilled: false, StartFailed: false } || (container.Runtime is null && container.ExitCode != 137));
 
     /// <summary>The public host names Compute will report, so the caller knows what to resolve and probe first.</summary>
     public static IReadOnlyList<string> HostNamesToCheck(

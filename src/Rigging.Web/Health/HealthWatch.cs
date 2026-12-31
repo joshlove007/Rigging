@@ -6,6 +6,7 @@ using Rigging.Contracts;
 using Rigging.Web.Agents;
 using Rigging.Web.Components.Parts;
 using Rigging.Web.Data;
+using Rigging.Web.Status;
 
 namespace Rigging.Web.Health;
 
@@ -78,7 +79,9 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
     public bool MemoryConfirmed(string hostId) => _lowMemory.GetValueOrDefault(hostId) >= 2;
 
     /// <summary>Attention items for a host's container problems, each linking to the host.</summary>
-    public IEnumerable<Issue> Issues(string hostId, string hostName) => Problems(hostId).Select(p => new Issue(
+    /// <param name="quieted">Containers of apps an admin quieted: not listed.</param>
+    public IEnumerable<Issue> Issues(string hostId, string hostName, IReadOnlySet<string>? quieted = null) =>
+        Problems(hostId).Where(p => quieted?.Contains(p.Container) != true).Select(p => new Issue(
         p.Kind is HealthProblemKind.CrashLoop or HealthProblemKind.OutOfMemory ? Tone.Bad : Tone.Warn,
         $"{hostName}: {p.Container} {Words(p.Kind)}", p.Detail, Links.Host(hostId), "Open host"));
 
@@ -117,17 +120,32 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
             var after = new Dictionary<string, Track>(StringComparer.Ordinal);
             var found = new List<HealthProblem>();
             var started = new List<HealthProblem>();
-            foreach (var container in snapshot.Containers)
+            var steps = snapshot.Containers.Select(container =>
             {
                 var earlier = before.Containers.GetValueOrDefault(container.Name);
                 var (track, problems) = Step(earlier, container, now);
+                return (Container: container, Earlier: earlier, Track: track, Problems: problems);
+            }).ToList();
+            // Running and passing its check, with no failure waiting to be old enough to say and no restart lately: a
+            // crash loop's running moment isn't a recovery.
+            var well = steps.Where(s => s.Container is { State: ContainerState.Running, Health: HealthState.None or HealthState.Healthy }
+                    && s.Problems.All(p => p.Kind == HealthProblemKind.OutOfMemory)
+                    && s.Earlier is not { RestartingRuns: > 0 }
+                    && (s.Track.Restarts.Count == 0 || s.Track.Restarts[^1].Count == s.Track.Restarts[0].Count))
+                .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
+            var fresh = steps.Where(s => s.Problems.Any(p => s.Earlier?.Problems.Contains(p.Kind) != true))
+                .Select(s => s.Container.Name).ToHashSet(StringComparer.Ordinal);
+            var quieted = await QuietedAsync(db, hostId, hostName, snapshot, well, fresh, now, ct);
+            foreach (var (container, earlier, track, problems) in steps)
+            {
                 var name = Clean(container.Name);
                 var announced = (earlier?.Announced ?? []).Where(k => problems.Any(p => p.Kind == k)).ToList();
                 foreach (var problem in problems)
                 {
                     found.Add(new(hostId, name, problem.Kind, problem.Detail));
                     // Held back while it was alerted within the hour, then said if it's still there.
-                    if (!announced.Contains(problem.Kind)
+                    // Nothing is sent about a quieted app.
+                    if (!quieted.Contains(container.Name) && !announced.Contains(problem.Kind)
                         && !(track.Raised.TryGetValue(problem.Kind, out var raised) && now - raised < RaiseEvery && raised <= now))
                     {
                         track.Raised[problem.Kind] = now;
@@ -166,6 +184,46 @@ public sealed class HealthWatch(IServiceScopeFactory scopes, TimeProvider time) 
         {
             _one.Release();
         }
+    }
+
+    // The containers of the host's quieted apps, after ending the quiet of those that recovered or where something that
+    // was fine broke. It happens here, on every inventory, so it doesn't wait for anyone to look. A container that was
+    // down and is well again is struck off the quiet's list, so its next failure counts as something breaking.
+    private static async Task<HashSet<string>> QuietedAsync(
+        RiggingDb db, string hostId, string hostName, InventorySnapshot snapshot, HashSet<string> well, HashSet<string> fresh,
+        DateTimeOffset now, CancellationToken ct)
+    {
+        var quiet = await QuietApps.ListAsync(db, ct);
+        var containers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var app in AppGrouping.Group(snapshot))
+        {
+            if (!quiet.TryGetValue((hostId, app.Id), out var down))
+            {
+                continue;
+            }
+
+            var finished = StatusColumns.FinishedSteps(app.Containers, new HashSet<string>(StringComparer.Ordinal));
+            var counted = app.Containers.Except(finished).ToList();
+            var broke = counted.Any(c => !down.Contains(AppGrouping.ContainerName(c)) && (QuietApps.IsDown(c) || fresh.Contains(c.Name)));
+            var still = counted.Where(c => !well.Contains(c.Name)).Select(AppGrouping.ContainerName).Where(down.Contains).ToList();
+            var recovered = down.Count > 0 && still.Count == 0;
+            if (broke || recovered)
+            {
+                var why = broke ? "had something else break" : "is running again";
+                await QuietApps.ShowAsync(db, hostId, app.Id, $"{app.Name} on {hostName} {why}", Actor, null, ct);
+            }
+            else
+            {
+                if (still.Count < down.Count)
+                {
+                    await QuietApps.NarrowAsync(db, hostId, app.Id, still, now, ct);
+                }
+
+                containers.UnionWith(app.Containers.Select(c => c.Name));
+            }
+        }
+
+        return containers;
     }
 
     /// <summary>The audit sentence for what started on a host. The count comes first, as the alert cuts long lists.</summary>

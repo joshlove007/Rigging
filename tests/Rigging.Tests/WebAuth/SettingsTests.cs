@@ -85,6 +85,18 @@ public sealed class SettingsTests(RiggingFactory factory) : IClassFixture<Riggin
         Assert.Equal("Default", settings["Rigging__FrameAncestors"].Source);
     }
 
+    [Fact]
+    public void The_system_page_shows_where_the_server_really_listens()
+    {
+        var configuration = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddCommandLine(["--urls=http://127.0.0.1:18480"])
+            .Build();
+
+        var listens = Rigging.Web.Components.Parts.EffectiveSettings.Read(configuration, ["http://127.0.0.1:18480"]).Single(s => s.Name == "Listens on");
+
+        Assert.Equal(("ASPNETCORE_URLS", "http://127.0.0.1:18480", "Command line"), (listens.Variable, listens.Value, listens.Source));
+    }
+
     [Theory]
     [InlineData("", "")]
     [InlineData("203.0.113.7", "203.0.113.7")]

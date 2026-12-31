@@ -11,9 +11,13 @@ namespace Rigging.Web.Agents;
 
 /// <summary>A pairing code the admin just made. The code is shown once and never stored.</summary>
 /// <param name="Code">For example <c>7KQ2-K7QX-M2PD</c>: a public id, then the secret.</param>
-/// <param name="Command">The exact <c>docker run ... pair</c> command to run on the host.</param>
+/// <param name="Url">The address the command gives the agent.</param>
+/// <param name="Command">
+/// The command for a Linux or NAS host (<see cref="PairingCommands"/>); null when <paramref name="Url"/> is a loopback
+/// address, which no agent container could use.
+/// </param>
 /// <param name="RePairsHostId">Set when the code re-pairs the existing host with that name, replacing its key.</param>
-public sealed record NewPairingCode(string Code, string Command, DateTimeOffset ExpiresAt, string? RePairsHostId);
+public sealed record NewPairingCode(string Code, string Url, string? Command, DateTimeOffset ExpiresAt, string? RePairsHostId);
 
 /// <summary>
 /// One-time pairing codes (docs/design.md §4.1), valid 10 minutes and single use. A code is a public id (4 characters
@@ -123,11 +127,8 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
         await db.SaveChangesAsync(ct);
 
         var display = $"{id}-{secret[..4]}-{secret[4..]}";
-        // Docker would create a missing state folder owned by root, which the agent (not root) can't write to, so
-        // the command creates it first with the agent's owner.
-        var command = $"sudo install -d -o {AgentUid} -m 700 {StateFolder} && "
-            + $"docker run --rm -v {StateFolder}:/state {options.Value.AgentImage} pair --url {url} --code {display}";
-        return new NewPairingCode(display, command, now + Lifetime, existing);
+        var command = PairingCommands.Linux(options.Value.AgentImage, url, display);
+        return new NewPairingCode(display, url, command, now + Lifetime, existing);
     }
 
     /// <summary>
@@ -256,8 +257,20 @@ public sealed partial class PairingCodes(TimeProvider time, IOptions<AgentOption
 
     private static bool SecretMatches(string stored, string secret) =>
         CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(stored), Encoding.ASCII.GetBytes(SecretHash(secret)));
+    internal static string? TryCommandUrl(Uri url)
+    {
+        try
+        {
+            return CommandUrl(url);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>The URL as it goes in a shell command: http(s), no user info, query or fragment, no shell characters.</summary>
-    private static string CommandUrl(Uri url)
+    internal static string CommandUrl(Uri url)
     {
         var text = url.IsAbsoluteUri ? url.GetLeftPart(UriPartial.Path).TrimEnd('/') : "";
         if (!url.IsAbsoluteUri || url.Scheme is not ("http" or "https") || url.UserInfo.Length > 0

@@ -128,6 +128,13 @@ else
                                                        OnClick="() => ActAsync(app, AppAction.Redeploy)" title="Redeploy: pull newer images and recreate"
                                                        aria-label="@($"Redeploy {app.Name}")" />
                                     }
+                                    @if (app.Containers is [var single] && ArcaneLink(app.HostId, "containers", single.Id) is { } singleLink)
+                                    {
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Article" Href="@Links.ArcaneTab(singleLink, "logs")" Target="_blank" rel="noopener noreferrer"
+                                                       title="Logs in Arcane" aria-label="@($"Logs of {app.Name} in Arcane")" />
+                                        <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.QueryStats" Href="@Links.ArcaneTab(singleLink, "stats")" Target="_blank" rel="noopener noreferrer"
+                                                       title="Stats in Arcane" aria-label="@($"Stats of {app.Name} in Arcane")" />
+                                    }
                                     @if (ProjectUrl(app) is { } link)
                                     {
                                         <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.OpenInNew" Href="@link" Target="_blank" rel="noopener noreferrer"
@@ -147,6 +154,10 @@ else
                                         <td class="rg-row-actions">
                                             @if (ArcaneLink(app.HostId, "containers", container.Id) is { } containerLink)
                                             {
+                                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.Article" Href="@Links.ArcaneTab(containerLink, "logs")"
+                                                               Target="_blank" rel="noopener noreferrer" title="Logs in Arcane" aria-label="@($"Logs of {container.Name} in Arcane")" />
+                                                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.QueryStats" Href="@Links.ArcaneTab(containerLink, "stats")"
+                                                               Target="_blank" rel="noopener noreferrer" title="Stats in Arcane" aria-label="@($"Stats of {container.Name} in Arcane")" />
                                                 <MudIconButton Size="Size.Small" Icon="@Icons.Material.Outlined.OpenInNew" Href="@containerLink"
                                                                Target="_blank" rel="noopener noreferrer" title="Open in Arcane" aria-label="@($"Open {container.Name} in Arcane")" />
                                             }
@@ -247,7 +258,7 @@ else
     {
         var query = _filter?.Trim() ?? "";
         return _list!.Apps.Where(a =>
-            (!_stoppedOnly || AppFacts.State(a.Status).Tone == Tone.Bad)
+            (!_stoppedOnly || AppFacts.State(a.Status) is ("Stopped", _) or (_, Tone.Bad))
             && (query.Length == 0 || a.Name.Contains(query, StringComparison.OrdinalIgnoreCase)
                 || a.Containers.Any(c => c.Name.Contains(query, StringComparison.OrdinalIgnoreCase) || c.Image.Contains(query, StringComparison.OrdinalIgnoreCase))));
     }

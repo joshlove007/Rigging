@@ -63,6 +63,9 @@ internal sealed class AgentChannel(
     /// <summary>The Arcane app ops.</summary>
     internal AppActions? Apps { get; init; }
 
+    /// <summary>What Arcane has backed up, and "Back up now".</summary>
+    internal AppBackupOperations? Backups { get; init; }
+
     /// <summary>The connection ops.</summary>
     internal ConnectionOperations? Connections { get; init; }
 
@@ -416,6 +419,14 @@ internal sealed class AgentChannel(
             case AgentOps.ArcaneAction when Apps is not null:
                 return ChannelMessages.ReadBody<AppActionArgs>(args) is { } action && Apps.Request(action) is { } started
                     ? Ok(await ChangedAsync(Task.FromResult(started), r => $"arcane.action {action.Action} {action.Project ?? action.Container}{(action is { DiscardWritable: true, Action: AppAction.Redeploy } ? " (writable layer discarded)" : "")}: {r.State}"))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.ArcaneBackups when Backups is not null:
+                return Ok(await Backups.CoverageAsync(ct));
+            case AgentOps.ArcaneBackup when Backups is not null:
+                return ChannelMessages.ReadBody<BackupNowArgs>(args) is { } backup
+                    && (backup.Project ?? backup.Container)?.Length is > 0 and <= 256
+                    && Backups.Request(backup) is { } taken
+                    ? Ok(await ChangedAsync(Task.FromResult(taken), r => $"arcane.backup {ReadCommands.TerminalSafe(backup.Project ?? backup.Container!)}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.LibraryDeploy when Library is not null:
                 return ChannelMessages.ReadBody<LibraryDeployArgs>(args) is { } deploy && Library.Request(deploy) is { } result
