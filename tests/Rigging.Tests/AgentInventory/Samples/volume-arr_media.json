@@ -9,8 +9,8 @@
   "Mountpoint": "/var/lib/docker/volumes/arr_media/_data",
   "Name": "arr_media",
   "Options": {
-    "device": ":/volume1/media",
-    "o": "addr=192.168.0.113,nfsvers=4,username=josh,password=CANARY-OPT-5e5e",
+    "device": ":/path/to/media",
+    "o": "addr=192.168.1.10,nfsvers=4,username=alex,password=CANARY-OPT-5e5e",
     "type": "nfs"
   },
   "Scope": "local"

@@ -10,7 +10,7 @@ namespace Rigging.Web.Auth;
 /// </summary>
 internal static class LiveSession
 {
-    /// <summary>The audit actor ("admin josh") if <paramref name="user"/>'s session is still valid right now, otherwise null.</summary>
+    /// <summary>The audit actor ("admin alex") if <paramref name="user"/>'s session is still valid right now, otherwise null.</summary>
     public static async Task<string?> ActorAsync(RiggingDb db, ClaimsPrincipal user, CancellationToken cancellationToken = default)
     {
         if (user.FindFirst(AdminClaims.SessionId)?.Value is not { } sessionId)

@@ -39,6 +39,6 @@ public static class AdminClaims
     public static string? AdminName(this ClaimsPrincipal user) =>
         user.Identity?.IsAuthenticated == true ? user.FindFirst(ClaimTypes.Name)?.Value : null;
 
-    /// <summary>The audit actor for this admin, "admin josh".</summary>
+    /// <summary>The audit actor for this admin, "admin alex".</summary>
     public static string AuditActor(this ClaimsPrincipal user) => $"admin {user.AdminName() ?? "unknown"}";
 }

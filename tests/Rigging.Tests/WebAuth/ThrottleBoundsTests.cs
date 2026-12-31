@@ -12,11 +12,11 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle();
         for (var i = 1; i <= SignInThrottle.AddressAndUserLimit; i++)
         {
-            Assert.NotNull(throttle.StartPassword(Key($"2001:db8:1:2::{i:x}"), "josh"));
+            Assert.NotNull(throttle.StartPassword(Key($"2001:db8:1:2::{i:x}"), "alex"));
         }
 
-        Assert.Null(throttle.StartPassword(Key("2001:db8:1:2:ffff:ffff:ffff:ffff"), "josh"));
-        Assert.NotNull(throttle.StartPassword(Key("2001:db8:1:3::1"), "josh"));
+        Assert.Null(throttle.StartPassword(Key("2001:db8:1:2:ffff:ffff:ffff:ffff"), "alex"));
+        Assert.NotNull(throttle.StartPassword(Key("2001:db8:1:3::1"), "alex"));
 
         // And across names: the per-address limit holds for the whole /64.
         for (var i = 0; i < SignInThrottle.AddressLimit; i++)
@@ -47,8 +47,8 @@ public sealed class ThrottleBoundsTests
         var clean = new SignInThrottle();
         for (var i = 0; i < 1000; i++)
         {
-            clean.StartPassword("198.51.100." + (i % 250), "josh" + i)!.Succeeded();
-            clean.StartCode("josh" + i)!.Succeeded();
+            clean.StartPassword("198.51.100." + (i % 250), "alex" + i)!.Succeeded();
+            clean.StartCode("alex" + i)!.Succeeded();
         }
 
         Assert.Equal(0, clean.KeyCount);
@@ -61,7 +61,7 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle(time);
         for (var i = 0; i < 100; i++)
         {
-            throttle.StartPassword("198.51.100." + i, "josh");
+            throttle.StartPassword("198.51.100." + i, "alex");
         }
 
         // An address, an (address, name) count and its failure record each; the per-name count is in fixed slots.
@@ -100,22 +100,22 @@ public sealed class ThrottleBoundsTests
         {
             for (var j = 0; j < SignInThrottle.AddressAndUserLimit; j++)
             {
-                Assert.NotNull(throttle.StartPassword("10.0.0." + i, "josh"));
+                Assert.NotNull(throttle.StartPassword("10.0.0." + i, "alex"));
             }
         }
 
         // An attacker's address with failures gets nothing more; the owner's clean one gets one try per 30 s.
-        Assert.Null(throttle.StartPassword("10.0.0.1", "josh"));
+        Assert.Null(throttle.StartPassword("10.0.0.1", "alex"));
         var owner = "198.51.100.4";
-        throttle.StartPassword(owner, "josh")!.Succeeded();
-        Assert.Null(throttle.StartPassword(owner, "josh"));
+        throttle.StartPassword(owner, "alex")!.Succeeded();
+        Assert.Null(throttle.StartPassword(owner, "alex"));
 
         time.Now += TimeSpan.FromSeconds(31);
-        Assert.NotNull(throttle.StartPassword(owner, "josh"));
+        Assert.NotNull(throttle.StartPassword(owner, "alex"));
 
         // That try failed, so this address now has a failure for the name and waits like the others.
         time.Now += TimeSpan.FromSeconds(31);
-        Assert.Null(throttle.StartPassword(owner, "josh"));
+        Assert.Null(throttle.StartPassword(owner, "alex"));
     }
 
     [Fact]
@@ -133,7 +133,7 @@ public sealed class ThrottleBoundsTests
 
         // The addresses, the (address, name) counts, and the record of which pairs failed, at most one per address entry.
         Assert.True(throttle.KeyCount <= 2000 + SignInThrottle.PairCapacity + SignInThrottle.DefaultCapacity, $"{throttle.KeyCount} keys");
-        Assert.NotNull(throttle.StartPassword("198.51.100.4", "josh"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.4", "alex"));
     }
 
     [Fact]
@@ -146,18 +146,18 @@ public sealed class ThrottleBoundsTests
         }
 
         Assert.Null(throttle.StartPassword("203.0.113.9", "ghost-more"));
-        Assert.Null(throttle.StartPassword("203.0.113.9", "josh"));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "alex"));
     }
 
     [Fact]
     public void Dropping_pairs_never_lifts_the_limit_on_a_real_name()
     {
-        // The (address, name) table holds one entry, so a failure for another name pushes josh's out while it's under 5.
-        // That gets an address 40 tries at josh instead of 5, but the per-name limit still stops them at 200, plus one
+        // The (address, name) table holds one entry, so a failure for another name pushes alex's out while it's under 5.
+        // That gets an address 40 tries at alex instead of 5, but the per-name limit still stops them at 200, plus one
         // 30-second try per fresh address.
         var throttle = new SignInThrottle(new ManualTime(), pairCapacity: 1);
         const int addresses = 10;
-        const int joshPerAddress = (SignInThrottle.AddressAndUserLimit - 1) * (SignInThrottle.AddressLimit / SignInThrottle.AddressAndUserLimit);
+        const int alexPerAddress = (SignInThrottle.AddressAndUserLimit - 1) * (SignInThrottle.AddressLimit / SignInThrottle.AddressAndUserLimit);
         var allowed = 0;
         for (var i = 0; i < addresses; i++)
         {
@@ -166,15 +166,15 @@ public sealed class ThrottleBoundsTests
             {
                 for (var k = 0; k < SignInThrottle.AddressAndUserLimit - 1; k++)
                 {
-                    allowed += throttle.StartPassword(address, "josh") is null ? 0 : 1;
+                    allowed += throttle.StartPassword(address, "alex") is null ? 0 : 1;
                 }
 
                 throttle.StartPassword(address, "filler");
             }
         }
 
-        Assert.Equal(40, joshPerAddress);
-        Assert.Equal(SignInThrottle.UserLimit + addresses - (SignInThrottle.UserLimit / joshPerAddress), allowed);
+        Assert.Equal(40, alexPerAddress);
+        Assert.Equal(SignInThrottle.UserLimit + addresses - (SignInThrottle.UserLimit / alexPerAddress), allowed);
     }
 
     [Fact]
@@ -183,12 +183,12 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle(new ManualTime(), pairCapacity: 1);
         Fail(throttle, "203.0.113.1", "filler", SignInThrottle.AddressAndUserLimit);
 
-        // Every pair entry is at its limit, so josh's pairs aren't kept: one address gets 50 tries, not 5.
+        // Every pair entry is at its limit, so alex's pairs aren't kept: one address gets 50 tries, not 5.
         var perAddress = new List<int>();
         for (var i = 0; i < 6; i++)
         {
             var allowed = 0;
-            while (throttle.StartPassword("10.0.0." + i, "josh") is not null)
+            while (throttle.StartPassword("10.0.0." + i, "alex") is not null)
             {
                 allowed++;
             }
@@ -196,7 +196,7 @@ public sealed class ThrottleBoundsTests
             perAddress.Add(allowed);
         }
 
-        // Four addresses use up josh's 200; the rest get only their 30-second try.
+        // Four addresses use up alex's 200; the rest get only their 30-second try.
         Assert.Equal([50, 50, 50, 50, 1, 1], perAddress);
         Assert.Equal(1, throttle.PairCount);
         Assert.Null(throttle.StartPassword("203.0.113.1", "filler"));
@@ -207,22 +207,22 @@ public sealed class ThrottleBoundsTests
     {
         var time = new ManualTime();
         var throttle = new SignInThrottle(time, pairCapacity: 41);
-        Fail(throttle, "198.51.100.9", "josh", SignInThrottle.AddressAndUserLimit - 1);
+        Fail(throttle, "198.51.100.9", "alex", SignInThrottle.AddressAndUserLimit - 1);
         for (var i = 0; i < 39; i++)
         {
-            Fail(throttle, "10.0.0." + i, "josh", SignInThrottle.AddressAndUserLimit);
+            Fail(throttle, "10.0.0." + i, "alex", SignInThrottle.AddressAndUserLimit);
         }
 
-        Fail(throttle, "10.0.0.39", "josh", 1);
+        Fail(throttle, "10.0.0.39", "alex", 1);
 
-        // josh is at 200 and the table is full, so a failure for another name pushes out the oldest entry under the
+        // alex is at 200 and the table is full, so a failure for another name pushes out the oldest entry under the
         // limit: 198.51.100.9's.
         Fail(throttle, "203.0.113.1", "other", 1);
         Assert.Equal(41, throttle.PairCount);
 
         time.Now += TimeSpan.FromSeconds(31);
-        Assert.Null(throttle.StartPassword("198.51.100.9", "josh"));
-        Assert.NotNull(throttle.StartPassword("198.51.100.10", "josh"));
+        Assert.Null(throttle.StartPassword("198.51.100.9", "alex"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.10", "alex"));
     }
 
     [Fact]
@@ -232,26 +232,26 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle(time, pairCapacity: 1);
         Fail(throttle, "203.0.113.1", "filler", SignInThrottle.AddressAndUserLimit);
 
-        // Every pair entry is at its limit, so none of josh's failures get one.
-        Fail(throttle, "198.51.100.9", "josh", 2);
+        // Every pair entry is at its limit, so none of alex's failures get one.
+        Fail(throttle, "198.51.100.9", "alex", 2);
         for (var i = 0; i < 3; i++)
         {
-            Fail(throttle, "10.0.0." + i, "josh", SignInThrottle.AddressLimit);
+            Fail(throttle, "10.0.0." + i, "alex", SignInThrottle.AddressLimit);
         }
 
-        Fail(throttle, "10.0.0.3", "josh", SignInThrottle.AddressLimit - 2);
+        Fail(throttle, "10.0.0.3", "alex", SignInThrottle.AddressLimit - 2);
         Assert.Equal(1, throttle.PairCount);
 
         // A fresh address gets one try. Once it has failed, neither it nor the address that failed earlier gets another.
-        Assert.NotNull(throttle.StartPassword("198.51.100.10", "josh"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.10", "alex"));
         for (var i = 0; i < 3; i++)
         {
             time.Now += TimeSpan.FromSeconds(31);
-            Assert.Null(throttle.StartPassword("198.51.100.9", "josh"));
-            Assert.Null(throttle.StartPassword("198.51.100.10", "josh"));
+            Assert.Null(throttle.StartPassword("198.51.100.9", "alex"));
+            Assert.Null(throttle.StartPassword("198.51.100.10", "alex"));
         }
 
-        Assert.NotNull(throttle.StartPassword("198.51.100.11", "josh"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.11", "alex"));
     }
 
     [Fact]
@@ -259,44 +259,44 @@ public sealed class ThrottleBoundsTests
     {
         var time = new ManualTime();
         var throttle = new SignInThrottle(time);
-        var early = throttle.StartPassword("203.0.113.9", "josh")!;
-        var earlyCode = throttle.StartCode("josh")!;
+        var early = throttle.StartPassword("203.0.113.9", "alex")!;
+        var earlyCode = throttle.StartCode("alex")!;
 
         time.Now += TimeSpan.FromMinutes(16);
         for (var i = 0; i < SignInThrottle.AddressAndUserLimit - 1; i++)
         {
-            Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh"));
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "alex"));
         }
 
         for (var i = 0; i < SignInThrottle.CodeLimit - 1; i++)
         {
-            Assert.NotNull(throttle.StartCode("josh"));
+            Assert.NotNull(throttle.StartCode("alex"));
         }
 
         early.Succeeded();
         earlyCode.Succeeded();
 
         // The new window still holds all its failures: one more each, then refused.
-        Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh"));
-        Assert.Null(throttle.StartPassword("203.0.113.9", "josh"));
-        Assert.NotNull(throttle.StartCode("josh"));
-        Assert.Null(throttle.StartCode("josh"));
+        Assert.NotNull(throttle.StartPassword("203.0.113.9", "alex"));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "alex"));
+        Assert.NotNull(throttle.StartCode("alex"));
+        Assert.Null(throttle.StartCode("alex"));
     }
 
     [Fact]
     public void A_clean_address_still_gets_its_grace_try_when_every_address_is_at_its_limit()
     {
-        // Five addresses, all at 50, and josh at 200. A one-entry pair table at its limit lets an address spend all 50 on josh.
+        // Five addresses, all at 50, and alex at 200. A one-entry pair table at its limit lets an address spend all 50 on alex.
         var time = new ManualTime();
         var throttle = new SignInThrottle(time, capacity: 5, pairCapacity: 1);
         Fail(throttle, "10.0.0.0", "filler", SignInThrottle.AddressAndUserLimit);
-        Fail(throttle, "10.0.0.0", "josh", SignInThrottle.AddressLimit - SignInThrottle.AddressAndUserLimit);
+        Fail(throttle, "10.0.0.0", "alex", SignInThrottle.AddressLimit - SignInThrottle.AddressAndUserLimit);
         for (var i = 1; i <= 3; i++)
         {
-            Fail(throttle, "10.0.0." + i, "josh", SignInThrottle.AddressLimit);
+            Fail(throttle, "10.0.0." + i, "alex", SignInThrottle.AddressLimit);
         }
 
-        Fail(throttle, "10.0.0.4", "josh", SignInThrottle.AddressAndUserLimit);
+        Fail(throttle, "10.0.0.4", "alex", SignInThrottle.AddressAndUserLimit);
         for (var i = SignInThrottle.AddressAndUserLimit; i < SignInThrottle.AddressLimit; i++)
         {
             Assert.NotNull(throttle.StartPassword("10.0.0.4", "other" + i));
@@ -305,13 +305,13 @@ public sealed class ThrottleBoundsTests
         // No address can be dropped, so a new address gets only the 30-second tries, for any name: one now...
         throttle.StartPassword("198.51.100.4", "someone")!.Succeeded();
         Assert.Null(throttle.StartPassword("198.51.100.4", "someone"));
-        Assert.NotNull(throttle.StartPassword("198.51.100.5", "josh"));
-        Assert.Null(throttle.StartPassword("198.51.100.5", "josh"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.5", "alex"));
+        Assert.Null(throttle.StartPassword("198.51.100.5", "alex"));
 
         // ...and the next 30 seconds later, but only for a pair that hasn't failed since.
         time.Now += TimeSpan.FromSeconds(31);
         Assert.NotNull(throttle.StartPassword("198.51.100.4", "someone"));
-        Assert.Null(throttle.StartPassword("198.51.100.5", "josh"));
+        Assert.Null(throttle.StartPassword("198.51.100.5", "alex"));
         Assert.Equal(7, throttle.AddressCount);
     }
 
@@ -319,7 +319,7 @@ public sealed class ThrottleBoundsTests
     public void An_entry_at_its_limit_survives_an_overflow_and_the_table_stays_bounded()
     {
         var throttle = new SignInThrottle(new ManualTime(), pairCapacity: 3);
-        Fail(throttle, "203.0.113.9", "josh", SignInThrottle.AddressAndUserLimit);
+        Fail(throttle, "203.0.113.9", "alex", SignInThrottle.AddressAndUserLimit);
 
         // A flood of other names pushes out entries under the limit, never the one at it.
         for (var i = 0; i < 100; i++)
@@ -328,7 +328,7 @@ public sealed class ThrottleBoundsTests
             Assert.True(throttle.PairCount <= 3);
         }
 
-        Assert.Null(throttle.StartPassword("203.0.113.9", "josh"));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "alex"));
     }
 
     [Fact]
@@ -344,7 +344,7 @@ public sealed class ThrottleBoundsTests
         // Nobody's near a limit; the table is just full. Fresh addresses take the places of the oldest entries, whatever
         // name they try, so there's no reserve for a flood to drain.
         Assert.NotNull(throttle.StartPassword("198.51.100.1", "made-up"));
-        Assert.NotNull(throttle.StartPassword("198.51.100.2", "josh"));
+        Assert.NotNull(throttle.StartPassword("198.51.100.2", "alex"));
         var allowed = Enumerable.Range(0, 2000)
             .Count(i => throttle.StartPassword($"172.{16 + i / 250}.{i % 250}.1", "admin" + i) is not null);
         Assert.Equal(2000, allowed);
@@ -359,23 +359,23 @@ public sealed class ThrottleBoundsTests
         var throttle = new SignInThrottle(time);
 
         // The window starts at the first failure...
-        Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh"));
+        Assert.NotNull(throttle.StartPassword("203.0.113.9", "alex"));
         time.Now = start + TimeSpan.FromMinutes(14) + TimeSpan.FromSeconds(59);
         for (var i = 0; i < 4; i++)
         {
-            Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh"));
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "alex"));
         }
 
-        Assert.Null(throttle.StartPassword("203.0.113.9", "josh"));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "alex"));
 
         // ...and a new one begins 15 minutes later, whatever happened just before.
         time.Now = start + TimeSpan.FromMinutes(15);
         for (var i = 0; i < SignInThrottle.AddressAndUserLimit; i++)
         {
-            Assert.NotNull(throttle.StartPassword("203.0.113.9", "josh"));
+            Assert.NotNull(throttle.StartPassword("203.0.113.9", "alex"));
         }
 
-        Assert.Null(throttle.StartPassword("203.0.113.9", "josh"));
+        Assert.Null(throttle.StartPassword("203.0.113.9", "alex"));
     }
 
     private static string Key(string ip) => ClientAddress.Key(IPAddress.Parse(ip));

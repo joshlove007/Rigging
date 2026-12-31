@@ -10,9 +10,9 @@
   "Architecture": "x86_64",
   "NCPU": 8,
   "MemTotal": 33285996544,
-  "Name": "josh-host",
-  "HttpProxy": "http://josh:CANARY-PROXY-7a7a@proxy.lan:3128",
-  "HttpsProxy": "http://josh:CANARY-PROXY-8b8b@proxy.lan:3128",
+  "Name": "host1",
+  "HttpProxy": "http://alex:CANARY-PROXY-7a7a@proxy.lan:3128",
+  "HttpsProxy": "http://alex:CANARY-PROXY-8b8b@proxy.lan:3128",
   "Labels": [
     "secret.token=CANARY-INFOLABEL-9c9c"
   ],

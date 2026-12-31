@@ -267,12 +267,12 @@ public sealed class StatusServiceTests
         await using var harness = await CreateAsync();
         await harness.AddHostAsync("h1", "nas", new InventorySnapshot(Now,
             [Container("gluetun", networks: [Net("vpn_bridge")])],
-            [new NetworkInfo("vpn_bridge", ["172.10.0.0/16"]), new NetworkInfo("psrunner_bridge", ["172.72.0.0/16"])]));
+            [new NetworkInfo("vpn_bridge", ["172.10.0.0/16"]), new NetworkInfo("runner_bridge", ["172.72.0.0/16"])]));
 
         var report = await harness.CreateService().RefreshAsync(Ct);
 
         var note = Assert.Single(report.Notes, n => n.Contains("public internet address space", StringComparison.Ordinal));
-        Assert.StartsWith("On nas, Docker network psrunner_bridge uses 172.72.0.0/16", note, StringComparison.Ordinal);
+        Assert.StartsWith("On nas, Docker network runner_bridge uses 172.72.0.0/16", note, StringComparison.Ordinal);
         Assert.Contains("such as 172.16.0.0/16", note, StringComparison.Ordinal);
         var app = Assert.Single(report.Apps);
         Assert.Contains(app.Status.Exposure, w => w is { Kind: ExposureKind.PublicSubnet, Network: "vpn_bridge", SuggestedSubnet: "172.17.0.0/16" });

@@ -13,7 +13,7 @@ public sealed class QrCodeTests
     public void Sign_in_qr_codes_decode_to_the_exact_otpauth_uri()
     {
         var secret = Totp.NewSecret();
-        var shortUri = Totp.OtpAuthUri(SignInFlow.Issuer, "josh", secret);
+        var shortUri = Totp.OtpAuthUri(SignInFlow.Issuer, "alex", secret);
         var longUri = Totp.OtpAuthUri(SignInFlow.Issuer, LongName[..AdminNames.MaxLength], secret);
         var shortCode = QrCode.Encode(shortUri);
         var longCode = QrCode.Encode(longUri);
@@ -34,7 +34,7 @@ public sealed class QrCodeTests
     [InlineData(7)]
     public void Every_mask_decodes(int mask)
     {
-        var uri = Totp.OtpAuthUri(SignInFlow.Issuer, "josh", Totp.NewSecret());
+        var uri = Totp.OtpAuthUri(SignInFlow.Issuer, "alex", Totp.NewSecret());
 
         Assert.Equal(uri, Decode(QrCode.Encode(uri, mask)));
     }
