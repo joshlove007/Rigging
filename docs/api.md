@@ -80,7 +80,7 @@ Reads are limited to 300 a minute per token (per address for sessions); over tha
 >
 > The parts marked *Amendment* follow
 > [HomePort #276 §8, draft 4](https://github.com/joshlove007/HomePort/issues/276#issuecomment-8246434938) and Suite's
-> sign-off condition, and each keeps its own marker: **Amendment, needs HomePort review and Suite sign-off.**
+> sign-off condition: **Agreed (Rigging #122, #123), not built yet.**
 
 HomePort's tab health dot should show **Off**, not **Problem**, when an app was stopped on purpose. Under C21 HomePort
 reads this from Rigging, never from the container manager.
@@ -170,7 +170,7 @@ minute. The list isn't paged: it's the whole snapshot.
   goes stale its items turn `unknown`, and when it's fresh again they change back, and either way the `ETag` changes
   and HomePort gets a `200`. So one offline host never stops the `304`s for the others, and a `304` is never stale.
 
-**Which Rigging is this?** (*Amendment, needs HomePort review and Suite sign-off.*) Each Rigging install has an
+**Which Rigging is this?** (*Agreed (Rigging #122, #123), not built yet.*) Each Rigging install has an
 `instanceId`: **128 random bits from a cryptographically secure random generator**, made once on first start and
 written as `inst_` plus 22 base64url characters. It's
 never derived from anything secret or guessable: no machine id, host name, key or time goes into it. It's kept in
