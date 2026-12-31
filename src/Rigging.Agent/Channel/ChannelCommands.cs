@@ -7,6 +7,7 @@ using Rigging.Agent.Alerts;
 using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Docker;
+using Rigging.Agent.Edge;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Agent.Network;
@@ -256,10 +257,19 @@ internal static class ChannelCommands
             using var arcaneHandler = ArcaneClient.CreateHandler();
             using var registryHandler = Inventory.RegistryChecker.CreateHandler();
             using var images = new Inventory.RegistryChecker(registryHandler, TimeProvider.System, connections.RegistryLogin);
-            using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler);
+            using var edgeHandler = ArcaneClient.CreateHandler();
+            using var edge = new EdgeOperations(
+                state.Directory, connections.Arcane, () => operations, edgeHandler, certs.IssueAsync, jobs, TimeProvider.System, Console.Out)
+            {
+                CanFront = () => connections.List(ConnectionKind.ReverseProxy).Any(c => c.Provider == ProviderCatalog.SynologyProxy),
+            };
+            using var proxy = new ProxyOperations(connections, state.Directory, SynologyClient.CreateHandler) { Edge = edge };
             var connectionOps = new ConnectionOperations(connections, settings,
-                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images)],
-                pairing.HostId, state.SealingKeyPath);
+                [new AzureDnsTest(dns), duck, new ArcaneTest(arcaneHandler), proxy, new UniFiTest(), new RegistryTest(images), edge],
+                pairing.HostId, state.SealingKeyPath)
+            {
+                Edge = edge.Connection,
+            };
             using var azureHandler = DnsRecords.CreateHandler();
             using var azure = new AzureSetup(azureHandler, connections, settings, new AzureDnsTest(dns),
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
@@ -284,6 +294,8 @@ internal static class ChannelCommands
                 UnsealTunnel = box => SealedSecrets.Open(File.ReadAllText(state.SealingKeyPath), box, TunnelArgs.Context(pairing.HostId)),
             };
             var homeLoop = dns.WatchHomeAsync(stop.Token);
+            edge.Alert = alerts.Send;
+            var edgeLoop = edge.RunAsync(stop.Token);
             using var dockerWrites = DockerWriteClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
                 hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System)
@@ -303,6 +315,7 @@ internal static class ChannelCommands
                 Connections = connectionOps,
                 Azure = azure,
                 Proxy = proxy,
+                Edge = edge,
                 Library = library,
                 Backups = backups,
                 Apps = apps,
@@ -316,6 +329,7 @@ internal static class ChannelCommands
             await alertLoop;
             await hostControlLoop;
             await homeLoop;
+            await edgeLoop;
         }
 
         return 0;

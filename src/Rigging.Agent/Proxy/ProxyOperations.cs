@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Rigging.Agent.Edge;
 using Rigging.Agent.Settings;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -12,7 +13,8 @@ namespace Rigging.Agent.Proxy;
 
 /// <summary>
 /// The reverse proxy ops. Rigging remembers each rule it made (in the state folder) with a mark of what it wrote, and
-/// only changes or removes a rule that still matches its mark.
+/// only changes or removes a rule that still matches its mark. Rigging's own Caddy (<see cref="Edge"/>) is one of them;
+/// its routes are all Rigging's.
 /// </summary>
 internal sealed partial class ProxyOperations(
     ConnectionStore store, string stateDirectory, Func<string?, HttpMessageHandler> handlers) : IProviderTest, IDisposable
@@ -23,6 +25,8 @@ internal sealed partial class ProxyOperations(
     private readonly SemaphoreSlim _lock = new(1, 1);
 
     public string Provider => ProviderCatalog.SynologyProxy;
+
+    public EdgeOperations? Edge { get; set; }
 
     public void Dispose() => _lock.Dispose();
 
@@ -63,10 +67,95 @@ internal sealed partial class ProxyOperations(
             }
         }
 
+        if (Edge is { IsSetUp: true })
+        {
+            var (own, failed) = Edge.Rules();
+            rules.AddRange(own);
+            problems.AddRange(failed);
+            // Its localhost is this computer.
+            addresses[EdgeNames.ConnectionId] = "http://localhost";
+        }
+
         return new(rules, problems, addresses);
     }
 
-    public async Task<ProxyChange> SaveAsync(ProxySaveArgs args, CancellationToken ct)
+    public Task<ProxyChange> SaveAsync(ProxySaveArgs args, CancellationToken ct) =>
+        ForEdge(args.ConnectionId) ? SaveEdgeAsync(Edge!, args, ct) : SaveDsmAsync(args, ct);
+
+    public async Task<ProxyChange> DeleteAsync(ProxyDeleteArgs args, CancellationToken ct)
+    {
+        if (!ForEdge(args.ConnectionId))
+        {
+            return await DeleteDsmAsync(args, ct);
+        }
+
+        var name = (args.Id ?? args.SourceHost ?? "").Trim().TrimEnd('.').ToLowerInvariant();
+        var back = Edge!.BackPort;
+        var (change, removed) = await Edge.DeleteRouteAsync(name, ct);
+        if (removed is { Front: true } && back is { } port)
+        {
+            await UnfrontAsync(name, port, ct);
+        }
+
+        return change;
+    }
+
+    // Asked for by name, or the only reverse proxy there is.
+    private bool ForEdge(string? connectionId) =>
+        Edge is not null && (connectionId == EdgeNames.ConnectionId || (connectionId is null && Proxies().Count == 0 && Edge.IsSetUp));
+
+    private async Task<ProxyChange> SaveEdgeAsync(EdgeOperations edge, ProxySaveArgs args, CancellationToken ct)
+    {
+        var name = args.SourceHost.Trim().TrimEnd('.').ToLowerInvariant();
+        var was = edge.IsFront(name);
+        var change = await edge.SaveRouteAsync(args, ct);
+        if (!change.Ok || edge.BackPort is not { } back)
+        {
+            return change;
+        }
+
+        if (!edge.IsFront(name))
+        {
+            if (was)
+            {
+                await UnfrontAsync(name, back, ct);
+            }
+
+            return change;
+        }
+
+        if (args.Front != true)
+        {
+            return change;
+        }
+
+        // Only a new rule, or one Rigging made: DSM's other rules are left as they are.
+        var rule = await SaveDsmAsync(new ProxySaveArgs(null, name, "http", "localhost", back, args.Description), ct);
+        if (!rule.Ok && !was)
+        {
+            await edge.NoFrontAsync(name, ct);
+        }
+
+        return change with
+        {
+            Message = rule.Ok
+                ? $"{change.Message} DSM sends https://{name} to it."
+                : $"{change.Message} The DSM rule wasn't made: {rule.Message}",
+        };
+    }
+
+    /// <summary>Removes the rule Rigging made to send a name on to Caddy, and no other.</summary>
+    public async Task UnfrontAsync(string name, int backPort, CancellationToken ct)
+    {
+        foreach (var rule in (await RulesAsync(ct)).Rules.Where(r => r.ConnectionId != EdgeNames.ConnectionId && r.Owned
+            && r.SourceHost.Equals(name, StringComparison.OrdinalIgnoreCase) && r.SourcePort == 443
+            && r.DestinationHost == "localhost" && r.DestinationPort == backPort))
+        {
+            await DeleteDsmAsync(new ProxyDeleteArgs(rule.ConnectionId, rule.Id), ct);
+        }
+    }
+
+    private async Task<ProxyChange> SaveDsmAsync(ProxySaveArgs args, CancellationToken ct)
     {
         if (Find(args.ConnectionId) is not { } connection)
         {
@@ -167,7 +256,7 @@ internal sealed partial class ProxyOperations(
         }
     }
 
-    public async Task<ProxyChange> DeleteAsync(ProxyDeleteArgs args, CancellationToken ct)
+    private async Task<ProxyChange> DeleteDsmAsync(ProxyDeleteArgs args, CancellationToken ct)
     {
         if (Find(args.ConnectionId) is not { } connection)
         {

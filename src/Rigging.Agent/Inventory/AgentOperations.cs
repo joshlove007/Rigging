@@ -48,7 +48,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
 
     // Where the agent's own mounts come from on the host, from its own container's inspect (the hostname Docker gives
     // a container is its short id). Only labels for the disks, so any problem just leaves them out.
-    private async Task<IReadOnlyDictionary<string, string>> OwnMountsAsync(CancellationToken ct)
+    public async Task<IReadOnlyDictionary<string, string>> OwnMountsAsync(CancellationToken ct)
     {
         var self = Environment.GetEnvironmentVariable("HOSTNAME");
         if (string.IsNullOrEmpty(self) || !ContainerId().IsMatch(self))

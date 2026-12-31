@@ -339,7 +339,7 @@ internal sealed partial class ConnectionStore(string stateDirectory, AgentSettin
     public string Save(string? id, string provider, string name, IReadOnlyDictionary<string, string> values,
         IReadOnlyDictionary<string, string> secrets, IReadOnlyList<string> clear)
     {
-        if (ProviderCatalog.Find(provider) is not { OnAgent: true } type)
+        if (ProviderCatalog.Find(provider) is not { OnAgent: true, Derived: false } type)
         {
             throw new AgentRefusal("This agent doesn't keep that kind of connection.");
         }

@@ -134,6 +134,11 @@ jobs:
             global.json
       - name: Run Docker's calls through the proxy
         run: tests/proxy-rules/run.sh
+      # Rigging's own Caddy, from the Compose file and configuration the agent writes.
+      - name: Caddy as the agent deploys it
+        env:
+          RIGGING_EDGE_TESTS: '1'
+        run: dotnet test --project tests/Rigging.Tests -c Release -- --filter-class Rigging.Tests.Engine.EdgeDockerTests
 
   docker:
     name: Docker image
