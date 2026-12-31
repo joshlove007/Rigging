@@ -16,10 +16,17 @@ Each answer has a list of apps called `items`. Each item has `id`, `host`, `path
 ### What `unknown` means
 
 HomePort lists every gate app, including disabled ones and ones it isn't serving. Those can stay `unknown` for good, and
-every app is `unknown` for a moment after HomePort restarts. Rigging doesn't probe a listed app itself. When `status`
-is `unknown` and `enabled` or `served` is false, Rigging shows "not checked by HomePort", not a fault. Otherwise,
-`unknown` shows as "waiting for HomePort's first check". An app with `served: false` can still have a real `up` or
-`down`: with the gate off, forward-auth apps are still checked, and Rigging shows that status.
+every app is `unknown` for a moment after HomePort restarts. Rigging doesn't probe a listed app itself. `unknown`
+stays a valid value in the API; what Rigging shows follows the OwnWaters glossary's status words (D4), which govern
+labels only:
+
+- `status` is `unknown` and `enabled` or `served` is false: **Off** (grey), the app is disabled or not served, not a
+  fault.
+- Otherwise `unknown` shows as a **dash** for the state, with the time of the last check (`checked`) when there is
+  one. Never the word "Unknown".
+
+An app with `served: false` can still have a real `up` or `down`: with the gate off, forward-auth apps are still
+checked, and Rigging shows that status.
 
 HomePort sends a GET to each app's backend URL once a minute with a 5 second limit. Any HTTP answer counts as `up`,
 even a 500. Rigging is stricter: it shows `up` with a 5xx `statusCode` as unhealthy (`HomePortJson.cs`), and says the
@@ -32,7 +39,8 @@ Rigging runs its own check only when:
 - HomePort isn't connected to Rigging, or
 - HomePort is connected but doesn't list the app.
 
-If HomePort is connected but doesn't answer, Rigging shows `unknown` with the time of the last good check. It doesn't
+If HomePort is connected but doesn't answer, Rigging shows a dash for the state, with the time of the last good
+check. It doesn't
 quietly switch to its own probe, so two systems never disagree about the same app.
 
 ## Rigging's own check: `probe.http`

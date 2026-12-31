@@ -31,6 +31,13 @@
             <span>Rigging</span>
         </a>
         <MudSpacer />
+        @* Opens the quick switcher (QuickSwitcher.razor, js/palette.js), as HomePort's header does. *@
+        <button type="button" class="rg-search-pill" data-rg-palette-open aria-haspopup="dialog" aria-controls="rg-palette" aria-expanded="false"
+                aria-keyshortcuts="Control+K Meta+K" aria-label="Search" title="Search">
+            @QuickSwitcher.Svg(Icons.Material.Filled.Search)
+            <span class="rg-search-pill-text">Search</span>
+            <kbd><span class="rg-key-ctrl">Ctrl K</span><span class="rg-key-cmd">⌘K</span></kbd>
+        </button>
         <MudMenu Icon="@ThemeIcon" Color="Color.Inherit" AriaLabel="Light or dark" title="Light or dark"
                  AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
             <MudMenuItem Icon="@Icons.Material.Outlined.BrightnessAuto" OnClick="() => ChooseThemeAsync(ThemeChoice.System)">Follow the system</MudMenuItem>

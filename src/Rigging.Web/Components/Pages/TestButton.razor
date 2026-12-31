@@ -1,0 +1,24 @@
+@using Rigging.Web.Alerts
+@* The "Send test" button under one alert channel: it tests what's saved, so it waits for a save. *@
+
+<div class="mt-4">
+    <MudButton Variant="Variant.Outlined" Disabled="@(Busy || !Saved)" OnClick="() => OnTest.InvokeAsync(Channel)">Send test</MudButton>
+    @if (!Saved)
+    {
+        <span class="rg-muted rg-small ml-2">Turn it on and save your changes first.</span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public AlertChannel Channel { get; set; }
+
+    [Parameter]
+    public bool Saved { get; set; }
+
+    [Parameter]
+    public bool Busy { get; set; }
+
+    [Parameter]
+    public EventCallback<AlertChannel> OnTest { get; set; }
+}
