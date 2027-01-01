@@ -17,6 +17,11 @@ public static class AgentOps
 
     public const string CertStatus = "cert.status";
 
+    /// <summary>
+    /// A plain GET of a port a container publishes, at the host's own LAN address; only the status comes back (contract C25).
+    /// </summary>
+    public const string ProbeHttp = "probe.http";
+
     /// <summary>Gets a certificate for a signing request through ACME DNS-01 (contract C26). The key never comes near it.</summary>
     public const string CertIssue = "cert.issue";
 
@@ -178,7 +183,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>

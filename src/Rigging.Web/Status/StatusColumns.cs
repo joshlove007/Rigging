@@ -389,7 +389,8 @@ internal static class StatusColumns
     /// finished one-shot step. Null when HomePort's routes couldn't be read: then no container counts as finished.
     /// </param>
     public static HealthStatus Health(
-        IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes, IReadOnlySet<string>? upstreamHosts = null)
+        IReadOnlyList<ContainerInfo> containers, IReadOnlyList<GateApp> routes, IReadOnlySet<string>? upstreamHosts = null,
+        AppCheck? check = null)
     {
         // Finished one-shot steps are left out of the verdict and only named in the text.
         var finished = FinishedSteps(containers, upstreamHosts);
@@ -421,6 +422,15 @@ internal static class StatusColumns
             _ => null,
         };
 
+        // Rigging's own check stands in for the gate's where the gate doesn't list the app. Only an answer, or something
+        // that takes the connection or refuses it without one, says anything about the app.
+        bool? answers = check?.Outcome switch
+        {
+            HttpProbeOutcome.Answered => check.StatusCode < 500,
+            HttpProbeOutcome.NoAnswer or HttpProbeOutcome.Refused => false,
+            _ => null,
+        };
+
         // A container that isn't running decides the verdict; the gate's check is extra evidence for a running app,
         // but "unknown" from the gate adds nothing: never invent up. Nor does a healthy gate vouch for a container whose
         // health couldn't be read.
@@ -429,8 +439,10 @@ internal static class StatusColumns
             : state == ContainerHealth.PartlyRunning ? HealthVerdict.PartlyRunning
             : state == ContainerHealth.SomeUnhealthy || gate == GateHealth.Unhealthy ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Starting ? HealthVerdict.Starting
+            // Not before: an app that's still starting needn't answer yet.
+            : answers == false ? HealthVerdict.Unhealthy
             : state == ContainerHealth.Unknown ? HealthVerdict.Unknown
-            : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy ? HealthVerdict.Healthy
+            : state == ContainerHealth.AllHealthy || gate == GateHealth.Healthy || answers == true ? HealthVerdict.Healthy
             : gate == GateHealth.Unknown ? HealthVerdict.Unknown
             : HealthVerdict.NoCheck;
 
@@ -468,7 +480,28 @@ internal static class StatusColumns
             };
         }
 
-        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text, [.. finished.Select(AppGrouping.ContainerName)]);
+        if (check is not null)
+        {
+            text += CheckText(check);
+        }
+
+        return new HealthStatus(overall, state, gate, gateStatusCode, running, total, text, [.. finished.Select(AppGrouping.ContainerName)],
+            check);
+    }
+
+    private static string CheckText(AppCheck check)
+    {
+        var at = check.Path == "/" ? $"port {check.Port}" : $"{check.Path} on port {check.Port}";
+        return check.Outcome switch
+        {
+            HttpProbeOutcome.Answered when check.StatusCode < 500 => $"; Rigging's check: HTTP {check.StatusCode} from {at}",
+            HttpProbeOutcome.Answered => $"; Rigging's check: the app answers HTTP {check.StatusCode} on {at}",
+            HttpProbeOutcome.NoAnswer => $"; Rigging's check: no HTTP answer on {at}",
+            HttpProbeOutcome.Refused => $"; Rigging's check: nothing accepts connections on {at}",
+            HttpProbeOutcome.Unreachable => $"; Rigging couldn't connect to {at} to check it",
+            HttpProbeOutcome.NoAddress => "; not checked over HTTP: the agent doesn't know this host's LAN address",
+            _ => "",
+        };
     }
 
     /// <param name="publicSubnets">The host's networks in public address space (<see cref="PublicSubnets.Find"/>).</param>

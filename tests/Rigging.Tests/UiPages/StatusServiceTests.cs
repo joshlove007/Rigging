@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -42,6 +43,113 @@ public sealed class StatusServiceTests
         "/api/admin/v1/categories" => StatusHarness.Json("""{ "items": [ { "id": 3, "categoryId": 2, "name": "Media", "image": null, "default": false, "order": 1, "owner": "homeport", "ownerRef": null } ] }"""),
         _ => new HttpResponseMessage(HttpStatusCode.NotFound),
     };
+
+    [Fact]
+    public async Task Apps_HomePort_does_not_check_are_asked_over_HTTP_by_their_own_connected_hosts_agent()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(
+            Container("blog", ports: [Port("0.0.0.0", 8081, 80)]), Container("wiki", ports: [Port("0.0.0.0", 8082, 80)])));
+        await harness.AddHostAsync("h2", "a-pi", Snapshot(Container("dash", ports: [Port("0.0.0.0", 8083, 80)])));
+        harness.Connected.Add("h1");
+        var asked = new List<(string Host, HttpProbeTarget Target)>();
+        harness.Http = (hostId, args) =>
+        {
+            lock (asked)
+            {
+                asked.AddRange(args.Targets.Select(t => (hostId, t)));
+            }
+
+            var blog = args.Targets.Single(t => t.Port == 8081);
+            // Besides the one answer that was asked for: one for a target that wasn't, and a status that isn't one.
+            return new HttpProbeReport(
+            [
+                new(blog, HttpProbeOutcome.Answered, 503, 12),
+                new(new HttpProbeTarget("id-dash", 8083, "/"), HttpProbeOutcome.Refused),
+                new(args.Targets.Single(t => t.Port == 8082), HttpProbeOutcome.Answered, 9999),
+            ]);
+        };
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.All(asked, a => Assert.Equal("h1", a.Host));
+        Assert.Equal([8081, 8082], asked.Select(a => a.Target.Port).Order());
+        var health = report.Apps.ToDictionary(a => a.Status.AppId, a => a.Status.Health);
+        Assert.Equal((HealthVerdict.Unhealthy, 503), (health["container:blog"].Overall, health["container:blog"].Check!.StatusCode));
+        Assert.Null(health["container:wiki"].Check);
+        Assert.Null(health["container:dash"].Check);
+        Assert.Contains("\"check\":{\"port\":8081", JsonSerializer.Serialize(report, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_check_that_fails_leaves_the_report_as_it_was()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(Container("blog", ports: [Port("0.0.0.0", 8081, 80)])));
+        harness.Connected.Add("h1");
+        harness.Http = (_, _) => throw new InvalidOperationException("older agent");
+
+        var app = Assert.Single((await harness.CreateService().RefreshAsync(Ct)).Apps);
+
+        Assert.Null(app.Status.Health.Check);
+        Assert.Equal(HealthVerdict.NoCheck, app.Status.Health.Overall);
+    }
+
+    // Quieted for Rigging's check alone: only an answer lists it again, not a round that couldn't ask.
+    [Fact]
+    public async Task An_app_quieted_for_its_check_stays_quiet_until_it_answers()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(Container("blog", ports: [Port("0.0.0.0", 8081, 80)])));
+        harness.Connected.Add("h1");
+        HttpProbeAnswer Answer(HttpProbeTarget target, int status) => new(target, HttpProbeOutcome.Answered, status, 5);
+        harness.Http = (_, args) => new HttpProbeReport([Answer(args.Targets[0], 500)]);
+        var service = harness.CreateService();
+        async Task<AppStatus> BlogAsync() => Assert.Single((await service.RefreshAsync(Ct)).Apps).Status;
+        Assert.Equal(HealthVerdict.Unhealthy, (await BlogAsync()).Health.Overall);
+        var health = (await BlogAsync()).Health;
+        await harness.WithDbAsync((db, _) => QuietApps.QuietAsync(
+            db, "h1", "container:blog", "blog on nas", QuietApps.Noting([], health), "admin", null, Ct));
+        async Task<int> QuietedAsync()
+        {
+            var count = 0;
+            await harness.WithDbAsync(async (db, _) => count = (await QuietApps.ListAsync(db, Ct)).Count);
+            return count;
+        }
+
+        Assert.True((await BlogAsync()).Quiet);
+        foreach (var silent in new Func<string, ProbeHttpArgs, HttpProbeReport?>[]
+        {
+            (_, _) => new HttpProbeReport([]),
+            (_, _) => null,
+            (_, _) => throw new InvalidOperationException("busy"),
+            (_, args) => new HttpProbeReport([new(args.Targets[0], HttpProbeOutcome.Unreachable)]),
+        })
+        {
+            harness.Http = silent;
+            Assert.True((await BlogAsync()).Quiet);
+        }
+
+        harness.Connected.Clear();
+        Assert.True((await BlogAsync()).Quiet);
+
+        // Not asked at all: it publishes nothing in this inventory, as when it falls past the most apps asked of a host.
+        harness.Connected.Add("h1");
+        Task SetAsync(ContainerInfo container) => harness.WithDbAsync(async (db, _) =>
+        {
+            var record = await db.Inventories.SingleAsync(Ct);
+            record.SnapshotJson = JsonSerializer.Serialize(Snapshot(container), RiggingJson.Options);
+            await db.SaveChangesAsync(Ct);
+        });
+        await SetAsync(Container("blog"));
+        Assert.True((await BlogAsync()).Quiet);
+        Assert.Equal(1, await QuietedAsync());
+
+        await SetAsync(Container("blog", ports: [Port("0.0.0.0", 8081, 80)]));
+        harness.Http = (_, args) => new HttpProbeReport([Answer(args.Targets[0], 200)]);
+        Assert.False((await BlogAsync()).Quiet);
+        Assert.Equal(0, await QuietedAsync());
+    }
 
     private static CertificateStatus ValidCertificate(string name) =>
         new(name, 443, true, "Test CA", [name], DateTimeOffset.UtcNow.AddDays(61), true, null);

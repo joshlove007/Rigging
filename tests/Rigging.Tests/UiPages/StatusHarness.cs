@@ -55,6 +55,9 @@ internal sealed class StatusHarness : IAsyncDisposable
     public Func<string, CancellationToken, Task<CertificateStatus?>> Certificate { get; set; } =
         (_, _) => Task.FromResult<CertificateStatus?>(null);
 
+    /// <summary>The agents' answer to <c>probe.http</c>; null is an agent that has none.</summary>
+    public Func<string, ProbeHttpArgs, HttpProbeReport?>? Http { get; set; }
+
     public HashSet<string> Connected { get; } = new(StringComparer.Ordinal);
 
     /// <summary>Replaces <see cref="Connected"/> when set, for example to fail.</summary>
@@ -96,6 +99,7 @@ internal sealed class StatusHarness : IAsyncDisposable
                     return Certificate(name, ct);
                 },
                 IsConnected = id => ConnectedCheck?.Invoke(id) ?? Connected.Contains(id),
+                HttpAsync = (hostId, args, _) => Task.FromResult(Http?.Invoke(hostId, args)),
             },
             time ?? TimeProvider.System,
             NullLogger<StatusService>.Instance)

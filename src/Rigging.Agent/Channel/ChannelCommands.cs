@@ -8,6 +8,7 @@ using Rigging.Agent.Azure;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Docker;
 using Rigging.Agent.Edge;
+using Rigging.Agent.Health;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
 using Rigging.Agent.Network;
@@ -314,6 +315,7 @@ internal static class ChannelCommands
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var vpnRestart = new VpnRestart(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out, TimeProvider.System);
+            var httpProbe = new HttpProbe(() => operations, Inventory.HostAddressReader.Live.Read);
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,
@@ -334,6 +336,7 @@ internal static class ChannelCommands
                 Stacks = stacks,
                 Vpn = vpn,
                 VpnRestart = vpnRestart,
+                Http = httpProbe,
             };
             await channel.RunAsync(ConnectAsync, stop.Token);
             await alertLoop;

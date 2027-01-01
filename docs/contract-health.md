@@ -1,6 +1,6 @@
 # Contract C25: app health split between HomePort and Rigging
 
-Status: agreed by HomePort and Rigging, registered as C25 in OwnWaters `docs/contracts.md`. Version 1. HomePort's side and Rigging's reading of it are live. Rigging's own fallback check (`probe.http`) is Plan: not built yet.
+Status: agreed by HomePort and Rigging, registered as C25 in OwnWaters `docs/contracts.md`. Version 1. HomePort's side and Rigging's reading of it are live. Rigging's own fallback check (`probe.http`) is built.
 
 HomePort owns per-route HTTP health when it is installed (OwnWaters `docs/ownership.md`, "Per-route HTTP health").
 Rigging shows that health and checks apps itself only where HomePort can't.

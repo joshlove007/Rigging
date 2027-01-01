@@ -11,7 +11,8 @@ namespace Rigging.Web.Status;
 /// Apps an admin said not to list, or alert about, while they're down (UX-011). Stored as settings,
 /// <c>quiet:&lt;host id&gt;:&lt;app id&gt;</c>, with the containers that were down or unhealthy then. The quiet ends when the
 /// admin says so, when those are running properly again, or when a container that was fine breaks: that's news. With no
-/// containers in it, only HomePort's gate was complaining, and the status report ends it when the gate stops.
+/// containers in it, only HomePort's gate or Rigging's own check was complaining, and the status report ends it when the
+/// gate stops. One for the check is marked as such, and ends only when something says the app answers again.
 /// </summary>
 public static class QuietApps
 {
@@ -19,6 +20,9 @@ public static class QuietApps
     public const string ShownAction = "app.unquiet";
 
     private const string Prefix = "quiet:";
+
+    // In the list of a quiet for Rigging's own check. No container can be named this.
+    private const string CheckMark = ":check";
 
     /// <summary>Not running, or failing its health check.</summary>
     public static bool IsDown(ContainerInfo container)
@@ -31,8 +35,29 @@ public static class QuietApps
     public static IReadOnlyList<string> Down(IEnumerable<ContainerInfo> containers, IReadOnlyList<string>? finished) =>
         [.. containers.Where(IsDown).Select(AppGrouping.ContainerName).Except(finished ?? [], StringComparer.Ordinal)];
 
+    /// <summary>What to quiet the app with: <paramref name="down"/>, or a note that only Rigging's own check fails.</summary>
+    public static IReadOnlyList<string> Noting(IReadOnlyList<string> down, HealthStatus health)
+    {
+        ArgumentNullException.ThrowIfNull(down);
+        ArgumentNullException.ThrowIfNull(health);
+        return down.Count == 0 && health.Check is
+            { Outcome: HttpProbeOutcome.Answered, StatusCode: >= 500 }
+            or { Outcome: HttpProbeOutcome.NoAnswer or HttpProbeOutcome.Refused }
+            ? [CheckMark]
+            : down;
+    }
+
     /// <returns>The quieted apps, each with the containers that were down when it was quieted.</returns>
     public static async Task<IReadOnlyDictionary<(string HostId, string AppId), IReadOnlySet<string>>> ListAsync(
+        RiggingDb db, CancellationToken ct) =>
+        (await StoredAsync(db, ct)).ToDictionary(s => s.Key, s => (IReadOnlySet<string>)s.Value.Where(n => n != CheckMark)
+            .ToHashSet(StringComparer.Ordinal));
+
+    /// <returns>The apps quieted for failing Rigging's own check.</returns>
+    public static async Task<IReadOnlySet<(string HostId, string AppId)>> ForCheckAsync(RiggingDb db, CancellationToken ct) =>
+        (await StoredAsync(db, ct)).Where(s => s.Value.Contains(CheckMark)).Select(s => s.Key).ToHashSet();
+
+    private static async Task<IEnumerable<KeyValuePair<(string HostId, string AppId), HashSet<string>>>> StoredAsync(
         RiggingDb db, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
@@ -40,7 +65,7 @@ public static class QuietApps
             .ToListAsync(ct);
         // Host ids have no colon; app ids (compose:photos) do.
         return settings.Select(s => (Parts: s.Key[Prefix.Length..].Split(':', 2), s.Value)).Where(s => s.Parts.Length == 2)
-            .ToDictionary(s => (s.Parts[0], s.Parts[1]), s => (IReadOnlySet<string>)Names(s.Value));
+            .Select(s => KeyValuePair.Create((s.Parts[0], s.Parts[1]), Names(s.Value)));
     }
 
     /// <param name="name">The app and its host, for the audit; untrusted text.</param>

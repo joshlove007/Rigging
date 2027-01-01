@@ -23,7 +23,7 @@ wiring plans (design §5) come in v1.
    [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`, `vpn.status`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
+   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`, `vpn.status`, `probe.http`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `compose.deploy`, `tunnel.deploy`, `arcane.action`, `vpn.restart`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `edge.deploy`, `edge.remove`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`
@@ -273,6 +273,18 @@ container, or port 8000 where the inventory says it can be reached, without a ke
 key only goes to the address it was saved for, with no redirects followed. It needs nothing new from Docker or the socket
 proxy. `vpn.restart` names a VPN container only: the agent checks it is one, finds its apps itself and restarts them
 through Arcane, never Rigging or Arcane itself.
+
+**Health checks** ([configuration.md](configuration.md#health-rigging-checks-itself)). `probe.http` names a container, a
+port and a path, never an address or a URL. The agent asks only when that container is running and Docker publishes that
+TCP port for it on every address or on the host's own LAN address, and it dials the LAN address it found itself (or the
+one the pairing command passed in). It writes the request on the socket: `GET`, the path, `Host` and
+`Connection: close`, with no cookie, credential, other header or proxy. It reads the status line (past interim 1xx
+responses, 8 KB of them at most) and closes, so a redirect is just a number and no body is read. Over HTTPS any certificate is accepted (nothing secret is sent) and
+nothing the certificate points at is fetched. A request names at most 64 targets, 16 are asked at once, one request runs
+at a time, and each target gets 5 seconds and the whole request 10. A control plane that was taken over chooses the
+path, query included, so it could send a bare `GET` of its choosing to a port a host already publishes to its LAN (and an
+app that lets anyone on the LAN act with a `GET` would act on it), and learn only the status code. A passed-in address
+that has gone stale would send that to whatever has the address now.
 
 ### Your own compose file
 

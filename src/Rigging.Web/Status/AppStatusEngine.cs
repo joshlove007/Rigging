@@ -13,13 +13,15 @@ public static class AppStatusEngine
     /// <param name="dns">Resolved addresses per host name (empty: doesn't resolve; missing: not checked).</param>
     /// <param name="certificates">The agent's <c>cert.status</c> per host name (missing: not checked).</param>
     /// <param name="backups">What Arcane has backed up, per host id (missing: unknown).</param>
+    /// <param name="checks">Rigging's own HTTP check per app (<see cref="AppChecks"/>; missing: not checked).</param>
     public static IReadOnlyList<AppStatus> Compute(
         IReadOnlyList<HostInventory> hosts,
         HomePortSnapshot? homePort,
         IReadOnlyDictionary<string, IReadOnlyList<IPAddress>> dns,
         IReadOnlyDictionary<string, CertificateStatus> certificates,
         StatusOptions options,
-        IReadOnlyDictionary<string, HostBackups>? backups = null)
+        IReadOnlyDictionary<string, HostBackups>? backups = null,
+        IReadOnlyDictionary<(string HostId, string AppId), AppCheck>? checks = null)
     {
         ArgumentNullException.ThrowIfNull(hosts);
         ArgumentNullException.ThrowIfNull(dns);
@@ -56,7 +58,8 @@ public static class AppStatusEngine
             var address = Address(homePort, gateMatches, app.App.Containers);
             var recognized = options.Index.MatchAll(app.App.Containers.Select(c => c.Image.Reference));
 
-            var health = StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts);
+            var health = StatusColumns.Health(app.App.Containers, servedRoutes, upstreamHosts,
+                checks?.GetValueOrDefault((app.Host.HostId, app.App.Id)));
 
             return new AppStatus(
                 app.Host.HostId,
@@ -94,10 +97,10 @@ public static class AppStatusEngine
     /// <summary>The public host names Compute will report, so the caller knows what to resolve and probe first.</summary>
     public static IReadOnlyList<string> HostNamesToCheck(
         IReadOnlyList<HostInventory> hosts, HomePortSnapshot? homePort, StatusOptions options) =>
-        [.. Compute(hosts, homePort, new Dictionary<string, IReadOnlyList<IPAddress>>(), new Dictionary<string, CertificateStatus>(), options)
-            .SelectMany(a => a.Address.Hosts)
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal)];
+        HostNames(Compute(hosts, homePort, new Dictionary<string, IReadOnlyList<IPAddress>>(), new Dictionary<string, CertificateStatus>(), options));
+
+    internal static IReadOnlyList<string> HostNames(IReadOnlyList<AppStatus> apps) =>
+        [.. apps.SelectMany(a => a.Address.Hosts).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     private static AddressStatus Address(HomePortSnapshot? homePort, List<GateMatch> matches, IReadOnlyList<ContainerInfo> containers)
     {

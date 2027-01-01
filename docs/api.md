@@ -39,7 +39,7 @@ Every call needs a token or a session, except `GET /api/v1/instance` ([C18 amend
 | `GET /api/v1/hosts` | Paired hosts: id, name, fingerprint, paired at, last seen, agent version, connected, and the agent's last `facts` |
 | `GET /api/v1/hosts/{id}` | One host |
 | `GET /api/v1/hosts/{id}/inventory` | The host's last inventory snapshot, as the agent redacted it, with `hostId` and `hostName` |
-| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute, and at once after a host pairs, connects, first reports its containers or is removed). Each app has `hostId` and the host's `hostName` |
+| `GET /api/v1/apps` | Every app's wired status (design §6.2), the same report as the Apps page (refreshed at most once a minute, and at once after a host pairs, connects, first reports its containers or is removed). Each app has `hostId` and the host's `hostName`. `health.check` is set when Rigging [checked the app itself](configuration.md#health-rigging-checks-itself): `port`, `path`, `outcome` (`answered`, `noAnswer`, `refused`, `unreachable` or `noAddress`), and for an answer `statusCode` and `milliseconds` |
 | `GET /api/v1/apps/{hostId}/{appId}` | One app, for example `apps/abc123/compose:immich` |
 | `GET /api/v1/audit?since=1h` | The audit log, newest first. `since` takes a time (`2026-12-22T08:00:00Z`) or a duration (`45s`, `30m`, `1h`, `7d`) |
 

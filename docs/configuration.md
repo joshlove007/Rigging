@@ -347,7 +347,8 @@ With HomePort connected, Rigging shows for each app (on **Overview**, **Apps** a
   as "unknown", never a guess), and for each, a **DNS** lookup and a **certificate** check;
 - its **route**: who gets in, who manages it (in HomePort, by Rigging or by another tool), and whether the gate really
   serves it, or it's turned off, in maintenance, or set up in HomePort but not served;
-- the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own;
+- the gate's **health** check of the app (for example "the app answers HTTP 503"), together with Docker's own (apps
+  the gate doesn't list are [checked by Rigging](#health-rigging-checks-itself));
 - its **tab**, once HomePort's admin API offers tabs (until then it says "unknown").
 
 Without HomePort these say "unknown". Rigging reads all this from HomePort's admin API (`/api/admin/v1`).
@@ -845,6 +846,31 @@ restart or switching channels off can't lose one. Rigging also saves how far it 
 restart it sends what was still waiting, and never one it already delivered. A checkpoint that can't be read is
 reported as a tier-0 alert. If more than 200 are waiting, or some are over a day old, those older ones become one alert saying how many
 were missed (switched-off expiry warnings aren't counted), with their audit log entries.
+
+## Health Rigging checks itself
+
+HomePort checks the health of every app it lists, and Rigging shows that. Rigging checks an app itself only when HomePort
+isn't connected, or is connected and has no route to the app. While HomePort can't be read, nothing is checked. There's
+nothing to set up.
+
+- The host's agent sends a plain `GET` to the host's own LAN address, on a port the running app publishes: the port a
+  known app usually uses, else 80, 443, 8080, 8443, 8000 or 3000 inside the container. An app you rigged that publishes
+  only one port is asked there whatever it is. Other ports are never asked, so a database isn't. An app on the host's own
+  network publishes no ports, so it isn't checked.
+- An app you rigged is asked on the port you rigged it to, at the health path you gave, else `/`. If that port isn't
+  published, another is picked as above and asked for `/`. A rig from before this release saved no port, so its path is
+  asked on the picked one.
+- It asks over HTTP, then HTTPS (HTTPS first for 443, 8443 and 9443). A `400` to HTTP also tries HTTPS, and an answer
+  there counts.
+- No redirect is followed, nothing is sent but the request itself, and only the status code comes back. A certificate
+  isn't checked here. An answer under 500 is healthy, also `401` or `404`; 500 and above, a refused connection or no
+  answer within 5 seconds is unhealthy. If the agent can't connect at all (a firewall on the host, say), that says
+  nothing about the app, and the app page says so.
+- It runs when the status is worked out: at most once a minute while someone is looking. It doesn't send alerts; those
+  follow Docker's own health checks and stopped containers ([Health over time](#health-over-time)).
+- It needs an agent from this release that knows the host's LAN address. The agent finds it when it runs on the host's
+  network; the pairing command also passes it on (`RIGGING_HOST_ADDRESS`). Without it the app page says so and nothing is
+  asked.
 
 ## Health over time
 

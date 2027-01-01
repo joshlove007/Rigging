@@ -10,11 +10,13 @@ namespace Rigging.Web.Wiring;
 /// What Rigging made for one app. <see cref="OwnerRef"/> is on every HomePort item of the wiring, which is how
 /// Unwire finds them again; <see cref="Dns"/> is a record and <see cref="Proxy"/> a reverse proxy rule this wiring
 /// created. <see cref="Done"/>: finished without anything in HomePort, as asked. <see cref="Gated"/>: what was asked of
-/// HomePort includes a gate route.
+/// HomePort includes a gate route. <see cref="Upstream"/> is where the app listens, as it was rigged; null for wirings from
+/// before it was kept, or that needed none.
 /// </summary>
 public sealed record WiringRecord(
     string AppName, string Address, string OwnerRef, PlanRef Wire, PlanRef? Unwire = null, WiringDns? Dns = null,
-    WiringProxy? Proxy = null, string? Portal = null, string? HealthPath = null, bool Done = false, bool Gated = false);
+    WiringProxy? Proxy = null, string? Portal = null, string? HealthPath = null, bool Done = false, bool Gated = false,
+    string? Upstream = null);
 
 /// <param name="Name">The full name.</param>
 /// <param name="Zone">The zone it was made in; null for wirings from before there could be several.</param>

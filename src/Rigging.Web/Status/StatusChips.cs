@@ -168,12 +168,17 @@ public static partial class StatusChips
         ArgumentNullException.ThrowIfNull(health);
         var gateOnly = health is { Overall: HealthVerdict.Unhealthy, Gate: GateHealth.Unhealthy }
             && health.Containers != ContainerHealth.SomeUnhealthy;
+        // Likewise when it's only Rigging's own check that fails.
+        var checkOnly = health is { Overall: HealthVerdict.Unhealthy, Check.Outcome: not HttpProbeOutcome.Unreachable }
+            && health.Containers != ContainerHealth.SomeUnhealthy;
         var (label, tone) = health.Overall switch
         {
             HealthVerdict.Healthy => ("healthy", ChipTone.Good),
             HealthVerdict.Starting => ("starting", ChipTone.Warning),
             HealthVerdict.Unhealthy when gateOnly && health.GateStatusCode is { } code => ($"HTTP {code} at the gate", ChipTone.Bad),
             HealthVerdict.Unhealthy when gateOnly => ("gate can't reach it", ChipTone.Bad),
+            HealthVerdict.Unhealthy when checkOnly && health.Check!.StatusCode is { } code => ($"HTTP {code}", ChipTone.Bad),
+            HealthVerdict.Unhealthy when checkOnly => ("no answer", ChipTone.Bad),
             HealthVerdict.Unhealthy => ("unhealthy", ChipTone.Bad),
             HealthVerdict.NotRunning => ("not running", ChipTone.Bad),
             HealthVerdict.PartlyRunning => ("partly running", ChipTone.Bad),
