@@ -609,9 +609,7 @@ public sealed partial class WirePipeline(
         rule.SourceHost.Equals(address.IdnHost, StringComparison.OrdinalIgnoreCase) && rule.SourcePort == address.Port
         && rule.SourceScheme == address.Scheme;
 
-    internal static bool IsHealthPath(string path) =>
-        path.Length <= 200 && path[0] == '/' && !path.StartsWith("//", StringComparison.Ordinal)
-        && !path.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '\\' or '#');
+    internal static bool IsHealthPath(string path) => HealthPaths.IsValid(path);
 
     internal static bool IsAddress(string text) =>
         Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"

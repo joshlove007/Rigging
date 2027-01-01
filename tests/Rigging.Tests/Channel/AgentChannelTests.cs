@@ -272,6 +272,38 @@ public sealed class AgentChannelTests
             }
 
             Assert.Equal(0, fake.Calls);
+
+            // probe.http takes containers, ports and paths: never an address or a URL.
+            var probing = new AgentChannel(pairing, agentKey, peer!, fake, TimeProvider.System, TextWriter.Null)
+            {
+                Http = new Rigging.Agent.Health.HttpProbe(() => fake, () => []),
+            };
+            object[] bad =
+            [
+                new { },
+                new { targets = Array.Empty<object>() },
+                new { targets = new object?[] { null } },
+                new { targets = new[] { new { container = "abc", port = 0, path = "/" } } },
+                new { targets = new[] { new { container = "", port = 80, path = "/" } } },
+                new { targets = new[] { new { container = "abc", port = 80, path = "http://example.com/" } } },
+                new { targets = new[] { new { container = "abc", port = 80, path = "//example.com/" } } },
+                new { targets = Enumerable.Repeat(new { container = "abc", port = 80, path = "/" }, ProbeHttpArgs.MaxTargets + 1) },
+            ];
+            foreach (var args in bad)
+            {
+                var request = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r3", AgentOps.ProbeHttp,
+                    JsonSerializer.SerializeToElement(args), DateTimeOffset.UtcNow);
+                var response = ChannelMessages.ReadBody<ChannelResponse>((await probing.HandleAsync(request, CancellationToken.None)).Body);
+                Assert.Equal(ChannelErrors.BadArgs, response!.Error);
+            }
+
+            // A good one comes back as the control plane reads it.
+            var wanted = new HttpProbeTarget("abc", 80, "/health");
+            var good = ChannelMessages.Create(controlPlane, "host1", ChannelKinds.Request, "r4", AgentOps.ProbeHttp,
+                JsonSerializer.SerializeToElement(new ProbeHttpArgs([wanted]), RiggingJson.Options), DateTimeOffset.UtcNow);
+            var answered = ChannelMessages.ReadBody<ChannelResponse>((await probing.HandleAsync(good, CancellationToken.None)).Body);
+            var report = answered!.Result!.Value.Deserialize<HttpProbeReport>(RiggingJson.Options);
+            Assert.Equal(new HttpProbeAnswer(wanted, HttpProbeOutcome.NotPublished), Assert.Single(report!.Answers));
         }
     }
 

@@ -12,6 +12,7 @@ using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.HomePort;
 using Rigging.Web.Settings;
+using Rigging.Web.Status.Catalog;
 
 namespace Rigging.Web.Status;
 
@@ -26,6 +27,9 @@ public sealed class StatusProbes
 
     public required Func<string, bool> IsConnected { get; init; }
 
+    /// <summary>Asks the agent on a host (by host id) to check apps' published ports (<c>probe.http</c>).</summary>
+    public Func<string, ProbeHttpArgs, CancellationToken, Task<HttpProbeReport?>>? HttpAsync { get; init; }
+
     public static StatusProbes For(AgentConnections connections)
     {
         ArgumentNullException.ThrowIfNull(connections);
@@ -35,6 +39,8 @@ public sealed class StatusProbes
             CertificateAsync = async (hostId, name, ct) =>
                 await connections.CallAsync<CertificateStatus?>(hostId, AgentOps.CertStatus, new CertStatusArgs(name, 443), ct),
             IsConnected = connections.IsConnected,
+            HttpAsync = async (hostId, args, ct) =>
+                await connections.CallAsync<HttpProbeReport?>(hostId, AgentOps.ProbeHttp, args, TimeSpan.FromSeconds(15), ct),
         };
     }
 }
@@ -80,6 +86,9 @@ public sealed partial class StatusService(
     internal TimeSpan DnsTimeout { get; init; } = TimeSpan.FromSeconds(3);
 
     internal TimeSpan CertificateTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    // Above the agent's own limit for a whole round, so its partial answer still arrives.
+    internal TimeSpan HttpCheckTimeout { get; init; } = TimeSpan.FromSeconds(15);
 
     /// <summary>The timer stops refreshing when nobody has asked for this long.</summary>
     internal TimeSpan IdleAfter { get; init; } = TimeSpan.FromMinutes(15);
@@ -275,7 +284,19 @@ public sealed partial class StatusService(
         var notes = new List<string>(readNotes);
 
         var (homePort, homePortState) = await ReadHomePortAsync(scope.ServiceProvider, db, ct);
-        var names = AppStatusEngine.HostNamesToCheck(inventories, homePort, new StatusOptions(time.GetUtcNow()));
+        var wirings = await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith("wiring:"))
+            .Select(s => new { s.Key, s.Value }).ToListAsync(ct);
+        var wiringByKey = wirings.ToDictionary(s => s.Key, s => s.Value, StringComparer.Ordinal);
+        // What the inventories and HomePort say on their own: which names to look up, and which apps to check.
+        var draft = AppStatusEngine.Compute(inventories, homePort, new Dictionary<string, IReadOnlyList<IPAddress>>(),
+            new Dictionary<string, CertificateStatus>(), new StatusOptions(time.GetUtcNow()));
+        var names = AppStatusEngine.HostNames(draft);
+        var healthPaths = draft
+            .Select(a => (a.HostId, a.AppId, Key: Wiring.WiringStore.Key(a.HostId, a.AppId)))
+            .Where(a => wiringByKey.ContainsKey(a.Key))
+            .DistinctBy(a => (a.HostId, a.AppId))
+            .ToDictionary(a => (a.HostId, a.AppId), a => HealthPath(wiringByKey[a.Key]));
+        var checksTask = CheckAppsAsync(AppChecks.Targets(inventories, draft, homePort, healthPaths, KnownAppIndex.Default), ct);
 
         var prober = Prober(inventories, hostIds, probes.IsConnected);
         if (names.Count > 0 && prober is null)
@@ -289,11 +310,12 @@ public sealed partial class StatusService(
             : ProbeAllAsync(prober, names, ct);
         var dns = await dnsTask;
         var certificates = await certificatesTask;
+        var checks = await checksTask;
 
         var now = time.GetUtcNow();
         var statuses = AppStatusEngine.Compute(
             inventories, homePort, dns, certificates, new StatusOptions(now) { ExpectedPublicAddresses = expected },
-            await BackupCoverage.ReadAllAsync(db, ct));
+            await BackupCoverage.ReadAllAsync(db, ct), checks);
         // First one wins: SnapshotCheck already refuses snapshots whose apps would clash, and one host's odd data must
         // never stop the status of every host.
         var containers = new Dictionary<(string HostId, string AppId), IReadOnlyList<ContainerInfo>>();
@@ -312,8 +334,6 @@ public sealed partial class StatusService(
         }
 
         var quiet = await QuietApps.ListAsync(db, ct);
-        var rigged = (await db.Settings.AsNoTracking().Where(s => s.Key.StartsWith("wiring:")).Select(s => s.Key).ToListAsync(ct))
-            .ToHashSet(StringComparer.Ordinal);
         var listed = new List<AppRow>();
         foreach (var status in statuses)
         {
@@ -334,7 +354,7 @@ public sealed partial class StatusService(
                     HostName = name,
                     Quiet = muted,
                     // A rigged app is meant to be up.
-                    StoppedOnPurpose = status.StoppedOnPurpose && !rigged.Contains(Wiring.WiringStore.Key(status.HostId, status.AppId)),
+                    StoppedOnPurpose = status.StoppedOnPurpose && !wiringByKey.ContainsKey(Wiring.WiringStore.Key(status.HostId, status.AppId)),
                 },
                 name, containers.GetValueOrDefault((status.HostId, status.AppId)) ?? []));
         }
@@ -461,6 +481,56 @@ public sealed partial class StatusService(
             bad.s is null ? null : $"{portals[bad.i].Name}: {bad.s.Problem}",
             bad.s?.ProblemCode,
             snapshots.All(s => s.TabsNotOffered));
+    }
+
+    private static string? HealthPath(string? wiring)
+    {
+        try
+        {
+            return wiring is null ? null : JsonSerializer.Deserialize<Wiring.WiringRecord>(wiring)?.HealthPath;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // One request per connected host. An older agent, a slow one or a failed call leaves its apps unchecked.
+    private async Task<IReadOnlyDictionary<(string HostId, string AppId), AppCheck>> CheckAppsAsync(
+        IReadOnlyList<AppCheckTarget> targets, CancellationToken ct)
+    {
+        var result = new ConcurrentDictionary<(string HostId, string AppId), AppCheck>();
+        if (probes.HttpAsync is not { } ask)
+        {
+            return result;
+        }
+
+        await Task.WhenAll(targets.GroupBy(t => t.HostId).Where(g => probes.IsConnected(g.Key)).Select(async host =>
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(HttpCheckTimeout);
+            try
+            {
+                var args = new ProbeHttpArgs([.. host.Select(t => t.Target)]);
+                var report = await ask(host.Key, args, timeout.Token).WaitAsync(timeout.Token);
+                // Only answers to what was asked count, whatever the agent sent.
+                foreach (var answer in report?.Answers ?? [])
+                {
+                    if (answer is { Target: not null } && answer.Outcome != HttpProbeOutcome.NotPublished
+                        && (answer.Outcome != HttpProbeOutcome.Answered || answer.StatusCode is >= 100 and <= 599)
+                        && host.FirstOrDefault(t => t.Target == answer.Target) is { } asked)
+                    {
+                        result[(asked.HostId, asked.AppId)] = new AppCheck(answer.Target.Port, answer.Target.Path, answer.Outcome,
+                            answer.StatusCode, answer.Milliseconds);
+                    }
+                }
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // Not checked.
+            }
+        }));
+        return result;
     }
 
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>> ResolveAllAsync(IReadOnlyList<string> names, CancellationToken ct)

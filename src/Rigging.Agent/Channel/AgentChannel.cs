@@ -9,6 +9,7 @@ using Rigging.Agent.Certificates;
 using Rigging.Agent.Acme;
 using Rigging.Agent.Dns;
 using Rigging.Agent.Edge;
+using Rigging.Agent.Health;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Library;
@@ -94,6 +95,9 @@ internal sealed class AgentChannel(
 
     /// <summary>The project registry, adopt and release, and the container settings.</summary>
     internal StackOperations? Stacks { get; init; }
+
+    /// <summary><c>probe.http</c>.</summary>
+    internal HttpProbe? Http { get; init; }
 
     /// <summary><c>vpn.status</c>.</summary>
     internal GluetunReader? Vpn { get; init; }
@@ -306,6 +310,11 @@ internal sealed class AgentChannel(
                 var force = ChannelMessages.ReadBody<ImageUpdatesArgs>(args)?.Force ?? false;
                 var own = (await operations.InventoryListAsync(ct)).Containers.Select(c => c.Image);
                 return Ok(await Images.CheckAsync(own, force, ct));
+            case AgentOps.ProbeHttp when Http is not null:
+                return ChannelMessages.ReadBody<ProbeHttpArgs>(args) is { Targets: { Count: > 0 and <= ProbeHttpArgs.MaxTargets } targets }
+                    && targets.All(t => t is { Container: { Length: > 0 and <= 256 }, Port: > 0 and <= 65535 } && HealthPaths.IsValid(t.Path))
+                    ? Ok(await Http.ProbeAsync(targets, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.VpnStatus when Vpn is not null:
                 return Ok(await Vpn.ReadAsync(ct));
             case AgentOps.VpnRestart when VpnRestart is not null:

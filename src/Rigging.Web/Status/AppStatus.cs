@@ -130,14 +130,15 @@ public enum ContainerHealth { NoCheck, AllHealthy, Starting, SomeUnhealthy, NotR
 
 /// <summary>
 /// The app's health from all the evidence: Docker's health checks of its running containers and, for an app behind the
-/// gate, the gate's check of its upstream. An app with a container that isn't running is <see cref="NotRunning"/> or
+/// gate, the gate's check of its upstream. An app HomePort doesn't check is asked over HTTP by Rigging's own agent
+/// instead (<see cref="AppChecks"/>). An app with a container that isn't running is <see cref="NotRunning"/> or
 /// <see cref="PartlyRunning"/>, never <see cref="Unhealthy"/>. <see cref="Unknown"/>: nothing says how it is, because
 /// the gate has routes but hasn't checked yet, or a container's health is unknown. An app whose containers have all
 /// stopped is <see cref="NotRunning"/>, however they stopped.
 /// </summary>
 public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, Unknown, PartlyRunning }
 
-/// <param name="Overall">The verdict from containers and gate together.</param>
+/// <param name="Overall">The verdict from containers and the gate's or Rigging's own check together.</param>
 /// <param name="Running">Containers running, out of <paramref name="Total"/>.</param>
 /// <param name="Total">Containers meant to keep running: <paramref name="Finished"/> ones aren't counted.</param>
 /// <param name="Finished">
@@ -145,6 +146,7 @@ public enum HealthVerdict { NoCheck, Healthy, Starting, Unhealthy, NotRunning, U
 /// <c>on-failure</c>, no published port, no gate route to them), by name.
 /// </param>
 /// <param name="Gate">HomePort's health for the app's routes the gate serves, or null when it serves none.</param>
+/// <param name="Check">Rigging's own check, for an app the gate doesn't list; null when it made none.</param>
 /// <param name="GateStatusCode">
 /// The HTTP status the app answered the gate's check with (a 5xx makes <paramref name="Gate"/> unhealthy); null when
 /// the gate couldn't reach it or hasn't checked.
@@ -157,7 +159,8 @@ public sealed record HealthStatus(
     int Running,
     int Total,
     string Text,
-    IReadOnlyList<string>? Finished = null);
+    IReadOnlyList<string>? Finished = null,
+    AppCheck? Check = null);
 
 /// <summary>
 /// What Arcane has backed up of the app's volumes and folders. <see cref="Unknown"/>: it couldn't be checked.

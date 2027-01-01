@@ -43,6 +43,57 @@ public sealed class StatusServiceTests
         _ => new HttpResponseMessage(HttpStatusCode.NotFound),
     };
 
+    [Fact]
+    public async Task Apps_HomePort_does_not_check_are_asked_over_HTTP_by_their_own_connected_hosts_agent()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(
+            Container("blog", ports: [Port("0.0.0.0", 8081, 80)]), Container("wiki", ports: [Port("0.0.0.0", 8082, 80)])));
+        await harness.AddHostAsync("h2", "a-pi", Snapshot(Container("dash", ports: [Port("0.0.0.0", 8083, 80)])));
+        harness.Connected.Add("h1");
+        var asked = new List<(string Host, HttpProbeTarget Target)>();
+        harness.Http = (hostId, args) =>
+        {
+            lock (asked)
+            {
+                asked.AddRange(args.Targets.Select(t => (hostId, t)));
+            }
+
+            var blog = args.Targets.Single(t => t.Port == 8081);
+            // Besides the one answer that was asked for: one for a target that wasn't, and a status that isn't one.
+            return new HttpProbeReport(
+            [
+                new(blog, HttpProbeOutcome.Answered, 503, 12),
+                new(new HttpProbeTarget("id-dash", 8083, "/"), HttpProbeOutcome.Refused),
+                new(args.Targets.Single(t => t.Port == 8082), HttpProbeOutcome.Answered, 9999),
+            ]);
+        };
+
+        var report = await harness.CreateService().RefreshAsync(Ct);
+
+        Assert.All(asked, a => Assert.Equal("h1", a.Host));
+        Assert.Equal([8081, 8082], asked.Select(a => a.Target.Port).Order());
+        var health = report.Apps.ToDictionary(a => a.Status.AppId, a => a.Status.Health);
+        Assert.Equal((HealthVerdict.Unhealthy, 503), (health["container:blog"].Overall, health["container:blog"].Check!.StatusCode));
+        Assert.Null(health["container:wiki"].Check);
+        Assert.Null(health["container:dash"].Check);
+        Assert.Contains("\"check\":{\"port\":8081", JsonSerializer.Serialize(report, RiggingJson.Options), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_check_that_fails_leaves_the_report_as_it_was()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(Container("blog", ports: [Port("0.0.0.0", 8081, 80)])));
+        harness.Connected.Add("h1");
+        harness.Http = (_, _) => throw new InvalidOperationException("older agent");
+
+        var app = Assert.Single((await harness.CreateService().RefreshAsync(Ct)).Apps);
+
+        Assert.Null(app.Status.Health.Check);
+        Assert.Equal(HealthVerdict.NoCheck, app.Status.Health.Overall);
+    }
+
     private static CertificateStatus ValidCertificate(string name) =>
         new(name, 443, true, "Test CA", [name], DateTimeOffset.UtcNow.AddDays(61), true, null);
 

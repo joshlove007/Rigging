@@ -1,0 +1,222 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Health;
+
+/// <summary>
+/// <c>probe.http</c> (contract C25): a plain <c>GET</c> of a path on a port a running container publishes, at the host's
+/// own LAN address. The control plane picks the container, the port and the path, never the address: that's the agent's
+/// own, and the port has to be one Docker publishes there. The request carries nothing but the <c>Host</c> header, no
+/// redirect is followed, no proxy is used, and only the status line of the answer is read. It speaks to the socket
+/// itself so that all of that stays true.
+/// </summary>
+internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnlyList<string>> addresses)
+{
+    private const int Parallelism = 16;
+
+    // "HTTP/1.1 200" and what ends it: all that's ever kept of an answer.
+    private const int StatusLine = 13;
+
+    private int _busy;
+
+    /// <summary>The most one target takes, both ways of asking included.</summary>
+    internal TimeSpan TargetTimeout { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The most a whole request takes; what isn't answered by then is left out.</summary>
+    internal TimeSpan RoundTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Opens the TCP connection (replaced in tests).</summary>
+    internal Func<IPEndPoint, CancellationToken, ValueTask<Stream>> Connect { get; init; } = DialAsync;
+
+    public async Task<HttpProbeReport> ProbeAsync(IReadOnlyList<HttpProbeTarget> targets, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+
+        // One round at a time, so however often it's asked there are never more than Parallelism requests out.
+        if (Interlocked.Exchange(ref _busy, 1) != 0)
+        {
+            return new HttpProbeReport([]);
+        }
+
+        try
+        {
+            var lan = LanAddresses.Of(addresses()).Select(IPAddress.Parse).ToList();
+            var answers = new ConcurrentBag<HttpProbeAnswer>();
+            using var round = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            round.CancelAfter(RoundTimeout);
+            try
+            {
+                var options = new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = round.Token };
+                await Parallel.ForEachAsync(targets.Take(ProbeHttpArgs.MaxTargets).Distinct(), options, async (target, token) =>
+                {
+                    try
+                    {
+                        answers.Add(await AnswerAsync(target, lan, token));
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
+                    {
+                        // Docker couldn't be asked about this one: not checked.
+                    }
+                });
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Out of time: what has answered goes back.
+            }
+
+            return new HttpProbeReport([.. answers]);
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
+    }
+
+    private async Task<HttpProbeAnswer> AnswerAsync(HttpProbeTarget target, List<IPAddress> lan, CancellationToken ct)
+    {
+        var refused = new HttpProbeAnswer(target, HttpProbeOutcome.NotPublished);
+        if (!HealthPaths.IsValid(target.Path)
+            || await operations().InventoryGetAsync(target.Container, ct) is not { State: ContainerState.Running, Inspected: true } container)
+        {
+            return refused;
+        }
+
+        var bindings = container.Ports
+            .Where(p => p.HostPort == target.Port && string.Equals(p.Protocol, "tcp", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (bindings.Count == 0)
+        {
+            return refused;
+        }
+
+        if (lan.Count == 0)
+        {
+            return new HttpProbeAnswer(target, HttpProbeOutcome.NoAddress);
+        }
+
+        // An empty host IP is what older Docker writes for "every IPv4 address". A port on 127.0.0.1, or on some other
+        // address of the host, isn't on the LAN address.
+        if (lan.FirstOrDefault(a => bindings.Any(b => b.HostIp is "" or "0.0.0.0" || b.HostIp == a.ToString())) is not { } address)
+        {
+            return refused;
+        }
+
+        var endpoint = new IPEndPoint(address, target.Port);
+        var url = new Uri($"http://{endpoint}{target.Path}");
+        var request = Encoding.ASCII.GetBytes(
+            $"GET {url.PathAndQuery} HTTP/1.1\r\nHost: {url.Authority}\r\nConnection: close\r\n\r\n");
+        var tlsFirst = bindings.Any(b => b.ContainerPort is 443 or 8443 or 9443);
+        return await AskAsync(target, endpoint, request, tlsFirst, ct);
+    }
+
+    // Plain first (TLS first on the usual TLS ports), then the other way when something accepted the connection but
+    // didn't answer in HTTP.
+    private async Task<HttpProbeAnswer> AskAsync(
+        HttpProbeTarget target, IPEndPoint endpoint, byte[] request, bool tlsFirst, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TargetTimeout);
+        var started = Stopwatch.GetTimestamp();
+        var connected = false;
+        foreach (var tls in (bool[])[tlsFirst, !tlsFirst])
+        {
+            try
+            {
+                await using var stream = await Connect(endpoint, limit.Token);
+                connected = true;
+                var status = tls
+                    ? await AskTlsAsync(stream, endpoint.Address, request, limit.Token)
+                    : await AskOverAsync(stream, request, limit.Token);
+                if (status is { } code)
+                {
+                    return new HttpProbeAnswer(target, HttpProbeOutcome.Answered, code,
+                        (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                }
+            }
+            catch (SocketException e) when (!connected)
+            {
+                return new HttpProbeAnswer(target,
+                    e.SocketErrorCode == SocketError.ConnectionRefused ? HttpProbeOutcome.Refused : HttpProbeOutcome.Unreachable);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                return new HttpProbeAnswer(target, connected ? HttpProbeOutcome.NoAnswer : HttpProbeOutcome.Unreachable);
+            }
+            catch (Exception e) when (e is IOException or SocketException or AuthenticationException or CryptographicException)
+            {
+                // Closed or garbled: try the other way.
+            }
+        }
+
+        return new HttpProbeAnswer(target, HttpProbeOutcome.NoAnswer);
+    }
+
+    private static async Task<int?> AskTlsAsync(Stream stream, IPAddress address, byte[] request, CancellationToken ct)
+    {
+        await using var tls = new SslStream(stream, leaveInnerStreamOpen: false);
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        {
+            TargetHost = address.ToString(),
+            // A self-signed certificate is normal on a LAN address, and nothing secret is sent: only whether the app
+            // answers is read back.
+#pragma warning disable CA5359
+            RemoteCertificateValidationCallback = (_, _, _, _) => true,
+#pragma warning restore CA5359
+            // Whatever the certificate points at is never fetched: this must reach the one port and nothing else.
+            CertificateChainPolicy = new X509ChainPolicy { DisableCertificateDownloads = true, RevocationMode = X509RevocationMode.NoCheck },
+        }, ct);
+        return await AskOverAsync(tls, request, ct);
+    }
+
+    // The status code from the first line of the answer, or null when it isn't HTTP/1. Nothing past it is read.
+    private static async Task<int?> AskOverAsync(Stream stream, byte[] request, CancellationToken ct)
+    {
+        await stream.WriteAsync(request, ct);
+        await stream.FlushAsync(ct);
+        var line = new byte[StatusLine];
+        var length = 0;
+        while (length < line.Length)
+        {
+            var read = await stream.ReadAsync(line.AsMemory(length), ct);
+            length += read;
+            // Something other than HTTP (a TLS alert, say) isn't waited on for more of it.
+            if (read == 0 || !"HTTP/"u8.StartsWith(line.AsSpan(0, Math.Min(length, 5))))
+            {
+                break;
+            }
+        }
+
+        return Status(line.AsSpan(0, length));
+    }
+
+    internal static int? Status(ReadOnlySpan<byte> line) =>
+        line.Length >= 12 && line.StartsWith("HTTP/1."u8) && line[7] is (byte)'0' or (byte)'1' && line[8] == ' '
+        && char.IsAsciiDigit((char)line[9]) && char.IsAsciiDigit((char)line[10]) && char.IsAsciiDigit((char)line[11])
+        && (line.Length == 12 || line[12] is (byte)' ' or (byte)'\r' or (byte)'\n')
+        && ((line[9] - '0') * 100) + ((line[10] - '0') * 10) + (line[11] - '0') is var code and >= 100 and <= 599
+            ? code
+            : null;
+
+    private static async ValueTask<Stream> DialAsync(IPEndPoint endpoint, CancellationToken ct)
+    {
+        var socket = new Socket(endpoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+        try
+        {
+            await socket.ConnectAsync(endpoint, ct);
+            return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
+    }
+}
