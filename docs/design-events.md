@@ -7,6 +7,11 @@ repo (merged in HomePort #184 as 850ead7), with the pairing word list at HomePor
 the test vectors at `docs/vectors/events-v1.json` (added with intake). HomePort also owns monitoring, alerts and
 delivery (email); what it stores, shows or sends is its call.
 
+**Built so far:** the sender itself, in `src/Rigging.Web/Logbook/`: the strict parser, event keys, the outbox, delivery
+with C5 §4's answers, heartbeats, loss reports, pairing and Disconnect. Nothing raises events or shows settings yet, so
+it does nothing until a pairing exists. Events from Rigging's own records and the settings card come next; rotation,
+`delivered` with its fallback, and the routine events after that. Until then no event carries `delivered`.
+
 This doc is Rigging's side: its `io.rigging.*.v1` types and data shapes, the redaction of untrusted text, the outbox
 (retries, eviction and losses), the per-event fallback and the direct + Logbook types, key storage and the settings
 UI. Section 1 sums up the C5 rules Rigging relies on, with C5's section numbers, so this doc reads on its own. C5 is
@@ -183,12 +188,16 @@ the owner of the request's token. It gives its signer the body of each valid cas
 the `keyid`, the header's form and that the signature verifies (not that it equals the vector's). It also runs the
 `links` and `untrusted` lists. Vector headers are name/value pairs, so repeated or reordered headers can be expressed.
 If HomePort's file doesn't have Rigging's `io.rigging.*` types, Rigging adds them in a follow-up PR to HomePort.
+The copy is `tests/vectors/homeport-logbook-events-v1.json`, from HomePort commit
+94f19034dbda23ce06edda5055738982ab72c3dc; the test pins its SHA-256.
 
 
 ## 2. Pairing, keys and the settings UI
 
 **Settings, HomePort, "Send events"** is where the admin pastes the `logbook:write` token. Rigging stores it
-encrypted, like the read token, and registers. The page shows:
+encrypted, like the read token, and registers. The intake address is saved with the token, and the token is only ever
+sent there: `https`, or plain `http` only to a one-word name or a loopback address (a private Docker network or the same
+machine). The page shows:
 
 - the six words, to compare with HomePort's approval page;
 - the registration's state (pending, approved or revoked);
@@ -259,7 +268,7 @@ queued body is adding `delivered` (fallback, below), which keeps the `id`; an A/
 released after its hold-back (fallback, below). The age limit and the 10-minute fallback use `enqueuedAt` on that clock,
 never the wall clock or the event's `time`. One sender drains the outbox, one request at a time, with C5 §4's backoff:
 from 2 s, doubling up to 5 minutes, each wait a random time between half and all of the step, and a longer `Retry-After`
-honoured. "No answer" means a connection failure, or no complete answer within 30 seconds. "Paused" means Rigging sends
+honoured, up to 1 hour (HomePort asks for minutes, so a longer one is wrong). "No answer" means a connection failure, or no complete answer within 30 seconds. "Paused" means Rigging sends
 no events, heartbeats or rotations, keeps everything queued, and shows the problem in Settings.
 
 - Capacity: 2,000 entries; age limit: 7 days by `enqueuedAt`, removed oldest first. Both apply to ordinary events only:

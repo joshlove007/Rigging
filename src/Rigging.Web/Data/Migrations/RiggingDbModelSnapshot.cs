@@ -14,7 +14,7 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261231210151_ConfirmedAt";
+    public override string LastMigrationId => "20270101004604_LogbookOutbox";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -352,6 +352,63 @@ partial class RiggingDbModelSnapshot : ModelSnapshot
                 b.HasKey("HostId");
 
                 b.ToTable("Inventories");
+            });
+
+        modelBuilder.Entity("Rigging.Web.Data.LogbookOutboxEntry", b =>
+            {
+                b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("INTEGER");
+
+                b.Property<byte[]>("Body")
+                    .IsRequired()
+                    .HasColumnType("BLOB");
+
+                b.Property<string>("Critical")
+                    .HasMaxLength(16)
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("EnqueuedAt")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("EventId")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("TEXT");
+
+                b.Property<int>("Hold")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("KeyId")
+                    .HasMaxLength(22)
+                    .HasColumnType("TEXT");
+
+                b.Property<bool>("Released")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Severity")
+                    .IsRequired()
+                    .HasMaxLength(8)
+                    .HasColumnType("TEXT");
+
+                b.Property<string>("Signature")
+                    .HasMaxLength(160)
+                    .HasColumnType("TEXT");
+
+                b.Property<long>("Time")
+                    .HasColumnType("INTEGER");
+
+                b.Property<string>("Type")
+                    .IsRequired()
+                    .HasMaxLength(128)
+                    .HasColumnType("TEXT");
+
+                b.HasKey("Id");
+
+                b.HasIndex("EventId")
+                    .IsUnique();
+
+                b.ToTable("LogbookOutbox");
             });
 
         modelBuilder.Entity("Rigging.Web.Data.PairingCode", b =>

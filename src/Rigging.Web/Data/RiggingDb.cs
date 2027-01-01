@@ -19,6 +19,7 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
     public DbSet<ApiToken> ApiTokens => Set<ApiToken>();
     public DbSet<AdminLink> AdminLinks => Set<AdminLink>();
     public DbSet<RevokedIdentity> RevokedIdentities => Set<RevokedIdentity>();
+    public DbSet<LogbookOutboxEntry> LogbookOutbox => Set<LogbookOutboxEntry>();
 
     // SQLite can't compare or order DateTimeOffset in SQL, so every one is stored as UTC ticks (an integer). Queries
     // like "sessions not yet expired" then run in the database, and ordering by time is correct.
@@ -48,6 +49,7 @@ public sealed class RiggingDb(DbContextOptions<RiggingDb> options) : DbContext(o
         modelBuilder.Entity<AdminLink>().HasIndex(l => new { l.Provider, l.Issuer, l.Subject }).IsUnique();
         modelBuilder.Entity<AdminLink>().HasIndex(l => l.AdminId);
         modelBuilder.Entity<RevokedIdentity>().HasIndex(r => new { r.Provider, r.Issuer, r.Subject }).IsUnique();
+        modelBuilder.Entity<LogbookOutboxEntry>().HasIndex(e => e.EventId).IsUnique();
     }
 
     private sealed class UtcTicksConverter() : Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTimeOffset, long>(
@@ -264,4 +266,47 @@ public sealed class AuditEntry
     public required string Action { get; set; }
     public string? Details { get; set; }
     public string? Address { get; set; }
+}
+
+/// <summary>Why a queued Logbook event isn't in the normal queue (docs/design-events.md §3).</summary>
+public enum LogbookHold
+{
+    None,
+
+    /// <summary>HomePort said its time is ahead (<c>409 time-ahead</c>): it waits for a probe.</summary>
+    TimeAhead,
+
+    /// <summary>HomePort's reserve for critical events is full (<c>503 critical-store-full</c>).</summary>
+    CriticalStoreFull,
+}
+
+/// <summary>
+/// One event waiting for HomePort's Logbook: the exact body bytes, which every retry sends again, and the signature over
+/// them (a new key changes only the signature). Events never hold secrets.
+/// </summary>
+public sealed class LogbookOutboxEntry
+{
+    public long Id { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(32)]
+    public required string EventId { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(128)]
+    public required string Type { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(8)]
+    public required string Severity { get; set; }
+    /// <summary><c>integration</c> or <c>tier0</c>, and then it's never dropped, evicted or aged out.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(16)]
+    public string? Critical { get; set; }
+    /// <summary>The event's own <c>time</c>.</summary>
+    public DateTimeOffset Time { get; set; }
+    /// <summary>When it was queued, in seconds on the outbox's own clock, which a wall-clock jump doesn't move.</summary>
+    public long EnqueuedAt { get; set; }
+    public required byte[] Body { get; set; }
+    [System.ComponentModel.DataAnnotations.MaxLength(22)]
+    public string? KeyId { get; set; }
+    /// <summary>The <c>Logbook-Signature</c> header's value; null until it's first signed.</summary>
+    [System.ComponentModel.DataAnnotations.MaxLength(160)]
+    public string? Signature { get; set; }
+    public LogbookHold Hold { get; set; }
+    /// <summary>Back in the queue after a probe was accepted; one <c>time-ahead</c> sets it and the later ones aside again.</summary>
+    public bool Released { get; set; }
 }
