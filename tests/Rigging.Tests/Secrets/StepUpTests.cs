@@ -347,6 +347,88 @@ public sealed class StepUpTests
         Assert.False(await stepUp.AllowsNewAsync(session, ConfirmScope.ForSubmit("apps.delete"), Ct));
     }
 
+    // Framed where covering can't be seen, a provider can't be asked. Rigging's own authenticator answers instead, but
+    // only where sign-in still uses it: the provider's rule falls back on it.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(2, false)]
+    public async Task A_provider_account_answers_the_frame_guards_ask_with_its_own_authenticator_when_sign_in_uses_it(
+        int rule, bool counts)
+    {
+        var (factory, session, secret, stepUp) = await ProviderAccountAsync("finn", (TwoFactorRule)rule, withTotp: true);
+        await using var _ = factory;
+        var ask = ConfirmScope.ForSubmit("apps.delete");
+
+        Assert.Equal(counts ? StepUpWay.Code : StepUpWay.Provider, (await stepUp.HowAsync(session, ask, Ct)).Way);
+        Assert.Equal(counts, await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ask, null, Ct));
+        Assert.Equal(counts, await stepUp.AllowsNewAsync(session, ask, Ct));
+        Assert.False(await stepUp.AllowsNewAsync(session, ask, Ct));
+        // Anywhere else it still signs in at the provider again.
+        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, Ct)).Way);
+        Assert.False(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmGroup.Recovery, null, Ct));
+    }
+
+    // The code stands in for the provider for the one framed change, not for the hours after it.
+    [Fact]
+    public async Task A_provider_accounts_framed_code_covers_that_change_and_starts_no_hours()
+    {
+        var (factory, session, secret, stepUp) = await ProviderAccountAsync("hana", TwoFactorRule.ProviderOrTotp, withTotp: true);
+        await using var _ = factory;
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.True(await stepUp.ConfirmCodeAsync(
+            session, WebAuthSupport.CodeNow(secret), ConfirmScope.ForSubmit("apps.delete"), null, Ct));
+        var page = new FramedSubmits(null!, TimeProvider.System) { Sees = true };
+        FramedSubmit.Enter(page);
+        try
+        {
+            page.ConfirmedAnew("apps.delete");
+            page.Report("apps.delete", GuardPass.Confirmed);
+            Assert.True(page.Take("apps.delete"));
+            // A group that follows the setting takes the confirm made for this click.
+            Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+            Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
+        }
+        finally
+        {
+            FramedSubmit.Leave();
+        }
+
+        // The next change, at the top level, asks at the provider.
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, Ct)).Way);
+    }
+
+    [Fact]
+    public async Task A_provider_account_without_an_authenticator_has_no_code_to_answer_with()
+    {
+        var (factory, session, _, stepUp) = await ProviderAccountAsync("gwen", TwoFactorRule.ProviderOrTotp, withTotp: false);
+        await using var _ = factory;
+        var ask = ConfirmScope.ForSubmit("apps.delete");
+
+        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, ask, Ct)).Way);
+        Assert.False(await stepUp.ConfirmCodeAsync(session, "123456", ask, null, Ct));
+    }
+
+    private static async Task<(RiggingFactory Factory, string Session, byte[] Secret, StepUp StepUp)> ProviderAccountAsync(
+        string name, TwoFactorRule rule, bool withTotp)
+    {
+        var factory = new RiggingFactory();
+        _ = factory.CreateClient();
+        var (admin, secret) = await WebAuthSupport.CreateAdminAsync(factory, name, withTotp: withTotp);
+        var session = AdminSessions.HashToken(await WebAuthSupport.AddSessionAsync(factory, admin.Id, s =>
+        {
+            s.Method = SessionMethods.Oidc("entra");
+            s.SecondFactor = SecondFactors.Provider;
+        }));
+        factory.Services.GetRequiredService<SignInSettings>().UseProviders(new Dictionary<string, SignInProvider>
+        {
+            ["entra"] = SignInSettings.NewProvider("entra", "entra") with { Enabled = true, TwoFactor = rule },
+        });
+        return (factory, session, secret, factory.Services.GetRequiredService<StepUp>());
+    }
+
     [Fact]
     public async Task A_provider_window_belongs_to_the_session_that_opened_it_and_grows_old()
     {
