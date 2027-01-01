@@ -451,9 +451,10 @@ internal sealed partial class LogbookAuditEvents(
     [GeneratedRegex("^agent (?<name>.*) \\((?<id>[0-9a-f]{20})\\)\\z", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex Agent();
 
-    // StacksService's audit detail: "agent <name> (<id>): [cancel ]<kind> <value>: done". A cancellation reads as the
-    // kind "cancel", which raises nothing. The value is typed, so nothing is read from it.
-    [GeneratedRegex("^agent (?<name>.*?) \\((?<id>[0-9a-f]{20})\\): (?<kind>[a-z-]+) .*: done\\z",
+    // StacksService's audit detail: "agent <name> (<id>): [cancel ]<kind> <value>: <outcome>". A cancellation reads as the
+    // kind "cancel", which raises nothing. The value is typed, so nothing is read from it. "not confirmed" counts like
+    // "done": the host may have the change.
+    [GeneratedRegex("^agent (?<name>.*?) \\((?<id>[0-9a-f]{20})\\): (?<kind>[a-z-]+) .*: (?:done|not confirmed)\\z",
         RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex HostSetting();
 
