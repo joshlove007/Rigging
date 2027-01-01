@@ -255,6 +255,7 @@ public sealed class LogbookEventsTests
     // Through the real call, to a scripted agent.
     [Theory]
     [InlineData("offline", "refused", 0)]
+    [InlineData("busy", "refused", 0)]
     [InlineData("hangs-up", "not confirmed", 1)]
     [InlineData("page-closed", "not confirmed", 1)]
     public async Task A_host_setting_records_its_outcome(string how, string outcome, int events)
@@ -288,10 +289,11 @@ public sealed class LogbookEventsTests
 
         var call = app.Services.GetRequiredService<StacksService>().SettingsAsync(
             HostId, new StackSettingsArgs(StackSettingKinds.WritesOff), new Actor("admin alex"), null, page.Token);
+        string? asked = null;
         if (how != "offline")
         {
-            // The hello, then the request.
-            while (socket.Sent.Count < 2)
+            // Rigging sends other requests of its own to a host that just connected.
+            while ((asked = socket.Sent.ToArray().FirstOrDefault(m => m.Contains("\"op\":\"stack.settings\"", StringComparison.Ordinal))) is null)
             {
                 await Task.Delay(10, patience.Token);
             }
@@ -305,8 +307,19 @@ public sealed class LogbookEventsTests
         }
         else
         {
-            socket.Hangup();
+            if (how == "busy")
+            {
+                var request = ChannelMessages.TryParse(Encoding.UTF8.GetBytes(asked!))!;
+                socket.Deliver(ChannelMessages.Serialize(ChannelMessages.Create(agent, HostId, ChannelKinds.Response,
+                    request.Id, request.Op, new ChannelResponse(false, Error: ChannelErrors.Busy), DateTimeOffset.UtcNow)));
+            }
+            else
+            {
+                socket.Hangup();
+            }
+
             Assert.False((await call).Ok);
+            socket.Hangup();
         }
 
         await session.WaitAsync(patience.Token);

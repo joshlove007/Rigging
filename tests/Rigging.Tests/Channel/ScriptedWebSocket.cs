@@ -13,7 +13,13 @@ internal sealed class ScriptedWebSocket(params string[] frames) : WebSocket
     private readonly TaskCompletionSource _hangup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private WebSocketState _state = WebSocketState.Open;
 
+    private readonly TaskCompletionSource<byte[]> _later = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _delivered;
+
     public List<string> Sent { get; } = [];
+
+    /// <summary>One more frame to receive, for an answer that depends on what was sent.</summary>
+    public void Deliver(byte[] frame) => _later.TrySetResult(frame);
 
     public WebSocketCloseStatus? ClosedWith { get; private set; }
 
@@ -54,6 +60,14 @@ internal sealed class ScriptedWebSocket(params string[] frames) : WebSocket
         {
             frame.CopyTo(buffer.Array!, buffer.Offset);
             return new WebSocketReceiveResult(frame.Length, WebSocketMessageType.Text, true);
+        }
+
+        if (!_delivered && await Task.WhenAny(_later.Task, _hangup.Task).WaitAsync(cancellationToken) == _later.Task)
+        {
+            _delivered = true;
+            var answer = await _later.Task;
+            answer.CopyTo(buffer.Array!, buffer.Offset);
+            return new WebSocketReceiveResult(answer.Length, WebSocketMessageType.Text, true);
         }
 
         await _hangup.Task.WaitAsync(cancellationToken);

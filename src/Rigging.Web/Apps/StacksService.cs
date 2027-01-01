@@ -150,7 +150,8 @@ internal sealed class StacksService(
         {
             // Refused only when the agent can't have acted; without its answer, what happened isn't known.
             reply = new(false, Describe(e));
-            outcome = e.Code is ChannelErrors.NotConnected or ChannelErrors.OpNotAllowed or ChannelErrors.BadArgs ? "refused" : "not confirmed";
+            outcome = e.Code is ChannelErrors.NotConnected or ChannelErrors.OpNotAllowed or ChannelErrors.BadArgs or ChannelErrors.Busy
+                ? "refused" : "not confirmed";
         }
         catch (OperationCanceledException)
         {
