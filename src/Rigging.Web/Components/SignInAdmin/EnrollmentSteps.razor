@@ -1,0 +1,15 @@
+@* What a new admin does with an enrollment code. The address is the configured public one where there is one: a sign-in
+   at a provider only works there, and the address this page was opened at may be one only some can reach. *@
+@inject NavigationManager Navigation
+@inject Rigging.Web.Hosting.PublicUrl PublicUrl
+@inject SignInSettings Settings
+
+<p class="mt-3">
+    Give it to them privately. It works for 24 hours, and Rigging won't show it again. They sign in at
+    <code class="rg-wrap">@(PublicUrl.Base?.AbsoluteUri ?? Navigation.BaseUri)</code> and enter it when asked, to set up
+    their authenticator app.
+    @if (Settings.LocalNetworks is not null)
+    {
+        <text>An account with a password here works only from your home network.</text>
+    }
+</p>
