@@ -231,6 +231,10 @@ public sealed partial class VpnWatch(
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var key = KeyPrefix + hostId;
+            // The write lock is taken before the row is read (SQLite's BEGIN IMMEDIATE). _one only holds back this
+            // instance, and removing a host doesn't take it: without this the row could be inserted twice, or written
+            // back for a host just removed.
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == key, ct);
             var watch = Read(row?.Value);
             var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId).Select(h => new { h.Name, h.Removed }).FirstOrDefaultAsync(ct);
@@ -305,6 +309,7 @@ public sealed partial class VpnWatch(
             row.Value = JsonSerializer.Serialize(watch with { Problems = open });
             row.UpdatedAt = now;
             await db.SaveChangesAsync(CancellationToken.None);
+            await transaction.CommitAsync(CancellationToken.None);
             Change(hostId, l => l with { Problems = found });
         }
         finally
@@ -393,6 +398,7 @@ public sealed partial class VpnWatch(
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
             var key = KeyPrefix + hostId;
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == key, ct);
             var watch = Read(row?.Value);
             if (row is null || !watch.Riders.Remove(rider))
@@ -405,6 +411,7 @@ public sealed partial class VpnWatch(
             var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId).Select(h => h.Name).FirstOrDefaultAsync(ct);
             AgentAudit.Add(db, time, actor.Name, ForgottenAction, $"{Clean(rider)} on {host}: no longer expected to use a VPN", actor.Address);
             await db.SaveChangesAsync(CancellationToken.None);
+            await transaction.CommitAsync(CancellationToken.None);
         }
         finally
         {
