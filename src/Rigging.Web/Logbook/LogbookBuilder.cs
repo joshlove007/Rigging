@@ -6,7 +6,7 @@ namespace Rigging.Web.Logbook;
 
 /// <summary>An event to be sent: what it says, before it has an id, a source and a body.</summary>
 /// <param name="Data">
-/// The members of <c>data</c>, in order: strings, ints, bools and nested dictionaries only. A null value is left out
+/// The members of <c>data</c>, in order: strings, ints, bools, lists of strings and nested objects only. A null value is left out
 /// (the contract has no <c>null</c>).
 /// </param>
 internal sealed record LogbookDraft(
@@ -76,6 +76,15 @@ internal static class LogbookBuilder
                     break;
                 case int number:
                     json.WriteNumber(name, number);
+                    break;
+                case IReadOnlyList<string> list:
+                    json.WriteStartArray(name);
+                    foreach (var item in list)
+                    {
+                        json.WriteStringValue(item);
+                    }
+
+                    json.WriteEndArray();
                     break;
                 case IReadOnlyList<(string Name, object? Value)> nested:
                     json.WritePropertyName(name);

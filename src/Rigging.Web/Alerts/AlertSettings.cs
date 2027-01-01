@@ -120,7 +120,12 @@ internal sealed class AlertSettingsStore(IServiceScopeFactory scopes, IDataProte
     public async Task<AlertConfig> ReadAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        return await ReadAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), ct);
+    }
+
+    /// <summary>As <see cref="ReadAsync(CancellationToken)"/>, on the caller's context and inside its transaction.</summary>
+    public async Task<AlertConfig> ReadAsync(RiggingDb db, CancellationToken ct)
+    {
         var rows = await db.Settings.AsNoTracking().Where(s => s.Key == Key || SecretKeys.Contains(s.Key))
             .ToDictionaryAsync(s => s.Key, s => s.Key == Key ? s.Value : s.ProtectedValue, ct);
         var settings = rows.GetValueOrDefault(Key) is { } json ? Parse(json) : new AlertSettings();

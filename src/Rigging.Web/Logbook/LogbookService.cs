@@ -175,21 +175,18 @@ internal sealed partial class LogbookService(
         }
     }
 
-    // Queues what's new. A failure is logged, and what's already queued still goes: one bad record mustn't stop the
-    // sender, or a disconnect.
-    private async Task MaintainSafelyAsync(CancellationToken ct)
+    // Queues what's new, and says whether there was anything. A failure is logged, and what's already queued still goes:
+    // one bad record mustn't stop the sender, or a disconnect.
+    private async Task<bool> MaintainSafelyAsync(CancellationToken ct)
     {
         try
         {
-            await LockedAsync(async (db, state) =>
-            {
-                await MaintainAsync(db, state, ct);
-                return true;
-            }, ct);
+            return await LockedAsync((db, state) => MaintainAsync(db, state, ct), ct);
         }
         catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException)
         {
             LogFailed(exception.GetType().Name);
+            return false;
         }
     }
 
@@ -256,8 +253,9 @@ internal sealed partial class LogbookService(
         await db.SaveChangesAsync(ct);
     }
 
-    private async Task MaintainAsync(RiggingDb db, LogbookState state, CancellationToken ct)
+    private async Task<bool> MaintainAsync(RiggingDb db, LogbookState state, CancellationToken ct)
     {
+        var read = false;
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         await LogbookQueue.AgeOutAsync(db, state, time.GetUtcNow(), Clock, ct);
         if (state.Pairing is { } pairing)
@@ -270,6 +268,7 @@ internal sealed partial class LogbookService(
                     await LogbookQueue.AddAsync(db, state, draft, at, Clock, ct);
                 }
 
+                read |= batch.Checkpoint != pairing.AuditCheckpoint;
                 pairing.AuditCheckpoint = batch.Checkpoint;
             }
 
@@ -279,6 +278,7 @@ internal sealed partial class LogbookService(
 
         await SaveAsync(db, state, ct);
         await transaction.CommitAsync(ct);
+        return read;
     }
 
     // The guard on critical events, which nothing caps: an alarm once they pile up, naming the types.
@@ -933,8 +933,11 @@ internal sealed partial class LogbookService(
     {
         ArgumentNullException.ThrowIfNull(actor);
         Framing.FramedSubmit.Demand();
-        // What was recorded before this goes out first, and counts.
-        await MaintainSafelyAsync(ct);
+        // What was recorded before this goes out first, and counts: every batch of it, not only the next one.
+        for (var batches = 0; batches < 100 && await MaintainSafelyAsync(ct); batches++)
+        {
+        }
+
         return await LockedAsync(async (db, state) =>
         {
             if (state.Pairing is not { } pairing)

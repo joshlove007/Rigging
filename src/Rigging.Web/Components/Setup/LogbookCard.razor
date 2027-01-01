@@ -1,0 +1,252 @@
+@* Sending Rigging's security events to HomePort's Logbook (docs/design-events.md §2): paste a token, compare six words,
+   approve in HomePort. The token is write-only. *@
+@using System.Globalization
+@using Microsoft.AspNetCore.DataProtection
+@using Rigging.Web.Components.Parts
+@using Rigging.Web.Hosting
+@using Rigging.Web.Logbook
+@using Rigging.Web.Settings
+@inject LogbookService Logbook
+@inject HostingSettings Hosting
+@inject IServiceScopeFactory Scopes
+@inject IDataProtectionProvider Protection
+@inject NavigationManager Navigation
+@inject MudBlazor.ISnackbar Snackbar
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
+@inject IConfirmGate Confirm
+@implements IDisposable
+
+<section class="rg-panel" aria-labelledby="logbook-title" id="logbook">
+    <h2 id="logbook-title" class="rg-panel-title">Send events to HomePort</h2>
+    <p class="rg-uses">HomePort's Logbook keeps a signed record of Rigging's security changes, such as hosts, admins, sign-in and DNS, and can tell you about them. Names only: never a password, token or key. Rigging still sends its own alerts.</p>
+
+    @if (_view is null)
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+    }
+    else
+    {
+        @if (_view.Pairing is { } pairing)
+        {
+            var (tone, label) = State(pairing);
+            <p class="rg-small"><StatusBadge Status="@tone" Label="@label" /> @pairing.Problem</p>
+
+            @if (pairing.Phase == LogbookPhase.Pending && _view.Words is { } words)
+            {
+                <p class="rg-small">In HomePort, open the Logbook's sources, check that these six words match, then approve:</p>
+                <p class="rg-strong" id="logbook-words">@words</p>
+            }
+
+            @if (_view.CriticalOverdue > 0)
+            {
+                <MudAlert Severity="MudBlazor.Severity.Warning" Dense="true" Class="mb-2">@Count(_view.CriticalOverdue, "important event has", "important events have") waited more than 10 minutes. They're kept until HomePort takes them.</MudAlert>
+            }
+            @if (_view.Unreachable)
+            {
+                <MudAlert Severity="MudBlazor.Severity.Warning" Dense="true" Class="mb-2">HomePort hasn't answered for more than 10 minutes. Check the address and that HomePort is running.</MudAlert>
+            }
+            @if (_view.ClockProblem)
+            {
+                <MudAlert Severity="MudBlazor.Severity.Warning" Dense="true" Class="mb-2">HomePort refused an event's time. Check that both clocks are right.@(ClockWords(_view.ClockWarning))</MudAlert>
+            }
+
+            <p class="rg-small rg-muted">
+                To @pairing.IntakeUrl. @Count(_view.Queued, "event", "events") waiting.
+                @if (pairing.LastAcceptedAt is { } last)
+                {
+                    <span> Last taken by HomePort @last.UtcDateTime.ToString("d MMM yyyy HH:mm", CultureInfo.InvariantCulture) UTC.</span>
+                }
+                @if (_view.Lost > 0)
+                {
+                    <span> @Count(_view.Lost, "event", "events") dropped, to be reported.</span>
+                }
+            </p>
+        }
+        else
+        {
+            <p class="rg-small">In HomePort, make an API token for Rigging with only the <code>logbook:write</code> scope, and paste it here. It's a second token, not the one Rigging reads HomePort with.</p>
+        }
+
+        <div data-rg-submit="logbook.connect" class="mt-2">
+            <MudTextField T="string" @bind-Value="_address" Label="HomePort's address for events" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          HelperText="https, or http://homeport:8080 when both share a private Docker network." />
+            <MudTextField T="string" @bind-Value="_token" Label="Events token" InputType="InputType.Password" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          autocomplete="off" />
+            @if (_problem is not null)
+            {
+                <p class="rg-small" role="alert"><StatusBadge Status="Tone.Bad" Label="Not saved" /> @_problem</p>
+            }
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                       OnClick="@(() => Guard.RunAsync("logbook.connect", ConnectAsync))">@(_view.Pairing is null ? "Connect" : "Pair again")</MudButton>
+        </div>
+
+        @if (_view.Pairing is not null)
+        {
+            <div data-rg-submit="logbook.disconnect" class="mt-3">
+                @if (_unsent > 0)
+                {
+                    <p class="rg-small" role="alert"><StatusBadge Status="Tone.Bad" Label="Not sent yet" /> @Count(_unsent, "important event hasn't", "important events haven't") reached HomePort and would be lost.</p>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_busy"
+                               OnClick="@(() => Guard.RunAsync("logbook.disconnect", () => DisconnectAsync(confirmLoss: true)))">Disconnect and lose them</MudButton>
+                }
+                else
+                {
+                    <MudButton Variant="Variant.Text" Color="Color.Error" Disabled="_busy"
+                               OnClick="@(() => Guard.RunAsync("logbook.disconnect", () => DisconnectAsync(confirmLoss: false)))">Disconnect</MudButton>
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(5);
+
+    private readonly CancellationTokenSource _cts = new();
+    private LogbookView? _view;
+    private string? _address;
+    private string? _token;
+    private string? _problem;
+    private int _unsent;
+    private bool _busy;
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _view = await Logbook.ViewAsync(_cts.Token);
+        _address = _view.Pairing?.IntakeUrl;
+        if (_address is null)
+        {
+            await using var scope = Scopes.CreateAsyncScope();
+            var url = await HomePortSettings.GetUrlTextAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token);
+            _address = LogbookClient.TryParseIntake(url, out _) ? url : null;
+        }
+    }
+
+    // The state moves by itself (approval, delivery), so the card reads it again while it's open.
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _ = FollowAsync(_cts.Token);
+        }
+    }
+
+    private async Task FollowAsync(CancellationToken ct)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(Refresh);
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                var view = await Logbook.ViewAsync(ct);
+                await InvokeAsync(() =>
+                {
+                    _view = view;
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task ConnectAsync()
+    {
+        _busy = true;
+        try
+        {
+            _problem = null;
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/portals"), forceLoad: true);
+                return;
+            }
+
+            if (!await Confirm.RequireAsync(ConfirmGroup.Address, _cts.Token))
+            {
+                return;
+            }
+
+            string? readToken;
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                readToken = (await HomePortSettings.GetAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), Protection, _cts.Token)).Token;
+            }
+
+            _problem = await Logbook.PairAsync(_address, _token, readToken, Hosting.PublicAddress, actor, _cts.Token);
+            if (_problem is null)
+            {
+                (_token, _unsent) = (null, 0);
+                Snackbar.Add("Saved. Rigging is asking HomePort to pair.", MudBlazor.Severity.Success);
+                _view = await Logbook.ViewAsync(_cts.Token);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DisconnectAsync(bool confirmLoss)
+    {
+        _busy = true;
+        try
+        {
+            if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+            {
+                Navigation.NavigateTo(SignInPaths.SignInFor("/settings/portals"), forceLoad: true);
+                return;
+            }
+
+            if (!await Confirm.RequireAsync(ConfirmGroup.Address, _cts.Token))
+            {
+                return;
+            }
+
+            var result = await Logbook.DisconnectAsync(confirmLoss, actor, _cts.Token);
+            _unsent = result.Done ? 0 : result.Unsent;
+            if (result.Done)
+            {
+                Snackbar.Add(result.TokenRevoked
+                    ? "Disconnected. The events token is revoked."
+                    : "Disconnected. HomePort didn't confirm the token is revoked: check it in HomePort and revoke it there if it's still live.",
+                    result.TokenRevoked ? MudBlazor.Severity.Success : MudBlazor.Severity.Warning);
+            }
+
+            _view = await Logbook.ViewAsync(_cts.Token);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static (Tone, string) State(LogbookPairing pairing) => pairing switch
+    {
+        { Phase: LogbookPhase.Revoked } => (Tone.Bad, "Revoked"),
+        { Pause: LogbookPause.Token or LogbookPause.Pairing or LogbookPause.Key or LogbookPause.Format } => (Tone.Bad, "Not sending"),
+        { Phase: LogbookPhase.Pending } => (Tone.Warn, "Waiting for approval"),
+        { Phase: LogbookPhase.Approved } => (Tone.Good, "Connected"),
+        _ => (Tone.Warn, "Connecting"),
+    };
+
+    private static string Count(int number, string one, string many) =>
+        string.Create(CultureInfo.InvariantCulture, $"{number} {(number == 1 ? one : many)}");
+
+    private static string ClockWords(TimeSpan? offset) =>
+        offset is { } by && by.Duration() >= TimeSpan.FromMinutes(1)
+            ? string.Create(CultureInfo.InvariantCulture,
+                $" HomePort's clock is about {by.Duration().TotalMinutes:0} minutes {(by > TimeSpan.Zero ? "ahead of" : "behind")} Rigging's.")
+            : "";
+}

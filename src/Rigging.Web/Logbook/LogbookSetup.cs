@@ -21,6 +21,7 @@ internal static class LogbookSetup
         services.AddSingleton<LogbookClient>();
         services.AddSingleton(sp => LogbookKeys.ForDataPath(
             DataSetup.DataPath(sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IHostEnvironment>())));
+        services.AddSingleton<ILogbookProducer, LogbookAuditEvents>();
         services.AddSingleton<LogbookService>();
         services.AddHostedService(sp =>
         {
