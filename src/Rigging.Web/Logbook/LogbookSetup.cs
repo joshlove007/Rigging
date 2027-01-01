@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Rigging.Web.Data;
+using Rigging.Web.HomePort;
 using Rigging.Web.Logbook;
 
 namespace Rigging.Web;
@@ -15,7 +16,7 @@ internal static class LogbookSetup
         services.TryAddSingleton(LogbookTiming.Default);
         // No redirects or cookies, and no request logging: the token only goes where it was saved for.
         services.AddHttpClient(LogbookClient.HttpName, client => client.Timeout = LogbookClient.Timeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, Proxy = TlsOnlyProxy.System })
             .RemoveAllLoggers();
         services.AddSingleton<LogbookClient>();
         services.AddSingleton(sp => LogbookKeys.ForDataPath(

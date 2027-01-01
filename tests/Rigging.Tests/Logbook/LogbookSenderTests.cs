@@ -174,6 +174,57 @@ public sealed class LogbookSenderTests
         Assert.Single(h.HomePort.Events, r => r.Type == LogbookCatalogue.AdminChanged);
     }
 
+    [Theory]
+    [InlineData(429, "rate-limited")]
+    [InlineData(503, "store-full")]
+    public async Task An_accepted_heartbeat_does_not_end_a_wait_HomePort_asked_for(int status, string code)
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var limited = true;
+        h.HomePort.Answer = r => limited && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? (status, code, 1800) : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+        limited = false;
+        int Tries() => h.HomePort.Events.Count(r => r.Type == LogbookCatalogue.AdminChanged);
+        var beats = h.HomePort.Accepted.Count;
+
+        await h.TickAsync(TimeSpan.FromMinutes(16));
+
+        Assert.True(h.HomePort.Accepted.Count > beats, "The heartbeat wasn't accepted.");
+        Assert.Equal(1, Tries());
+        await h.TickAsync(TimeSpan.FromMinutes(15));
+        Assert.Equal(2, Tries());
+    }
+
+    [Fact]
+    public async Task A_missing_key_file_is_said_to_be_missing()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        File.Delete(Assert.Single(Directory.GetFiles(h.KeyDirectory)));
+        h.Queue(Admin());
+        await h.TickAsync();
+
+        await h.TickAsync(TimeSpan.FromMinutes(2));
+
+        Assert.Contains("missing", (await h.StateAsync()).Pairing!.Problem, StringComparison.Ordinal);
+        Assert.Single(await h.OutboxAsync());
+    }
+
+    [Theory]
+    [InlineData("http://home.example.com/x", true)]
+    [InlineData("http://homeport:8080/x", true)]
+    [InlineData("https://home.example.com/x", false)]
+    public void A_plain_http_call_never_goes_through_the_proxy(string address, bool direct)
+    {
+        var proxy = new Rigging.Web.HomePort.TlsOnlyProxy(new System.Net.WebProxy("http://192.168.1.10:3128"));
+
+        Assert.Equal(direct, proxy.IsBypassed(new Uri(address)));
+        Assert.Equal(direct, proxy.GetProxy(new Uri(address)) is null);
+    }
+
     [Fact]
     public async Task A_status_answer_with_the_held_key_resumes_a_paused_sender()
     {
@@ -452,8 +503,9 @@ public sealed class LogbookSenderTests
 
         var asked = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
 
-        // The disconnect event itself is one of the two, and it doesn't stay queued for a pairing that goes on.
+        // The disconnect event itself is one of the two, and none is queued for a pairing that goes on.
         Assert.Equal(new LogbookDisconnect(false, 2), asked);
+        Assert.DoesNotContain(h.HomePort.Events, r => r.Type == LogbookCatalogue.LogbookChanged);
         Assert.NotNull((await h.StateAsync()).Pairing);
         Assert.Equal(LogbookCatalogue.AdminChanged, Assert.Single(await h.OutboxAsync()).Type);
 
@@ -464,6 +516,74 @@ public sealed class LogbookSenderTests
         Assert.Empty(await h.OutboxAsync());
         Assert.Equal(2, (await h.StateAsync()).Losses.Alert);
         Assert.Contains(LogbookService.LostAction, await h.AuditAsync());
+    }
+
+    [Fact]
+    public async Task HomePort_never_hears_of_a_disconnect_that_does_not_happen()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var ahead = true;
+        h.HomePort.Answer = r => ahead && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? (409, "time-ahead", null) : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+
+        var asked = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+
+        Assert.Equal(new LogbookDisconnect(false, 2), asked);
+        Assert.DoesNotContain(h.HomePort.Events, r => r.Type == LogbookCatalogue.LogbookChanged);
+
+        // The clock is right again: the set-aside event is tried, and the goodbye follows it.
+        ahead = false;
+        Assert.True((await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct)).Done);
+        Assert.Equal([LogbookCatalogue.AdminChanged, LogbookCatalogue.LogbookChanged], h.HomePort.AcceptedEvents().Select(r => r.Type));
+    }
+
+    [Fact]
+    public async Task A_goodbye_HomePort_does_not_take_is_removed()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Down = true;
+
+        var asked = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+
+        Assert.Equal(new LogbookDisconnect(false, 1), asked);
+        Assert.Empty(await h.OutboxAsync());
+        Assert.NotNull((await h.StateAsync()).Pairing);
+    }
+
+    [Fact]
+    public async Task A_cancelled_disconnect_leaves_no_goodbye_behind()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Down = true;
+        h.Queue(Admin());
+        await h.TickAsync();
+        h.HomePort.Down = false;
+        using var cancel = new CancellationTokenSource();
+        h.HomePort.Answer = r =>
+        {
+            cancel.Cancel();
+            return null;
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.Service.DisconnectAsync(confirmLoss: false, Alex, cancel.Token));
+
+        Assert.DoesNotContain(await h.OutboxAsync(), e => e.Type == LogbookCatalogue.LogbookChanged);
+        Assert.NotNull((await h.StateAsync()).Pairing);
+    }
+
+    [Fact]
+    public async Task A_failing_producer_does_not_stop_a_disconnect()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.Producer.Fails = true;
+
+        Assert.True((await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct)).Done);
     }
 
     [Fact]

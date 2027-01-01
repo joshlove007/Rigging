@@ -101,7 +101,10 @@ internal sealed partial class LogbookService(
     private bool _clockRunning;
 
     // When the next things are due, on the outbox clock. Zero is now, so a restart tries everything once.
+    // _holdUntil is Rigging's own backoff, which an accepted heartbeat ends. _askedUntil is HomePort's Retry-After, which
+    // only time ends (C5 §4: heartbeats have their own limit and schedule).
     private double _holdUntil;
+    private double _askedUntil;
     private double _heartbeatAt;
     private double _statusAt;
     private double _registerAt;
@@ -153,6 +156,20 @@ internal sealed partial class LogbookService(
             return;
         }
 
+        await MaintainSafelyAsync(ct);
+        for (var i = 0; i < MaxSendsPerTick; i++)
+        {
+            if (!await LockedAsync((db, state) => SendNextAsync(db, state, ct), ct))
+            {
+                return;
+            }
+        }
+    }
+
+    // Queues what's new. A failure is logged, and what's already queued still goes: one bad record mustn't stop the
+    // sender, or a disconnect.
+    private async Task MaintainSafelyAsync(CancellationToken ct)
+    {
         try
         {
             await LockedAsync(async (db, state) =>
@@ -163,16 +180,7 @@ internal sealed partial class LogbookService(
         }
         catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException)
         {
-            // What's already queued still goes: one bad record mustn't stop the sender.
             LogFailed(exception.GetType().Name);
-        }
-
-        for (var i = 0; i < MaxSendsPerTick; i++)
-        {
-            if (!await LockedAsync((db, state) => SendNextAsync(db, state, ct), ct))
-            {
-                return;
-            }
         }
     }
 
@@ -197,7 +205,8 @@ internal sealed partial class LogbookService(
             await StartClockAsync(db, state, ct);
             state.InstallId ??= Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
             var result = await work(db, state);
-            await SaveAsync(db, state, ct);
+            // The work is done: saving it isn't cancelled.
+            await SaveAsync(db, state, CancellationToken.None);
             return result;
         }
         finally
@@ -348,13 +357,13 @@ internal sealed partial class LogbookService(
             return true;
         }
 
-        if (now < _holdUntil || await PickAsync(db, now, ct) is not { } entry)
+        if (now < Math.Max(_holdUntil, _askedUntil) || await PickAsync(db, now, ct) is not { } entry)
         {
             return false;
         }
 
         await SendEntryAsync(db, state, pairing, entry, intake, token, ct);
-        return pairing.Pause == LogbookPause.None && Clock >= _holdUntil;
+        return pairing.Pause == LogbookPause.None && Clock >= Math.Max(_holdUntil, _askedUntil);
     }
 
     // Ready critical events first, then a due retry of the set-aside ones, then everything else, each oldest first.
@@ -522,10 +531,10 @@ internal sealed partial class LogbookService(
                 _formatAt = now + Quarter.TotalSeconds;
                 break;
             case 429:
-                _holdUntil = now + (answer.RetryAfter ?? Minute).TotalSeconds;
+                _askedUntil = now + (answer.RetryAfter ?? Minute).TotalSeconds;
                 break;
             case 503 when answer.Code == "store-full":
-                _holdUntil = now + (answer.RetryAfter ?? StoreFullWait).TotalSeconds;
+                _askedUntil = now + (answer.RetryAfter ?? StoreFullWait).TotalSeconds;
                 break;
             default:
                 // No answer, a 5xx or anything unexpected: the same bytes again, waiting longer each time.
@@ -737,6 +746,9 @@ internal sealed partial class LogbookService(
                 case "approved" when answer.Text("keyId") == pairing.KeyId && keys.Has(pairing.KeyId):
                     Approve(db, pairing);
                     break;
+                case "approved" when answer.Text("keyId") == pairing.KeyId:
+                    KeyLost(pairing);
+                    break;
                 case "approved":
                     pairing.Pause = LogbookPause.Key;
                     pairing.Problem = "HomePort holds another key than this pairing's. Disconnect, then pair again.";
@@ -880,14 +892,17 @@ internal sealed partial class LogbookService(
     }
 
     /// <summary>
-    /// Disconnect (C5 §6.3): sends the disconnect event and every waiting critical one first; if HomePort doesn't take
-    /// them within a minute, says how many would be lost and does nothing unless <paramref name="confirmLoss"/>. Then
-    /// revokes the token and deletes the keys, the token and the queue.
+    /// Disconnect (C5 §6.3): sends every waiting critical event first, and only then the disconnect event, so HomePort
+    /// never hears of a disconnect that doesn't happen. If HomePort doesn't take them all within about a minute, says how
+    /// many would be lost and stays paired unless <paramref name="confirmLoss"/>. Then revokes the token and deletes the
+    /// keys, the token and the queue.
     /// </summary>
     public async Task<LogbookDisconnect> DisconnectAsync(bool confirmLoss, Actor actor, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(actor);
         Framing.FramedSubmit.Demand();
+        // What was recorded before this goes out first, and counts.
+        await MaintainSafelyAsync(ct);
         return await LockedAsync(async (db, state) =>
         {
             if (state.Pairing is not { } pairing)
@@ -895,62 +910,97 @@ internal sealed partial class LogbookService(
                 return new LogbookDisconnect(true);
             }
 
-            // What was recorded before this goes out first, and counts.
-            await MaintainAsync(db, state, ct);
             var token = await ReadTokenAsync(db, ct);
             var intake = Uri.TryCreate(pairing.IntakeUrl, UriKind.Absolute, out var url) ? url : null;
+            var canSend = token is not null && intake is not null && pairing is { Approved: true, Pause: LogbookPause.None };
+            if (canSend)
+            {
+                // Set-aside ones get one more try: the clock may be right again, or HomePort have room.
+                await db.LogbookOutbox.Where(e => e.Critical != null).ExecuteUpdateAsync(
+                    u => u.SetProperty(e => e.Hold, LogbookHold.None).SetProperty(e => e.Released, false), ct);
+                db.ChangeTracker.Clear();
+                await DrainAsync(db, state, pairing, intake!, token!, ct);
+            }
+
+            var sayGoodbye = pairing.Approved && pairing.Phase != LogbookPhase.Revoked;
+            var waiting = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct);
+            if (waiting > 0 && !confirmLoss)
+            {
+                return new LogbookDisconnect(false, waiting + (sayGoodbye ? 1 : 0));
+            }
+
+            var done = false;
             string? goodbye = null;
-            if (pairing.Approved && pairing.Phase != LogbookPhase.Revoked)
+            try
             {
-                var draft = LogbookDraft.Important(LogbookCatalogue.LogbookChanged, "rigging",
-                    ("change", "disconnected"), ("keyId", pairing.KeyId), ("by", LogbookBuilder.Name(ByName(actor.Name))), ("link", "/settings/portals"));
-                var before = await db.LogbookOutbox.MaxAsync(e => (long?)e.Id, ct) ?? 0;
-                await LogbookQueue.AddAsync(db, state, draft, time.GetUtcNow(), Clock, ct);
-                goodbye = await db.LogbookOutbox.Where(e => e.Id > before && e.Type == LogbookCatalogue.LogbookChanged)
-                    .Select(e => e.EventId).FirstOrDefaultAsync(ct);
-            }
+                if (sayGoodbye)
+                {
+                    var draft = LogbookDraft.Important(LogbookCatalogue.LogbookChanged, "rigging", ("change", "disconnected"),
+                        ("keyId", pairing.KeyId), ("by", LogbookBuilder.Name(ByName(actor.Name))), ("link", "/settings/portals"));
+                    var before = await db.LogbookOutbox.MaxAsync(e => (long?)e.Id, ct) ?? 0;
+                    // From here a closed page changes nothing: the goodbye is sent and seen through, or removed.
+                    ct.ThrowIfCancellationRequested();
+                    await LogbookQueue.AddAsync(db, state, draft, time.GetUtcNow(), Clock, CancellationToken.None);
+                    goodbye = await db.LogbookOutbox.Where(e => e.Id > before && e.Type == LogbookCatalogue.LogbookChanged)
+                        .Select(e => e.EventId).FirstOrDefaultAsync(CancellationToken.None);
+                    if (canSend && goodbye is not null && pairing.Pause == LogbookPause.None && Clock >= _askedUntil
+                        && await db.LogbookOutbox.AsTracking().FirstOrDefaultAsync(e => e.EventId == goodbye, CancellationToken.None) is { } entry)
+                    {
+                        await SendEntryAsync(db, state, pairing, entry, intake!, token!, CancellationToken.None);
+                    }
 
-            if (token is not null && intake is not null && pairing is { Approved: true, Pause: LogbookPause.None })
+                    if (!confirmLoss && await db.LogbookOutbox.AnyAsync(e => e.EventId == goodbye, CancellationToken.None))
+                    {
+                        return new LogbookDisconnect(false, 1);
+                    }
+                }
+
+                var result = await FinishDisconnectAsync(db, state, token, intake, actor);
+                done = true;
+                return result;
+            }
+            finally
             {
-                await DrainAsync(db, state, pairing, intake, token, ct);
+                // Staying paired: the goodbye mustn't reach HomePort later.
+                if (!done && goodbye is not null)
+                {
+                    await db.LogbookOutbox.Where(e => e.EventId == goodbye).ExecuteDeleteAsync(CancellationToken.None);
+                }
             }
-
-            var unsent = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct);
-            if (unsent > 0 && !confirmLoss)
-            {
-                // Staying connected: the goodbye mustn't reach HomePort later.
-                await db.LogbookOutbox.Where(e => e.EventId == goodbye).ExecuteDeleteAsync(ct);
-                return new LogbookDisconnect(false, unsent);
-            }
-
-            var revoked = false;
-            if (token is not null && intake is not null)
-            {
-                revoked = (await client.RevokeOwnTokenAsync(intake, token, ct)).Status == HttpStatusCode.NoContent;
-            }
-
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-            foreach (var entry in await db.LogbookOutbox.AsTracking().ToListAsync(ct))
-            {
-                LogbookQueue.Lose(state, entry, time.GetUtcNow());
-                db.LogbookOutbox.Remove(entry);
-            }
-
-            if (unsent > 0)
-            {
-                Audit(db, actor.Name, LostAction,
-                    string.Create(CultureInfo.InvariantCulture, $"{unsent} important events never reached HomePort, confirmed"), actor.Address);
-            }
-
-            state.Pairing = null;
-            await PutTokenAsync(db, null, ct);
-            Audit(db, actor.Name, DisconnectedAction, revoked ? "token revoked" : "token not confirmed revoked", actor.Address);
-            await SaveAsync(db, state, ct);
-            await transaction.CommitAsync(ct);
-            keys.DeleteAllBut(null);
-            ResetSchedule();
-            return new LogbookDisconnect(true, unsent, revoked);
         }, ct);
+    }
+
+    // Past the point of no return, so nothing here is cancelled: the token is revoked and everything goes.
+    private async Task<LogbookDisconnect> FinishDisconnectAsync(
+        RiggingDb db, LogbookState state, string? token, Uri? intake, Actor actor)
+    {
+        var none = CancellationToken.None;
+        var revoked = token is not null && intake is not null
+            && (await client.RevokeOwnTokenAsync(intake, token, none)).Status == HttpStatusCode.NoContent;
+
+        db.ChangeTracker.Clear();
+        var unsent = await db.LogbookOutbox.CountAsync(e => e.Critical != null, none);
+        await using var transaction = await db.Database.BeginTransactionAsync(none);
+        foreach (var entry in await db.LogbookOutbox.AsTracking().ToListAsync(none))
+        {
+            LogbookQueue.Lose(state, entry, time.GetUtcNow());
+            db.LogbookOutbox.Remove(entry);
+        }
+
+        if (unsent > 0)
+        {
+            Audit(db, actor.Name, LostAction,
+                string.Create(CultureInfo.InvariantCulture, $"{unsent} important events never reached HomePort, confirmed"), actor.Address);
+        }
+
+        state.Pairing = null;
+        await PutTokenAsync(db, null, none);
+        Audit(db, actor.Name, DisconnectedAction, revoked ? "token revoked" : "token not confirmed revoked", actor.Address);
+        await SaveAsync(db, state, none);
+        await transaction.CommitAsync(none);
+        keys.DeleteAllBut(null);
+        ResetSchedule();
+        return new LogbookDisconnect(true, unsent, revoked);
     }
 
     // Sends the critical events for up to a minute, stopping at the first sign HomePort won't take them now.
@@ -958,7 +1008,8 @@ internal sealed partial class LogbookService(
         RiggingDb db, LogbookState state, LogbookPairing pairing, Uri intake, string token, CancellationToken ct)
     {
         var deadline = Clock + Minute.TotalSeconds;
-        while (Clock < deadline && pairing.Pause == LogbookPause.None)
+        _holdUntil = 0;
+        while (Clock < deadline && Clock >= _askedUntil && pairing.Pause == LogbookPause.None)
         {
             var entry = await db.LogbookOutbox.AsTracking().Where(e => e.Critical != null && e.Hold == LogbookHold.None)
                 .OrderBy(e => e.Time).ThenBy(e => e.Id).FirstOrDefaultAsync(ct);
@@ -967,7 +1018,6 @@ internal sealed partial class LogbookService(
                 return;
             }
 
-            _holdUntil = 0;
             await SendEntryAsync(db, state, pairing, entry, intake, token, ct);
             if (_holdUntil > Clock)
             {

@@ -12,7 +12,7 @@ public static class HomePortSetup
     {
         services.TryAddSingleton(TimeProvider.System);
         services.AddHttpClient<HomePortClient>(client => client.Timeout = HomePortClient.DefaultTimeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, Proxy = TlsOnlyProxy.System })
             .RemoveAllLoggers();
         return services;
     }
