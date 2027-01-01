@@ -1,7 +1,8 @@
 // The framed "You're signed out" page (Auth/FramedSignIn.cs): once the person has signed in elsewhere, load the page
-// they were on. It asks for that page without following redirects, so signed out (a redirect to sign-in) changes
-// nothing and only a page that's really there is loaded. Asked when they come back to this tab, and every few seconds
-// for a while after they open sign-in, for a sign-in in a window beside this one.
+// they were on. It asks for the overview without following redirects: signed out that's a redirect to sign-in, which
+// changes nothing. The page they were on isn't asked itself, since it may redirect when signed in too (/wire does).
+// Asked when they come back to this tab, and every few seconds for a while after they open sign-in, for a sign-in in a
+// window beside this one.
 const back = document.getElementById("rg-carry-on");
 const opener = document.querySelector('a[target="_blank"]');
 let asking = false;
@@ -14,7 +15,7 @@ async function carryOn() {
 
   asking = true;
   try {
-    const answer = await fetch(back.href, { redirect: "manual", cache: "no-store", credentials: "same-origin" });
+    const answer = await fetch("/", { redirect: "manual", cache: "no-store", credentials: "same-origin" });
     if (answer.ok) {
       clearInterval(timer);
       location.replace(back.href);
