@@ -873,17 +873,25 @@ internal sealed partial class LogbookService(
                     _askedUntil = 0;
                 }
 
+                var moved = old.IntakeUrl != intake.AbsoluteUri;
                 old.IntakeUrl = intake.AbsoluteUri;
                 if (old.Pause != LogbookPause.Pending)
                 {
                     Resume(old);
                 }
 
-                Audit(db, actor.Name, TokenAction, "address saved", actor.Address);
+                Audit(db, actor.Name, TokenAction, moved ? "address saved" : "saved again", actor.Address);
             }
             else
             {
                 _askedUntil = 0;
+                if (old is null)
+                {
+                    // The first look of a new pairing only notes how things are: what changed without one isn't news.
+                    await db.Settings.Where(s => s.Key == LogbookAuditEvents.ChannelsKey || s.Key == LogbookAuditEvents.FramingKey
+                        || s.Key == LogbookAuditEvents.NetworksKey).ExecuteDeleteAsync(ct);
+                }
+
                 var (keyId, publicKey) = keys.Create();
                 var body = JsonSerializer.Serialize(new Dictionary<string, string>
                 {

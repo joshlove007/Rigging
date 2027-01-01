@@ -150,6 +150,8 @@ public sealed class LogbookEventsTests
         ("system", "admin.linked", "admin sam to entra subject abc123 at sign-in", LogbookCatalogue.AdminChanged, "link-replaced"),
         ("anonymous", "admin.password.reset", "admin sam, by email link", LogbookCatalogue.AdminChanged, "link-replaced"),
         ("system (admin command)", "admin.totp.reset", "admin sam", LogbookCatalogue.AdminChanged, "link-replaced"),
+        ("system (admin command)", "admin.linked", "admin sam (new account) to entra subject abc123", LogbookCatalogue.AdminChanged, "created"),
+        ("system (admin command)", "admin.linked", "admin sam to entra subject abc (new account)", LogbookCatalogue.AdminChanged, "link-replaced"),
         ("system (admin command)", "admin.unlinked", "admin sam from entra", LogbookCatalogue.AdminChanged, "link-replaced"),
         ("system (admin command)", "admin.unlinked", "admin sam from entra, deprovisioned", LogbookCatalogue.AdminChanged, "deprovisioned"),
         ("admin sam", "admin.signin", null, LogbookCatalogue.BreakGlassUsed, ""),
@@ -169,14 +171,14 @@ public sealed class LogbookEventsTests
         ("admin alex", "connections.delete", $"duckdns-a1b2c3 on {OnHost}", LogbookCatalogue.DnsChanged, "removed"),
         ("admin alex", "stack.settings", $"{OnHost}: writes-on : done", LogbookCatalogue.DockerChanged, "enabled"),
         ("admin alex", "stack.settings", $"{OnHost}: writes-off : done", LogbookCatalogue.DockerChanged, "disabled"),
-        ("admin alex", "stack.settings", $"{OnHost}: add-folder /volume1/docker: done", LogbookCatalogue.DockerChanged, "changed"),
+        ("admin alex", "stack.settings", $"{OnHost}: add-folder /path/to/docker: done", LogbookCatalogue.DockerChanged, "changed"),
         ("admin alex", "stack.settings", $"{OnHost}: remove-protected example/app: done", LogbookCatalogue.PolicyChanged, ""),
         ("admin alex", "settings.hosting.frame-ancestor.added", "https://home.example.com may show Rigging in a frame", LogbookCatalogue.FramingChanged, "added"),
         ("admin alex", "settings.hosting.frame-ancestor.removed", "x", LogbookCatalogue.FramingChanged, "removed"),
         ("admin alex", "settings.hosting.full-app.on", "x", LogbookCatalogue.FramingChanged, "changed"),
         ("admin alex", "dock.paired", "https://home.example.com paired", LogbookCatalogue.DockChanged, "paired"),
         ("admin alex", "dock.unpaired", "x", LogbookCatalogue.DockChanged, "unpaired"),
-        ("admin alex", "settings.portal", "Office at https://home.example.com, token replaced", LogbookCatalogue.HomePortChanged, "changed"),
+        ("admin alex", "settings.portal", "Office at https://home.example.com, address kept, token replaced", LogbookCatalogue.HomePortChanged, "changed"),
         ("admin alex", "settings.portal.removed", "homeport-a1b2c3", LogbookCatalogue.HomePortChanged, "removed"),
         ("admin alex", "settings.homeport.url", "cleared", LogbookCatalogue.HomePortChanged, "removed"),
         ("admin alex", "settings.homeport.token", "removed", LogbookCatalogue.HomePortChanged, "removed"),
@@ -204,7 +206,8 @@ public sealed class LogbookEventsTests
             Entry("admin alex", "admin.signin", "oidc, Rigging's two-factor code"),
             Entry("admin alex", "connections.save", $"caddy \"Caddy\" on {OnHost}"),
             Entry("admin alex", "connections.save.refused", OnHost),
-            Entry("admin alex", "stack.settings", $"{OnHost}: writes-on (cancel): done"),
+            Entry("admin alex", "stack.settings", $"{OnHost}: cancel writes-on : done"),
+            Entry("admin alex", "logbook.token", "saved again"),
             Entry("admin alex", "stack.settings", $"{OnHost}: writes-on : refused"),
             Entry("admin alex", "proxy.rule.saved", "x"),
             Entry("admin alex", "settings.signin.page", "x"),
@@ -225,6 +228,93 @@ public sealed class LogbookEventsTests
         // "by" is only there when someone signed in did it.
         Assert.Null(Value(batch.Events.Single(e => Value(e.Draft, "change") as string == "jit-approved").Draft, "by"));
         Assert.Equal("192.168.1.10", Value(batch.Events.Single(e => e.Draft.Type == LogbookCatalogue.BreakGlassUsed).Draft, "client"));
+    }
+
+    [Theory]
+    [InlineData("/path/to/docker")]
+    [InlineData("/path/to/docker (cancel)")]
+    [InlineData("/path/to/(cancel): done")]
+    [InlineData("/path/to/docker: refused")]
+    public async Task A_host_setting_is_read_whatever_its_value_says(string folder)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+
+        var drafts = await DraftsAsync(app, ("stack.settings", $"{OnHost}: add-folder {folder}: done"),
+            ("stack.settings", $"{OnHost}: cancel add-folder {folder}: done"), ("stack.settings", $"{OnHost}: add-folder {folder}: refused"));
+
+        Assert.Equal(LogbookCatalogue.DockerChanged, Assert.Single(drafts).Type);
+    }
+
+    [Theory]
+    [InlineData("Office at https://home.example.com", "url changed")]
+    [InlineData("Office at https://home.example.com, token replaced", "url changed, read-token changed")]
+    [InlineData("Office at https://home.example.com, address kept, token replaced", "read-token changed")]
+    [InlineData("Office at https://home.example.com, address kept, token removed", "read-token removed")]
+    [InlineData("Office at https://home.example.com, address kept", "")]
+    [InlineData("a, token replaced, address kept at https://home.example.com", "url changed")]
+    public async Task A_portal_save_says_only_what_changed(string details, string changes)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+
+        var drafts = await DraftsAsync(app, ("settings.portal", details));
+
+        Assert.Equal(changes, string.Join(", ", drafts.Select(d => $"{Value(d, "what")} {Value(d, "change")}")));
+    }
+
+    // Through the real save: the address is recorded only when it changes.
+    [Fact]
+    public async Task Replacing_only_HomePorts_token_does_not_say_its_address_changed()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        var connections = app.Services.GetRequiredService<Rigging.Web.Connections.ConnectionsService>();
+        var actor = new Actor("admin alex");
+        Assert.True((await connections.SaveHomePortAsync("https://home.example.com", "one-token", false, actor, Ct)).Ok);
+
+        Assert.True((await connections.SaveHomePortAsync("https://home.example.com", "another-token", false, actor, Ct)).Ok);
+        Assert.True((await connections.SaveHomePortAsync("https://home.example.com/", null, false, actor, Ct)).Ok);
+
+        var actions = await AgentTestHost.WithDbAsync(app, db => db.Audit.Select(a => a.Action).ToListAsync(Ct));
+        Assert.Single(actions, "settings.homeport.url");
+        Assert.Equal(2, actions.Count(a => a == "settings.homeport.token"));
+    }
+
+    [Fact]
+    public async Task What_changed_while_disconnected_is_not_sent_after_pairing_again()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, homeport) = Start(factory);
+        await using var __ = app;
+        await ConnectAsync(app, homeport);
+        Assert.True((await Service(app).DisconnectAsync(confirmLoss: false, new Actor("admin alex"), Ct)).Done);
+        // As if these had changed since: the next first look mustn't compare with them.
+        await AgentTestHost.WithDbAsync(app, db => db.Settings.Where(s => s.Key == LogbookAuditEvents.FramingKey
+            || s.Key == LogbookAuditEvents.NetworksKey).ExecuteUpdateAsync(u => u.SetProperty(s => s.Value, "[]"), Ct));
+        homeport.State = "pending";
+
+        await ConnectAsync(app, homeport);
+        await Service(app).TickAsync(Ct);
+
+        Assert.Empty(Events(homeport, LogbookCatalogue.FramingChanged));
+        Assert.Empty(Events(homeport, LogbookCatalogue.BreakGlassWidened));
+    }
+
+    private static async Task<List<LogbookDraft>> DraftsAsync(WebApplicationFactory<Program> app, params (string Action, string Details)[] entries)
+    {
+        var producer = app.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var after = await db.Audit.MaxAsync(a => (long?)a.Id, Ct) ?? 0;
+        await producer.ReadAsync(db, after, Ct);
+        await db.SaveChangesAsync(Ct);
+        db.Audit.AddRange(entries.Select(e => Entry("admin alex", e.Action, e.Details)));
+        await db.SaveChangesAsync(Ct);
+        return [.. (await producer.ReadAsync(db, after, Ct)).Events.Select(e => e.Draft)];
     }
 
     // The service reads inside a write transaction, so a long log is taken a piece at a time.

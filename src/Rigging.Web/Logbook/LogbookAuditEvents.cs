@@ -119,12 +119,35 @@ internal sealed partial class LogbookAuditEvents(
                 return [HomePort("url", details == "cleared" ? "removed" : "changed", by)];
             case "settings.homeport.token":
                 return [HomePort("read-token", details == "removed" ? "removed" : "changed", by)];
+            // "<name> at <address>[, address kept][, token replaced|removed]". The name is typed, so only the ending counts.
             case "settings.portal":
-                return [HomePort(details.Contains(", token ", StringComparison.Ordinal) ? "read-token" : "url", "changed", by)];
+            {
+                var token = details.EndsWith(", token replaced", StringComparison.Ordinal) ? "changed"
+                    : details.EndsWith(", token removed", StringComparison.Ordinal) ? "removed" : null;
+                var rest = token is null ? details : details[..details.LastIndexOf(", token ", StringComparison.Ordinal)];
+                var drafts = new List<LogbookDraft>();
+                if (!rest.EndsWith(", address kept", StringComparison.Ordinal))
+                {
+                    drafts.Add(HomePort("url", "changed", by));
+                }
+
+                if (token is not null)
+                {
+                    drafts.Add(HomePort("read-token", token, by));
+                }
+
+                return drafts;
+            }
             case "settings.portal.removed":
                 return [HomePort("url", "removed", by)];
             case LogbookService.TokenAction:
-                return [HomePort(details == "address saved" ? "url" : "events-token", details == "added" ? "added" : "changed", by)];
+                return details switch
+                {
+                    "added" => [HomePort("events-token", "added", by)],
+                    "replaced" => [HomePort("events-token", "changed", by)],
+                    "address saved" => [HomePort("url", "changed", by)],
+                    _ => [],
+                };
 
             // "disconnected" is queued by the disconnect itself, while it can still be sent.
             case LogbookService.PairedAction:
@@ -155,7 +178,9 @@ internal sealed partial class LogbookAuditEvents(
                 return [Admin(details, "re-enabled", entry.Actor)];
             case "admin.disabled":
                 return [Admin(details, "disabled", entry.Actor)];
+            // Linking a name that had no account makes one.
             case "admin.linked":
+                return [Admin(details, NewAccount().IsMatch(details) ? "created" : "link-replaced", entry.Actor)];
             case "admin.password.reset":
             case "admin.totp.reset":
                 return [Admin(details, "link-replaced", entry.Actor)];
@@ -373,9 +398,12 @@ internal sealed partial class LogbookAuditEvents(
     [GeneratedRegex("^agent (?<name>.*) \\((?<id>[0-9a-f]{20})\\)\\z", RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex Agent();
 
-    // StacksService's audit detail: "agent <name> (<id>): <kind> <value>: done", with "(cancel)" before the colon for a
-    // cancellation.
-    [GeneratedRegex("^agent (?<name>.*?) \\((?<id>[0-9a-f]{20})\\): (?<kind>[a-z-]+) (?:(?!\\(cancel\\): done\\z).)*: done\\z",
+    // StacksService's audit detail: "agent <name> (<id>): [cancel ]<kind> <value>: done". A cancellation reads as the
+    // kind "cancel", which raises nothing. The value is typed, so nothing is read from it.
+    [GeneratedRegex("^agent (?<name>.*?) \\((?<id>[0-9a-f]{20})\\): (?<kind>[a-z-]+) .*: done\\z",
         RegexOptions.CultureInvariant | RegexOptions.Singleline)]
     private static partial Regex HostSetting();
+
+    [GeneratedRegex("^admin [^ ]+ \\(new account\\) to ", RegexOptions.CultureInvariant)]
+    private static partial Regex NewAccount();
 }

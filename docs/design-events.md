@@ -460,7 +460,8 @@ doesn't have yet are proposals; each shape is settled when its feature lands, an
   folders is `docker.changed`, editing the protected images is `policy.changed`. A change that waits 15 minutes counts
   when it's asked for; a cancelled or refused one raises nothing.
 - `logbook.changed` (`disconnected`) is sent by Disconnect itself.
-- Not raised yet: changes to trusted proxies and to "Confirm it's you" rules have no type here.
+- Not raised yet: changes to trusted proxies and to "Confirm it's you" rules have no type here, and changes to a host's
+  own alert targets (`alerts.save`, `alerts.remove`) raise nothing.
 
 Exposure `kind`s and their `detail`:
 

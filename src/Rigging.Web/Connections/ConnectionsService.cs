@@ -104,8 +104,14 @@ public sealed partial class ConnectionsService(
             return new(false, "Enter the HomePort token again: it's only sent to the address it was saved with.");
         }
 
-        await HomePortSettings.SetUrlAsync(db, url, actor.Name, actor.Address, ct);
-        if (!string.IsNullOrWhiteSpace(token) || clearToken)
+        // Only a change is recorded: saving the token alone doesn't say the address changed.
+        static string? Canonical(string? text) => HomePortSettings.TryParseUrl(text, out var parsed) ? parsed!.AbsoluteUri : null;
+        if (Canonical(url) != Canonical(await HomePortSettings.GetUrlTextAsync(db, ct)))
+        {
+            await HomePortSettings.SetUrlAsync(db, url, actor.Name, actor.Address, ct);
+        }
+
+        if (!string.IsNullOrWhiteSpace(token) || (clearToken && await HomePortSettings.HasTokenAsync(db, ct)))
         {
             await HomePortSettings.SetTokenAsync(db, protection, clearToken ? null : token, actor.Name, actor.Address, ct);
         }

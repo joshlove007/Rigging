@@ -476,7 +476,7 @@ internal static class AdminCli
                 // Linking by hand is the one way back for a deprovisioned identity.
                 await db.RevokedIdentities.Where(r => r.Provider == providerId && r.Issuer == issuer && r.Subject == subject)
                     .ExecuteDeleteAsync();
-                AuditLog.Add(db, Actor, "admin.linked", $"admin {name} to {providerId} subject {subject}{(created ? " (new account)" : string.Empty)}");
+                AuditLog.Add(db, Actor, "admin.linked", $"admin {name}{(created ? " (new account)" : string.Empty)} to {providerId} subject {subject}");
                 message = $"{name} is linked to {providerId}; they sign in there." +
                           (admin.TotpSecretProtected is null ? " " + EnrollmentLine(admin, now) : string.Empty);
                 await db.SaveChangesAsync();
