@@ -101,14 +101,7 @@ internal static class LogbookBuilder
             return "unknown";
         }
 
-        // Checked on the whole name: cutting it first could leave a half credential that no longer looks like one.
-        if (LabelPolicy.LooksLikeCredential(value))
-        {
-            return "hidden";
-        }
-
         var text = new System.Text.StringBuilder();
-        var count = 0;
         Span<char> units = stackalloc char[2];
         // EnumerateRunes turns a lone surrogate into U+FFFD, so the result always encodes.
         foreach (var rune in value.EnumerateRunes())
@@ -118,19 +111,29 @@ internal static class LogbookBuilder
                 continue;
             }
 
-            if (count == 0 && rune.Value == ' ')
+            if (text.Length == 0 && rune.Value == ' ')
             {
                 continue;
             }
 
             text.Append(units[..rune.EncodeToUtf16(units)]);
-            if (++count == 64)
-            {
-                break;
-            }
         }
 
-        var clean = text.ToString().TrimEnd(' ');
+        // Checked as given and as cleaned (a hidden character can split a token shape), and before cutting, which could
+        // leave a half credential that no longer looks like one.
+        var clean = text.ToString();
+        if (LabelPolicy.LooksLikeCredential(value) || LabelPolicy.LooksLikeCredential(clean))
+        {
+            return "hidden";
+        }
+
+        var length = 0;
+        foreach (var rune in clean.EnumerateRunes().Take(64))
+        {
+            length += rune.Utf16SequenceLength;
+        }
+
+        clean = clean[..length].TrimEnd(' ');
         return clean.Length == 0 ? "unknown" : clean;
     }
 }

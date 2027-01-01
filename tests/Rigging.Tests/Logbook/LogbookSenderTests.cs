@@ -199,6 +199,84 @@ public sealed class LogbookSenderTests
     }
 
     [Fact]
+    public async Task An_accepted_heartbeat_keeps_the_backoff_of_queued_events()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var failing = true;
+        h.HomePort.Answer = r => failing && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? (503, null, 3000) : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+        failing = false;
+
+        await h.TickAsync(TimeSpan.FromMinutes(16));
+
+        Assert.Single(h.HomePort.Events, r => r.Type == LogbookCatalogue.AdminChanged);
+        await h.TickAsync(TimeSpan.FromMinutes(35));
+        Assert.Equal(2, h.HomePort.Events.Count(r => r.Type == LogbookCatalogue.AdminChanged));
+    }
+
+    [Fact]
+    public async Task A_format_pause_waits_out_a_Retry_After()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        (int, string?, int?) answer = (415, null, null);
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? answer : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+        answer = (429, "rate-limited", 3600);
+        await h.TickAsync(TimeSpan.FromMinutes(16));
+        int Tries() => h.HomePort.Events.Count(r => r.Type == LogbookCatalogue.AdminChanged);
+        Assert.Equal(2, Tries());
+
+        await h.TickAsync(TimeSpan.FromMinutes(16));
+        await h.TickAsync(TimeSpan.FromMinutes(16));
+
+        Assert.Equal(2, Tries());
+        await h.TickAsync(TimeSpan.FromMinutes(30));
+        Assert.Equal(3, Tries());
+    }
+
+    [Fact]
+    public async Task Disconnect_sends_critical_events_that_were_set_aside()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var full = true;
+        h.HomePort.Answer = r => full && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? (503, "critical-store-full", 600) : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+        full = false;
+
+        Assert.True((await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct)).Done);
+
+        Assert.Equal([LogbookCatalogue.AdminChanged, LogbookCatalogue.LogbookChanged], h.HomePort.AcceptedEvents().Select(r => r.Type));
+    }
+
+    [Fact]
+    public async Task A_disconnect_that_fails_part_way_leaves_nothing_saying_disconnected()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var broken = true;
+        h.HomePort.Answer = r => broken && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.LogbookChanged
+            ? throw new InvalidOperationException("stopped") : null;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct));
+        broken = false;
+        h.Restart();
+        await h.TickAsync(TimeSpan.FromHours(1));
+
+        Assert.Empty(await h.OutboxAsync());
+        Assert.DoesNotContain(h.HomePort.AcceptedEvents(), r => r.Type == LogbookCatalogue.LogbookChanged);
+        Assert.NotNull((await h.StateAsync()).Pairing);
+    }
+
+    [Fact]
     public async Task A_missing_key_file_is_said_to_be_missing()
     {
         await using var h = await CreateAsync();
@@ -223,6 +301,15 @@ public sealed class LogbookSenderTests
 
         Assert.Equal(direct, proxy.IsBypassed(new Uri(address)));
         Assert.Equal(direct, proxy.GetProxy(new Uri(address)) is null);
+    }
+
+    [Fact]
+    public void A_hidden_character_does_not_smuggle_a_token_into_a_name()
+    {
+        var token = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789";
+
+        Assert.Equal("hidden", LogbookBuilder.Name(token.Insert(4, "\u200B")));
+        Assert.Equal("hidden", LogbookBuilder.Name(new string('x', 50) + " " + token.Insert(4, "\u200B")));
     }
 
     [Fact]
