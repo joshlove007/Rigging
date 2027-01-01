@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -17,7 +19,8 @@ namespace Rigging.Tests;
 
 /// <summary>
 /// Two writers of the same settings row at once. The first is held between reading the row and saving it while the
-/// second runs: a write lock taken before the read keeps the second out until the first is done.
+/// second runs. With the write lock taken before the read, the first goes on once the second is seen asking for that
+/// lock; without it, once the second has run to the end. No test depends on how fast either gets there.
 /// </summary>
 public sealed class SettingsRaceTests
 {
@@ -30,7 +33,7 @@ public sealed class SettingsRaceTests
         using var one = Watch(app);
         using var two = Watch(app);
 
-        await RaceAsync(hold, () => one.ObserveAsync("h1", VpnSnapshot(), Ct), () => two.ObserveAsync("h1", VpnSnapshot(), Ct));
+        await RaceAsync(app, hold, () => one.ObserveAsync("h1", VpnSnapshot(), Ct), () => two.ObserveAsync("h1", VpnSnapshot(), Ct));
         // The readings they asked for in the background.
         await one.SettledAsync("h1");
         await two.SettledAsync("h1");
@@ -46,7 +49,7 @@ public sealed class SettingsRaceTests
         await using var app = await StartAsync(factory, hold);
         using var watch = Watch(app);
 
-        await RaceAsync(hold, () => watch.ObserveAsync("h1", VpnSnapshot(), Ct),
+        await RaceAsync(app, hold, () => watch.ObserveAsync("h1", VpnSnapshot(), Ct),
             async () => Assert.True(await AgentTestHost.WithDbAsync(app,
                 db => app.Services.GetRequiredService<Hosts>().RemoveAsync(db, 1, "h1", null, Ct))));
         await watch.SettledAsync("h1");
@@ -66,7 +69,7 @@ public sealed class SettingsRaceTests
             return true;
         });
 
-        await RaceAsync(hold, Save, Save);
+        await RaceAsync(app, hold, Save, Save);
 
         Assert.Equal(1, await RowsAsync(app, HostWirings.AddressesKey("h1")));
     }
@@ -80,21 +83,48 @@ public sealed class SettingsRaceTests
         var certificates = app.Services.GetRequiredService<HomePortCertificates>();
         Task Save() => certificates.SetTestModeAsync(true, EngineHarness.Admin, Ct);
 
-        await RaceAsync(hold, Save, Save);
+        await RaceAsync(app, hold, Save, Save);
 
         Assert.Equal(1, await RowsAsync(app, HomePortCertificates.TestModeKey));
     }
 
-    private static async Task RaceAsync(HoldFirstInsert hold, Func<Task> first, Func<Task> second)
+    private static async Task RaceAsync(
+        WebApplicationFactory<Program> app, HoldFirstInsert hold, Func<Task> first, Func<Task> second)
     {
         var one = Task.Run(first, Ct);
-        await hold.Reached.WaitAsync(TimeSpan.FromSeconds(30), Ct);
-        var two = Task.Run(second, Ct);
-        // Held out by the write lock, the second can't finish yet; without one it does, well within this.
-        await Task.WhenAny(two, Task.Delay(TimeSpan.FromSeconds(2), Ct));
-        hold.Release();
-        await Task.WhenAll(one, two);
+        await hold.Reached.WaitAsync(Patience, Ct);
+        var two = hold.RunSecond(second);
+        var locked = await WriteLockHeldAsync(app);
+        try
+        {
+            // Nothing holds the second out without the lock, so it finishes while the first still waits.
+            await (locked ? hold.SecondAskedForLock : two).WaitAsync(Patience, Ct);
+        }
+        finally
+        {
+            hold.Release();
+        }
+
+        await Task.WhenAll(one, two).WaitAsync(Patience, Ct);
+        Assert.False(locked && hold.SecondGotLockEarly);
     }
+
+    // Asks for the write lock on a connection of its own, giving up after a second.
+    private static Task<bool> WriteLockHeldAsync(WebApplicationFactory<Program> app) => AgentTestHost.WithDbAsync(app, async db =>
+    {
+        var options = new SqliteConnectionStringBuilder(db.Database.GetConnectionString()) { DefaultTimeout = 1, Pooling = false };
+        await using var connection = new SqliteConnection(options.ToString());
+        await connection.OpenAsync(Ct);
+        try
+        {
+            await using var transaction = connection.BeginTransaction();
+            return false;
+        }
+        catch (SqliteException e) when (e.SqliteErrorCode == 5)
+        {
+            return true;
+        }
+    });
 
     private static async Task<WebApplicationFactory<Program>> StartAsync(RiggingFactory factory, HoldFirstInsert hold)
     {
@@ -120,16 +150,31 @@ public sealed class SettingsRaceTests
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    // Stops the first save that adds the row, after its context has read that there's none.
-    private sealed class HoldFirstInsert(string key) : SaveChangesInterceptor
+    // Stops the first save that adds the row, after its context has read that there's none, and watches the second
+    // writer ask for the write lock.
+    private sealed class HoldFirstInsert(string key) : SaveChangesInterceptor, IDbTransactionInterceptor
     {
         private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly AsyncLocal<bool> _second = new();
         private int _held;
 
         public Task Reached => _reached.Task;
 
+        public Task SecondAskedForLock => _asked.Task;
+
+        public bool SecondGotLockEarly { get; private set; }
+
         public void Release() => _release.TrySetResult();
+
+        public Task RunSecond(Func<Task> second) => Task.Run(
+            () =>
+            {
+                _second.Value = true;
+                return second();
+            },
+            Ct);
 
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
@@ -143,5 +188,27 @@ public sealed class SettingsRaceTests
 
             return result;
         }
+
+        public ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (_second.Value)
+            {
+                _asked.TrySetResult();
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        public ValueTask<DbTransaction> TransactionStartedAsync(
+            DbConnection connection, TransactionEndEventData eventData, DbTransaction result,
+            CancellationToken cancellationToken = default)
+        {
+            SecondGotLockEarly |= _second.Value && !_release.Task.IsCompleted;
+            return ValueTask.FromResult(result);
+        }
     }
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 }
