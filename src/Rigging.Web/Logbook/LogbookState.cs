@@ -122,6 +122,12 @@ internal sealed class LogbookPairing
 
     public bool Approved { get; set; }
 
+    /// <summary>
+    /// Who asked for a disconnect that's decided and not yet finished. It's saved before HomePort hears of it, and from
+    /// then on the disconnect is carried out, whatever interrupts it.
+    /// </summary>
+    public string? DisconnectingBy { get; set; }
+
     /// <summary>The last audit entry turned into events.</summary>
     public long AuditCheckpoint { get; set; }
 

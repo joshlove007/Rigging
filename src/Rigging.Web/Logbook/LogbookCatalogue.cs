@@ -91,7 +91,7 @@ internal static partial class LogbookCatalogue
     private static bool Change(JsonElement value) => One(value, "added", "changed", "removed");
 
     private static bool Name(JsonElement value) =>
-        LogbookJson.Text(value) is { Length: > 0 } text && text.EnumerateRunes().Count() <= 64;
+        LogbookJson.Text(value) is { Length: > 0 } text && text.EnumerateRunes().Count() <= 64 && LogbookParser.IsPlain(text);
 
     private static bool Optional(Dictionary<string, JsonElement> members, string name) =>
         !members.TryGetValue(name, out var value) || Name(value);

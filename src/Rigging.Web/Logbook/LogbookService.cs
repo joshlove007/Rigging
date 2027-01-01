@@ -151,8 +151,17 @@ internal sealed partial class LogbookService(
     public async Task TickAsync(CancellationToken ct)
     {
         // Never paired: nothing to do, and nothing written.
-        if (await ReadPairingAsync(ct) is null)
+        if (await ReadPairingAsync(ct) is not { } paired)
         {
+            return;
+        }
+
+        // A disconnect that was decided and then interrupted (a restart, an error) is finished, not undone.
+        if (paired.DisconnectingBy is { } by)
+        {
+            await LockedAsync((db, state) => state.Pairing?.DisconnectingBy is null
+                ? Task.FromResult(new LogbookDisconnect(true))
+                : FinishDisconnectAsync(db, state, new Actor(by), goodbyeLost: false), ct);
             return;
         }
 
@@ -610,7 +619,7 @@ internal sealed partial class LogbookService(
         }
     }
 
-    private async Task SendHeartbeatAsync(
+    private async Task<bool> SendHeartbeatAsync(
         RiggingDb db, LogbookState state, LogbookPairing pairing, Uri intake, string token, CancellationToken ct)
     {
         var queued = await db.LogbookOutbox.CountAsync(ct);
@@ -619,7 +628,7 @@ internal sealed partial class LogbookService(
             || keys.Sign(pairing.KeyId, LogbookKeys.EventTag, body.Bytes) is not { } signature)
         {
             KeyLost(pairing);
-            return;
+            return false;
         }
 
         var answer = await client.SendEventAsync(intake, token, body.Bytes, signature, ct);
@@ -630,6 +639,9 @@ internal sealed partial class LogbookService(
         {
             _heartbeatTimeRefused = false;
             state.Losses.TooOld = 0;
+            // Any accepted event ends the wait before the next loss report (section 3). Retry-After isn't touched.
+            state.Losses.BackoffHours = 0;
+            state.Losses.NotBefore = 0;
             pairing.LastAcceptedAt = time.GetUtcNow();
             Resume(pairing);
         }
@@ -653,6 +665,7 @@ internal sealed partial class LogbookService(
         }
 
         await AuditRevokedAsync(db, pairing);
+        return Accepted(answer);
     }
 
     // ---- Pairing ----
@@ -889,17 +902,19 @@ internal sealed partial class LogbookService(
 
     private void ResetSchedule()
     {
-        (_holdUntil, _heartbeatAt, _statusAt, _registerAt, _probeAt, _criticalAt, _formatAt) = (0, 0, 0, 0, 0, 0, 0);
+        // A Retry-After belonged to the pairing that's being replaced or removed.
+        (_holdUntil, _askedUntil, _heartbeatAt, _statusAt, _registerAt, _probeAt, _criticalAt, _formatAt) = (0, 0, 0, 0, 0, 0, 0, 0);
         _backoff = 0;
         _unreachableSince = null;
         _heartbeatTimeRefused = false;
     }
 
     /// <summary>
-    /// Disconnect (C5 §6.3): sends every waiting critical event first, and only then the disconnect event, so HomePort
-    /// never hears of a disconnect that doesn't happen. If HomePort doesn't take them all within about a minute, says how
-    /// many would be lost and stays paired unless <paramref name="confirmLoss"/>. Then revokes the token and deletes the
-    /// keys, the token and the queue.
+    /// Disconnect (C5 §6.3), in two parts. First every waiting critical event is sent; if HomePort doesn't take them all
+    /// within about a minute, or doesn't take a heartbeat now, it says how many would be lost and stays paired unless
+    /// <paramref name="confirmLoss"/>. Then the disconnect is decided and saved, and only then is HomePort told, so it
+    /// never hears of a disconnect that doesn't happen. From there it's always finished: the token is revoked and the
+    /// keys, the token and the queue are deleted.
     /// </summary>
     public async Task<LogbookDisconnect> DisconnectAsync(bool confirmLoss, Actor actor, CancellationToken ct)
     {
@@ -914,6 +929,11 @@ internal sealed partial class LogbookService(
                 return new LogbookDisconnect(true);
             }
 
+            if (pairing.DisconnectingBy is not null)
+            {
+                return await FinishDisconnectAsync(db, state, actor, goodbyeLost: false);
+            }
+
             var token = await ReadTokenAsync(db, ct);
             var intake = Uri.TryCreate(pairing.IntakeUrl, UriKind.Absolute, out var url) ? url : null;
             var canSend = token is not null && intake is not null && pairing is { Approved: true, Pause: LogbookPause.None };
@@ -926,34 +946,26 @@ internal sealed partial class LogbookService(
                 await DrainAsync(db, state, pairing, intake!, token!, ct);
             }
 
-            var sayGoodbye = pairing.Approved && pairing.Phase != LogbookPhase.Revoked;
-            var waiting = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct);
-            if (waiting > 0 && !confirmLoss)
+            var sayGoodbye = pairing is { Approved: true } && pairing.Phase != LogbookPhase.Revoked;
+            // The goodbye is worth sending only if HomePort takes events from Rigging right now.
+            var ready = sayGoodbye && canSend && pairing.Pause == LogbookPause.None && Clock >= _askedUntil
+                && await SendHeartbeatAsync(db, state, pairing, intake!, token!, ct);
+            var unsent = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct) + (sayGoodbye && !ready ? 1 : 0);
+            if (unsent > 0 && !confirmLoss)
             {
-                return new LogbookDisconnect(false, waiting + (sayGoodbye ? 1 : 0));
+                return new LogbookDisconnect(false, unsent);
             }
 
-            var told = false;
-            if (sayGoodbye)
-            {
-                // From here a closed page changes nothing.
-                ct.ThrowIfCancellationRequested();
-                told = canSend && pairing.Pause == LogbookPause.None && Clock >= _askedUntil
-                    && await SayGoodbyeAsync(db, state, pairing, intake!, token!, actor);
-                if (!told && !confirmLoss)
-                {
-                    return new LogbookDisconnect(false, 1);
-                }
-            }
-
-            return await FinishDisconnectAsync(db, state, token, intake, actor, goodbyeLost: sayGoodbye && !told);
+            ct.ThrowIfCancellationRequested();
+            pairing.DisconnectingBy = actor.Name;
+            await SaveAsync(db, state, CancellationToken.None);
+            var told = ready && await SayGoodbyeAsync(state, pairing, intake!, token!, actor);
+            return await FinishDisconnectAsync(db, state, actor, goodbyeLost: sayGoodbye && !told);
         }, ct);
     }
 
-    // "disconnected" is sent directly, never queued: an abandoned disconnect (a closed page, a restart, an error) must
-    // leave nothing that a later round would send.
-    private async Task<bool> SayGoodbyeAsync(
-        RiggingDb db, LogbookState state, LogbookPairing pairing, Uri intake, string token, Actor actor)
+    // Sent once and directly, never queued, and only after the disconnect is decided.
+    private async Task<bool> SayGoodbyeAsync(LogbookState state, LogbookPairing pairing, Uri intake, string token, Actor actor)
     {
         var draft = LogbookDraft.Important(LogbookCatalogue.LogbookChanged, "rigging", ("change", "disconnected"),
             ("keyId", pairing.KeyId), ("by", LogbookBuilder.Name(ByName(actor.Name))), ("link", "/settings/portals"));
@@ -965,23 +977,15 @@ internal sealed partial class LogbookService(
 
         var answer = await client.SendEventAsync(intake, token, body.Bytes, signature, CancellationToken.None);
         Note(answer);
-        if (Accepted(answer))
-        {
-            pairing.LastAcceptedAt = time.GetUtcNow();
-            return true;
-        }
-
-        Refused(pairing, answer);
-        await AuditRevokedAsync(db, pairing);
-        return false;
+        return Accepted(answer);
     }
 
-    // Past the point of no return, so nothing here is cancelled: the token is revoked and everything goes.
-    private async Task<LogbookDisconnect> FinishDisconnectAsync(
-        RiggingDb db, LogbookState state, string? token, Uri? intake, Actor actor, bool goodbyeLost)
+    // Decided, so nothing here is cancelled: the token is revoked and everything goes.
+    private async Task<LogbookDisconnect> FinishDisconnectAsync(RiggingDb db, LogbookState state, Actor actor, bool goodbyeLost)
     {
         var none = CancellationToken.None;
-        var revoked = token is not null && intake is not null
+        var intake = Uri.TryCreate(state.Pairing?.IntakeUrl, UriKind.Absolute, out var url) ? url : null;
+        var revoked = await ReadTokenAsync(db, none) is { } token && intake is not null
             && (await client.RevokeOwnTokenAsync(intake, token, none)).Status == HttpStatusCode.NoContent;
 
         db.ChangeTracker.Clear();
@@ -1002,7 +1006,7 @@ internal sealed partial class LogbookService(
         if (unsent > 0)
         {
             Audit(db, actor.Name, LostAction,
-                string.Create(CultureInfo.InvariantCulture, $"{unsent} important events never reached HomePort, confirmed"), actor.Address);
+                string.Create(CultureInfo.InvariantCulture, $"{unsent} important events never reached HomePort"), actor.Address);
         }
 
         state.Pairing = null;

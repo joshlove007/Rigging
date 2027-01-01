@@ -258,22 +258,91 @@ public sealed class LogbookSenderTests
     }
 
     [Fact]
-    public async Task A_disconnect_that_fails_part_way_leaves_nothing_saying_disconnected()
+    public async Task An_interrupted_disconnect_is_finished_after_a_restart()
     {
         await using var h = await CreateAsync();
         await h.ApproveAsync();
-        var broken = true;
-        h.HomePort.Answer = r => broken && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.LogbookChanged
-            ? throw new InvalidOperationException("stopped") : null;
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.LogbookChanged
+            ? throw new InvalidOperationException("the process stops here") : null;
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct));
-        broken = false;
+        Assert.Equal(Alex.Name, (await h.StateAsync()).Pairing!.DisconnectingBy);
         h.Restart();
-        await h.TickAsync(TimeSpan.FromHours(1));
+        h.HomePort.Requests.Clear();
+        await h.TickAsync();
 
+        Assert.Null((await h.StateAsync()).Pairing);
         Assert.Empty(await h.OutboxAsync());
-        Assert.DoesNotContain(h.HomePort.AcceptedEvents(), r => r.Type == LogbookCatalogue.LogbookChanged);
-        Assert.NotNull((await h.StateAsync()).Pairing);
+        Assert.Equal("DELETE", Assert.Single(h.HomePort.Requests).Method);
+        Assert.Contains(LogbookService.DisconnectedAction, await h.AuditAsync());
+    }
+
+    [Fact]
+    public async Task A_goodbye_whose_answer_is_lost_still_disconnects()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.LogbookChanged
+            ? (504, null, null) : null;
+
+        var result = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+
+        Assert.Equal(new LogbookDisconnect(true, 1, true), result);
+        Assert.Null((await h.StateAsync()).Pairing);
+        Assert.Contains(LogbookService.LostAction, await h.AuditAsync());
+    }
+
+    [Fact]
+    public async Task A_Retry_After_ends_with_the_pairing_it_was_said_to()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? (429, "rate-limited", 3600) : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+        Assert.True((await h.Service.DisconnectAsync(confirmLoss: true, Alex, Ct)).Done);
+        h.HomePort.Answer = null;
+        h.HomePort.State = "pending";
+        await h.ApproveAsync();
+
+        h.Queue(Admin());
+        await h.TickAsync();
+
+        Assert.Single(h.HomePort.AcceptedEvents(), r => r.Type == LogbookCatalogue.AdminChanged);
+    }
+
+    [Fact]
+    public async Task An_accepted_heartbeat_ends_the_wait_before_the_next_loss_report()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var refusing = true;
+        h.HomePort.Answer = r => refusing && r.Path.EndsWith("/events", StringComparison.Ordinal)
+            && r.Type != LogbookEnvelope.HeartbeatType ? (400, "invalid-envelope", null) : null;
+        h.Queue(Ordinary());
+        await h.TickAsync();
+        await h.TickAsync(TimeSpan.FromMinutes(1));
+        Assert.Equal(1, (await h.StateAsync()).Losses.BackoffHours);
+        refusing = false;
+
+        await h.TickAsync(TimeSpan.FromMinutes(15));
+        await h.TickAsync();
+
+        Assert.Single(h.HomePort.AcceptedEvents(), r => r.Type == LogbookEnvelope.DroppedType);
+    }
+
+    [Theory]
+    [InlineData("two\nlines")]
+    [InlineData(" padded")]
+    [InlineData("padded ")]
+    [InlineData("turned\u202Eround")]
+    public void A_name_that_is_not_plain_text_does_not_pass_the_catalogue(string name)
+    {
+        var source = "rigging://" + new string('0', 32);
+
+        Assert.Null(LogbookBuilder.Build(Admin(name), source, DateTimeOffset.UnixEpoch.AddYears(57)));
+        Assert.NotNull(LogbookBuilder.Build(Admin("plain name"), source, DateTimeOffset.UnixEpoch.AddYears(57)));
     }
 
     [Fact]
@@ -476,8 +545,8 @@ public sealed class LogbookSenderTests
     {
         await using var h = await CreateAsync();
         await h.ApproveAsync();
-        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type != LogbookEnvelope.HeartbeatType
-            ? (400, "invalid-envelope", null) : null;
+        // As with a slow clock: heartbeats are refused too, so nothing resets the wait.
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) ? (400, "too-old", null) : null;
         h.Queue(Ordinary());
         await h.TickAsync();
         await h.TickAsync(TimeSpan.FromSeconds(5));
@@ -618,7 +687,7 @@ public sealed class LogbookSenderTests
 
         var asked = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
 
-        Assert.Equal(new LogbookDisconnect(false, 2), asked);
+        Assert.Equal(new LogbookDisconnect(false, 1), asked);
         Assert.DoesNotContain(h.HomePort.Events, r => r.Type == LogbookCatalogue.LogbookChanged);
 
         // The clock is right again: the set-aside event is tried, and the goodbye follows it.

@@ -205,10 +205,13 @@ machine). The page shows:
   (`source-unregistered`, `already-registered`, `key-reused` or `source-taken`), a source or key disagreement, a
   request-format problem (`415`), the clock-health warning, and "HomePort unreachable" (section 3);
 - "Disconnect" (C5 §6.3), which deletes the keys, the token and the outbox, but only after the critical events are dealt
-  with. First Rigging releases any held A/B events without `delivered` and sends every queued `critical` event. Only
-  then does it send its own `io.rigging.logbook.changed.v1` (`change: "disconnected"`, exception A), directly and never
-  queued, so an abandoned attempt can't announce a disconnect later. It deletes once HomePort has accepted or refused
-  each of them for good. If HomePort doesn't take them within about a minute (no answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
+  with. First Rigging releases any held A/B events without `delivered`, sends every queued `critical` event, and then a
+  heartbeat, to see that HomePort takes events now. Only then is the disconnect decided: Rigging saves that it's under
+  way, sends its own `io.rigging.logbook.changed.v1` (`change: "disconnected"`, exception A) once, directly and never
+  queued, and finishes whatever happens, after a restart too. So HomePort never hears of a disconnect that doesn't
+  happen; if that last event doesn't arrive it counts as a loss, and revoking the token tells HomePort anyway. Rigging
+  deletes once HomePort has accepted or refused each queued event for good. If HomePort doesn't take them within about a
+  minute (no answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
   after the admin confirms; those count as losses and the confirmation is audited. This is the only way Rigging gives up
   a `critical` event other than a refusal for good. Last, before deleting its token, Rigging revokes it with
   `DELETE /api/admin/v1/logbook/sources/me` (C5 §5.8), which ends the registration and frees the `source` for a new
@@ -567,8 +570,9 @@ own character or credential check. Its notifications, email included, carry noth
     `critical: "integration"` and `delivered` is accepted; the vectors' wrong `critical` values, a `critical` on a
     `warning`, a known A/B type without it, a non-A/B type with it and a known channel-change type with `delivered` are
     all refused by Rigging's parser;
-  - "Disconnect" releases held A/B events, sends every critical event and only then `logbook.changed` (`disconnected`,
-    never queued), and deletes once each is accepted or refused; with HomePort down it asks the admin, keeps everything until
+  - "Disconnect" releases held A/B events and sends every critical event and a heartbeat, then saves that it's under way
+    and only then sends `logbook.changed` (`disconnected`, once, never queued); interrupted there, it's finished after a
+    restart; it deletes once each queued event is accepted or refused; with HomePort down it asks the admin, keeps everything until
     confirmed, and counts the confirmed ones as losses; it then revokes its token with `DELETE /logbook/sources/me` and
     a `204` lets a new pairing of the same `source` succeed (no `source-taken`); after any other answer, Settings tells
     the admin to check the token in HomePort; "Deliver routine alerts myself as well" is off by default, and when on,
