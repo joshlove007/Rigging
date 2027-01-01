@@ -28,6 +28,8 @@
     <None Include="Api\dock-app.schema.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\proxy-rules\*.rules;..\proxy-rules\add-host-proxy.sh" LinkBase="proxy-rules" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\vectors\ownwaters-sign-in-vectors.json" Link="vectors\ownwaters-sign-in-vectors.json" CopyToOutputDirectory="PreserveNewest" />
+    <!-- HomePort's Logbook vectors, copied unchanged from its docs/vectors/events-v1.json. -->
+    <None Include="..\vectors\homeport-logbook-events-v1.json" Link="vectors\homeport-logbook-events-v1.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

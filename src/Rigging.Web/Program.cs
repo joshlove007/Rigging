@@ -25,6 +25,7 @@ builder.AddExpiry();
 builder.AddCertificates();
 builder.AddBackups();
 builder.AddAlerts();
+builder.AddLogbook();
 builder.AddImageUpdates();
 builder.AddRiggingWeb();
 builder.AddRiggingApi();

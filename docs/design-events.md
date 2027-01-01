@@ -7,6 +7,11 @@ repo (merged in HomePort #184 as 850ead7), with the pairing word list at HomePor
 the test vectors at `docs/vectors/events-v1.json` (added with intake). HomePort also owns monitoring, alerts and
 delivery (email); what it stores, shows or sends is its call.
 
+**Built so far:** the sender itself, in `src/Rigging.Web/Logbook/`: the strict parser, event keys, the outbox, delivery
+with C5 §4's answers, heartbeats, loss reports, pairing and Disconnect. Nothing raises events or shows settings yet, so
+it does nothing until a pairing exists. Events from Rigging's own records and the settings card come next; rotation,
+`delivered` with its fallback, and the routine events after that. Until then no event carries `delivered`.
+
 This doc is Rigging's side: its `io.rigging.*.v1` types and data shapes, the redaction of untrusted text, the outbox
 (retries, eviction and losses), the per-event fallback and the direct + Logbook types, key storage and the settings
 UI. Section 1 sums up the C5 rules Rigging relies on, with C5's section numbers, so this doc reads on its own. C5 is
@@ -183,12 +188,16 @@ the owner of the request's token. It gives its signer the body of each valid cas
 the `keyid`, the header's form and that the signature verifies (not that it equals the vector's). It also runs the
 `links` and `untrusted` lists. Vector headers are name/value pairs, so repeated or reordered headers can be expressed.
 If HomePort's file doesn't have Rigging's `io.rigging.*` types, Rigging adds them in a follow-up PR to HomePort.
+The copy is `tests/vectors/homeport-logbook-events-v1.json`, from HomePort commit
+94f19034dbda23ce06edda5055738982ab72c3dc; the test pins its SHA-256.
 
 
 ## 2. Pairing, keys and the settings UI
 
 **Settings, HomePort, "Send events"** is where the admin pastes the `logbook:write` token. Rigging stores it
-encrypted, like the read token, and registers. The page shows:
+encrypted, like the read token, and registers. The intake address is saved with the token, and the token is only ever
+sent there: `https`, or plain `http` only to a one-word name or a loopback address (a private Docker network or the same
+machine). The page shows:
 
 - the six words, to compare with HomePort's approval page;
 - the registration's state (pending, approved or revoked);
@@ -196,10 +205,16 @@ encrypted, like the read token, and registers. The page shows:
   (`source-unregistered`, `already-registered`, `key-reused` or `source-taken`), a source or key disagreement, a
   request-format problem (`415`), the clock-health warning, and "HomePort unreachable" (section 3);
 - "Disconnect" (C5 §6.3), which deletes the keys, the token and the outbox, but only after the critical events are dealt
-  with. First Rigging releases any held A/B events without `delivered`, queues its own `io.rigging.logbook.changed.v1`
-  (`change: "disconnected"`, exception A), and sends every queued `critical` event before anything else. It deletes once
-  HomePort has accepted or refused each of them for good. If HomePort doesn't take them within about a minute (no
-  answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
+  with. First Rigging releases any held A/B events without `delivered`, sends every queued `critical` event, and then a
+  heartbeat, which only settles whether to ask the admin first. Then the disconnect is decided and final: Rigging saves
+  that it's under way together with the built `io.rigging.logbook.changed.v1` (`change: "disconnected"`, exception A),
+  sends those bytes directly (never through the outbox) with backoff for about a minute, and finishes whatever happens,
+  after a restart too. So HomePort never hears of a disconnect that doesn't happen.
+  **One departure from C5 §6.3 and §7.3:** if HomePort doesn't take that last event within that minute (it went away
+  just after answering the heartbeat, or the disconnect was already confirmed), Rigging counts and audits it as lost and
+  still disconnects, without asking again. HomePort raises no alert of its own for a token revoking itself, so its admins
+  then don't hear of that disconnect from HomePort. Rigging deletes once HomePort has accepted or refused each queued
+  event for good. If HomePort doesn't take them within about a minute (no answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
   after the admin confirms; those count as losses and the confirmation is audited. This is the only way Rigging gives up
   a `critical` event other than a refusal for good. Last, before deleting its token, Rigging revokes it with
   `DELETE /api/admin/v1/logbook/sources/me` (C5 §5.8), which ends the registration and frees the `source` for a new
@@ -259,7 +274,7 @@ queued body is adding `delivered` (fallback, below), which keeps the `id`; an A/
 released after its hold-back (fallback, below). The age limit and the 10-minute fallback use `enqueuedAt` on that clock,
 never the wall clock or the event's `time`. One sender drains the outbox, one request at a time, with C5 §4's backoff:
 from 2 s, doubling up to 5 minutes, each wait a random time between half and all of the step, and a longer `Retry-After`
-honoured. "No answer" means a connection failure, or no complete answer within 30 seconds. "Paused" means Rigging sends
+honoured, up to 1 hour (HomePort asks for minutes, so a longer one is wrong). "No answer" means a connection failure, or no complete answer within 30 seconds. "Paused" means Rigging sends
 no events, heartbeats or rotations, keeps everything queued, and shows the problem in Settings.
 
 - Capacity: 2,000 entries; age limit: 7 days by `enqueuedAt`, removed oldest first. Both apply to ordinary events only:
@@ -558,8 +573,10 @@ own character or credential check. Its notifications, email included, carry noth
     `critical: "integration"` and `delivered` is accepted; the vectors' wrong `critical` values, a `critical` on a
     `warning`, a known A/B type without it, a non-A/B type with it and a known channel-change type with `delivered` are
     all refused by Rigging's parser;
-  - "Disconnect" releases held A/B events, queues `logbook.changed` (`disconnected`), sends every critical event first
-    and deletes once each is accepted or refused; with HomePort down it asks the admin, keeps everything until
+  - "Disconnect" releases held A/B events and sends every critical event and a heartbeat, then saves that it's under way
+    with the built `logbook.changed` (`disconnected`) and only then sends it, the same bytes with backoff for about a
+    minute, never queued; interrupted there, it's finished after a restart; one not taken is counted and audited; it
+    deletes once each queued event is accepted or refused; with HomePort down it asks the admin, keeps everything until
     confirmed, and counts the confirmed ones as losses; it then revokes its token with `DELETE /logbook/sources/me` and
     a `204` lets a new pairing of the same `source` succeed (no `source-taken`); after any other answer, Settings tells
     the admin to check the token in HomePort; "Deliver routine alerts myself as well" is off by default, and when on,
