@@ -46,7 +46,8 @@ internal static class FramedSignIn
 
     /// <summary>
     /// The "you're signed out" page, safe to frame (the caller sends a framable CSP): a link that opens sign-in, then
-    /// <paramref name="returnUrl"/>, in a new tab. Also the Dock start page's answer to a signed-out visitor.
+    /// <paramref name="returnUrl"/>, in a new tab. Also the Dock start page's answer to a signed-out visitor. Once the
+    /// person has signed in there, js/signed-out.js loads <paramref name="returnUrl"/> here, so nothing needs a reload.
     /// </summary>
     public static Task WriteNoticeAsync(HttpContext context, string? returnUrl)
     {
@@ -54,12 +55,32 @@ internal static class FramedSignIn
         response.Headers.CacheControl = "no-store";
         response.ContentType = "text/html; charset=utf-8";
         var signIn = HtmlEncoder.Default.Encode(SignInPaths.SignInFor(returnUrl));
+        var back = HtmlEncoder.Default.Encode(FramableReturn(returnUrl, context.RequestServices.GetRequiredService<HostingSettings>()));
         return response.WriteAsync(
             StaticSignInPage.Html("Sign in · Rigging",
                 "<h1>You're signed out</h1>" +
                 "<p class=\"rg-signin-intro\">For your safety, Rigging's sign-in page only opens on its own, never inside another site.</p>" +
                 $"<a class=\"rg-button rg-button-link\" href=\"{signIn}\" target=\"_blank\" rel=\"noopener\">{LinkText}</a>" +
-                "<p class=\"rg-signin-links\">Then come back here and reload.</p>"),
+                "<p class=\"rg-signin-links\"><span>Then come back here: this page carries on by itself. " +
+                $"If it doesn't, <a id=\"rg-carry-on\" href=\"{back}\">reload it</a>.</span></p>",
+                head: "<script type=\"module\" src=\"/js/signed-out.js\"></script>"),
             context.RequestAborted);
+    }
+
+    /// <summary>
+    /// What js/signed-out.js loads into the frame: <paramref name="returnUrl"/>, or the overview when the browser could
+    /// refuse to frame it there, which would leave the frame dead. The server can't tell which site is framing, so a
+    /// full-app page counts whenever some site may frame Rigging without it. Never a sign-in page (LocalOrHome): those
+    /// answer signed out too.
+    /// </summary>
+    private static string FramableReturn(string? returnUrl, HostingSettings hosting)
+    {
+        var local = SignInPaths.LocalOrHome(returnUrl);
+        var path = PathString.FromUriComponent(local.Split('?')[0]);
+        bool Under(string[] paths) => paths.Any(p => path.StartsWithSegments(p, StringComparison.OrdinalIgnoreCase));
+        return Under(SecurityHeaders.TopLevelOnlyPaths) ||
+               (hosting.FullAppAncestors != hosting.FrameAncestors && Under(SecurityHeaders.FullAppPaths))
+            ? "/"
+            : local;
     }
 }

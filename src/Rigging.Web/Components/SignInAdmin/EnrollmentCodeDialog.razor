@@ -1,0 +1,24 @@
+@* A new admin's enrollment code, with a Copy button and what they do with it. Shown once (UsersPage.OneTimeSecret). *@
+
+<MudDialog>
+    <DialogContent>
+        <p class="mb-3">@Done</p>
+        <CopyBox Value="@Code" Label="Enrollment code" />
+        <EnrollmentSteps />
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => Dialog.Close())">I've noted it</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter]
+    private IMudDialogInstance Dialog { get; set; } = default!;
+
+    /// <summary>What was done, such as "Created admin alex."</summary>
+    [Parameter, EditorRequired]
+    public string Done { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string Code { get; set; } = "";
+}

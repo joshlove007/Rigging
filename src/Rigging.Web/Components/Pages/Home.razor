@@ -44,6 +44,7 @@ else if (_hosts.Count == 0)
             <li><strong>Add a host.</strong> Run one command on your Docker machine; its containers show up here.</li>
             <li><strong>Connect HomePort.</strong> Rigging then knows each app's web address and who can open it.</li>
             <li><strong>Rig an app.</strong> One button gives it a web address, a sign-in and a HomePort tab.</li>
+            <li><strong>Save the host's recovery key.</strong> Once a host keeps a password or API key, it makes one. It's the only way to get them back on a rebuilt machine, so Overview reminds you until it's saved.</li>
         </ol>
         <div class="rg-actions">
             <MudButton Href="/hosts" Variant="Variant.Filled" Color="Color.Primary">Add a host</MudButton>
@@ -330,7 +331,7 @@ else
 
     /// <summary>
     /// A locked or damaged secret store, as a red item: its connections can't use their secrets, and on their own pages
-    /// that would look like a missing key.
+    /// that would look like a missing key. A recovery key nobody has saved yet is a warning until someone has.
     /// </summary>
     internal static IReadOnlyList<Issue> StoreIssues(IEnumerable<Rigging.Web.Expiry.HostStore> stores) =>
     [
@@ -342,6 +343,10 @@ else
             Rigging.Contracts.SecretStoreStates.Damaged => new Issue(Tone.Bad, $"The secret store on {s.HostName} is damaged",
                 "It won't open, so its connections can't use their secrets. Restore the agent's state folder from a backup.",
                 $"{Links.Host(s.HostId)}#secrets", "Open the host"),
+            Rigging.Contracts.SecretStoreStates.Open when s.Store.RecoveryKeyPending => new Issue(Tone.Warn,
+                $"The recovery key for {s.HostName} isn't saved",
+                "Without it, the passwords and API keys kept on this host are lost if it's rebuilt.",
+                $"{Links.Host(s.HostId)}#secrets", "Save it"),
             _ => null,
         }).OfType<Issue>(),
     ];

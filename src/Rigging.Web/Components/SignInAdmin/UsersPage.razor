@@ -189,12 +189,19 @@
         Rigging.Web.Framing.FramedSubmit.Demand();
         var output = new StringWriter();
         var error = new StringWriter();
-        var code = await change(new AdminCli.Session(db, Settings, output, error, actor), db);
+        var session = new AdminCli.Session(db, Settings, output, error, actor);
+        var code = await change(session, db);
         var message = (code == 0 ? output : error).ToString().Trim();
-        if (message.Contains("enrollment code", StringComparison.Ordinal))
+        if (code == 0 && session.Enrollment is { } made)
         {
             // Shown once, so in a dialog that stays until it's read: no Escape, no click outside.
-            await Dialogs.ShowMessageBoxAsync("Done", message, yesText: "I've noted it", options: OneTimeSecret);
+            var parameters = new DialogParameters<EnrollmentCodeDialog>
+            {
+                { d => d.Done, message.Replace(made.Sentence, string.Empty, StringComparison.Ordinal).Trim() },
+                { d => d.Code, made.Code },
+            };
+            var dialog = await Dialogs.ShowAsync<EnrollmentCodeDialog>("Enrollment code", parameters, OneTimeSecret);
+            await dialog.Result;
         }
         else
         {

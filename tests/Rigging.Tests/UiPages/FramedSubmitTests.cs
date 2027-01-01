@@ -286,6 +286,8 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         // The page's RemoveAsync asks first.
         ["CaddyPanel.razor"] = ["() => OnRemove.InvokeAsync(edge)"],
         ["CopyBox.razor"] = ["CopyAsync"],
+        // The code is already made; this only closes it.
+        ["EnrollmentCodeDialog.razor"] = ["@(() => Dialog.Close())"],
         // Asks the server whether the sign-in window confirmed; Cancel closes.
         ["ConfirmItsYouDialog.razor"] = ["() => Dialog.Cancel()", "Check"],
         // Picks on the screen only; Save is the submit.

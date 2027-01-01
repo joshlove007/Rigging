@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
@@ -101,6 +102,11 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
         Assert.Contains(FramedSignIn.LinkText, page, StringComparison.Ordinal);
         Assert.Contains("href=\"/signin?returnUrl=%2Fapps\" target=\"_blank\"", page, StringComparison.Ordinal);
         Assert.DoesNotContain("type=\"password\"", page, StringComparison.Ordinal);
+        // UX-046: the page carries on by itself once signed in, from the address it was asked to come back to.
+        Assert.Contains("id=\"rg-carry-on\" href=\"/apps\"", page, StringComparison.Ordinal);
+        Assert.Contains("<script type=\"module\" src=\"/js/signed-out.js\"></script>", page, StringComparison.Ordinal);
+        using var script = await client.GetAsync(new Uri("/js/signed-out.js", UriKind.Relative), Ct);
+        Assert.Equal(HttpStatusCode.OK, script.StatusCode);
         Assert.EndsWith("frame-ancestors https://homeport.example.com", Header(response, "Content-Security-Policy"), StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("X-Frame-Options"));
         using var css = await client.GetAsync(new Uri("/app.css", UriKind.Relative), Ct);
@@ -110,6 +116,40 @@ public sealed class SecurityHeadersTests(RiggingFactory factory) : IClassFixture
         using var topLevel = await client.GetAsync(new Uri("/signin?returnUrl=%2Fapps", UriKind.Relative), Ct);
         Assert.Contains("type=\"password\"", await topLevel.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         Assert.EndsWith("frame-ancestors 'none'", Header(topLevel, "Content-Security-Policy"), StringComparison.Ordinal);
+    }
+
+    // UX-046: what the signed-out page carries on into has to be a page the browser will frame.
+    [Theory]
+    [InlineData("/apps?q=a", false, "/apps?q=a")]
+    [InlineData("/settings/address", false, "/")]
+    [InlineData("/Settings/Address/", false, "/")]
+    [InlineData("/connect/dock?origin=https%3A%2F%2Fhomeport.example.com", false, "/")]
+    [InlineData("/settings/users", false, "/settings/users")]
+    [InlineData("/settings/users", true, "/")]
+    [InlineData("/account", true, "/")]
+    [InlineData("/SETTINGS/Sign-In/entra?x=1", true, "/")]
+    [InlineData("/apps", true, "/apps")]
+    public async Task The_framed_notice_never_carries_on_into_a_page_that_refuses_the_frame(string returnUrl, bool limitedSite, string back)
+    {
+        using var framed = factory.WithWebHostBuilder(b =>
+        {
+            b.UseSetting(SecurityHeaders.FrameAncestorsSetting, "https://homeport.example.com https://wiki.example.com");
+            if (limitedSite)
+            {
+                b.UseSetting(HostingSettings.LimitedAncestorsSetting, "https://wiki.example.com");
+            }
+        });
+        using var client = framed.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        var signIn = $"/signin?returnUrl={Uri.EscapeDataString(returnUrl)}";
+        using var request = new HttpRequestMessage(HttpMethod.Get, signIn);
+        request.Headers.Add("Sec-Fetch-Dest", "iframe");
+
+        using var response = await client.SendAsync(request, Ct);
+        var page = await response.Content.ReadAsStringAsync(Ct);
+
+        Assert.Contains($"id=\"rg-carry-on\" href=\"{HtmlEncoder.Default.Encode(back)}\"", page, StringComparison.Ordinal);
+        // Signing in opens at the top level, where the address asked for is fine.
+        Assert.Contains($"href=\"{HtmlEncoder.Default.Encode(signIn)}\" target=\"_blank\"", page, StringComparison.Ordinal);
     }
 
     [Fact]

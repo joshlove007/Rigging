@@ -211,6 +211,9 @@ internal static class AdminCli
     {
         private string Actor => actor;
 
+        /// <summary>The one-time enrollment code the last change made, and the sentence of the output that holds it.</summary>
+        public (string Code, string Sentence)? Enrollment { get; private set; }
+
         public async Task<int> ChangeAsync(string name, string command)
         {
             string message;
@@ -629,8 +632,13 @@ internal static class AdminCli
         private async Task<string?> LinkedProviderAsync(int adminId) =>
             await db.AdminLinks.Where(l => l.AdminId == adminId).Select(l => l.Provider).FirstOrDefaultAsync();
 
-        private static string EnrollmentLine(Admin admin, DateTimeOffset now) =>
-            $"Their enrollment code for setting up two-factor sign-in (valid 24 hours, shown once): {EnrollmentCodes.Issue(admin, now)}";
+        private string EnrollmentLine(Admin admin, DateTimeOffset now)
+        {
+            var code = EnrollmentCodes.Issue(admin, now);
+            var sentence = $"Their enrollment code for setting up two-factor sign-in (valid 24 hours, shown once): {code}";
+            Enrollment = (code, sentence);
+            return sentence;
+        }
 
         /// <summary>A new password from the terminal (twice, hidden) or the first line of stdin; null, with a message, if unusable.</summary>
         private async Task<string?> ReadNewPasswordAsync(string name, TextReader input, Func<string, string?>? readHidden)
