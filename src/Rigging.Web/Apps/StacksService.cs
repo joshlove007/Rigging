@@ -136,8 +136,30 @@ internal sealed class StacksService(
             return new(false, ConfirmFirst);
         }
 
-        var reply = await AskAsync(hostId, AgentOps.StackSettings, args, ct);
-        await AuditAsync(hostId, actor, AgentOps.StackSettings, $"{(args.Cancel ? "cancel " : "")}{args.Kind} {args.Value}: {(reply.Ok ? "done" : "refused")}");
+        Task Audit(string outcome) =>
+            AuditAsync(hostId, actor, AgentOps.StackSettings, $"{(args.Cancel ? "cancel " : "")}{args.Kind} {args.Value}: {outcome}");
+
+        StackReply reply;
+        string outcome;
+        try
+        {
+            reply = await agents.AskAsync<StackReply>(hostId, AgentOps.StackSettings, args, ct, TimeSpan.FromSeconds(60));
+            outcome = reply.Ok ? "done" : "refused";
+        }
+        catch (AgentCallException e)
+        {
+            // Refused only when the agent can't have acted; without its answer, what happened isn't known.
+            reply = new(false, Describe(e));
+            outcome = e.Code is ChannelErrors.NotConnected or ChannelErrors.OpNotAllowed or ChannelErrors.BadArgs or ChannelErrors.Busy
+                ? "refused" : "not confirmed";
+        }
+        catch (OperationCanceledException)
+        {
+            await Audit("not confirmed");
+            throw;
+        }
+
+        await Audit(outcome);
         return reply;
     }
 

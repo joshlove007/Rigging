@@ -6,9 +6,13 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Rigging.Contracts;
+using Rigging.Contracts.Channel;
 using Rigging.Tests.Channel;
 using Rigging.Web.Agents;
 using Rigging.Web.Alerts;
+using Rigging.Web.Apps;
+using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.Logbook;
@@ -246,6 +250,82 @@ public sealed class LogbookEventsTests
             ("stack.settings", $"{OnHost}: cancel add-folder {folder}: done"), ("stack.settings", $"{OnHost}: add-folder {folder}: refused"));
 
         Assert.Equal(LogbookCatalogue.DockerChanged, Assert.Single(drafts).Type);
+    }
+
+    // Through the real call, to a scripted agent.
+    [Theory]
+    [InlineData("offline", "refused", 0)]
+    [InlineData("busy", "refused", 0)]
+    [InlineData("hangs-up", "not confirmed", 1)]
+    [InlineData("page-closed", "not confirmed", 1)]
+    public async Task A_host_setting_records_its_outcome(string how, string outcome, int events)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var page = CancellationTokenSource.CreateLinkedTokenSource(patience.Token);
+        using var agent = SigningKey.Create();
+        Assert.True(PeerKey.TryImport(agent.PublicKey, out var peer));
+        using var ownedPeer = peer;
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        using var socket = new ScriptedWebSocket();
+        var session = Task.FromResult(true);
+        if (how != "offline")
+        {
+            session = connections.RunAsync(HostId, "key", socket, peer!, patience.Token);
+            while (!connections.IsConnected(HostId))
+            {
+                await Task.Delay(10, patience.Token);
+            }
+        }
+
+        var producer = app.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var after = await db.Audit.MaxAsync(a => (long?)a.Id, Ct) ?? 0;
+        await producer.ReadAsync(db, after, Ct);
+        await db.SaveChangesAsync(Ct);
+
+        var call = app.Services.GetRequiredService<StacksService>().SettingsAsync(
+            HostId, new StackSettingsArgs(StackSettingKinds.WritesOff), new Actor("admin alex"), null, page.Token);
+        string? asked = null;
+        if (how != "offline")
+        {
+            // Rigging sends other requests of its own to a host that just connected.
+            while ((asked = socket.Sent.ToArray().FirstOrDefault(m => m.Contains("\"op\":\"stack.settings\"", StringComparison.Ordinal))) is null)
+            {
+                await Task.Delay(10, patience.Token);
+            }
+        }
+
+        if (how == "page-closed")
+        {
+            await page.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+            socket.Hangup();
+        }
+        else
+        {
+            if (how == "busy")
+            {
+                var request = ChannelMessages.TryParse(Encoding.UTF8.GetBytes(asked!))!;
+                socket.Deliver(ChannelMessages.Serialize(ChannelMessages.Create(agent, HostId, ChannelKinds.Response,
+                    request.Id, request.Op, new ChannelResponse(false, Error: ChannelErrors.Busy), DateTimeOffset.UtcNow)));
+            }
+            else
+            {
+                socket.Hangup();
+            }
+
+            Assert.False((await call).Ok);
+            socket.Hangup();
+        }
+
+        await session.WaitAsync(patience.Token);
+        var entry = await db.Audit.AsNoTracking().SingleAsync(a => a.Action == AgentOps.StackSettings, Ct);
+        Assert.EndsWith(": " + outcome, entry.Details, StringComparison.Ordinal);
+        Assert.Equal(events, (await producer.ReadAsync(db, after, Ct)).Events.Count(e => e.Draft.Type == LogbookCatalogue.DockerChanged));
     }
 
     [Theory]
