@@ -154,7 +154,8 @@ public sealed class LogbookEventsTests
         ("system (admin command)", "admin.linked", "admin sam to entra subject abc (new account)", LogbookCatalogue.AdminChanged, "link-replaced"),
         ("system (admin command)", "admin.unlinked", "admin sam from entra", LogbookCatalogue.AdminChanged, "link-replaced"),
         ("system (admin command)", "admin.unlinked", "admin sam from entra, deprovisioned", LogbookCatalogue.AdminChanged, "deprovisioned"),
-        ("admin sam", "admin.signin", null, LogbookCatalogue.BreakGlassUsed, ""),
+        ("admin sam", "admin.signin", "password", LogbookCatalogue.BreakGlassUsed, ""),
+        ("system", "admin.recheck.ended", "admin sam: the provider no longer grants access", LogbookCatalogue.AdminChanged, "deprovisioned"),
         ("system (admin command)", "signin.sso.disabled", null, LogbookCatalogue.ProviderChanged, "sso-off"),
         ("system (admin command)", "signin.sso.enabled", null, LogbookCatalogue.ProviderChanged, "sso-on"),
         ("admin alex", "settings.signin.provider", "entra: added, on, new client secret", LogbookCatalogue.ProviderChanged, "added"),
@@ -265,6 +266,155 @@ public sealed class LogbookEventsTests
         Assert.Equal(changes, string.Join(", ", drafts.Select(d => $"{Value(d, "what")} {Value(d, "change")}")));
     }
 
+    // Nobody has a provider on in this app: what the entry says counts, not how things are when it's read.
+    [Theory]
+    [InlineData("password", "local-admin")]
+    [InlineData("password, single sign-on is on", "break-glass")]
+    public async Task A_password_sign_in_is_described_as_it_was(string details, string kind)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+
+        var draft = Assert.Single(await DraftsAsync(app, ("admin.signin", details)));
+
+        Assert.Equal((kind, "alex"), (Value(draft, "kind") as string, Value(draft, "admin") as string));
+    }
+
+    [Fact]
+    public async Task A_pairing_keeps_its_own_fingerprint_and_a_lost_sign_in_names_the_admin()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        var producer = app.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var after = await db.Audit.MaxAsync(a => (long?)a.Id, Ct) ?? 0;
+        await producer.ReadAsync(db, after, Ct);
+        await db.SaveChangesAsync(Ct);
+        db.Audit.AddRange(
+            Entry(OnHost, "host.paired", "new host; fingerprint alpha bravo"),
+            Entry(OnHost, "host.paired", "re-paired; the old key is replaced; fingerprint charlie delta"),
+            Entry("system", "admin.recheck.ended", "admin sam: the provider no longer grants access"));
+        await db.SaveChangesAsync(Ct);
+
+        var drafts = (await producer.ReadAsync(db, after, Ct)).Events.Select(e => e.Draft).ToList();
+
+        Assert.Equal(["alpha bravo", "charlie delta"], drafts.Take(2).Select(d => (string)Value(d, "fingerprint")!));
+        Assert.Equal("sam", Value(drafts[2], "admin"));
+    }
+
+    [Theory]
+    [InlineData(0, false, "sam")]
+    [InlineData(0, true, "system")]
+    [InlineData(LogbookAuditEvents.Batch, false, "system")]
+    public async Task A_channel_change_is_put_on_an_admin_only_when_it_can_only_be_theirs(int backlog, bool another, string by)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        var producer = app.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var after = await db.Audit.MaxAsync(a => (long?)a.Id, Ct) ?? 0;
+        await producer.ReadAsync(db, after, Ct);
+        await db.SaveChangesAsync(Ct);
+        if (another)
+        {
+            db.Audit.Add(Entry("admin alex", AlertSettingsStore.SavedAction, "saved"));
+            await db.SaveChangesAsync(Ct);
+        }
+
+        Assert.Null(await app.Services.GetRequiredService<AlertSettingsStore>().SaveAsync(
+            new AlertSettings { Webhook = new() { Enabled = true } },
+            new AlertSecretsInput { WebhookUrl = WebhookUrl, WebhookSecret = WebhookSecret }, "admin sam", null, Ct));
+        db.Audit.AddRange(Enumerable.Range(0, backlog).Select(_ => Entry("admin alex", "admin.signin.failed", "x")));
+        await db.SaveChangesAsync(Ct);
+
+        var draft = Assert.Single((await producer.ReadAsync(db, after, Ct)).Events, e => e.Draft.Type == LogbookCatalogue.ChannelChanged).Draft;
+
+        Assert.Equal(by, Value(draft, "by"));
+    }
+
+    [Fact]
+    public async Task Allowing_a_channel_onto_the_local_network_is_a_channel_change()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        var producer = app.Services.GetRequiredService<ILogbookProducer>();
+        var alerts = app.Services.GetRequiredService<AlertSettingsStore>();
+        var secrets = new AlertSecretsInput { WebhookUrl = WebhookUrl, WebhookSecret = WebhookSecret };
+        Assert.Null(await alerts.SaveAsync(new AlertSettings { Webhook = new() { Enabled = true } }, secrets, "admin sam", null, Ct));
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var after = await db.Audit.MaxAsync(a => (long?)a.Id, Ct) ?? 0;
+        await producer.ReadAsync(db, after, Ct);
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Null(await alerts.SaveAsync(
+            new AlertSettings { Webhook = new() { Enabled = true, AllowLan = true } }, secrets, "admin sam", null, Ct));
+
+        var draft = Assert.Single((await producer.ReadAsync(db, after, Ct)).Events).Draft;
+        Assert.Equal(("webhook", "changed"), ((string?)Value(draft, "channel"), (string?)Value(draft, "change")));
+    }
+
+    // Through Compose's own setting: the same site, now with less allowed inside its frame.
+    [Fact]
+    public async Task A_Compose_sites_full_app_permission_is_part_of_the_framing_snapshot()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        await using var framed = app.WithWebHostBuilder(b => b.UseSetting("Rigging:FrameAncestors", "https://home.example.com"));
+        var producer = framed.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = framed.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await producer.ReadAsync(db, long.MaxValue, Ct);
+        await db.SaveChangesAsync(Ct);
+        var row = await db.Settings.AsTracking().SingleAsync(s => s.Key == LogbookAuditEvents.FramingKey, Ct);
+        Assert.Contains("(full app)", row.Value, StringComparison.Ordinal);
+        row.Value = row.Value!.Replace(" (full app)", "", StringComparison.Ordinal);
+        await db.SaveChangesAsync(Ct);
+
+        var draft = Assert.Single((await producer.ReadAsync(db, long.MaxValue, Ct)).Events).Draft;
+
+        Assert.Equal((LogbookCatalogue.FramingChanged, "changed"), (draft.Type, (string?)Value(draft, "change")));
+    }
+
+    [Theory]
+    [InlineData("192.168.1.0/24", "192.168.0.0/16", true)]
+    [InlineData("192.168.0.0/16", "192.168.1.0/24", false)]
+    [InlineData("192.168.0.0/24", "192.168.0.128/25 192.168.0.0/25", true)]
+    [InlineData("192.168.0.0/24", "192.168.0.0/25", false)]
+    [InlineData("10.0.0.0/8", "0.0.0.0/0", true)]
+    [InlineData("fc00::/7", "::/0", true)]
+    [InlineData("::/0", "0.0.0.0/0", false)]
+    [InlineData("::/0", "::/0", true)]
+    public void A_range_is_covered_when_every_address_of_it_was_allowed(string network, string allowed, bool covered) =>
+        Assert.Equal(covered, LogbookAuditEvents.Covered(
+            IPNetwork.Parse(network), [.. allowed.Split(' ').Select(n => IPNetwork.Parse(n))]));
+
+    // The test app allows "any" network, which two halves already did.
+    [Fact]
+    public async Task The_same_addresses_written_another_way_are_not_a_widening()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        var producer = app.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await producer.ReadAsync(db, long.MaxValue, Ct);
+        await db.SaveChangesAsync(Ct);
+        var row = await db.Settings.AsTracking().SingleAsync(s => s.Key == LogbookAuditEvents.NetworksKey, Ct);
+        row.Value = "[\"0.0.0.0/1\",\"128.0.0.0/1\",\"::/0\"]";
+        await db.SaveChangesAsync(Ct);
+
+        Assert.Empty((await producer.ReadAsync(db, long.MaxValue, Ct)).Events);
+    }
+
     // Through the real save: the address is recorded only when it changes.
     [Fact]
     public async Task Replacing_only_HomePorts_token_does_not_say_its_address_changed()
@@ -355,6 +505,25 @@ public sealed class LogbookEventsTests
         Assert.True((await Service(app).DisconnectAsync(confirmLoss: false, new Actor("admin alex"), Ct)).Done);
 
         Assert.Equal(LogbookAuditEvents.Batch + 20, Events(homeport, LogbookCatalogue.AdminChanged).Count);
+    }
+
+    [Fact]
+    public async Task Disconnect_reads_everything_recorded_before_it_however_long_the_log_is()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, homeport) = Start(factory);
+        await using var _ = app;
+        await ConnectAsync(app, homeport);
+        await AgentTestHost.WithDbAsync(app, async db =>
+        {
+            db.Audit.AddRange(Enumerable.Range(0, (LogbookAuditEvents.Batch * 100) + 5).Select(__ => Entry("admin alex", "admin.signin.failed", "x")));
+            db.Audit.Add(Entry("admin alex", "admin.disabled", "admin sam"));
+            return await db.SaveChangesAsync(Ct);
+        });
+
+        Assert.True((await Service(app).DisconnectAsync(confirmLoss: false, new Actor("admin alex"), Ct)).Done);
+
+        Assert.Single(Events(homeport, LogbookCatalogue.AdminChanged));
     }
 
     [Theory]

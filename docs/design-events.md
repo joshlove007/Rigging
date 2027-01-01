@@ -455,7 +455,12 @@ doesn't have yet are proposals; each shape is settled when its feature lands, an
 
 - Three things aren't audited where they change, so the sender compares them with what it saw last: the alert channels
   (by a hash of each, kept protected), and `Rigging:FrameAncestors` and `Rigging:SignIn:LocalNetworks` from Compose.
-  The first look only notes how they are.
+  The first look only notes how they are, and so does the first after connecting again following a Disconnect, so a
+  change made while disconnected isn't sent. Replacing the events token keeps what was seen. A channel change names an admin
+  only when every save since the last look was theirs; otherwise it says `system`. A network change is a widening
+  only when it allows an address that wasn't allowed.
+- What can differ later is written into the audit entry when it happens: the key's fingerprint in `host.paired`, and
+  whether single sign-on or the directory was on in a password `admin.signin`.
 - `docker.changed` and `policy.changed` come from a host's container settings: turning changes on or off and editing the
   folders is `docker.changed`, editing the protected images is `policy.changed`. A change that waits 15 minutes counts
   when it's asked for; a cancelled or refused one raises nothing.

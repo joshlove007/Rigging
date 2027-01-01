@@ -844,7 +844,11 @@ public sealed class LogbookSenderTests
         await h.ApproveAsync();
         h.Producer.Fails = true;
 
-        Assert.True((await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct)).Done);
+        // What couldn't be read might hold critical events, so it asks first.
+        var asked = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+
+        Assert.Equal((false, 1), (asked.Done, asked.Unsent));
+        Assert.True((await h.Service.DisconnectAsync(confirmLoss: true, Alex, Ct)).Done);
     }
 
     [Fact]

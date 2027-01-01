@@ -51,6 +51,11 @@ internal sealed class SignInFlow(
     public const string Issuer = "Rigging";
     public const string TotpPurpose = "Rigging.Auth.TotpSecret";
 
+    // The audit detail of a sign-in with a password and Rigging's own code, noting whether single sign-on or the
+    // directory was on at the time.
+    public const string PasswordSignIn = "password";
+    public const string PasswordBesideSignOn = "password, single sign-on is on";
+
     private static readonly TimeSpan PendingLifetime = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan SetupLifetime = TimeSpan.FromMinutes(15);
 
@@ -376,7 +381,8 @@ internal sealed class SignInFlow(
             }
 
             pending.Admin.LastSignInAt = time.GetUtcNow();
-            AuditLog.Add(db, http, actor, "admin.signin", pending.Method == SessionMethods.Password ? null : $"{pending.Method}, Rigging's two-factor code");
+            AuditLog.Add(db, http, actor, "admin.signin", pending.Method != SessionMethods.Password ? $"{pending.Method}, Rigging's two-factor code"
+                : settings.Ldap.Enabled || settings.Providers.Values.Any(p => p.Enabled) ? PasswordBesideSignOn : PasswordSignIn);
             int? days = pending.Remember == true ? local.Current.RememberMeDays : null;
             token = AdminSessions.Add(db, pending.Admin, http, pending.Method, SecondFactors.Totp, days);
             // A code was entered just now: that starts the "Confirm it's you" window.

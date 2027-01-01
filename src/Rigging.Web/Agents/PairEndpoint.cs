@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
 using Rigging.Web.Data;
+using Rigging.Web.Logbook;
 
 namespace Rigging.Web.Agents;
 
@@ -88,7 +89,8 @@ internal static class PairEndpoint
         host.AgentVersion = request.AgentVersion;
         host.PairedAt = now;
         AgentAudit.Add(db, time, AgentAudit.Agent(host.Name, host.Id), "host.paired",
-            replaced ? "re-paired; the old key is replaced" : "new host", address);
+            // The key's fingerprint is recorded here: a later pairing replaces the host's.
+            $"{(replaced ? "re-paired; the old key is replaced" : "new host")}{LogbookAuditEvents.PairedFingerprint}{host.Fingerprint}", address);
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 

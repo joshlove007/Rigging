@@ -175,9 +175,9 @@ internal sealed partial class LogbookService(
         }
     }
 
-    // Queues what's new, and says whether there was anything. A failure is logged, and what's already queued still goes:
-    // one bad record mustn't stop the sender, or a disconnect.
-    private async Task<bool> MaintainSafelyAsync(CancellationToken ct)
+    // Queues what's new, and says whether there was anything; null when it couldn't. A failure is logged, and what's
+    // already queued still goes: one bad record mustn't stop the sender, or a disconnect.
+    private async Task<bool?> MaintainSafelyAsync(CancellationToken ct)
     {
         try
         {
@@ -186,7 +186,7 @@ internal sealed partial class LogbookService(
         catch (Exception exception) when (exception is not OperationCanceledException && exception is not OutOfMemoryException)
         {
             LogFailed(exception.GetType().Name);
-            return false;
+            return null;
         }
     }
 
@@ -941,9 +941,22 @@ internal sealed partial class LogbookService(
     {
         ArgumentNullException.ThrowIfNull(actor);
         Framing.FramedSubmit.Demand();
-        // What was recorded before this goes out first, and counts: every batch of it, not only the next one.
-        for (var batches = 0; batches < 100 && await MaintainSafelyAsync(ct); batches++)
+        // What was recorded before this goes out first, and counts: all of it, up to where the log ends now.
+        long recorded;
+        await using (var scope = scopes.CreateAsyncScope())
         {
+            recorded = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Audit.MaxAsync(a => (long?)a.Id, ct) ?? 0;
+        }
+
+        bool unread;
+        while (true)
+        {
+            var read = await MaintainSafelyAsync(ct);
+            unread = read is null;
+            if (read != true || !((await ReadPairingAsync(ct))?.AuditCheckpoint < recorded))
+            {
+                break;
+            }
         }
 
         return await LockedAsync(async (db, state) =>
@@ -974,7 +987,9 @@ internal sealed partial class LogbookService(
             // A heartbeat only settles whether to ask first. The disconnect event is sent whatever it says.
             var ready = sayGoodbye && canSend && pairing.Pause == LogbookPause.None && Clock >= _askedUntil
                 && await SendHeartbeatAsync(db, state, pairing, intake!, token!, ct);
-            var unsent = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct) + (sayGoodbye && !ready ? 1 : 0);
+            // Records that couldn't be read count as one: how many events they hold isn't known.
+            var unsent = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct) + (sayGoodbye && !ready ? 1 : 0)
+                + (unread ? 1 : 0);
             if (unsent > 0 && !confirmLoss)
             {
                 return new LogbookDisconnect(false, unsent);

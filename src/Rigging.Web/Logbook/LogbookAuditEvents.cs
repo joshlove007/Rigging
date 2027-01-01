@@ -35,6 +35,8 @@ internal sealed partial class LogbookAuditEvents(
     private const string Portals = "/settings/portals";
     private const string Address = "/settings/address";
     private static readonly string[] ProtectedImages = ["protected-images"];
+    // Before the fingerprint in host.paired's audit detail.
+    public const string PairedFingerprint = "; fingerprint ";
 
     public async Task<LogbookBatch> ReadAsync(RiggingDb db, long after, CancellationToken ct)
     {
@@ -42,7 +44,7 @@ internal sealed partial class LogbookAuditEvents(
         var events = new List<(LogbookDraft, DateTimeOffset)>();
         foreach (var entry in entries)
         {
-            foreach (var draft in await MapAsync(db, entry, ct))
+            foreach (var draft in Map(entry))
             {
                 events.Add((draft, entry.At));
             }
@@ -54,7 +56,7 @@ internal sealed partial class LogbookAuditEvents(
         return new LogbookBatch(events, entries.Count > 0 ? entries[^1].Id : after);
     }
 
-    private async Task<IReadOnlyList<LogbookDraft>> MapAsync(RiggingDb db, AuditEntry entry, CancellationToken ct)
+    private static IReadOnlyList<LogbookDraft> Map(AuditEntry entry)
     {
         var details = entry.Details ?? "";
         var by = Who(entry.Actor);
@@ -69,7 +71,8 @@ internal sealed partial class LogbookAuditEvents(
                 }
 
                 var id = agent.Groups["id"].Value;
-                var words = await db.Hosts.AsNoTracking().Where(h => h.Id == id).Select(h => h.Fingerprint).FirstOrDefaultAsync(ct);
+                var mark = details.LastIndexOf(PairedFingerprint, StringComparison.Ordinal);
+                var words = mark < 0 ? null : details[(mark + PairedFingerprint.Length)..];
                 return [Of(LogbookCatalogue.HostPaired, "host/" + id,
                     ("hostId", id), ("hostName", LogbookBuilder.Name(agent.Groups["name"].Value)),
                     ("rePaired", details.StartsWith("re-paired", StringComparison.Ordinal)), ("fingerprint", words), ("link", "/hosts/" + id))];
@@ -178,6 +181,9 @@ internal sealed partial class LogbookAuditEvents(
                 return [Admin(details, "re-enabled", entry.Actor)];
             case "admin.disabled":
                 return [Admin(details, "disabled", entry.Actor)];
+            // The provider or directory no longer grants access: "admin <name>: <reason>".
+            case "admin.recheck.ended":
+                return [Admin(details, "deprovisioned", entry.Actor)];
             // Linking a name that had no account makes one.
             case "admin.linked":
                 return [Admin(details, NewAccount().IsMatch(details) ? "created" : "link-replaced", entry.Actor)];
@@ -187,12 +193,11 @@ internal sealed partial class LogbookAuditEvents(
             case "admin.unlinked":
                 return [Admin(details, details.EndsWith(", deprovisioned", StringComparison.Ordinal) ? "deprovisioned" : "link-replaced", entry.Actor)];
 
-            // A password with Rigging's own code, not a provider or the directory: no detail.
-            case "admin.signin" when entry.Details is null:
+            // A password with Rigging's own code, not a provider or the directory.
+            case "admin.signin" when details is SignInFlow.PasswordSignIn or SignInFlow.PasswordBesideSignOn:
             {
-                var external = signIn.Ldap.Enabled || signIn.Providers.Values.Any(p => p.Enabled);
                 return [Of(LogbookCatalogue.BreakGlassUsed, "rigging",
-                    ("kind", external ? "break-glass" : "local-admin"), ("admin", by),
+                    ("kind", details == SignInFlow.PasswordBesideSignOn ? "break-glass" : "local-admin"), ("admin", by),
                     ("client", ClientAddress.Key(IPAddress.TryParse(entry.Address, out var ip) ? ip : null)), ("link", Admins))];
             }
 
@@ -241,7 +246,7 @@ internal sealed partial class LogbookAuditEvents(
 
     private sealed record Channels(string? Email, string? Webhook, string? Push);
 
-    private async Task<IReadOnlyList<LogbookDraft>> ChannelChangesAsync(RiggingDb db, IReadOnlyList<AuditEntry> entries, CancellationToken ct)
+    private async Task<IReadOnlyList<LogbookDraft>> ChannelChangesAsync(RiggingDb db, List<AuditEntry> entries, CancellationToken ct)
     {
         var config = await alerts.ReadAsync(db, ct);
         var settings = config.Settings;
@@ -255,8 +260,10 @@ internal sealed partial class LogbookAuditEvents(
         }
 
         var now = new Channels(email,
-            settings.Webhook.Enabled ? Hash([config.Secrets.WebhookUrl, config.Secrets.WebhookSecret]) : null,
-            settings.Ntfy.Enabled ? Hash([settings.Ntfy.Server, config.Secrets.NtfyTopic, config.Secrets.NtfyToken]) : null);
+            settings.Webhook.Enabled
+                ? Hash([config.Secrets.WebhookUrl, config.Secrets.WebhookSecret, settings.Webhook.AllowLan.ToString()]) : null,
+            settings.Ntfy.Enabled
+                ? Hash([settings.Ntfy.Server, config.Secrets.NtfyTopic, config.Secrets.NtfyToken, settings.Ntfy.AllowLan.ToString()]) : null);
 
         var protector = protection.CreateProtector(Purpose);
         var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == ChannelsKey, ct);
@@ -291,9 +298,12 @@ internal sealed partial class LogbookAuditEvents(
             return [];
         }
 
-        var by = entries.LastOrDefault(e => e.Action == AlertSettingsStore.SavedAction)
-            ?? entries.LastOrDefault(e => e.Action is "settings.signin.local" or "account.email");
-        var who = by is null ? "system" : Who(by.Actor);
+        // What's compared is how things are now. A name is given only when this batch reaches the end of the log and one
+        // admin made every save in it that could have done this; behind a backlog, an old save isn't evidence.
+        var actors = entries.Count >= Batch ? [] : entries
+            .Where(e => e.Action == AlertSettingsStore.SavedAction || e.Action is "settings.signin.local" or "account.email")
+            .Select(e => e.Actor).Distinct(StringComparer.Ordinal).ToList();
+        var who = actors.Count == 1 ? Who(actors[0]) : "system";
         return [.. new[] { ("email", before.Email, now.Email), ("webhook", before.Webhook, now.Webhook), ("push", before.Push, now.Push) }
             .Where(c => c.Item2 != c.Item3)
             .Select(c => Of(LogbookCatalogue.ChannelChanged, "rigging", ("channel", c.Item1),
@@ -307,7 +317,9 @@ internal sealed partial class LogbookAuditEvents(
     // Compose's frame ancestors are read at startup and audited nowhere, so the last ones seen are kept.
     private async Task<IReadOnlyList<LogbookDraft>> FramingChangesAsync(RiggingDb db, CancellationToken ct)
     {
-        var now = hosting.FrameAncestorEntries.Where(e => e.FromCompose).Select(e => e.Value).Order(StringComparer.Ordinal).ToArray();
+        // Whether a site gets everything inside the frame is part of it: turning that on or off is a change.
+        var now = hosting.FrameAncestorEntries.Where(e => e.FromCompose)
+            .Select(e => e.FullApp ? e.Value + " (full app)" : e.Value).Order(StringComparer.Ordinal).ToArray();
         var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == FramingKey, ct);
         var before = row?.Value is { } json ? JsonSerializer.Deserialize<string[]>(json) : null;
         if (before is not null && before.SequenceEqual(now))
@@ -330,12 +342,13 @@ internal sealed partial class LogbookAuditEvents(
 
         var added = now.Except(before, StringComparer.Ordinal).Any();
         var removed = before.Except(now, StringComparer.Ordinal).Any();
+        // A site with its permission changed counts on both sides, and is "changed".
         return [Of(LogbookCatalogue.FramingChanged, "rigging", ("what", "frame-ancestors"),
             ("change", added && !removed ? "added" : removed && !added ? "removed" : "changed"), ("link", Address))];
     }
 
-    // LocalNetworks says where local admins may sign in from, and is read from configuration only. A network that wasn't
-    // there at the last look is a widening; "any" is every network.
+    // LocalNetworks says where local admins may sign in from, and is read from configuration only. A network with any
+    // address that wasn't allowed at the last look is a widening; "any" is every network.
     private async Task<IReadOnlyList<LogbookDraft>> NetworksWidenedAsync(RiggingDb db, CancellationToken ct)
     {
         string[] now = signIn.LocalNetworks is { } networks
@@ -356,11 +369,51 @@ internal sealed partial class LogbookAuditEvents(
 
         row.Value = JsonSerializer.Serialize(now);
         row.UpdatedAt = time.GetUtcNow();
-        var added = before is null ? [] : now.Except(before, StringComparer.Ordinal).Take(16).ToArray();
+        var allowed = before?.Select(n => IPNetwork.Parse(n)).ToArray();
+        var added = allowed is null ? [] : now.Where(n => !Covered(IPNetwork.Parse(n), allowed)).Take(16).ToArray();
         return added.Length == 0 ? [] :
         [
             Of(LogbookCatalogue.BreakGlassWidened, "rigging", ("added", added), ("by", "configuration"), ("link", Admins)),
         ];
+    }
+
+    // Whether every address of the network is in one of the allowed ranges, or in several of them together.
+    internal static bool Covered(IPNetwork network, IReadOnlyList<IPNetwork> allowed)
+    {
+        var (first, last) = Range(network);
+        foreach (var (from, to) in allowed.Where(a => a.BaseAddress.AddressFamily == network.BaseAddress.AddressFamily)
+            .Select(Range).OrderBy(r => r.First))
+        {
+            if (from > first)
+            {
+                return false;
+            }
+
+            if (to >= last)
+            {
+                return true;
+            }
+
+            if (to >= first)
+            {
+                first = to + 1;
+            }
+        }
+
+        return false;
+    }
+
+    private static (UInt128 First, UInt128 Last) Range(IPNetwork network)
+    {
+        var bytes = network.BaseAddress.GetAddressBytes();
+        UInt128 first = 0;
+        foreach (var b in bytes)
+        {
+            first = (first << 8) | b;
+        }
+
+        var hostBits = (bytes.Length * 8) - network.PrefixLength;
+        return (first, first | (hostBits >= 128 ? UInt128.MaxValue : (UInt128.One << hostBits) - 1));
     }
 
     // ---- Drafts ----
@@ -390,7 +443,7 @@ internal sealed partial class LogbookAuditEvents(
     // Admin entries start "admin <name>". "by" is left out when nobody signed in did it.
     private static LogbookDraft Admin(string details, string change, string actor)
     {
-        var name = details.StartsWith("admin ", StringComparison.Ordinal) ? details[6..].Split([' ', ','], 2)[0] : null;
+        var name = details.StartsWith("admin ", StringComparison.Ordinal) ? details[6..].Split([' ', ',', ':'], 2)[0] : null;
         return Of(LogbookCatalogue.AdminChanged, "rigging", ("admin", LogbookBuilder.Name(name)), ("change", change),
             ("by", actor.StartsWith("admin ", StringComparison.Ordinal) ? Who(actor) : null), ("link", Admins));
     }
