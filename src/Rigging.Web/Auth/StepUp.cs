@@ -162,7 +162,8 @@ internal sealed class StepUp(
         {
             ConfirmChoice.DontAsk => true,
             ConfirmChoice.EveryTime => Take(valid.Session.Id, group) || Framing.FramedSubmit.TakeAnew(),
-            _ => !policy.On || Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)),
+            // A confirm made for this click counts even where it didn't start the hours (see How).
+            _ => !policy.On || Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)) || Framing.FramedSubmit.Anew,
         };
     }
 
@@ -184,7 +185,7 @@ internal sealed class StepUp(
         {
             ConfirmChoice.DontAsk => false,
             ConfirmChoice.EveryTime => !Framing.FramedSubmit.Anew,
-            _ => policy.On && !Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)),
+            _ => policy.On && !Within(valid.Session.ConfirmedAt, TimeSpan.FromHours(policy.Hours)) && !Framing.FramedSubmit.Anew,
         };
     }
 
@@ -252,7 +253,7 @@ internal sealed class StepUp(
     {
         await using var services = scopes.CreateAsyncScope();
         var db = services.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await SessionAsync(db, sessionId, ct) is not { } valid || How(valid, scope).Way != StepUpWay.Code)
+        if (await SessionAsync(db, sessionId, ct) is not { } valid || How(valid, scope) is not { Way: StepUpWay.Code } need)
         {
             return false;
         }
@@ -304,7 +305,8 @@ internal sealed class StepUp(
             }
 
             attempt.Succeeded();
-            await ConfirmAsync(db, valid.Session.Id, scope, ct);
+            // Standing in for the provider, the code answers this ask only: the hours start at a confirm there.
+            await ConfirmAsync(db, valid.Session.Id, scope, startsHours: need.ProviderId is null, ct);
             Framing.FramedSubmit.CodeConfirmed();
             return true;
         }
@@ -387,7 +389,7 @@ internal sealed class StepUp(
         await db.SaveChangesAsync(ct);
         if (ok)
         {
-            await ConfirmAsync(db, valid.Session.Id, scope, ct);
+            await ConfirmAsync(db, valid.Session.Id, scope, startsHours: true, ct);
         }
 
         return ok;
@@ -508,7 +510,8 @@ internal sealed class StepUp(
 
     private bool Take(string sessionId, ConfirmScope scope) => _grants.TryRemove((sessionId, scope), out var at) && Within(at, GrantLifetime);
 
-    private async Task ConfirmAsync(RiggingDb db, string sessionId, ConfirmScope scope, CancellationToken ct)
+    private async Task ConfirmAsync(
+        RiggingDb db, string sessionId, ConfirmScope scope, bool startsHours, CancellationToken ct)
     {
         var now = time.GetUtcNow();
         foreach (var (key, at) in _grants)
@@ -519,7 +522,11 @@ internal sealed class StepUp(
             }
         }
 
-        await db.AdminSessions.Where(s => s.Id == sessionId).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfirmedAt, now), ct);
+        if (startsHours)
+        {
+            await db.AdminSessions.Where(s => s.Id == sessionId).ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfirmedAt, now), ct);
+        }
+
         _grants[(sessionId, scope)] = now;
     }
 }

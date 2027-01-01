@@ -369,6 +369,37 @@ public sealed class StepUpTests
         Assert.False(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmGroup.Recovery, null, Ct));
     }
 
+    // The code stands in for the provider for the one framed change, not for the hours after it.
+    [Fact]
+    public async Task A_provider_accounts_framed_code_covers_that_change_and_starts_no_hours()
+    {
+        var (factory, session, secret, stepUp) = await ProviderAccountAsync("hana", TwoFactorRule.ProviderOrTotp, withTotp: true);
+        await using var _ = factory;
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.True(await stepUp.ConfirmCodeAsync(
+            session, WebAuthSupport.CodeNow(secret), ConfirmScope.ForSubmit("apps.delete"), null, Ct));
+        var page = new FramedSubmits(null!, TimeProvider.System) { Sees = true };
+        FramedSubmit.Enter(page);
+        try
+        {
+            page.ConfirmedAnew("apps.delete");
+            page.Report("apps.delete", GuardPass.Confirmed);
+            Assert.True(page.Take("apps.delete"));
+            // A group that follows the setting takes the confirm made for this click.
+            Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+            Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
+        }
+        finally
+        {
+            FramedSubmit.Leave();
+        }
+
+        // The next change, at the top level, asks at the provider.
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, Ct)).Way);
+    }
+
     [Fact]
     public async Task A_provider_account_without_an_authenticator_has_no_code_to_answer_with()
     {

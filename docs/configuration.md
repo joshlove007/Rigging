@@ -313,7 +313,8 @@ the setting:
   frame asks for a new code for each change there.
 - An account that confirms at its sign-in provider can't do that at the provider in such a frame. If it also has
   Rigging's authenticator and its provider falls back on it (`TwoFactor` is `provider-or-totp`), it types that code
-  there. Otherwise Rigging offers **Open in Rigging**, and the change is made in Rigging's own tab.
+  there, for that change only: it doesn't start the hours. Otherwise Rigging offers **Open in Rigging**, and the change
+  is made in Rigging's own tab.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
   data folder, and at start keeps the stronger of the two for the setting and for each group. The settings card says so.
 - **How you confirm:** a code from your authenticator app, or an unused recovery code. If your second factor comes from
