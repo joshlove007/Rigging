@@ -137,7 +137,7 @@ internal sealed class StacksService(
         }
 
         var reply = await AskAsync(hostId, AgentOps.StackSettings, args, ct);
-        await AuditAsync(hostId, actor, AgentOps.StackSettings, $"{args.Kind} {args.Value}{(args.Cancel ? " (cancel)" : "")}: {(reply.Ok ? "done" : "refused")}");
+        await AuditAsync(hostId, actor, AgentOps.StackSettings, $"{(args.Cancel ? "cancel " : "")}{args.Kind} {args.Value}: {(reply.Ok ? "done" : "refused")}");
         return reply;
     }
 

@@ -20,6 +20,9 @@ internal static partial class LogbookCatalogue
     public const string ProviderChanged = "io.rigging.provider.changed.v1";
     public const string FramingChanged = "io.rigging.framing.changed.v1";
     public const string ChannelChanged = "io.rigging.channel.changed.v1";
+    public const string DockerChanged = "io.rigging.docker.changed.v1";
+    public const string PolicyChanged = "io.rigging.policy.changed.v1";
+    public const string BreakGlassWidened = "io.rigging.breakglass.widened.v1";
 
     public const string Integration = "integration";
     public const string Tier0 = "tier0";
@@ -35,6 +38,9 @@ internal static partial class LogbookCatalogue
         [DnsChanged] = Integration,
         [FramingChanged] = Integration,
         [ChannelChanged] = Integration,
+        [DockerChanged] = Integration,
+        [PolicyChanged] = Tier0,
+        [BreakGlassWidened] = Tier0,
         [AdminChanged] = Tier0,
         [BreakGlassUsed] = Tier0,
         [ProviderChanged] = Tier0,
@@ -69,6 +75,12 @@ internal static partial class LogbookCatalogue
         // A channel-change type never carries "delivered" (C5 §9).
         ChannelChanged => OfRigging(e) && !e.Delivered && Members(data, ["channel", "change", "by", "link"]) is { } m && Link(m)
             && One(m["channel"], "email", "webhook", "push") && Change(m["change"]) && Name(m["by"]),
+        DockerChanged => OfHost(e, data, Members(data, ["hostId", "hostName", "writePath", "by", "link"])) is { } m
+            && One(m["writePath"], "enabled", "disabled", "changed") && Name(m["by"]),
+        PolicyChanged => OfHost(e, data, Members(data, ["hostId", "hostName", "settings", "by", "link"])) is { } m
+            && Names(m["settings"], 32) && Name(m["by"]),
+        BreakGlassWidened => OfRigging(e) && Members(data, ["added", "by", "link"]) is { } m && Link(m)
+            && Names(m["added"], 16) && Name(m["by"]),
         _ => true,
     };
 
@@ -92,6 +104,10 @@ internal static partial class LogbookCatalogue
 
     private static bool Name(JsonElement value) =>
         LogbookJson.Text(value) is { Length: > 0 } text && text.EnumerateRunes().Count() <= 64 && LogbookParser.IsPlain(text);
+
+    private static bool Names(JsonElement value, int most) =>
+        value.ValueKind == JsonValueKind.Array && value.GetArrayLength() is var count && count >= 1 && count <= most
+        && value.EnumerateArray().All(Name);
 
     private static bool Optional(Dictionary<string, JsonElement> members, string name) =>
         !members.TryGetValue(name, out var value) || Name(value);

@@ -111,8 +111,14 @@ public static class HomePortSettings
     /// Looks the setting up, changes it and audits the change in one write transaction (SQLite's BEGIN IMMEDIATE), so two
     /// first saves of the same key, from two tabs, run one after the other instead of both inserting it.
     /// </summary>
-    internal static async Task WriteAsync(
+    internal static Task WriteAsync(
         RiggingDb db, string key, Action<Setting> change, string actor, string? address, string action, string details,
+        CancellationToken cancellationToken) =>
+        WriteAsync(db, key, change, actor, address, action, () => details, cancellationToken);
+
+    /// <summary>As above, with the audit's detail put together after the change, which may have looked at what was there.</summary>
+    internal static async Task WriteAsync(
+        RiggingDb db, string key, Action<Setting> change, string actor, string? address, string action, Func<string> details,
         CancellationToken cancellationToken)
     {
         // On SQLite this is BEGIN IMMEDIATE: the write lock is taken now, before the read, so a second writer waits here.
@@ -127,7 +133,7 @@ public static class HomePortSettings
 
         change(setting);
         setting.UpdatedAt = DateTimeOffset.UtcNow;
-        AuditLog.Add(db, actor, action, details, address);
+        AuditLog.Add(db, actor, action, details(), address);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }

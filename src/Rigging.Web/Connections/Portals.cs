@@ -57,6 +57,7 @@ public static class Portals
     {
         Rigging.Web.Framing.FramedSubmit.Demand();
         var protectedToken = string.IsNullOrWhiteSpace(token) ? null : Protector(protection, id).Protect(token.Trim());
+        var kept = "";
         try
         {
             await HomePortSettings.WriteAsync(db, Prefix + id, setting =>
@@ -68,10 +69,11 @@ public static class Portals
                     throw new TokenAddressChanged();
                 }
 
+                kept = setting.Value is not null && Read(setting, protection)?.Url?.AbsoluteUri == url.AbsoluteUri ? ", address kept" : "";
                 setting.Value = JsonSerializer.Serialize(new Saved(name, url.AbsoluteUri), RiggingJson.Options);
                 setting.ProtectedValue = protectedToken ?? (clearToken ? null : setting.ProtectedValue);
             }, actor, address, "settings.portal",
-                $"{name} at {url.GetLeftPart(UriPartial.Authority)}{(protectedToken is not null ? ", token replaced" : clearToken ? ", token removed" : "")}", ct);
+                () => $"{name} at {url.GetLeftPart(UriPartial.Authority)}{kept}{(protectedToken is not null ? ", token replaced" : clearToken ? ", token removed" : "")}", ct);
             return true;
         }
         catch (TokenAddressChanged)

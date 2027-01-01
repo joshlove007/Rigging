@@ -7,10 +7,12 @@ repo (merged in HomePort #184 as 850ead7), with the pairing word list at HomePor
 the test vectors at `docs/vectors/events-v1.json` (added with intake). HomePort also owns monitoring, alerts and
 delivery (email); what it stores, shows or sends is its call.
 
-**Built so far:** the sender itself, in `src/Rigging.Web/Logbook/`: the strict parser, event keys, the outbox, delivery
-with C5 §4's answers, heartbeats, loss reports, pairing and Disconnect. Nothing raises events or shows settings yet, so
-it does nothing until a pairing exists. Events from Rigging's own records and the settings card come next; rotation,
-`delivered` with its fallback, and the routine events after that. Until then no event carries `delivered`.
+**Built so far:** the sender, in `src/Rigging.Web/Logbook/` (the strict parser, event keys, the outbox, delivery with C5
+§4's answers, heartbeats, loss reports, pairing and Disconnect), the "Send events to HomePort" card in Settings, Portals,
+and the A and B events for what Rigging does today (section 4, "What raises each A and B event"). Nothing is sent until
+an admin pairs. Still to come: key rotation, `delivered` with its hold-back and fallback, "Deliver routine alerts myself
+as well", the routine events, and the types for features Rigging doesn't have yet (`group.changed`,
+`firewall.unverified`). Until then no event carries `delivered`, so HomePort sends every `critical` one.
 
 This doc is Rigging's side: its `io.rigging.*.v1` types and data shapes, the redaction of untrusted text, the outbox
 (retries, eviction and losses), the per-event fallback and the direct + Logbook types, key storage and the settings
@@ -263,7 +265,10 @@ re-signs the queued events with the new key.
 
 ## 3. Delivery from Rigging
 
-**Outbox** (C5 §7.3). Events go into a SQLite outbox in the same transaction as the change that caused them. Each entry
+**Outbox** (C5 §7.3). Events go into a SQLite outbox. The A and B events are made from Rigging's audit log, which is
+written in the same save as the change itself: the sender reads it in batches and moves its position in the same
+transaction that queues them, so each is queued once, a restart loses none, and no change can be slowed or failed by the
+Logbook. Each entry
 keeps the exact body bytes, the current signature header and a local `enqueuedAt` on Rigging's outbox clock: a count of
 elapsed seconds that only moves forward, driven by the monotonic clock and saved every minute. After a restart it
 resumes from the saved value plus the wall-clock gap since, counted as 0 if the wall clock went backwards and at most 1
@@ -428,7 +433,7 @@ doesn't have yet are proposals; each shape is settled when its feature lands, an
 | `io.rigging.host.removed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | host | `hostId`, `hostName`, `by` (admin name) |
 | `io.rigging.homeport.changed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | `rigging` | `what` (`read-token`, `events-token`, `url`, `sign-in-client`: HomePort's own sign-in client at Rigging), `change` (`added`, `changed`, `removed`), `by` |
 | `io.rigging.logbook.changed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | `rigging` | `change` (`registered`, `approved`, `rotated`, `revoked`, `disconnected`), `keyId?` (22 base64url), `by?` (absent when HomePort did it) |
-| `io.rigging.dock.changed.v1` (A, **direct + Logbook**, `critical: "integration"`, later) | `alert` | `rigging` | set when Dock pairing lands |
+| `io.rigging.dock.changed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | `rigging` | `change` (`paired`, `unpaired`), `by` |
 | `io.rigging.dns.changed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | `rigging` | `provider`, `change` (`added`, `changed`, `removed`), `by`; never the credential |
 | `io.rigging.docker.changed.v1` (A, **direct + Logbook**, `critical: "integration"`) | `alert` | host | `hostId`, `hostName`, `writePath` (`enabled`, `disabled`, `changed`), `by` |
 | `io.rigging.policy.changed.v1` (B, **direct + Logbook**, `critical: "tier0"`) | `alert` | host | `hostId`, `hostName`, `settings` (1-32 names from Rigging's fixed list), `by` |
@@ -445,6 +450,23 @@ doesn't have yet are proposals; each shape is settled when its feature lands, an
 | `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app: {id, name?: untrusted}` (`id` is Rigging's own wiring record id, 32 lowercase hex), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
 | `io.logbook.events.dropped.v1` (shared, C5 §8.2) | `warning` | none | `dropped: {info, warning, alert}` (at least one above 0), `since` (time); no `link` |
 | `io.logbook.source.heartbeat.v1` (shared, C5 §8.1) | `info` | none | `queued` (outbox entries waiting); no `link` |
+
+**What raises each A and B event.** One audit entry, one event, with these exceptions:
+
+- Three things aren't audited where they change, so the sender compares them with what it saw last: the alert channels
+  (by a hash of each, kept protected), and `Rigging:FrameAncestors` and `Rigging:SignIn:LocalNetworks` from Compose.
+  The first look only notes how they are, and so does the first after connecting again following a Disconnect, so a
+  change made while disconnected isn't sent. Replacing the events token keeps what was seen. A channel change names an admin
+  only when every save since the last look was theirs; otherwise it says `system`. A network change is a widening
+  only when it allows an address that wasn't allowed.
+- What can differ later is written into the audit entry when it happens: the key's fingerprint in `host.paired`, and
+  whether single sign-on or the directory was on in a password `admin.signin`.
+- `docker.changed` and `policy.changed` come from a host's container settings: turning changes on or off and editing the
+  folders is `docker.changed`, editing the protected images is `policy.changed`. A change that waits 15 minutes counts
+  when it's asked for; a cancelled or refused one raises nothing.
+- `logbook.changed` (`disconnected`) is sent by Disconnect itself.
+- Not raised yet: changes to trusted proxies and to "Confirm it's you" rules have no type here, and changes to a host's
+  own alert targets (`alerts.save`, `alerts.remove`) raise nothing.
 
 Exposure `kind`s and their `detail`:
 

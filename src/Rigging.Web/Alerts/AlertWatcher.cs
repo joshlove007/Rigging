@@ -73,6 +73,14 @@ internal sealed partial class AlertWatcher(
         [Health.HealthWatch.ProblemAction] = (AlertEvent.ContainerProblem, "Containers need attention"),
         [Rigging.Web.Drift.DriftWatcher.FoundAction] = (AlertEvent.Drift, "Something Rigging set up was changed"),
 
+        // Rigging's record of its own events to HomePort (docs/design-events.md): who may read it changed, or it's stuck.
+        [Logbook.LogbookService.TokenAction] = (AlertEvent.Credential, "The token for sending events to HomePort changed"),
+        [Logbook.LogbookService.PairedAction] = (AlertEvent.AccessChange, "Sending events to HomePort was set up"),
+        [Logbook.LogbookService.ApprovedAction] = (AlertEvent.AccessChange, "HomePort approved receiving Rigging's events"),
+        [Logbook.LogbookService.RevokedAction] = (AlertEvent.AccessChange, "HomePort stopped taking Rigging's events"),
+        [Logbook.LogbookService.DisconnectedAction] = (AlertEvent.AccessChange, "Rigging stopped sending events to HomePort"),
+        [Logbook.LogbookService.BacklogAction] = (AlertEvent.AccessChange, "Important events are piling up instead of reaching HomePort"),
+
         // Its detail is Rigging's own sentence too, or HomePort's words about a certificate it holds back (one line, at most
         // 500 characters). It goes with the same switch as expiry warnings.
         [Certificates.HomePortCertificates.FailedAction] = (AlertEvent.ExpiryWarning, "A certificate couldn't be renewed"),
