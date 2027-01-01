@@ -35,6 +35,14 @@
                                OnClick="@(() => Guard.RunAsync("step-up", ConfirmAsync))">Confirm</MudButton>
                 </div>
             </div>
+            @if (_need.ProviderName is not null)
+            {
+                @* Only in a frame, for a provider account that also has Rigging's authenticator. *@
+                <p class="rg-muted rg-small mt-3">
+                    This is the code for Rigging, not one from @_need.ProviderName. Without it,
+                    <a href="@OwnPage" target="_blank" rel="noopener">open Rigging in its own tab</a> and make the change there.
+                </p>
+            }
         }
         else if (_need.Way == StepUpWay.Provider && Scope.InFrame)
         {
@@ -101,7 +109,7 @@
 
     protected override async Task OnInitializedAsync()
     {
-        var need = await StepUp.HowAsync(SessionId, _cts.Token);
+        var need = await StepUp.HowAsync(SessionId, Scope, _cts.Token);
         if (need.Way == StepUpWay.Provider && !Scope.InFrame)
         {
             _window = StepUp.OpenWindow(SessionId, Scope);

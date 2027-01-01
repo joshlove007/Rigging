@@ -311,8 +311,9 @@ the setting:
   apps, containers and hosts** back on (Dock protocol section 12.2).
 - Inside another site (docked in HomePort) the same rules apply. A browser that can't run all of Rigging's checks in a
   frame asks for a new code for each change there.
-- An account that confirms at its sign-in provider can't do that in such a frame. Rigging offers **Open in Rigging**
-  there, and the change is made in Rigging's own tab.
+- An account that confirms at its sign-in provider can't do that at the provider in such a frame. If it also has
+  Rigging's authenticator and its provider falls back on it (`TwoFactor` is `provider-or-totp`), it types that code
+  there. Otherwise Rigging offers **Open in Rigging**, and the change is made in Rigging's own tab.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
   data folder, and at start keeps the stronger of the two for the setting and for each group. The settings card says so.
 - **How you confirm:** a code from your authenticator app, or an unused recovery code. If your second factor comes from

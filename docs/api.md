@@ -356,8 +356,8 @@ turned into spaces and other control, bidi and zero-width characters removed.
 **Changes inside a frame** (§12.2). A button that changes something goes through only after the part of the page with
 it and its explanation has been fully visible for half a second, and the mouse has rested on it (or it has held the
 keyboard focus) that long. Enter in a text box submits nothing. A browser that can't tell whether the outer page covers
-Rigging (one without IntersectionObserver v2) also asks for a two-factor code for each change; an account without one
-makes the change in Rigging's own tab. **Sign out everywhere** is only offered in Rigging's own tab.
+Rigging (one without IntersectionObserver v2) also asks for a two-factor code for each change; an account that can't
+give one there ([Confirm it's you](configuration.md#confirm-its-you)) makes the change in Rigging's own tab. **Sign out everywhere** is only offered in Rigging's own tab.
 
 Standalone, Rigging has the same Ctrl+K quick switcher as HomePort (and a Search pill in the header). It lists Rigging's
 pages and, from two letters on, asks `POST /palette/search` (the same search, same rules, always covering apps,

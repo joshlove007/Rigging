@@ -13,7 +13,10 @@ namespace Rigging.Web.Auth;
 /// <summary>How an admin confirms it's them: their authenticator code, or signing in again at their provider.</summary>
 public enum StepUpWay { Code, Provider, None }
 
-/// <summary>The way, and for <see cref="StepUpWay.Provider"/> which provider.</summary>
+/// <summary>
+/// The way, and which provider: for <see cref="StepUpWay.Provider"/>, and for a <see cref="StepUpWay.Code"/> that
+/// stands in for that provider inside a frame.
+/// </summary>
 public sealed record StepUpNeed(StepUpWay Way, string? ProviderName = null, string? ProviderId = null);
 
 /// <summary>What saving "Confirm it's you before sensitive changes" did.</summary>
@@ -107,7 +110,7 @@ public readonly record struct ConfirmScope(ConfirmGroup? Group, string? Change =
 /// "Confirm it's you" before sensitive changes (OwnWaters docs/suite/confirm-its-you.md): one setting, on every N hours
 /// or off, with a choice per group. An admin with Rigging's authenticator types a new code (or a recovery code), checked
 /// like a sign-in code: the same throttle, and a code works once. An admin whose second factor comes from their provider
-/// signs in there again in a small window, with <c>prompt=login</c> and <c>max_age=0</c>, and the answer must be for the
+/// (except for the frame guard's ask where they also have that authenticator, see <c>How</c>) signs in there again in a small window, with <c>prompt=login</c> and <c>max_age=0</c>, and the answer must be for the
 /// same linked person, signed in since the window opened, with the second factor the provider's rule asks for. The window
 /// of hours is counted from the confirm and doesn't move; it's kept on the session, so it ends with the session. A group
 /// that asks every time takes a confirm made for it, once. Codes are never logged or audited.
@@ -205,23 +208,37 @@ internal sealed class StepUp(
     }
 
     /// <summary>How the admin of this session confirms it's them.</summary>
-    public async Task<StepUpNeed> HowAsync(string? sessionId, CancellationToken ct)
+    public Task<StepUpNeed> HowAsync(string? sessionId, CancellationToken ct) => HowAsync(sessionId, default, ct);
+
+    /// <summary>How the admin of this session confirms it's them for <paramref name="what"/>.</summary>
+    public async Task<StepUpNeed> HowAsync(string? sessionId, ConfirmScope what, CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        return await SessionAsync(db, sessionId, ct) is { } valid ? How(valid) : new(StepUpWay.None);
+        return await SessionAsync(db, sessionId, ct) is { } valid ? How(valid, what) : new(StepUpWay.None);
     }
 
     // Signed in through a provider, with the second factor proven there: confirmed there, even with an authenticator
     // secret left from before the account was linked. Otherwise Rigging's authenticator is the second factor.
-    private StepUpNeed How(ValidSession valid)
+    // The frame guard's ask can't go to a provider. There the authenticator answers it when it's still a factor of the
+    // account: this provider's sign-ins fall back on it (provider-or-totp). Under any other rule sign-in never asks for
+    // it, so a secret left there isn't one.
+    private StepUpNeed How(ValidSession valid, ConfirmScope what)
     {
         var provider = valid.Session.Method.StartsWith("oidc:", StringComparison.Ordinal)
             ? settings.Provider(valid.Session.Method["oidc:".Length..])
             : null;
         if (provider is not null && valid.Session.SecondFactor == SecondFactors.Provider)
         {
-            return provider.Enabled ? new(StepUpWay.Provider, provider.Name, provider.Id) : new(StepUpWay.None);
+            if (!provider.Enabled)
+            {
+                return new(StepUpWay.None);
+            }
+
+            var way = what.InFrame && provider.TwoFactor == TwoFactorRule.ProviderOrTotp && valid.Admin.TotpSecretProtected is not null
+                ? StepUpWay.Code
+                : StepUpWay.Provider;
+            return new(way, provider.Name, provider.Id);
         }
 
         return valid.Admin.TotpSecretProtected is not null ? new(StepUpWay.Code) : new(StepUpWay.None);
@@ -235,7 +252,7 @@ internal sealed class StepUp(
     {
         await using var services = scopes.CreateAsyncScope();
         var db = services.ServiceProvider.GetRequiredService<RiggingDb>();
-        if (await SessionAsync(db, sessionId, ct) is not { } valid || How(valid).Way != StepUpWay.Code)
+        if (await SessionAsync(db, sessionId, ct) is not { } valid || How(valid, scope).Way != StepUpWay.Code)
         {
             return false;
         }
