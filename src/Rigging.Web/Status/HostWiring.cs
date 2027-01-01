@@ -166,6 +166,9 @@ public static partial class HostWirings
         Rigging.Web.Framing.FramedSubmit.Demand();
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(wiring);
+        // BEGIN IMMEDIATE, as in HomePortSettings.WriteAsync: two first saves don't both insert, and the host can't be
+        // removed between the check and the save.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var host = await db.Hosts.AsNoTracking().FirstOrDefaultAsync(h => h.Id == hostId && !h.Removed, ct)
             ?? throw new InvalidOperationException("There's no such host.");
 
@@ -177,6 +180,7 @@ public static partial class HostWirings
         var addresses = wiring.Addresses.Count == 0 ? "no addresses" : $"addresses {string.Join(", ", wiring.Addresses)}";
         AuditLog.Add(db, actor, "host.wiring", $"host {host.Name} ({host.Id}): {edge}, {addresses}", address);
         await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     /// <summary>Deletes a host's wiring, for example after it's removed. The caller saves the changes.</summary>

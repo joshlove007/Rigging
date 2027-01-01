@@ -9,6 +9,7 @@ using Rigging.Web.Connections;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
 using Rigging.Web.HomePort;
+using Rigging.Web.Settings;
 using Rigging.Web.Status;
 using static Rigging.Web.Certificates.HomePortCertificateCodes;
 
@@ -79,17 +80,8 @@ public sealed class HomePortCertificates(IServiceScopeFactory scopes, TimeProvid
         ArgumentNullException.ThrowIfNull(actor);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == TestModeKey, ct);
-        if (row is null)
-        {
-            row = new Setting { Key = TestModeKey };
-            db.Settings.Add(row);
-        }
-
-        row.Value = on ? "true" : "false";
-        row.UpdatedAt = time.GetUtcNow();
-        AuditLog.Add(db, actor.Name, "certificates.test-mode", on ? "Certificate test mode turned on" : "Certificate test mode turned off", actor.Address);
-        await db.SaveChangesAsync(ct);
+        await HomePortSettings.WriteAsync(db, TestModeKey, setting => setting.Value = on ? "true" : "false", actor.Name, actor.Address,
+            "certificates.test-mode", on ? "Certificate test mode turned on" : "Certificate test mode turned off", ct);
     }
 
     /// <summary>Let's Encrypt's limit for the exact same set of names.</summary>
