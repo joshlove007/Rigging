@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -106,8 +107,9 @@ public sealed class StatusServiceTests
         var service = harness.CreateService();
         async Task<AppStatus> BlogAsync() => Assert.Single((await service.RefreshAsync(Ct)).Apps).Status;
         Assert.Equal(HealthVerdict.Unhealthy, (await BlogAsync()).Health.Overall);
-        await harness.WithDbAsync((db, _) =>
-            QuietApps.QuietAsync(db, "h1", "container:blog", "blog on nas", [], "admin", null, Ct));
+        var health = (await BlogAsync()).Health;
+        await harness.WithDbAsync((db, _) => QuietApps.QuietAsync(
+            db, "h1", "container:blog", "blog on nas", QuietApps.Noting([], health), "admin", null, Ct));
         async Task<int> QuietedAsync()
         {
             var count = 0;
@@ -130,9 +132,20 @@ public sealed class StatusServiceTests
 
         harness.Connected.Clear();
         Assert.True((await BlogAsync()).Quiet);
+
+        // Not asked at all: it publishes nothing in this inventory, as when it falls past the most apps asked of a host.
+        harness.Connected.Add("h1");
+        Task SetAsync(ContainerInfo container) => harness.WithDbAsync(async (db, _) =>
+        {
+            var record = await db.Inventories.SingleAsync(Ct);
+            record.SnapshotJson = JsonSerializer.Serialize(Snapshot(container), RiggingJson.Options);
+            await db.SaveChangesAsync(Ct);
+        });
+        await SetAsync(Container("blog"));
+        Assert.True((await BlogAsync()).Quiet);
         Assert.Equal(1, await QuietedAsync());
 
-        harness.Connected.Add("h1");
+        await SetAsync(Container("blog", ports: [Port("0.0.0.0", 8081, 80)]));
         harness.Http = (_, args) => new HttpProbeReport([Answer(args.Targets[0], 200)]);
         Assert.False((await BlogAsync()).Quiet);
         Assert.Equal(0, await QuietedAsync());

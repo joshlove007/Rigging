@@ -296,8 +296,7 @@ public sealed partial class StatusService(
             .Where(a => wiringByKey.ContainsKey(a.Key))
             .DistinctBy(a => (a.HostId, a.AppId))
             .ToDictionary(a => (a.HostId, a.AppId), a => Rigged(wiringByKey[a.Key]));
-        var targets = AppChecks.Targets(inventories, draft, homePort, riggedApps, KnownAppIndex.Default);
-        var checksTask = CheckAppsAsync(targets, ct);
+        var checksTask = CheckAppsAsync(AppChecks.Targets(inventories, draft, homePort, riggedApps, KnownAppIndex.Default), ct);
 
         var prober = Prober(inventories, hostIds, probes.IsConnected);
         if (names.Count > 0 && prober is null)
@@ -335,17 +334,19 @@ public sealed partial class StatusService(
         }
 
         var quiet = await QuietApps.ListAsync(db, ct);
-        var checkable = targets.Select(t => (t.HostId, t.AppId)).ToHashSet();
+        var forCheck = await QuietApps.ForCheckAsync(db, ct);
         var listed = new List<AppRow>();
         foreach (var status in statuses)
         {
             var name = hostNames.GetValueOrDefault(status.HostId, status.HostId);
             var muted = quiet.TryGetValue((status.HostId, status.AppId), out var down);
             // Quieted for the gate or Rigging's check alone, which answers again, so it's listed again next time. HealthWatch
-            // sees the containers. Where Rigging checks, only an answer counts: a round without one says nothing.
+            // sees the containers. One for the check needs an answer, from it or the gate: a round that doesn't ask, or gets
+            // nothing back, says nothing.
             if (muted && down!.Count == 0 && homePort is not { GateApps: null }
                 && status.Health.Overall is HealthVerdict.Healthy or HealthVerdict.NoCheck
-                && (!checkable.Contains((status.HostId, status.AppId))
+                && (!forCheck.Contains((status.HostId, status.AppId))
+                    || status.Health.Gate == GateHealth.Healthy
                     || status.Health.Check is { Outcome: HttpProbeOutcome.Answered, StatusCode: < 500 }))
             {
                 await QuietApps.ShowAsync(db, status.HostId, status.AppId, $"{status.Name} on {name} is running again",

@@ -105,10 +105,14 @@ internal static class AppChecks
             select (Container: container, Binding: binding)).ToList();
         var path = HealthPaths.IsValid(rigged?.HealthPath) ? rigged!.HealthPath! : "/";
 
-        // Inside Docker (a container's name or address) the upstream's port is the container's, else the host's.
+        // An upstream naming one of its containers (by name or address inside Docker) means that container's own port, and
+        // any other means the host's.
         if (rigged?.Upstream is { } upstream && EndpointMatcher.ParseUpstream(upstream) is { } to)
         {
-            var own = published.FirstOrDefault(p => (Names(p.Container, to.Host) ? p.Binding.ContainerPort : p.Binding.HostPort) == to.Port);
+            var named = app.Containers.Where(c => Names(c, to.Host)).ToList();
+            var own = published.FirstOrDefault(p => named.Count > 0
+                ? named.Contains(p.Container) && p.Binding.ContainerPort == to.Port
+                : p.Binding.HostPort == to.Port);
             if (own.Container is not null)
             {
                 return (own.Container, own.Binding.HostPort, path);

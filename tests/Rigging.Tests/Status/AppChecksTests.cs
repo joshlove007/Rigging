@@ -81,6 +81,20 @@ public sealed class AppChecksTests
         Assert.Equal((port, path), (target.Port, target.Path));
     }
 
+    // Another container may publish the named one's inner port on the host.
+    [Fact]
+    public void An_upstream_naming_a_container_means_that_containers_port()
+    {
+        var host = Nas(Container("frontend", project: "site", ports: [Port("0.0.0.0", 8080, 80)]),
+            Container("backend", project: "site", ports: [Port("0.0.0.0", 9000, 8080)]));
+
+        var target = Assert.Single(AppChecks.Targets([host], Compute(null, host), null,
+            new Dictionary<(string, string), RiggedApp> { [("h1", "compose:site")] = new("/health", "http://backend:8080") },
+            KnownAppIndex.Default)).Target;
+
+        Assert.Equal((9000, "/health"), (target.Port, target.Path));
+    }
+
     [Fact]
     public void Nothing_is_asked_that_the_LAN_cannot_reach_or_that_is_not_running()
     {

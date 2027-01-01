@@ -557,7 +557,8 @@ public sealed partial class WirePipeline(
         {
             Proxy = new(proxy.HostId, connectionId, record?.Proxy?.RuleId, ToGate: record?.Proxy?.ToGate == true && request.Gate),
             HealthPath = request.HealthPath,
-            Upstream = upstream.Length > 0 ? upstream : record?.Upstream,
+            // Without the gate the rule goes straight to the app, so its destination says where the app listens.
+            Upstream = request.Gate ? upstream : target,
             Portal = record?.Portal ?? request.Portal,
         };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");

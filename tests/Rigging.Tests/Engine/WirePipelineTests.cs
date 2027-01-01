@@ -369,6 +369,9 @@ public sealed class WirePipelineTests
         Assert.Contains("who.lab.example.com/ping answers", run.Step(WireSteps.Verify).Message, StringComparison.Ordinal);
         Assert.Equal(["POST gate/import"], homePort.Writes);
         Assert.Equal("lan", (string?)Assert.Single(homePort.GateApps.Values)["mode"]);
+        // Through the gate, the rule's destination is the gate: what's kept is where the app listens.
+        Assert.Equal("http://192.168.1.10:8123", (await AgentTestHost.WithDbAsync(h.App,
+            db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)))!.Upstream);
 
         pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
         var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
@@ -438,6 +441,28 @@ public sealed class WirePipelineTests
 
         Assert.True(run.Succeeded, string.Join("; ", run.Steps));
         Assert.Equal(["POST tabs"], homePort.Writes);
+    }
+
+    // Straight to the app, the rule's destination is where the app listens, and that's what Rigging's own check asks.
+    [Fact]
+    public async Task Without_the_gate_a_given_proxy_destination_is_kept_as_the_upstream()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        h.Synology.Add("home.lab.example.com", 4443);
+        var saved = await h.Get<ConnectionsService>().SaveConnectionAsync(new ConnectionDraft(ProviderCatalog.SynologyProxy, "NAS",
+            new Dictionary<string, string> { ["url"] = "https://192.168.1.10:5001", ["account"] = "rigging" },
+            new Dictionary<string, string> { ["password"] = h.Synology.Password }, HostId: h.HostId), EngineHarness.Admin, h.Ct);
+        Assert.True(saved.Ok, saved.Message);
+        var pipeline = h.Get<WirePipeline>();
+        var proxy = (await pipeline.OptionsAsync(h.HostId, "compose:who", null, h.Ct))!.Proxy!;
+
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who", Gate: false,
+            Proxy: new(proxy.HostId, proxy.ConnectionId, "http://192.168.1.10:9000")), EngineHarness.Admin);
+        await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct);
+
+        Assert.Equal("http://192.168.1.10:9000", (await AgentTestHost.WithDbAsync(h.App,
+            db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)))!.Upstream);
     }
 
     [Fact]
