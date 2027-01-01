@@ -269,12 +269,113 @@ public sealed class LogbookSenderTests
         Assert.Equal(Alex.Name, (await h.StateAsync()).Pairing!.DisconnectingBy);
         h.Restart();
         h.HomePort.Requests.Clear();
+        var saved = (await h.StateAsync()).Pairing!.Goodbye!;
+        h.HomePort.Answer = null;
         await h.TickAsync();
 
         Assert.Null((await h.StateAsync()).Pairing);
         Assert.Empty(await h.OutboxAsync());
-        Assert.Equal("DELETE", Assert.Single(h.HomePort.Requests).Method);
+        // The same bytes, so the same id, and then the token goes.
+        Assert.Equal(saved, Assert.Single(h.HomePort.AcceptedEvents()).Body);
+        Assert.Equal(["POST", "DELETE"], h.HomePort.Requests.Select(r => r.Method));
         Assert.Contains(LogbookService.DisconnectedAction, await h.AuditAsync());
+        Assert.DoesNotContain(LogbookService.LostAction, await h.AuditAsync());
+    }
+
+    [Fact]
+    public async Task A_resumed_disconnect_counts_and_audits_an_event_HomePort_never_takes()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.LogbookChanged
+            ? throw new InvalidOperationException("the process stops here") : null;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct));
+        h.Restart();
+        h.HomePort.Answer = null;
+        h.HomePort.Down = true;
+
+        await h.TickAsync();
+
+        Assert.Null((await h.StateAsync()).Pairing);
+        Assert.Equal(1, (await h.StateAsync()).Losses.Alert);
+        Assert.Contains(LogbookService.LostAction, await h.AuditAsync());
+    }
+
+    [Fact]
+    public async Task The_disconnect_event_is_retried_with_the_same_bytes()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var limited = true;
+        h.HomePort.Answer = r =>
+        {
+            if (!limited || r.Type != LogbookCatalogue.LogbookChanged || !r.Path.EndsWith("/events", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            limited = false;
+            return (429, "rate-limited", 30);
+        };
+
+        var result = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+
+        Assert.Equal(new LogbookDisconnect(true, 0, true), result);
+        var tries = h.HomePort.Events.Where(r => r.Type == LogbookCatalogue.LogbookChanged).ToList();
+        Assert.Equal(2, tries.Count);
+        Assert.Equal(tries[0].Body, tries[1].Body);
+    }
+
+    [Theory]
+    [InlineData(400, "invalid-envelope")]
+    [InlineData(400, "too-old")]
+    [InlineData(413, "too-large")]
+    public async Task A_disconnect_event_refused_for_good_is_counted_and_does_not_stop_the_disconnect(int status, string code)
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.LogbookChanged
+            ? (status, code, null) : null;
+
+        var result = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+
+        Assert.Equal(new LogbookDisconnect(true, 1, true), result);
+        Assert.Single(h.HomePort.Events, r => r.Type == LogbookCatalogue.LogbookChanged);
+        Assert.Contains(LogbookService.LostAction, await h.AuditAsync());
+    }
+
+    [Fact]
+    public async Task A_confirmed_disconnect_still_sends_its_event_when_the_heartbeat_is_limited()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        h.HomePort.Answer = r => r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookEnvelope.HeartbeatType
+            ? (429, "rate-limited", 60) : null;
+
+        var asked = await h.Service.DisconnectAsync(confirmLoss: false, Alex, Ct);
+        var result = await h.Service.DisconnectAsync(confirmLoss: true, Alex, Ct);
+
+        Assert.Equal(new LogbookDisconnect(false, 1), asked);
+        Assert.Equal(new LogbookDisconnect(true, 0, true), result);
+        Assert.Single(h.HomePort.AcceptedEvents(), r => r.Type == LogbookCatalogue.LogbookChanged);
+    }
+
+    [Fact]
+    public async Task Saving_the_same_address_again_keeps_a_Retry_After()
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var limited = true;
+        h.HomePort.Answer = r => limited && r.Path.EndsWith("/events", StringComparison.Ordinal) && r.Type == LogbookCatalogue.AdminChanged
+            ? (429, "rate-limited", 3600) : null;
+        h.Queue(Admin());
+        await h.TickAsync();
+        limited = false;
+
+        Assert.Null(await h.PairAsync());
+        await h.TickAsync(TimeSpan.FromMinutes(2));
+
+        Assert.Single(h.HomePort.Events, r => r.Type == LogbookCatalogue.AdminChanged);
     }
 
     [Fact]
@@ -290,6 +391,8 @@ public sealed class LogbookSenderTests
         Assert.Equal(new LogbookDisconnect(true, 1, true), result);
         Assert.Null((await h.StateAsync()).Pairing);
         Assert.Contains(LogbookService.LostAction, await h.AuditAsync());
+        // Backing off for about a minute.
+        Assert.Equal(7, h.HomePort.Events.Count(r => r.Type == LogbookCatalogue.LogbookChanged));
     }
 
     [Fact]
@@ -394,7 +497,9 @@ public sealed class LogbookSenderTests
 
         await h.TickAsync(TimeSpan.FromMinutes(1));
 
-        Assert.Single(h.HomePort.AcceptedEvents());
+        var accepted = Assert.Single(h.HomePort.AcceptedEvents());
+        // Signed again, not sent with the signature HomePort refused.
+        Assert.NotEqual(h.HomePort.Events.First(r => r.Type == accepted.Type).Signature, accepted.Signature);
     }
 
     [Fact]

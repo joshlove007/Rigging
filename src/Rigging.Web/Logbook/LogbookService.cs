@@ -161,7 +161,7 @@ internal sealed partial class LogbookService(
         {
             await LockedAsync((db, state) => state.Pairing?.DisconnectingBy is null
                 ? Task.FromResult(new LogbookDisconnect(true))
-                : FinishDisconnectAsync(db, state, new Actor(by), goodbyeLost: false), ct);
+                : FinishDisconnectAsync(db, state, new Actor(by), ct), ct);
             return;
         }
 
@@ -761,6 +761,13 @@ internal sealed partial class LogbookService(
                 // Only the key this pairing registered: Rigging doesn't rotate yet, and an older pairing's key here
                 // must not become current (approval deletes the others).
                 case "approved" when answer.Text("keyId") == pairing.KeyId && keys.Has(pairing.KeyId):
+                    // What HomePort refused the signature of is signed again (C5 §4), not sent as it was.
+                    if (pairing.Pause == LogbookPause.Key)
+                    {
+                        await db.LogbookOutbox.Where(e => e.Signature != null)
+                            .ExecuteUpdateAsync(u => u.SetProperty(e => e.Signature, (string?)null), ct);
+                    }
+
                     Approve(db, pairing);
                     break;
                 case "approved" when answer.Text("keyId") == pairing.KeyId:
@@ -860,7 +867,13 @@ internal sealed partial class LogbookService(
             var old = state.Pairing;
             if (old is not null && old.SourceUrl == sourceUrl && old.Phase != LogbookPhase.Revoked && await ReadTokenAsync(db, ct) == token)
             {
-                old.IntakeUrl = intake!.AbsoluteUri;
+                // A Retry-After holds for the same destination only.
+                if (old.IntakeUrl != intake!.AbsoluteUri)
+                {
+                    _askedUntil = 0;
+                }
+
+                old.IntakeUrl = intake.AbsoluteUri;
                 if (old.Pause != LogbookPause.Pending)
                 {
                     Resume(old);
@@ -870,6 +883,7 @@ internal sealed partial class LogbookService(
             }
             else
             {
+                _askedUntil = 0;
                 var (keyId, publicKey) = keys.Create();
                 var body = JsonSerializer.Serialize(new Dictionary<string, string>
                 {
@@ -902,8 +916,7 @@ internal sealed partial class LogbookService(
 
     private void ResetSchedule()
     {
-        // A Retry-After belonged to the pairing that's being replaced or removed.
-        (_holdUntil, _askedUntil, _heartbeatAt, _statusAt, _registerAt, _probeAt, _criticalAt, _formatAt) = (0, 0, 0, 0, 0, 0, 0, 0);
+        (_holdUntil, _heartbeatAt, _statusAt, _registerAt, _probeAt, _criticalAt, _formatAt) = (0, 0, 0, 0, 0, 0, 0);
         _backoff = 0;
         _unreachableSince = null;
         _heartbeatTimeRefused = false;
@@ -931,7 +944,7 @@ internal sealed partial class LogbookService(
 
             if (pairing.DisconnectingBy is not null)
             {
-                return await FinishDisconnectAsync(db, state, actor, goodbyeLost: false);
+                return await FinishDisconnectAsync(db, state, actor, CancellationToken.None);
             }
 
             var token = await ReadTokenAsync(db, ct);
@@ -947,7 +960,7 @@ internal sealed partial class LogbookService(
             }
 
             var sayGoodbye = pairing is { Approved: true } && pairing.Phase != LogbookPhase.Revoked;
-            // The goodbye is worth sending only if HomePort takes events from Rigging right now.
+            // A heartbeat only settles whether to ask first. The disconnect event is sent whatever it says.
             var ready = sayGoodbye && canSend && pairing.Pause == LogbookPause.None && Clock >= _askedUntil
                 && await SendHeartbeatAsync(db, state, pairing, intake!, token!, ct);
             var unsent = await db.LogbookOutbox.CountAsync(e => e.Critical != null, ct) + (sayGoodbye && !ready ? 1 : 0);
@@ -958,34 +971,74 @@ internal sealed partial class LogbookService(
 
             ct.ThrowIfCancellationRequested();
             pairing.DisconnectingBy = actor.Name;
+            pairing.Goodbye = sayGoodbye ? Goodbye(state, pairing, actor) : null;
             await SaveAsync(db, state, CancellationToken.None);
-            var told = ready && await SayGoodbyeAsync(state, pairing, intake!, token!, actor);
-            return await FinishDisconnectAsync(db, state, actor, goodbyeLost: sayGoodbye && !told);
+            return await FinishDisconnectAsync(db, state, actor, CancellationToken.None);
         }, ct);
     }
 
-    // Sent once and directly, never queued, and only after the disconnect is decided.
-    private async Task<bool> SayGoodbyeAsync(LogbookState state, LogbookPairing pairing, Uri intake, string token, Actor actor)
+    private byte[]? Goodbye(LogbookState state, LogbookPairing pairing, Actor actor) => LogbookBuilder.Build(
+        LogbookDraft.Important(LogbookCatalogue.LogbookChanged, "rigging", ("change", "disconnected"),
+            ("keyId", pairing.KeyId), ("by", LogbookBuilder.Name(ByName(actor.Name))), ("link", "/settings/portals")),
+        state.Source, time.GetUtcNow())?.Bytes;
+
+    // Sends the saved disconnect event until HomePort takes it, refuses it for good, or about a minute is up. It's never
+    // in the outbox: only a decided disconnect may say it.
+    private async Task<bool> SendGoodbyeAsync(
+        LogbookPairing pairing, byte[] body, Uri? intake, string? token, CancellationToken stop)
     {
-        var draft = LogbookDraft.Important(LogbookCatalogue.LogbookChanged, "rigging", ("change", "disconnected"),
-            ("keyId", pairing.KeyId), ("by", LogbookBuilder.Name(ByName(actor.Name))), ("link", "/settings/portals"));
-        if (LogbookBuilder.Build(draft, state.Source, time.GetUtcNow()) is not { } body
-            || keys.Sign(pairing.KeyId, LogbookKeys.EventTag, body.Bytes) is not { } signature)
+        if (intake is null || token is null || keys.Sign(pairing.KeyId, LogbookKeys.EventTag, body) is not { } signature)
         {
             return false;
         }
 
-        var answer = await client.SendEventAsync(intake, token, body.Bytes, signature, CancellationToken.None);
-        Note(answer);
-        return Accepted(answer);
+        var deadline = Clock + Minute.TotalSeconds;
+        // A Retry-After already given is waited out first.
+        var wait = Math.Max(0, _askedUntil - Clock);
+        for (var step = 2d; Clock + wait <= deadline; step = Math.Min(15, step * 2))
+        {
+            if (wait > 0)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(wait), time, stop);
+            }
+
+            var answer = await client.SendEventAsync(intake, token, body, signature, stop);
+            Note(answer);
+            if (Accepted(answer))
+            {
+                return true;
+            }
+
+            if (answer.Status == HttpStatusCode.RequestEntityTooLarge
+                || (answer.Status == HttpStatusCode.BadRequest && answer.Code is "invalid-envelope" or "too-old"))
+            {
+                LogRefused(LogbookCatalogue.LogbookChanged, answer.Describe);
+                return false;
+            }
+
+            wait = Math.Max(step, answer.RetryAfter?.TotalSeconds ?? 0);
+        }
+
+        return false;
     }
 
-    // Decided, so nothing here is cancelled: the token is revoked and everything goes.
-    private async Task<LogbookDisconnect> FinishDisconnectAsync(RiggingDb db, LogbookState state, Actor actor, bool goodbyeLost)
+    // Decided, so nothing here is undone: the disconnect event goes, the token is revoked and everything else too. A
+    // stop of the app while the event is still being sent leaves it to the next start.
+    private async Task<LogbookDisconnect> FinishDisconnectAsync(
+        RiggingDb db, LogbookState state, Actor actor, CancellationToken stop)
     {
         var none = CancellationToken.None;
-        var intake = Uri.TryCreate(state.Pairing?.IntakeUrl, UriKind.Absolute, out var url) ? url : null;
-        var revoked = await ReadTokenAsync(db, none) is { } token && intake is not null
+        var pairing = state.Pairing!;
+        var intake = Uri.TryCreate(pairing.IntakeUrl, UriKind.Absolute, out var url) ? url : null;
+        var token = await ReadTokenAsync(db, none);
+        var goodbyeLost = pairing.Goodbye is { } body && !await SendGoodbyeAsync(pairing, body, intake, token, stop);
+        if (!goodbyeLost && pairing.Goodbye is not null)
+        {
+            pairing.Goodbye = null;
+            await SaveAsync(db, state, none);
+        }
+
+        var revoked = token is not null && intake is not null
             && (await client.RevokeOwnTokenAsync(intake, token, none)).Status == HttpStatusCode.NoContent;
 
         db.ChangeTracker.Clear();
@@ -1015,6 +1068,7 @@ internal sealed partial class LogbookService(
         await SaveAsync(db, state, none);
         await transaction.CommitAsync(none);
         keys.DeleteAllBut(null);
+        _askedUntil = 0;
         ResetSchedule();
         return new LogbookDisconnect(true, unsent, revoked);
     }

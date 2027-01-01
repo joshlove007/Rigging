@@ -128,6 +128,12 @@ internal sealed class LogbookPairing
     /// </summary>
     public string? DisconnectingBy { get; set; }
 
+    /// <summary>
+    /// The built <c>disconnected</c> event, saved in the same write as the decision, so it's the same bytes and <c>id</c>
+    /// on every try. Null once HomePort has taken it.
+    /// </summary>
+    public byte[]? Goodbye { get; set; }
+
     /// <summary>The last audit entry turned into events.</summary>
     public long AuditCheckpoint { get; set; }
 

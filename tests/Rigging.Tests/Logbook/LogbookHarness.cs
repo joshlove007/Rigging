@@ -28,6 +28,13 @@ internal sealed class LogbookTime : TimeProvider
 
     public override long GetTimestamp() => _ticks;
 
+    // A wait the sender makes inside a call (the disconnect event's retries) passes at once, on this clock.
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        Advance(dueTime);
+        return base.CreateTimer(callback, state, TimeSpan.Zero, period);
+    }
+
     public void Advance(TimeSpan by)
     {
         _now += by;
