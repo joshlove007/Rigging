@@ -10,6 +10,9 @@ namespace Rigging.Web.Status;
 /// </summary>
 public sealed record AppCheck(int Port, string Path, HttpProbeOutcome Outcome, int? StatusCode = null, int? Milliseconds = null);
 
+/// <summary>What a rig saved that the check uses.</summary>
+internal sealed record RiggedApp(string? HealthPath, string? Upstream = null);
+
 /// <summary>One app the agent on <see cref="HostId"/> is to check.</summary>
 internal sealed record AppCheckTarget(string HostId, string AppId, HttpProbeTarget Target);
 
@@ -26,10 +29,10 @@ internal static class AppChecks
     private static readonly int[] WebPorts = [80, 443, 8080, 8443, 8000, 3000];
 
     /// <param name="apps">The statuses worked out from the inventories, before any check.</param>
-    /// <param name="rigged">The health path of each app Rigging rigged (null when none was set).</param>
+    /// <param name="rigged">Each app Rigging rigged.</param>
     public static IReadOnlyList<AppCheckTarget> Targets(
         IReadOnlyList<HostInventory> hosts, IReadOnlyList<AppStatus> apps, HomePortSnapshot? homePort,
-        IReadOnlyDictionary<(string HostId, string AppId), string?> rigged, KnownAppIndex index)
+        IReadOnlyDictionary<(string HostId, string AppId), RiggedApp> rigged, KnownAppIndex index)
     {
         if (homePort is { GateApps: null })
         {
@@ -37,16 +40,7 @@ internal static class AppChecks
         }
 
         var statuses = apps.DistinctBy(a => (a.HostId, a.AppId)).ToDictionary(a => (a.HostId, a.AppId));
-        // Routes by a name that no app was matched to: one of them on an app's port may be that app, listed by a name
-        // Rigging can't place.
-        var placed = apps.SelectMany(a => a.Address.Hosts).ToHashSet(StringComparer.Ordinal);
-        var unplaced = (homePort?.GateApps ?? [])
-            .Where(g => !placed.Contains(g.Host))
-            .Select(g => EndpointMatcher.ParseUpstream(g.Upstream))
-            .OfType<EndpointMatcher.Endpoint>()
-            .Where(e => !IPAddress.TryParse(e.Host, out _))
-            .Select(e => e.Port)
-            .ToHashSet();
+        var unplaced = UnplacedPorts(hosts, homePort?.GateApps ?? [], index);
         var targets = new List<AppCheckTarget>();
         foreach (var host in hosts)
         {
@@ -67,14 +61,15 @@ internal static class AppChecks
                     continue;
                 }
 
-                var isRigged = rigged.TryGetValue((host.HostId, app.Id), out var path);
-                if (Port(app, isRigged, index) is not var (container, port) || unplaced.Contains(port))
+                // Any of its ports: HomePort may reach it by another one than would be asked.
+                if (app.Containers.SelectMany(c => c.Ports).Any(p => unplaced.Contains(p.HostPort)
+                        && string.Equals(p.Protocol, "tcp", StringComparison.OrdinalIgnoreCase))
+                    || Port(app, rigged.GetValueOrDefault((host.HostId, app.Id)), index) is not var (container, port, path))
                 {
                     continue;
                 }
 
-                targets.Add(new AppCheckTarget(host.HostId, app.Id,
-                    new HttpProbeTarget(container.Id, port, HealthPaths.IsValid(path) ? path! : "/")));
+                targets.Add(new AppCheckTarget(host.HostId, app.Id, new HttpProbeTarget(container.Id, port, path)));
                 found++;
             }
         }
@@ -82,8 +77,24 @@ internal static class AppChecks
         return targets;
     }
 
-    // The known app's own web port, else a usual web port, else, for a rigged app, its only published port.
-    private static (ContainerInfo Container, int Port)? Port(DiscoveredApp app, bool rigged, KnownAppIndex index)
+    // The ports of the routes by a name that no app was matched to: one of them on an app's port may be that app, listed by
+    // a name Rigging can't place. Route by route, since one public name can have several, by path.
+    private static HashSet<int> UnplacedPorts(IReadOnlyList<HostInventory> hosts, IReadOnlyList<GateApp> routes, KnownAppIndex index)
+    {
+        var apps = hosts.SelectMany(h => AppGrouping.Group(h.Snapshot).Select(a => new HostedApp(h, a))).ToList();
+        var placed = new HashSet<GateApp>(
+            EndpointMatcher.Match(apps, routes, index).Values.SelectMany(m => m).Select(m => m.Gate), ReferenceEqualityComparer.Instance);
+        return [.. routes.Where(r => !placed.Contains(r))
+            .Select(r => EndpointMatcher.ParseUpstream(r.Upstream))
+            .OfType<EndpointMatcher.Endpoint>()
+            .Where(e => !IPAddress.TryParse(e.Host, out _))
+            .Select(e => e.Port)];
+    }
+
+    // The port the app was rigged to, with the rigged health path. Else the known app's own web port, else a usual web
+    // port, else, for a rigged app, its only published port. The rigged path belongs to the rigged port, so another port is
+    // asked for "/"; a rig that saved no port leaves the path on whichever is picked.
+    private static (ContainerInfo Container, int Port, string Path)? Port(DiscoveredApp app, RiggedApp? rigged, KnownAppIndex index)
     {
         var published = (
             from container in app.Containers
@@ -92,13 +103,31 @@ internal static class AppChecks
             where string.Equals(binding.Protocol, "tcp", StringComparison.OrdinalIgnoreCase) && binding.HostPort > 0 && OnTheLan(binding.HostIp)
             orderby binding.ContainerPort, binding.HostPort
             select (Container: container, Binding: binding)).ToList();
+        var path = HealthPaths.IsValid(rigged?.HealthPath) ? rigged!.HealthPath! : "/";
+
+        // Inside Docker (a container's name or address) the upstream's port is the container's, else the host's.
+        if (rigged?.Upstream is { } upstream && EndpointMatcher.ParseUpstream(upstream) is { } to)
+        {
+            var own = published.FirstOrDefault(p => (Names(p.Container, to.Host) ? p.Binding.ContainerPort : p.Binding.HostPort) == to.Port);
+            if (own.Container is not null)
+            {
+                return (own.Container, own.Binding.HostPort, path);
+            }
+
+            path = "/";
+        }
 
         var chosen = published.Where(p => index.Match(p.Container.Image.Reference)?.HttpPort == p.Binding.ContainerPort)
             .Concat(WebPorts.SelectMany(port => published.Where(p => p.Binding.ContainerPort == port)))
-            .Concat(rigged && published.Select(p => p.Binding.HostPort).Distinct().Count() == 1 ? published : [])
+            .Concat(rigged is not null && published.Select(p => p.Binding.HostPort).Distinct().Count() == 1 ? published : [])
             .FirstOrDefault();
-        return chosen.Container is null ? null : (chosen.Container, chosen.Binding.HostPort);
+        return chosen.Container is null ? null : (chosen.Container, chosen.Binding.HostPort, path);
     }
+
+    private static bool Names(ContainerInfo container, string host) =>
+        new[] { AppGrouping.ContainerName(container), container.Compose?.Service }
+            .Concat(container.Networks.SelectMany(n => n.Aliases.Append(n.IpAddress ?? "")))
+            .Any(name => string.Equals(name, host, StringComparison.OrdinalIgnoreCase));
 
     private static bool OnTheLan(string hostIp) =>
         hostIp is "" or "0.0.0.0" || (IPAddress.TryParse(hostIp, out var ip) && LanAddresses.IsLan(ip));

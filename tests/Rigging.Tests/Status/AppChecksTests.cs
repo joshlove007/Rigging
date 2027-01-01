@@ -12,7 +12,7 @@ public sealed class AppChecksTests
     private static IReadOnlyList<AppCheckTarget> Targets(
         HomePortSnapshot? homePort, HostInventory host, params (string AppId, string? Path)[] rigged) =>
         AppChecks.Targets([host], Compute(homePort, host), homePort,
-            rigged.ToDictionary(r => (host.HostId, r.AppId), r => r.Path), KnownAppIndex.Default);
+            rigged.ToDictionary(r => (host.HostId, r.AppId), r => new RiggedApp(r.Path)), KnownAppIndex.Default);
 
     private static HostInventory Nas(params ContainerInfo[] containers) => Host("h1", Snapshot(containers), ["192.168.1.10"]);
 
@@ -60,6 +60,27 @@ public sealed class AppChecksTests
             ("container:two", null)));
     }
 
+    [Theory]
+    [InlineData("http://192.168.1.10:9000", 9000, "/health")]
+    [InlineData("https://nas.example.com:9000", 9000, "/health")]
+    [InlineData("http://blog:3000", 9000, "/health")]
+    [InlineData("http://192.168.1.10:8081", 8081, "/health")]
+    // The rigged port isn't published: another is asked, and not for that port's path.
+    [InlineData("http://blog:5000", 8081, "/")]
+    [InlineData("http://192.168.1.10:7000", 8081, "/")]
+    // A rig from before the port was kept.
+    [InlineData(null, 8081, "/health")]
+    public void The_rigged_path_is_asked_on_the_rigged_port(string? upstream, int port, string path)
+    {
+        var host = Nas(Container("blog", ports: [Port("0.0.0.0", 8081, 80), Port("0.0.0.0", 9000, 3000)]));
+
+        var target = Assert.Single(AppChecks.Targets([host], Compute(null, host), null,
+            new Dictionary<(string, string), RiggedApp> { [("h1", "container:blog")] = new("/health", upstream) },
+            KnownAppIndex.Default)).Target;
+
+        Assert.Equal((port, path), (target.Port, target.Path));
+    }
+
     [Fact]
     public void Nothing_is_asked_that_the_LAN_cannot_reach_or_that_is_not_running()
     {
@@ -92,6 +113,22 @@ public sealed class AppChecksTests
     public void A_route_by_a_name_Rigging_cannot_place_may_be_the_app_on_its_port(string upstream, bool checkedByRigging) =>
         Assert.Equal(checkedByRigging,
             Targets(HomePort(Gate("wiki.example.com", upstream)), Nas(Web("wiki", 8082))).Count == 1);
+
+    // One public name, two paths: the one that's placed says nothing about the other.
+    [Fact]
+    public void Each_route_is_placed_on_its_own()
+    {
+        var homePort = HomePort(
+            Gate("nas.example.com", "http://192.168.1.10:8081") with { PathPrefix = "/blog" },
+            Gate("nas.example.com", "http://nas.example.com:8082") with { PathPrefix = "/wiki" });
+
+        Assert.Empty(Targets(homePort, Nas(Web("blog", 8081), Web("wiki", 8082))));
+    }
+
+    [Fact]
+    public void A_route_by_name_to_any_of_an_apps_ports_may_be_that_app() =>
+        Assert.Empty(Targets(HomePort(Gate("blog.example.com", "https://nas.example.com:8443")),
+            Nas(Container("blog", ports: [Port("0.0.0.0", 8081, 80), Port("0.0.0.0", 8443, 443)]))));
 
     [Fact]
     public void Nothing_is_checked_while_HomePorts_routes_are_unknown()

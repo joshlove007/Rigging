@@ -557,6 +557,7 @@ public sealed partial class WirePipeline(
         {
             Proxy = new(proxy.HostId, connectionId, record?.Proxy?.RuleId, ToGate: record?.Proxy?.ToGate == true && request.Gate),
             HealthPath = request.HealthPath,
+            Upstream = upstream.Length > 0 ? upstream : record?.Upstream,
             Portal = record?.Portal ?? request.Portal,
         };
         await SaveAsync(db, key, tracked, isNew: record is null, actor, "wiring.wire");
@@ -783,7 +784,8 @@ public sealed partial class WirePipeline(
 
         // Saved before anything is sent, so whatever happens Unwire can find the items by their reference.
         var made = new WiringRecord(tabName, name, draft.ClientRef, new PlanRef(draft.ClientRef), Dns: created,
-            Proxy: record?.Proxy, Portal: request.Portal, HealthPath: request.HealthPath, Gated: request.Gate);
+            Proxy: record?.Proxy, Portal: request.Portal, HealthPath: request.HealthPath, Gated: request.Gate,
+            Upstream: upstream.Length > 0 ? upstream : record?.Upstream);
         await SaveAsync(db, key, made, isNew: record is null, actor, "wiring.wire");
         var applied = await wiring.ApplyAsync(url, token, draft, CancellationToken.None);
         if (applied.Problem is null && applied.Remaining is null)

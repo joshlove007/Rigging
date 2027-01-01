@@ -25,6 +25,9 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
     // "HTTP/1.1 200" and what ends it: all that's ever kept of an answer.
     private const int StatusLine = 13;
 
+    // The most of interim responses (103 Early Hints, say) that's read past to reach the answer.
+    private const int MaxInterim = 8 * 1024;
+
     private int _busy;
 
     /// <summary>The most one target takes, both ways of asking included.</summary>
@@ -118,7 +121,8 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
     }
 
     // Plain first (TLS first on the usual TLS ports), then the other way when something accepted the connection but
-    // didn't answer in HTTP.
+    // didn't answer in HTTP. A 400 to the plain request is also what many TLS servers say to it, so TLS is tried then too,
+    // and its answer counts if there is one.
     private async Task<HttpProbeAnswer> AskAsync(
         HttpProbeTarget target, IPEndPoint endpoint, byte[] request, bool tlsFirst, CancellationToken ct)
     {
@@ -126,6 +130,7 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
         limit.CancelAfter(TargetTimeout);
         var started = Stopwatch.GetTimestamp();
         var connected = false;
+        HttpProbeAnswer? refusedPlain = null;
         foreach (var tls in (bool[])[tlsFirst, !tlsFirst])
         {
             try
@@ -137,8 +142,14 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
                     : await AskOverAsync(stream, request, limit.Token);
                 if (status is { } code)
                 {
-                    return new HttpProbeAnswer(target, HttpProbeOutcome.Answered, code,
+                    var answer = new HttpProbeAnswer(target, HttpProbeOutcome.Answered, code,
                         (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    if (tls || tlsFirst || code != 400)
+                    {
+                        return answer;
+                    }
+
+                    refusedPlain = answer;
                 }
             }
             catch (SocketException e) when (!connected)
@@ -148,7 +159,8 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                return new HttpProbeAnswer(target, connected ? HttpProbeOutcome.NoAnswer : HttpProbeOutcome.Unreachable);
+                return refusedPlain
+                    ?? new HttpProbeAnswer(target, connected ? HttpProbeOutcome.NoAnswer : HttpProbeOutcome.Unreachable);
             }
             catch (Exception e) when (e is IOException or SocketException or AuthenticationException or CryptographicException)
             {
@@ -156,7 +168,7 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
             }
         }
 
-        return new HttpProbeAnswer(target, HttpProbeOutcome.NoAnswer);
+        return refusedPlain ?? new HttpProbeAnswer(target, HttpProbeOutcome.NoAnswer);
     }
 
     private static async Task<int?> AskTlsAsync(Stream stream, IPAddress address, byte[] request, CancellationToken ct)
@@ -176,25 +188,53 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
         return await AskOverAsync(tls, request, ct);
     }
 
-    // The status code from the first line of the answer, or null when it isn't HTTP/1. Nothing past it is read.
+    // The status code of the answer, or null when it isn't HTTP/1. Interim responses come before it and are read past;
+    // nothing after the answer's first line is read.
     private static async Task<int?> AskOverAsync(Stream stream, byte[] request, CancellationToken ct)
     {
         await stream.WriteAsync(request, ct);
         await stream.FlushAsync(ct);
         var line = new byte[StatusLine];
-        var length = 0;
-        while (length < line.Length)
+        var next = new byte[1];
+        var left = MaxInterim;
+        while (true)
         {
-            var read = await stream.ReadAsync(line.AsMemory(length), ct);
-            length += read;
-            // Something other than HTTP (a TLS alert, say) isn't waited on for more of it.
-            if (read == 0 || !"HTTP/"u8.StartsWith(line.AsSpan(0, Math.Min(length, 5))))
+            var length = 0;
+            while (length < line.Length)
             {
-                break;
+                var read = await stream.ReadAsync(line.AsMemory(length), ct);
+                length += read;
+                // Something other than HTTP (a TLS alert, say) isn't waited on for more of it.
+                if (read == 0 || !"HTTP/"u8.StartsWith(line.AsSpan(0, Math.Min(length, 5))))
+                {
+                    break;
+                }
+            }
+
+            var code = Status(line.AsSpan(0, length));
+            // 101 answers an upgrade, which wasn't asked for: nothing follows it.
+            if (code is not (>= 100 and < 200) or 101)
+            {
+                return code;
+            }
+
+            // Past the interim response's blank line, a byte at a time so that no more than it is taken.
+            var (second, last) = (line[length - 2], line[length - 1]);
+            while (true)
+            {
+                if (left-- == 0 || await stream.ReadAsync(next, ct) == 0)
+                {
+                    return null;
+                }
+
+                if (next[0] == '\n' && (last == '\n' || (last == '\r' && second == '\n')))
+                {
+                    break;
+                }
+
+                (second, last) = (last, next[0]);
             }
         }
-
-        return Status(line.AsSpan(0, length));
     }
 
     internal static int? Status(ReadOnlySpan<byte> line) =>

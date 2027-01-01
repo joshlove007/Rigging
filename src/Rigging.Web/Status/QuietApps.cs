@@ -11,7 +11,8 @@ namespace Rigging.Web.Status;
 /// Apps an admin said not to list, or alert about, while they're down (UX-011). Stored as settings,
 /// <c>quiet:&lt;host id&gt;:&lt;app id&gt;</c>, with the containers that were down or unhealthy then. The quiet ends when the
 /// admin says so, when those are running properly again, or when a container that was fine breaks: that's news. With no
-/// containers in it, only HomePort's gate was complaining, and the status report ends it when the gate stops.
+/// containers in it, only HomePort's gate or Rigging's own check was complaining, and the status report ends it when the
+/// gate stops or the app answers the check.
 /// </summary>
 public static class QuietApps
 {

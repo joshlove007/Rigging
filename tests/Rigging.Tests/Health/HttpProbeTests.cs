@@ -197,6 +197,40 @@ public sealed class HttpProbeTests
         Assert.Equal(2, dialed.Count);
     }
 
+    [Theory]
+    [InlineData("HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 503 Down\r\n\r\n", 503)]
+    [InlineData("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 102 \r\n\r\nHTTP/1.1 200 OK\r\n\r\n", 200)]
+    [InlineData("HTTP/1.1 101 Switching Protocols\r\n\r\n", 101)]
+    // An interim response and then nothing is no answer.
+    [InlineData("HTTP/1.1 103 Early Hints\r\n\r\n", null)]
+    public async Task Interim_responses_are_read_past_to_the_answer(string response, int? status)
+    {
+        using var server = Serve(new(), Reply(response));
+        var container = App();
+
+        var answer = await AskAsync(Probe(container, [], server), container);
+
+        Assert.Equal(status, answer.StatusCode);
+    }
+
+    [Fact]
+    public async Task Endless_interim_responses_are_given_up_on()
+    {
+        using var server = Serve(new(), async stream =>
+        {
+            var hint = Encoding.ASCII.GetBytes($"HTTP/1.1 103 Early Hints\r\nLink: {new string('a', 1000)}\r\n\r\n");
+            while (true)
+            {
+                await stream.WriteAsync(hint);
+            }
+        });
+        var container = App();
+
+        var answer = await AskAsync(Probe(container, [], server), container);
+
+        Assert.Equal(HttpProbeOutcome.NoAnswer, answer.Outcome);
+    }
+
     [Fact]
     public async Task A_silent_server_is_given_up_on_after_the_time_limit()
     {
@@ -253,6 +287,60 @@ public sealed class HttpProbeTests
         Assert.Equal(401, answer.StatusCode);
         // On a usual TLS port nothing is sent in the clear first.
         Assert.Equal(containerPort == 8443 ? 1 : 2, dialed.Count);
+    }
+
+    // What a TLS server says to a plain request on a port nothing marks as TLS; an app may also mean its 400.
+    [Theory]
+    [InlineData(true, 503)]
+    [InlineData(false, 400)]
+    public async Task A_400_to_the_plain_request_tries_TLS_and_takes_its_answer(bool speaksTls, int status)
+    {
+        using var certificate = SelfSigned();
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var connections = 0;
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                var client = await listener.AcceptTcpClientAsync(Ct);
+                var first = Interlocked.Increment(ref connections) == 1;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using (client)
+                        {
+                            Stream stream = client.GetStream();
+                            if (!first && speaksTls)
+                            {
+                                var tls = new SslStream(stream);
+                                await tls.AuthenticateAsServerAsync(certificate);
+                                stream = tls;
+                            }
+
+                            var buffer = new byte[4096];
+                            if (await stream.ReadAsync(buffer) > 0)
+                            {
+                                await stream.WriteAsync(Encoding.ASCII.GetBytes(
+                                    !first && speaksTls ? "HTTP/1.1 503 Down\r\n\r\n" : "HTTP/1.1 400 Bad Request\r\n\r\n"));
+                            }
+                        }
+                    }
+                    catch (Exception e) when (e is IOException or System.Security.Authentication.AuthenticationException)
+                    {
+                    }
+                });
+            }
+        }, Ct);
+        var container = App(containerPort: 5001);
+        var dialed = new List<IPEndPoint>();
+
+        var answer = await AskAsync(Probe(container, dialed, listener), container);
+
+        listener.Stop();
+        Assert.Equal(status, answer.StatusCode);
+        Assert.Equal(2, dialed.Count);
     }
 
     [Fact]

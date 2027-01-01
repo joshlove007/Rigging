@@ -856,8 +856,12 @@ nothing to set up.
 - The host's agent sends a plain `GET` to the host's own LAN address, on a port the running app publishes: the port a
   known app usually uses, else 80, 443, 8080, 8443, 8000 or 3000 inside the container. An app you rigged that publishes
   only one port is asked there whatever it is. Other ports are never asked, so a database isn't. An app on the host's own
-  network publishes no ports, so it isn't checked. It asks for the health
-  path saved when you rigged the app, else `/`, over HTTP, then HTTPS (HTTPS first for 443, 8443 and 9443).
+  network publishes no ports, so it isn't checked.
+- An app you rigged is asked on the port you rigged it to, at the health path you gave, else `/`. If that port isn't
+  published, another is picked as above and asked for `/`. A rig from before this release saved no port, so its path is
+  asked on the picked one.
+- It asks over HTTP, then HTTPS (HTTPS first for 443, 8443 and 9443). A `400` to HTTP also tries HTTPS, and an answer
+  there counts.
 - No redirect is followed, nothing is sent but the request itself, and only the status code comes back. A certificate
   isn't checked here. An answer under 500 is healthy, also `401` or `404`; 500 and above, a refused connection or no
   answer within 5 seconds is unhealthy. If the agent can't connect at all (a firewall on the host, say), that says

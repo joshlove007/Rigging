@@ -278,8 +278,8 @@ through Arcane, never Rigging or Arcane itself.
 port and a path, never an address or a URL. The agent asks only when that container is running and Docker publishes that
 TCP port for it on every address or on the host's own LAN address, and it dials the LAN address it found itself (or the
 one the pairing command passed in). It writes the request on the socket: `GET`, the path, `Host` and
-`Connection: close`, with no cookie, credential, other header or proxy. It reads the status line and closes, so a
-redirect is just a number and no body is read. Over HTTPS any certificate is accepted (nothing secret is sent) and
+`Connection: close`, with no cookie, credential, other header or proxy. It reads the status line (past interim 1xx
+responses, 8 KB of them at most) and closes, so a redirect is just a number and no body is read. Over HTTPS any certificate is accepted (nothing secret is sent) and
 nothing the certificate points at is fetched. A request names at most 64 targets, 16 are asked at once, one request runs
 at a time, and each target gets 5 seconds and the whole request 10. A control plane that was taken over chooses the
 path, query included, so it could send a bare `GET` of its choosing to a port a host already publishes to its LAN (and an

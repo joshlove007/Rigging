@@ -94,6 +94,50 @@ public sealed class StatusServiceTests
         Assert.Equal(HealthVerdict.NoCheck, app.Status.Health.Overall);
     }
 
+    // Quieted for Rigging's check alone: only an answer lists it again, not a round that couldn't ask.
+    [Fact]
+    public async Task An_app_quieted_for_its_check_stays_quiet_until_it_answers()
+    {
+        await using var harness = await CreateAsync();
+        await harness.AddHostAsync("h1", "nas", Snapshot(Container("blog", ports: [Port("0.0.0.0", 8081, 80)])));
+        harness.Connected.Add("h1");
+        HttpProbeAnswer Answer(HttpProbeTarget target, int status) => new(target, HttpProbeOutcome.Answered, status, 5);
+        harness.Http = (_, args) => new HttpProbeReport([Answer(args.Targets[0], 500)]);
+        var service = harness.CreateService();
+        async Task<AppStatus> BlogAsync() => Assert.Single((await service.RefreshAsync(Ct)).Apps).Status;
+        Assert.Equal(HealthVerdict.Unhealthy, (await BlogAsync()).Health.Overall);
+        await harness.WithDbAsync((db, _) =>
+            QuietApps.QuietAsync(db, "h1", "container:blog", "blog on nas", [], "admin", null, Ct));
+        async Task<int> QuietedAsync()
+        {
+            var count = 0;
+            await harness.WithDbAsync(async (db, _) => count = (await QuietApps.ListAsync(db, Ct)).Count);
+            return count;
+        }
+
+        Assert.True((await BlogAsync()).Quiet);
+        foreach (var silent in new Func<string, ProbeHttpArgs, HttpProbeReport?>[]
+        {
+            (_, _) => new HttpProbeReport([]),
+            (_, _) => null,
+            (_, _) => throw new InvalidOperationException("busy"),
+            (_, args) => new HttpProbeReport([new(args.Targets[0], HttpProbeOutcome.Unreachable)]),
+        })
+        {
+            harness.Http = silent;
+            Assert.True((await BlogAsync()).Quiet);
+        }
+
+        harness.Connected.Clear();
+        Assert.True((await BlogAsync()).Quiet);
+        Assert.Equal(1, await QuietedAsync());
+
+        harness.Connected.Add("h1");
+        harness.Http = (_, args) => new HttpProbeReport([Answer(args.Targets[0], 200)]);
+        Assert.False((await BlogAsync()).Quiet);
+        Assert.Equal(0, await QuietedAsync());
+    }
+
     private static CertificateStatus ValidCertificate(string name) =>
         new(name, 443, true, "Test CA", [name], DateTimeOffset.UtcNow.AddDays(61), true, null);
 

@@ -291,12 +291,13 @@ public sealed partial class StatusService(
         var draft = AppStatusEngine.Compute(inventories, homePort, new Dictionary<string, IReadOnlyList<IPAddress>>(),
             new Dictionary<string, CertificateStatus>(), new StatusOptions(time.GetUtcNow()));
         var names = AppStatusEngine.HostNames(draft);
-        var healthPaths = draft
+        var riggedApps = draft
             .Select(a => (a.HostId, a.AppId, Key: Wiring.WiringStore.Key(a.HostId, a.AppId)))
             .Where(a => wiringByKey.ContainsKey(a.Key))
             .DistinctBy(a => (a.HostId, a.AppId))
-            .ToDictionary(a => (a.HostId, a.AppId), a => HealthPath(wiringByKey[a.Key]));
-        var checksTask = CheckAppsAsync(AppChecks.Targets(inventories, draft, homePort, healthPaths, KnownAppIndex.Default), ct);
+            .ToDictionary(a => (a.HostId, a.AppId), a => Rigged(wiringByKey[a.Key]));
+        var targets = AppChecks.Targets(inventories, draft, homePort, riggedApps, KnownAppIndex.Default);
+        var checksTask = CheckAppsAsync(targets, ct);
 
         var prober = Prober(inventories, hostIds, probes.IsConnected);
         if (names.Count > 0 && prober is null)
@@ -334,14 +335,18 @@ public sealed partial class StatusService(
         }
 
         var quiet = await QuietApps.ListAsync(db, ct);
+        var checkable = targets.Select(t => (t.HostId, t.AppId)).ToHashSet();
         var listed = new List<AppRow>();
         foreach (var status in statuses)
         {
             var name = hostNames.GetValueOrDefault(status.HostId, status.HostId);
             var muted = quiet.TryGetValue((status.HostId, status.AppId), out var down);
-            // Quieted for the gate alone, which answers again, so it's listed again next time. HealthWatch sees the containers.
+            // Quieted for the gate or Rigging's check alone, which answers again, so it's listed again next time. HealthWatch
+            // sees the containers. Where Rigging checks, only an answer counts: a round without one says nothing.
             if (muted && down!.Count == 0 && homePort is not { GateApps: null }
-                && status.Health.Overall is HealthVerdict.Healthy or HealthVerdict.NoCheck)
+                && status.Health.Overall is HealthVerdict.Healthy or HealthVerdict.NoCheck
+                && (!checkable.Contains((status.HostId, status.AppId))
+                    || status.Health.Check is { Outcome: HttpProbeOutcome.Answered, StatusCode: < 500 }))
             {
                 await QuietApps.ShowAsync(db, status.HostId, status.AppId, $"{status.Name} on {name} is running again",
                     "system (status)", null, ct);
@@ -483,15 +488,16 @@ public sealed partial class StatusService(
             snapshots.All(s => s.TabsNotOffered));
     }
 
-    private static string? HealthPath(string? wiring)
+    private static RiggedApp Rigged(string? wiring)
     {
         try
         {
-            return wiring is null ? null : JsonSerializer.Deserialize<Wiring.WiringRecord>(wiring)?.HealthPath;
+            var record = wiring is null ? null : JsonSerializer.Deserialize<Wiring.WiringRecord>(wiring);
+            return new(record?.HealthPath, record?.Upstream);
         }
         catch (JsonException)
         {
-            return null;
+            return new(null);
         }
     }
 

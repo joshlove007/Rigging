@@ -50,6 +50,9 @@ public sealed class WirePipelineTests
         Assert.StartsWith("http://192.168.1.10:8123", run.Step(WireSteps.Upstream).Message, StringComparison.Ordinal);
         Assert.Equal("home.lab.example.com", h.Azure.Cname("who"));
         Assert.Contains(homePort.GateApps.Values, a => (string?)a["host"] == "who.lab.example.com");
+        // Kept for Rigging's own health check, which asks the port that was rigged.
+        Assert.Equal("http://192.168.1.10:8123", (await AgentTestHost.WithDbAsync(h.App,
+            db => WiringStore.GetAsync(db, WiringStore.Key(h.HostId, "compose:who"), h.Ct)))!.Upstream);
 
         pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
         var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
