@@ -14,3 +14,6 @@ The web UI includes the OwnWaters library (Copyright (c) Josh Lovelace, Apache-2
 the library's src/OwnWaters.UI/wwwroot/fonts/LICENSE-Inter.txt.
 
 The web and agent images include YamlDotNet (Copyright (c) Antoine Aubry and contributors), under the MIT licence.
+
+The agent image includes Docker Compose (Copyright 2020 Docker Compose authors), unmodified, as released at
+https://github.com/docker/compose, under the Apache License, Version 2.0 (see LICENSE).

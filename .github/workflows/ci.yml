@@ -219,6 +219,10 @@ jobs:
           version=$(docker run --rm rigging-agent:smoke --version)
           echo "Agent version: $version"
           printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          # The bundled Docker Compose runs in the image, as the agent's user.
+          compose=$(docker run --rm --entrypoint /usr/local/bin/docker-compose rigging-agent:smoke version --short)
+          echo "Compose version: $compose"
+          printf '%s\n' "$compose" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'
           user=$(docker inspect -f '{{.Config.User}}' rigging-agent:smoke)
           echo "Agent user: $user"
           case "$user" in
