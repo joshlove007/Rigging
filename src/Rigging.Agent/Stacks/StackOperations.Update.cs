@@ -517,13 +517,14 @@ internal sealed partial class StackOperations
             return No(cant + unready);
         }
 
-        // Starting a new version without a step that has to run before it could leave its data half changed. Asked for by
-        // name, that's every step on its image. One that changes has to run too, and may have nothing running to wait for it.
+        // Starting a new version without a step that has to run before it could leave its data half changed. That's every
+        // step on its image, for the whole app as for one service: a worker needn't say it waits for any. One that changes
+        // has to run too, and may have nothing running to wait for it.
         bool Missing(string step) => cannot.ContainsKey(step) || !ofService.ContainsKey(step)
             || (swaps.TryGetValue(step, out var moved) && moved.From != moved.To && !starting.Contains(step));
         foreach (var swap in ordered.Where(s => s.From != s.To && starting.Contains(s.Service)))
         {
-            if (model.StepsBefore(swap.Service).Concat(asked ?? []).FirstOrDefault(step => model.IsStep(step) && !model.IsOptional(step)
+            if (services.Select(s => s.Name).FirstOrDefault(step => model.IsStep(step) && !model.IsOptional(step)
                 && SameRepository(model.Find(step)?.Image, swap.Image) && Missing(step)) is { } step)
             {
                 var reason = cannot.GetValueOrDefault(step) ?? (ofService.ContainsKey(step)

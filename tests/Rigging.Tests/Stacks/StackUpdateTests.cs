@@ -1065,11 +1065,14 @@ public sealed partial class StackOperationsTests
         Assert.Contains(why, reply.Message, StringComparison.OrdinalIgnoreCase);
     }
 
-    // With the server stopped nothing running waits for the step, unless the worker needs the server.
+    // With the server stopped nothing running waits for the step, unless the worker needs the server. The same for the
+    // worker alone and for the whole app.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_worker_beside_a_stopped_server_is_updated_only_if_the_step_still_runs(bool needsServer)
+    [InlineData(true, "worker")]
+    [InlineData(false, "worker")]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    public async Task A_worker_beside_a_stopped_server_is_updated_only_if_the_step_still_runs(bool needsServer, string? service)
     {
         var ops = await UpdatableAsync(() =>
         {
@@ -1077,18 +1080,40 @@ public sealed partial class StackOperationsTests
             _containers[0] = With(_containers[0], ContainerState.Exited);
         });
         _compose!.Rendered = RenderedWithWorker(needsServer);
-        var reply = await UpdateAsync(ops, service: "worker");
+        var reply = await UpdateAsync(ops, service: service);
 
         if (!needsServer)
         {
             Assert.False(reply.Ok);
+            Assert.Null(reply.Plan);
+            Assert.Contains("migrate is a step on the same image as", reply.Message, StringComparison.Ordinal);
             Assert.Contains("so it wouldn't run", reply.Message, StringComparison.Ordinal);
+            Assert.Empty(_docker.Pulled);
             return;
         }
 
-        var done = await FinishedAsync(await UpdateAsync(ops, reply.Plan!.Hash, service: "worker"));
+        var done = await FinishedAsync(await UpdateAsync(ops, reply.Plan!.Hash, service: service));
         Assert.True(done.Ok, done.Message);
         Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("worker"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task The_whole_app_isnt_rolled_back_past_a_step_nothing_would_run()
+    {
+        var ops = await UpdatableAsync(WithWorker);
+        _compose!.Rendered = RenderedWithWorker(false);
+        var up = (await UpdateAsync(ops)).Plan!;
+        Assert.True((await FinishedAsync(await UpdateAsync(ops, up.Hash))).Ok);
+        var server = _containers.FindIndex(c => c.Compose!.Service == "server");
+        _containers[server] = With(_containers[server], ContainerState.Exited);
+        _writes.Made.Clear();
+
+        var reply = await UpdateAsync(ops, op: AgentOps.StackRollback);
+
+        Assert.False(reply.Ok);
+        Assert.Null(reply.Plan);
+        Assert.Contains("migrate is a step on the same image as worker", reply.Message, StringComparison.Ordinal);
+        Assert.Empty(_writes.Made);
     }
 
     // The step's image is the server's repository written another way: another tag of it.
