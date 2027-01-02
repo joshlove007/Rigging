@@ -60,6 +60,7 @@ internal static partial class FirewallPlanner
     internal static Plan Build(string? engine, IReadOnlyList<DockerNetwork> networks, IPNetwork pool)
     {
         var bridges = new List<Bridge>();
+        var fromPool = new List<Bridge>(); // the pool's own lines cover these, while there is a pool
         var leftOut = new List<FirewallLeftOut>();
         var unprotected = false;
         string? poolProblem = null;
@@ -105,6 +106,12 @@ internal static partial class FirewallPlanner
             if (reason is not null)
             {
                 leftOut.Add(new FirewallLeftOut(name, reason));
+                if (own)
+                {
+                    // The pool's drop would cover it all the same.
+                    poolProblem = $"{name} is in {pool}, and the rule would cut it off. Choose another range for Rigging's networks.";
+                }
+
                 continue;
             }
 
@@ -113,10 +120,12 @@ internal static partial class FirewallPlanner
                 leftOut.Add(new FirewallLeftOut(name, "Its IPv6 addresses aren't covered, only its IPv4 ones."));
             }
 
-            if (!own)
-            {
-                bridges.AddRange(subnets.Select(s => new Bridge(name, s, options.BridgeName)));
-            }
+            (own ? fromPool : bridges).AddRange(subnets.Select(s => new Bridge(name, s, options.BridgeName)));
+        }
+
+        if (poolProblem is not null)
+        {
+            bridges.AddRange(fromPool);
         }
 
         var major = int.TryParse(engine?.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : 0;
@@ -178,9 +187,12 @@ internal static partial class FirewallPlanner
           while [ "$i" -lt 32 ]; do d=$((d * 2)); i=$((i + 1)); done
           [ $(( $(number "${1%/*}") / d )) -eq $(( $(number "${2%/*}") / d )) ]
         }
-        ADDRESSES=$(ip -4 -o addr show | awk '{ a = $4; if (a !~ /\//) a = a "/32"; sub(/@.*/, "", $2); print $2, a; if ($5 == "peer") print $2, $6 }')
+        DUMP=$(ip -4 -o addr show) || stop "it couldn't read this machine's addresses."
+        ADDRESSES=$(printf '%s\n' "$DUMP" | awk '{ a = $4; if (a !~ /\//) a = a "/32"; sub(/@.*/, "", $2); print $2, a; if ($5 == "peer") print $2, $6 }')
         [ -n "$ADDRESSES" ] || stop "it couldn't read this machine's addresses."
-        ROUTES=$(ip -4 route show table all | awk '$1 !~ /^(local|broadcast|multicast|unreachable|blackhole|prohibit|throw|anycast|nat)$/ {
+        DUMP=$(ip -4 route show table all) || stop "it couldn't read this machine's routes."
+        [ -n "$DUMP" ] || stop "it couldn't read this machine's routes."
+        ROUTES=$(printf '%s\n' "$DUMP" | awk '$1 !~ /^(local|broadcast|multicast|unreachable|blackhole|prohibit|throw|anycast|nat)$/ {
           dev = "-"; via = "-"
           for (i = 1; i < NF; i++) { if ($i == "dev") dev = $(i + 1); if ($i == "via") via = $(i + 1) }
           if ($1 == "default" || $1 == "nexthop" || $1 ~ /\/[01]$/) print "gateway", via, dev
@@ -244,6 +256,7 @@ internal static partial class FirewallPlanner
                 // A rg-s interface anywhere but on its own /24 of the pool isn't one Rigging made.
                 .Append("printf '%s\\n' \"$ADDRESSES\" | while read -r name addr; do\n")
                 .Append("  case $name in rg-s*)\n")
+                .Append(CultureInfo.InvariantCulture, $"    overlaps \"${{addr%/*}}\" {pool} || continue\n")
                 .Append("    n=${name#rg-s}; case $n in ''|*[!0-9]*) stop \"$name isn't one of Rigging's interfaces.\" ;; esac\n")
                 .Append(CultureInfo.InvariantCulture, $"    at=$(( ($(number \"${{addr%/*}}\") - $(number {pool.BaseAddress})) / 256 ))\n")
                 .Append("    [ \"$at\" = \"$n\" ] || stop \"$name has the address $addr, which isn't its range.\" ;;\n")

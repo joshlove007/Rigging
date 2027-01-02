@@ -50,7 +50,8 @@ internal static partial class FirewallCheck
             {
                 dropped.Add(blocked);
             }
-            else if (Own().Match(rule) is { Success: true } mine && IPNetwork.TryParse(mine.Groups[1].Value, out var range))
+            else if (Own().Match(rule) is { Success: true } mine && IPNetwork.TryParse(mine.Groups[1].Value, out var range)
+                && (plan.Bridges.Any(b => b.Subnet.Equals(range)) || (plan.Pool is { } ours && ours.Equals(range))))
             {
                 // An allow after its range's drop never runs.
                 if (!dropped.Contains(range))
@@ -68,7 +69,8 @@ internal static partial class FirewallCheck
             }
             else
             {
-                return (FirewallState.NotCovering, "The rule in place lets something through that Rigging's doesn't.");
+                return (FirewallState.NotCovering,
+                    "The rule in place lets something through that the current script wouldn't. Run the new script on the host.");
             }
         }
 
@@ -106,6 +108,11 @@ internal static partial class FirewallCheck
         }
 
         // A name some network asked for is that network's alone; other Docker bridge names are the ones the host gave.
+        if (!plan.Bridges.Any(b => b.Subnet.Equals(subnet)))
+        {
+            return false;
+        }
+
         return plan.Bridges.Any(b => b.Interface == name)
             ? plan.Bridges.Any(b => b.Interface == name && b.Subnet.Equals(subnet))
             : IsDockerName(name);

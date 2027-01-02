@@ -20,7 +20,11 @@
         A device on your network can add a route to a container's own address and reach any port on it, published or
         not, unless the host drops that.
     </p>
-    @if (_problem is not null)
+    @if (!Connected)
+    {
+        <p class="rg-small rg-muted">The agent is offline.</p>
+    }
+    else if (_problem is not null)
     {
         <p class="rg-small">@_problem</p>
     }
@@ -101,10 +105,6 @@
             </ul>
         }
     }
-    else if (!Connected)
-    {
-        <p class="rg-small rg-muted">The agent is offline.</p>
-    }
     else
     {
         <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
@@ -112,11 +112,12 @@
 </section>
 
 @code {
+    private static readonly TimeSpan Every = TimeSpan.FromMinutes(1);
+
     private readonly CancellationTokenSource _cts = new();
     private FirewallReport? _report;
     private string? _problem;
-    private bool _checking;
-    private bool _asked;
+    private bool _checking, _live, _wasConnected;
 
     [Parameter, EditorRequired]
     public string HostId { get; set; } = "";
@@ -124,24 +125,66 @@
     [Parameter]
     public bool Connected { get; set; }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
+    // What was read before the agent went away says nothing about the host now.
+    protected override void OnParametersSet()
     {
-        // Once, and later if the agent only connects after the page opened.
-        if (!_asked && Connected)
+        if (!Connected)
         {
-            await LoadAsync();
-            StateHasChanged();
+            (_report, _problem) = (null, null);
         }
+        else if (!_wasConnected && _live)
+        {
+            _ = ShowAsync();
+        }
+
+        _wasConnected = Connected;
     }
 
-    private async Task LoadAsync()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_checking)
+        if (!firstRender)
         {
             return;
         }
 
-        (_checking, _asked) = (true, true);
+        _live = true;
+        try
+        {
+            await ShowAsync();
+            // "In place" is only as good as the host's last report, so it's asked again while the page is open.
+            using var timer = new PeriodicTimer(Every);
+            while (await timer.WaitForNextTickAsync(_cts.Token))
+            {
+                await InvokeAsync(ShowAsync);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // Asked by the timer or a reconnect, which nothing renders after; a button press renders by itself.
+    private async Task ShowAsync()
+    {
+        await LoadAsync();
+        StateHasChanged();
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_checking || _cts.IsCancellationRequested)
+        {
+            return;
+        }
+
+        if (!Agents.IsConnected(HostId))
+        {
+            (_report, _problem) = (null, null);
+            return;
+        }
+
+        _checking = true;
         try
         {
             string pool;
@@ -155,11 +198,15 @@
         }
         catch (AgentCallException e)
         {
-            _problem = e.Code == ChannelErrors.OpNotAllowed ? "Update this host's agent to check its firewall." : AgentMessages.Describe(e.Code);
+            (_report, _problem) = (null, e.Code == ChannelErrors.OpNotAllowed ? "Update this host's agent to check its firewall." : AgentMessages.Describe(e.Code));
         }
         catch (OperationCanceledException)
         {
             // The page closed.
+        }
+        catch (Exception)
+        {
+            (_report, _problem) = (null, "Rigging couldn't check just now. It tries again in a minute.");
         }
         finally
         {

@@ -193,6 +193,45 @@ public sealed class FirewallTests
         Assert.Contains("mine", plan.PoolProblem, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void A_pool_network_keeps_its_cover_when_the_pool_cannot_be_covered()
+    {
+        var mine = Net("rg-app", "10.21.3.0/24", options: Options(name: "rg-s3"));
+
+        var whole = FirewallPlanner.Build("24.0.2", [mine], Pool);
+        var broken = FirewallPlanner.Build("24.0.2", [mine, Net("other", "10.21.9.0/24")], Pool);
+
+        Assert.Empty(whole.Bridges);
+        Assert.Null(broken.Pool);
+        Assert.Equal(["other", "rg-app"], broken.Bridges.Select(b => b.Name).Order(StringComparer.Ordinal));
+        // One set up in a way the rule would cut off takes the pool's drop with it.
+        var routed = Net("rg-app", "10.21.3.0/24", options: Options(name: "rg-s3", gatewayMode: "routed"));
+        Assert.Null(FirewallPlanner.Build("24.0.2", [routed], Pool).Pool);
+    }
+
+    [Fact]
+    public async Task A_network_from_an_earlier_range_does_not_stop_the_script()
+    {
+        var pool = IPNetwork.Parse("10.22.0.0/18");
+        var plan = FirewallPlanner.Build("24.0.2", [Net("rg-app", "10.21.3.0/24", options: Options(name: "rg-s3"))], pool);
+
+        var run = await ShellAsync(
+            FirewallPlanner.Script(plan, "24.0.2", Now), addresses: $"{Addresses}\n9: rg-s3    inet 10.21.3.1/24 scope global rg-s3");
+
+        Assert.True(run.Exit == 0, run.Error);
+        Assert.Contains("-t raw -A RIGGING-DIRECT-1000 -d 10.21.3.0/24 -i rg-s3 -j RETURN", run.Calls);
+    }
+
+    [Fact]
+    public async Task It_changes_nothing_when_the_routes_cannot_be_read()
+    {
+        var run = await ShellAsync(Script(Nas()), routes: "fail");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("couldn't read this machine's routes", run.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("24.0.2", null, true)]
     [InlineData("27.5.1", null, true)]
@@ -227,6 +266,9 @@ public sealed class FirewallTests
             Assert.Equal(FirewallState.NotCovering,
                 State([.. rules.Take(3), $"-A RIGGING-DIRECT-1000 -d 172.26.0.0/16 -i {other} -j RETURN", .. rules.Skip(3)]));
         }
+        // Own traffic is only for a range that is one of this host's networks, or the pool.
+        Assert.Equal(FirewallState.NotCovering,
+            State([.. rules.Take(3), "-A RIGGING-DIRECT-1000 -s 0.0.0.0/0 -d 0.0.0.0/0 -i br-+ -j RETURN", .. rules.Skip(3)]));
         // A rule ahead of the jump could let packets past it.
         Assert.Equal(FirewallState.NotCovering, State([.. rules.Prepend("-A PREROUTING -j ACCEPT")]));
         // A network made since the script ran isn't covered, and the report says so.
@@ -239,7 +281,7 @@ public sealed class FirewallTests
     {
         Assert.Null(FirewallPlanner.EvidenceScript(null));
         Assert.Null(FirewallPlanner.EvidenceScript("/data/'; reboot; '"));
-        Assert.Contains("DIR='/volume1/docker/rigging/host evidence'", FirewallPlanner.EvidenceScript("/volume1/docker/rigging/host evidence"),
+        Assert.Contains("DIR='/path/to/docker/rigging/host evidence'", FirewallPlanner.EvidenceScript("/path/to/docker/rigging/host evidence"),
             StringComparison.Ordinal);
     }
 
@@ -319,7 +361,7 @@ public sealed class FirewallTests
                 insmod() { :; }
                 ls() { cat ../listing; }
                 date() { echo 1000; }
-                ip() { case "$*" in "-4 -o addr show") cat addresses ;; "-4 route show table all") cat routes ;; *) return 1 ;; esac; }
+                ip() { case "$*" in "-4 -o addr show") cat addresses ;; "-4 route show table all") [ "$(cat routes)" != fail ] && cat routes ;; *) return 1 ;; esac; }
                 iptables() {
                   if [ "$1" = -w ]; then shift; fi
                   echo "$*" >> calls
