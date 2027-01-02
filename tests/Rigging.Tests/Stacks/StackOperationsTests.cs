@@ -266,6 +266,7 @@ public sealed partial class StackOperationsTests : IDisposable
     [InlineData("A=1\n", "A=2\nFROM_SHELL\n", "~ A has a new value", "can't name")]
     [InlineData("A=\"x\" one\n", "A=\"x\" two\n", null, "can't name")]
     [InlineData("A=1\n", "# now with a comment\n\nA=1\n", null, "Only comments or layout changed")]
+    [InlineData("\uFEFF# one\nA=1\n", "\uFEFF# two\nA=1\n", null, "Only comments or layout changed")]
     public void An_environment_file_says_only_comments_changed_only_when_they_did(string before, string after, string? line, string note)
     {
         var diff = Assert.Single(Diff("/a/.env", before, after));

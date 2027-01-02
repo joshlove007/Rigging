@@ -1,6 +1,6 @@
 {
   "profile": "suite-sign-in",
-  "version": "1.1",
+  "version": "1.4",
   "notes": "See sign-in-profile.md section 7. A case lists only what differs from its section's base; a claim set to null means remove it. Times are Unix seconds.",
   "idToken": {
     "context": {
@@ -332,15 +332,329 @@
       {
         "name": "auth_time in the future with max_age 0",
         "maxAge": 0,
+        "requestedAt": 1766999980,
         "claims": {
           "auth_time": 1767003600
         },
         "expect": {
           "reject": "auth-time"
         }
+      },
+      {
+        "name": "max_age 0 and a sign-in after the request started, more than 60 s ago",
+        "maxAge": 0,
+        "requestedAt": 1766999800,
+        "claims": {
+          "auth_time": 1766999850
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "max_age 0 and a sign-in from before the request started",
+        "maxAge": 0,
+        "requestedAt": 1766999900,
+        "claims": {
+          "auth_time": 1766999800
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      },
+      {
+        "name": "prompt=login and a sign-in made after the request started",
+        "prompt": "login",
+        "requestedAt": 1766999980,
+        "claims": {
+          "auth_time": 1766999990
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "prompt=login and a sign-in from before the request started",
+        "prompt": "login",
+        "requestedAt": 1766999980,
+        "claims": {
+          "auth_time": 1766999800
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      },
+      {
+        "name": "prompt=login and no auth_time",
+        "prompt": "login",
+        "requestedAt": 1766999980,
+        "claims": {
+          "auth_time": null
+        },
+        "expect": {
+          "reject": "auth-time"
+        }
+      },
+      {
+        "name": "admin with password and authenticator code",
+        "admin": true,
+        "claims": {
+          "acr": "mfa",
+          "amr": [
+            "pwd",
+            "otp",
+            "mfa"
+          ]
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "admin with password and a synced passkey",
+        "admin": true,
+        "claims": {
+          "acr": "mfa",
+          "amr": [
+            "pwd",
+            "swk",
+            "mfa"
+          ]
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "admin with password and a hardware-bound passkey",
+        "admin": true,
+        "claims": {
+          "acr": "mfa",
+          "amr": [
+            "pwd",
+            "hwk",
+            "mfa"
+          ]
+        },
+        "expect": "accept"
+      },
+      {
+        "name": "a key value without mfa is not a second factor",
+        "admin": true,
+        "claims": {
+          "acr": "pwd",
+          "amr": [
+            "swk"
+          ]
+        },
+        "expect": {
+          "reject": "mfa-required"
+        }
       }
     ]
   },
+  "providerAmr": [
+    {
+      "name": "password only",
+      "signIn": {
+        "first": "password",
+        "second": null
+      },
+      "expect": {
+        "amr": [
+          "pwd"
+        ],
+        "acr": "pwd"
+      }
+    },
+    {
+      "name": "password and an authenticator code",
+      "signIn": {
+        "first": "password",
+        "second": "authenticator-code"
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "otp",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "password and a recovery code",
+      "signIn": {
+        "first": "password",
+        "second": "recovery-code"
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "otp",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "password and a synced passkey",
+      "signIn": {
+        "first": "password",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": true,
+          "attestation": "none"
+        }
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "swk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "a device-bound passkey without attestation",
+      "signIn": {
+        "first": "password",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": false,
+          "attestation": "none"
+        }
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "swk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "attestation that chains to no trusted root",
+      "signIn": {
+        "first": "password",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": false,
+          "attestation": "unverified"
+        }
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "swk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "verified attestation of a software key",
+      "signIn": {
+        "first": "password",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": false,
+          "attestation": "software"
+        }
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "swk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "verified attestation of a hardware-bound key",
+      "signIn": {
+        "first": "password",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": false,
+          "attestation": "hardware"
+        }
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "hwk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "a backup-eligible key is never hwk",
+      "signIn": {
+        "first": "password",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": true,
+          "attestation": "hardware"
+        }
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "swk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "Microsoft's second factor, trusted",
+      "signIn": {
+        "first": "microsoft",
+        "second": null,
+        "entraMfa": true
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    },
+    {
+      "name": "Microsoft's second factor, not trusted",
+      "signIn": {
+        "first": "microsoft",
+        "second": null,
+        "entraMfa": true,
+        "trustEntraMfa": false
+      },
+      "expect": {
+        "amr": [
+          "pwd"
+        ],
+        "acr": "pwd"
+      }
+    },
+    {
+      "name": "Microsoft's second factor not trusted, then a passkey",
+      "signIn": {
+        "first": "microsoft",
+        "second": "passkey",
+        "passkey": {
+          "backupEligible": true,
+          "attestation": "none"
+        },
+        "entraMfa": true,
+        "trustEntraMfa": false
+      },
+      "expect": {
+        "amr": [
+          "pwd",
+          "swk",
+          "mfa"
+        ],
+        "acr": "mfa"
+      }
+    }
+  ],
   "logoutToken": {
     "context": {
       "issuer": "https://ship.example.com",

@@ -5,7 +5,7 @@ using Rigging.Web.Data;
 
 namespace Rigging.Web.Auth;
 
-/// <summary>The four results of asking a provider about an admin again (docs/design-signin.md §4; profile 1.1 §2.7).</summary>
+/// <summary>The four results of asking a provider about an admin again (docs/design-signin.md §4; profile §2.7).</summary>
 internal enum RenewalResult
 {
     /// <summary>Same person, still allowed, second factor proven: the deadline moves forward.</summary>

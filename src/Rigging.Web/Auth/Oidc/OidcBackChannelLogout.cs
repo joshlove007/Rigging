@@ -113,7 +113,7 @@ internal static class OidcBackChannelLogout
             }
 
             using var payload = JsonDocument.Parse(Base64Url.DecodeFromChars(token.EncodedPayload));
-            return Check(payload.RootElement, provider.ClientId!, now);
+            return Check(payload.RootElement, provider.ClientId!, provider.TrustedAudiences, now);
         }
         catch (Exception e) when (e is ArgumentException or SecurityTokenException or JsonException or InvalidOperationException or HttpRequestException or IOException)
         {
@@ -133,8 +133,11 @@ internal static class OidcBackChannelLogout
         return await handler.ValidateTokenAsync(token, parameters);
     }
 
-    /// <summary>The claim checks of the specification's §2.6, after the signature, issuer and audience.</summary>
-    internal static LogoutRequest? Check(JsonElement claims, string clientId, DateTimeOffset now)
+    /// <summary>
+    /// The claim checks of the specification's §2.6, after the signature, issuer and that <c>aud</c> names Rigging. Any
+    /// other audience has to be one the provider's settings trust, as for an ID token (OwnWaters sign-in profile §2.6).
+    /// </summary>
+    internal static LogoutRequest? Check(JsonElement claims, string clientId, IReadOnlyList<string> trustedAudiences, DateTimeOffset now)
     {
         static string? Text(JsonElement claims, string name) =>
             claims.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String && value.GetString() is { Length: > 0 } text ? text : null;
@@ -143,8 +146,10 @@ internal static class OidcBackChannelLogout
             seconds is > 0 and < 253402300800 ? DateTimeOffset.FromUnixTimeSeconds(seconds) : null;
 
         var bad =
+            (claims.TryGetProperty("aud", out var aud) && aud.ValueKind == JsonValueKind.Array && aud.EnumerateArray().Any(a =>
+                a.ValueKind != JsonValueKind.String || (a.GetString() != clientId && !trustedAudiences.Contains(a.GetString(), StringComparer.Ordinal)))) ||
             (claims.TryGetProperty("azp", out _) && Text(claims, "azp") != clientId) ||
-            Time(claims, "iat") is not { } issued || issued > now + Skew || issued < now - MaxAge - Skew ||
+            Time(claims, "iat") is not { } issued || issued > now + Skew || issued < now - MaxAge ||
             Time(claims, "exp") is not { } expires || expires < now - Skew ||
             // With a nonce it would be an ID token.
             claims.TryGetProperty("nonce", out _) ||
