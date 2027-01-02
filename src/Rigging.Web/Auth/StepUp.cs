@@ -212,6 +212,15 @@ internal sealed class StepUp(
             && _grants.TryGetValue((valid.Session.Id, scope), out var at) && Within(at, GrantLifetime);
     }
 
+    /// <summary>
+    /// Whether a provider's <c>auth_time</c> is a sign-in made for the confirm that began at <paramref name="started"/>:
+    /// later than that, with no allowance before it. More than the clock allowance ahead of <paramref name="now"/> counts
+    /// as no time. This is stricter than an ordinary sign-in's rule, as the suite's shared confirm has it.
+    /// </summary>
+    internal static bool SignedInFor(long? authTime, DateTimeOffset started, DateTimeOffset now) =>
+        // In whole seconds, which for a whole auth_time is the same as comparing the exact times.
+        authTime is { } at && at > started.ToUnixTimeSeconds() && at <= (now + IdTokenRules.Skew).ToUnixTimeSeconds();
+
     /// <summary>How the admin of this session confirms it's them.</summary>
     public async Task<StepUpNeed> HowAsync(string? sessionId, CancellationToken ct)
     {

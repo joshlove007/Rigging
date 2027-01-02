@@ -240,7 +240,7 @@ internal sealed partial class OidcEvents(
             if (window is not null)
             {
                 var begun = Ticks(items, StartedItem) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : now;
-                var signedInAgain = authTime >= (begun - IdTokenRules.Skew).ToUnixTimeSeconds();
+                var signedInAgain = StepUp.SignedInFor(authTime, begun, now);
                 confirmed = await stepUp.ConfirmProviderAsync(
                     db, stepUpSession!, provider, subject, groups, mfa, signedInAgain, begun, Ticks(items, GenerationItem) ?? -1,
                     window.Scope, http.Connection.RemoteIpAddress?.ToString(), http.RequestAborted);

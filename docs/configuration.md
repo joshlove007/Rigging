@@ -319,7 +319,8 @@ the setting:
 - **How you confirm:** if your account has Rigging's authenticator, a code from it, or an unused recovery code, wherever
   you signed in from. If your provider proved the second factor when you signed in, you can sign in there again instead,
   and without an authenticator in Rigging that's the only way. It opens in a small window (`prompt=login`, `max_age=0`);
-  if the browser blocks it, the box has a button that opens it. A provider that doesn't send a newer `auth_time` is
+  if the browser blocks it, the box has a button that opens it. The answer's `auth_time` must be later than the moment
+  that window started, with no clock allowance before it, so keep both clocks in step. Anything else is
   refused. With a provider other than SHIP there's one exception: an account with no password or authenticator in Rigging
   that signed in within the last 10 minutes.
 - **Separate confirms that aren't part of this setting:** **Link my account** on your account page (it proves you own the

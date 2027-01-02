@@ -211,13 +211,29 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
         fixture.Ship.Claims = c =>
         {
             c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; c["amr"] = new[] { "pwd", "mfa" };
-            c["auth_time"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 120;
+            c["auth_time"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
         };
         var (window, back) = await ConfirmAsync(client, session, "guid-stepup-9");
         using var __ = back;
 
         Assert.False(window.Confirmed);
         Assert.False(await AllowsAsync(session));
+    }
+
+    [Theory]
+    [InlineData(-30, false)]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(65, true)]
+    [InlineData(66, false)]
+    [InlineData(null, false)]
+    public void A_confirm_takes_a_sign_in_later_than_its_start_and_no_more_than_a_minute_ahead(int? secondsFromStart, bool expected)
+    {
+        // Started half a second into a second, answered five seconds later: 65 seconds from the start is 60 ahead of now.
+        var started = new DateTimeOffset(2027, 1, 1, 12, 0, 0, 500, TimeSpan.Zero);
+
+        Assert.Equal(expected, StepUp.SignedInFor(started.ToUnixTimeSeconds() + secondsFromStart, started, started.AddSeconds(5)));
     }
 
     [Fact]
