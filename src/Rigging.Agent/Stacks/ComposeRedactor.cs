@@ -42,7 +42,8 @@ internal static partial class ComposeRedactor
                 walk.Remember(value);
             }
 
-            var root = ComposeYaml.Parse(compose);
+            // Compose skips a byte order mark, so it's no part of the first key here either.
+            var root = ComposeYaml.Parse(compose.TrimStart('\uFEFF'));
             if (root is not ComposeYaml.Map map)
             {
                 return null;
@@ -72,7 +73,9 @@ internal static partial class ComposeRedactor
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         for (var i = 0; i < lines.Length && names.Count < 500; i++)
         {
-            if (EnvLine().Match(lines[i]) is not { Success: true } line)
+            // A byte order mark may start the text, or each file where several were put together: not part of the name.
+            // Only here, where a line starts a variable: inside a quoted value it's part of the value.
+            if (EnvLine().Match(lines[i].TrimStart('\uFEFF')) is not { Success: true } line)
             {
                 continue;
             }
