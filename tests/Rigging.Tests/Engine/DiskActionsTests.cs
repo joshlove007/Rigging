@@ -50,6 +50,20 @@ public sealed class DiskActionsTests
         Assert.Contains(": not confirmed. ", (await EntriesAsync(h))[1].Details, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError, ": not confirmed. ")]
+    [InlineData(HttpStatusCode.Forbidden, ": failed. ")]
+    public async Task What_Arcane_answers_to_the_prune_decides_what_the_audit_says(HttpStatusCode status, string said)
+    {
+        await using var h = await StartAsync();
+        h.Arcane.Backups = (method, _, _) => (method == "POST" ? status : HttpStatusCode.OK, """{"success":true,"data":{}}""");
+
+        var result = await Actions(h).CleanUpAsync(h.HostId, "nas", DiskCleanups.UnusedImages, EngineHarness.Admin, h.Ct);
+
+        Assert.False(result.Ok);
+        Assert.Contains(said, (await EntriesAsync(h))[1].Details, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task A_host_that_isnt_connected_is_a_failure()
     {

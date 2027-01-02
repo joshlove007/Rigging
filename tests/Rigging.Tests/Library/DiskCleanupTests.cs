@@ -101,6 +101,50 @@ public sealed class DiskCleanupTests
     }
 
     [Theory]
+    // Arcane said no, or was never reached: nothing was removed.
+    [InlineData("403", JobStates.Failed)]
+    [InlineData("409", JobStates.Failed)]
+    [InlineData("never connected", JobStates.Failed)]
+    [InlineData("no such name", JobStates.Failed)]
+    // The request went out, and how it ended isn't known.
+    [InlineData("500", JobStates.Unknown)]
+    [InlineData("dropped", JobStates.Unknown)]
+    [InlineData("reset", JobStates.Unknown)]
+    [InlineData("timed out", JobStates.Unknown)]
+    [InlineData("nonsense", JobStates.Unknown)]
+    public async Task Only_a_refusal_or_no_connection_at_all_counts_as_failed(string how, string state)
+    {
+        var arcane = new Arcane
+        {
+            Answer = how == "nonsense" ? "<html>" : """{"data":{}}""",
+            Prune = how switch
+            {
+                "never connected" => new HttpRequestException(HttpRequestError.ConnectionError),
+                "no such name" => new HttpRequestException(HttpRequestError.NameResolutionError),
+                "dropped" => new HttpRequestException(HttpRequestError.ResponseEnded),
+                "reset" => new HttpRequestException(HttpRequestError.Unknown),
+                "timed out" => new OperationCanceledException(),
+                _ => null,
+            },
+            PruneStatus = int.TryParse(how, out var code) ? (HttpStatusCode)code : HttpStatusCode.OK,
+        };
+
+        var result = await RunAsync(arcane, DiskCleanups.UnusedImages, [Web]);
+
+        Assert.Equal(state, result.State);
+        Assert.Equal(state == JobStates.Unknown, result.Message!.Contains("may be gone", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_connection_that_fails_before_anything_is_asked_to_go_is_a_failure()
+    {
+        var result = await RunAsync(new Arcane { Lookup = new HttpRequestException(HttpRequestError.ResponseEnded) },
+            DiskCleanups.UnusedImages, [Web]);
+
+        Assert.Equal(JobStates.Failed, result.State);
+    }
+
+    [Theory]
     [InlineData("volumes")]
     [InlineData("containers")]
     [InlineData("")]
@@ -133,15 +177,27 @@ public sealed class DiskCleanupTests
 
         public HttpStatusCode SystemPrune { get; init; } = HttpStatusCode.OK;
 
+        public HttpStatusCode PruneStatus { get; init; } = HttpStatusCode.OK;
+
+        /// <summary>What asking about the container, or asking to prune, throws instead of answering.</summary>
+        public Exception? Lookup { get; init; }
+
+        public Exception? Prune { get; init; }
+
         public List<(string Method, string Path, string Body)> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content is { } content ? await content.ReadAsStringAsync(cancellationToken) : "";
             Requests.Add((request.Method.Method, request.RequestUri!.PathAndQuery, body));
+            if ((request.Method == HttpMethod.Get ? Lookup : Prune) is { } thrown)
+            {
+                throw thrown;
+            }
+
             var status = request.Method == HttpMethod.Get ? Container
                 : request.RequestUri.AbsolutePath.EndsWith("/system/prune", StringComparison.Ordinal) ? SystemPrune
-                : HttpStatusCode.OK;
+                : PruneStatus;
             return new HttpResponseMessage(status)
             {
                 Content = new StringContent(Answer, Encoding.UTF8, "application/json"),

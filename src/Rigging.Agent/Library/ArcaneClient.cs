@@ -9,8 +9,12 @@ namespace Rigging.Agent.Library;
 /// A deploy that didn't work. <see cref="Exception.Message"/> is a fixed sentence that may go to the control plane;
 /// <see cref="Detail"/> is Arcane's own words, shown only on the host.
 /// </summary>
-internal sealed class ArcaneException(string message, string? detail = null, bool notFound = false) : Exception(message)
+internal sealed class ArcaneException(string message, string? detail = null, bool notFound = false, HttpStatusCode? status = null)
+    : Exception(message)
 {
+    /// <summary>What Arcane answered with; null when the trouble wasn't its status.</summary>
+    public HttpStatusCode? Status { get; } = status;
+
     public string? Detail { get; } = detail;
 
     /// <summary>Arcane answered 404: what was asked for, or the whole route, isn't there.</summary>
@@ -416,7 +420,7 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
                 HttpStatusCode.NotFound => notFound ?? "Arcane has no such environment or address. Rigging needs Arcane 3.",
                 _ => $"Arcane refused the request (HTTP {(int)response.StatusCode}).",
             }, $"HTTP {(int)response.StatusCode} {detail[..Math.Min(detail.Length, 2000)]}",
-                response.StatusCode == HttpStatusCode.NotFound);
+                response.StatusCode == HttpStatusCode.NotFound, response.StatusCode);
         }
     }
 }
