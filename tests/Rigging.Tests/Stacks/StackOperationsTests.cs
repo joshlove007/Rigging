@@ -299,6 +299,7 @@ public sealed partial class StackOperationsTests : IDisposable
     [InlineData("labels:\n      app.cookie: reefwalnutkite", "reefwalnutkite")]
     [InlineData("labels:\n      - app.cookie=reefwalnutkite", "reefwalnutkite")]
     [InlineData("x_settings:\n      session_cookie: reefwalnutkite", "reefwalnutkite")]
+    [InlineData("x_settings:\n      password:\n        value: reefwalnutkite", "reefwalnutkite")]
     public void A_commands_arguments_and_a_secret_label_are_followed(string marked, string value)
     {
         var shown = ComposeRedactor.Redact($"services:\n  a:\n    {marked}\n  b:\n    command: [\"serve\", \"{value}\"]\n");
@@ -312,11 +313,27 @@ public sealed partial class StackOperationsTests : IDisposable
     [InlineData("serve -p 18080:18080", "18080:18080")]
     [InlineData("docker run -u 100099:100099 x", "100099:100099")]
     [InlineData("curl -u appuser http://nas", "appuser")]
-    public void A_port_or_a_user_after_a_short_flag_isnt_blanked_everywhere(string command, string value)
+    [InlineData("sh -c \"mkdir -p /var/lib/postgresql/data && serve\"", "/var/lib/postgresql/data")]
+    [InlineData("rsync -a ./photos/ /backup/", "./photos/")]
+    public void A_port_a_folder_or_a_user_after_a_short_flag_isnt_blanked_everywhere(string command, string value)
     {
         var shown = ComposeRedactor.Redact($"services:\n  a:\n    command: {command}\n  b:\n    labels:\n      note: \"{value}\"\n");
 
         Assert.Contains(value, shown, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("traefik.http.routers.authentik.entrypoints", "websecure")]
+    [InlineData("traefik.http.routers.authentik.tls.certresolver", "letsencrypt")]
+    [InlineData("traefik.http.services.keycloak.loadbalancer.server.scheme", "insecure-http")]
+    public void A_label_blanked_for_part_of_its_name_isnt_blanked_everywhere(string key, string value)
+    {
+        foreach (var label in new[] { $"labels:\n      {key}: {value}", $"labels:\n      - {key}={value}" })
+        {
+            var shown = ComposeRedactor.Redact($"services:\n  a:\n    {label}\n  b:\n    labels:\n      note: {value}\n");
+
+            Assert.Contains($"note: {value}", shown, StringComparison.Ordinal);
+        }
     }
 
     [Fact]

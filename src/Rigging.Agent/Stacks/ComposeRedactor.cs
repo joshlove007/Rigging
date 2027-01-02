@@ -223,6 +223,10 @@ internal static partial class ComposeRedactor
         ushort.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)
         || (value.All(c => char.IsAsciiDigit(c) || c is '.' or ':') && value.AsSpan().ContainsAny('.', ':'));
 
+    private static bool IsPath(string value) =>
+        value.StartsWith('/') || value.StartsWith("./", StringComparison.Ordinal) || value.StartsWith("../", StringComparison.Ordinal)
+        || value.StartsWith("~/", StringComparison.Ordinal) || value.StartsWith('$');
+
     // Whether this variable's value is worth looking for elsewhere: it's called like a password, or it holds one. Not
     // merely secret-sounding: AUTH_PROVIDER=authelia or KEYCLOAK_HOST would blank an app's own name everywhere.
     private static bool HoldsSecret(string name, string value) =>
@@ -297,6 +301,23 @@ internal static partial class ComposeRedactor
             {
                 Learn(name, m.Groups["value"].Value);
                 Learn(m.Groups["name"].Value, m.Groups["value"].Value);
+            }
+        }
+
+        // For a value blanked under its name: judged by the last part of it. "app.cookie" names a secret, so its copies
+        // go too. A router merely called "authentik" or "keycloak" doesn't make "websecure" one: that would blank it all
+        // over the file. "password.value" still counts as the password.
+        private void LearnBlanked(string key, string value)
+        {
+            var parts = key.Split('.');
+            var name = parts.Length > 1 && parts[^1] is "value" or "default" ? $"{parts[^2]}.{parts[^1]}" : parts[^1];
+            if (SecretMask.Mentions(name) && !NotASecretName().IsMatch(name) && !Measure().IsMatch(name))
+            {
+                Remember(value);
+            }
+            else
+            {
+                Learn(name, value);
             }
         }
 
@@ -606,7 +627,8 @@ internal static partial class ComposeRedactor
 
             void Password(string? value)
             {
-                if (value is not null && !IsPortOrAddress(value))
+                // "mkdir -p" and "rsync -a" are followed by folders, not passwords.
+                if (value is not null && !IsPortOrAddress(value) && !IsPath(value))
                 {
                     Remember(value);
                 }
@@ -634,7 +656,7 @@ internal static partial class ComposeRedactor
                         return Count(scalar);
                     }
 
-                    Remember(value);
+                    LearnBlanked(key, value);
                     return Count(equals < 0 ? Blank : new ComposeYaml.Scalar($"{key}={ComposeExport.Blank}", false));
                 })],
             },
@@ -656,7 +678,7 @@ internal static partial class ComposeRedactor
                     LearnDefaults(key, scalar.Value);
                     if (Secretive(key, scalar.Value))
                     {
-                        Remember(scalar.Value);
+                        LearnBlanked(key, scalar.Value);
                         return Count(Blank);
                     }
 
