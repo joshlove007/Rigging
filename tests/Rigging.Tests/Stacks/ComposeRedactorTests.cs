@@ -254,6 +254,18 @@ public sealed class ComposeRedactorTests
     [InlineData("just words")]
     public void A_file_it_cant_be_sure_of_is_left_out(string file) => Assert.Null(ComposeRedactor.Redact(file));
 
+    [Theory]
+    [InlineData("command")]
+    [InlineData("entrypoint")]
+    [InlineData("environment")]
+    public void A_lone_list_item_is_read_whole(string key)
+    {
+        var made = ComposeRedactor.Redact(
+            $"services:\n  a:\n    {key}: [\"--password=quiet river Canary7\"]\n  b:\n    labels:\n      note: \"quiet river Canary7\"\n");
+
+        Assert.DoesNotContain("Canary7", made, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void A_leading_byte_order_mark_reads_like_none()
     {
