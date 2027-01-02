@@ -1,8 +1,11 @@
 using System.Net;
+using System.Text.RegularExpressions;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
+using Rigging.Web.Dock;
 using static Rigging.Tests.SignInR2.OidcFixture;
 
 namespace Rigging.Tests.SignInR2;
@@ -66,6 +69,93 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
         Assert.Contains("Done, you can close this window.", await back.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
         Assert.True(window.Confirmed);
         Assert.True(await AllowsAsync(session));
+    }
+
+    [Fact]
+    public async Task An_account_that_also_has_an_authenticator_here_can_still_confirm_at_the_provider()
+    {
+        var (client, session) = await SignedInAsync("guid-stepup-6");
+        using var _ = client;
+        await ForgetAsync(session);
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            // An authenticator kept from before the account was linked: asked for first, and not the only way.
+            await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.Where(a => a.UserName == "guid-stepup-6")
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.TotpSecretProtected, "kept"), Ct);
+        }
+
+        var stepUp = fixture.App.Services.GetRequiredService<StepUp>();
+        var need = await stepUp.HowAsync(session, Ct);
+        Assert.Equal((StepUpWay.Code, "SHIP", "ship"), (need.Way, need.ProviderName, need.ProviderId));
+        var window = stepUp.OpenWindow(session, ConfirmGroup.Recovery);
+        using var start = await client.GetAsync(new Uri(StepUp.WindowPath(window, "ship"), UriKind.Relative), Ct);
+        var callback = new Uri(fixture.Ship.Authorize(start.Headers.Location!, "guid-stepup-6"));
+        using var back = await client.GetAsync(new Uri(callback.PathAndQuery, UriKind.Relative), Ct);
+
+        Assert.True(window.Confirmed);
+        Assert.True(await AllowsAsync(session));
+    }
+
+    // The Dock pairing page for a provider account that also has an authenticator here: it offers both, and either
+    // brings up the approval form for the portal that asked.
+    [Theory]
+    [InlineData("guid-stepup-7", true)]
+    [InlineData("guid-stepup-8", false)]
+    public async Task The_Dock_pairing_page_offers_the_code_and_the_provider_and_either_shows_the_approval(string subject, bool byCode)
+    {
+        const string portal = "https://home.example.com";
+        var page = $"{DockPairingNames.PagePath}?dock=1&host_origin={Uri.EscapeDataString(portal)}&host_name=Home"
+            + $"&return_uri={Uri.EscapeDataString(portal + "/dock/return")}&state=abc123&capabilities=theme";
+        var (client, session) = await SignedInAsync(subject);
+        using var _ = client;
+        await ForgetAsync(session);
+        var secret = Totp.NewSecret();
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            var kept = scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>()
+                .CreateProtector(SignInFlow.TotpPurpose).Protect(Totp.ToBase32(secret));
+            await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.Where(a => a.UserName == subject)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.TotpSecretProtected, kept), Ct);
+        }
+
+        var asks = await DocumentAsync(client, page);
+        Assert.Contains("Two-factor code", asks, StringComparison.Ordinal);
+        var window = Regex.Match(asks, "href=\"([^\"]+)\"[^>]*data-rg-confirm-window");
+        Assert.True(window.Success, "The page offers no sign-in window.");
+        Assert.DoesNotContain(">Allow<", asks, StringComparison.Ordinal);
+
+        if (byCode)
+        {
+            var token = Regex.Match(asks, "name=\"__RequestVerificationToken\" value=\"([^\"]+)\"").Groups[1].Value;
+            using var form = new FormUrlEncodedContent(
+            [
+                new("__RequestVerificationToken", WebUtility.HtmlDecode(token)),
+                new("code", Totp.Code(secret, Totp.StepAt(DateTimeOffset.UtcNow))), new("return", page), new("host_origin", portal),
+            ]);
+            using var confirm = await client.PostAsync(new Uri(DockPairingNames.ConfirmPath, UriKind.Relative), form, Ct);
+            Assert.Equal(page, confirm.Headers.Location?.OriginalString);
+        }
+        else
+        {
+            using var start = await client.GetAsync(new Uri(WebUtility.HtmlDecode(window.Groups[1].Value), UriKind.Relative), Ct);
+            var callback = new Uri(fixture.Ship.Authorize(start.Headers.Location!, subject));
+            using var back = await client.GetAsync(new Uri(callback.PathAndQuery, UriKind.Relative), Ct);
+            Assert.Contains("Done, you can close this window.", await back.Content.ReadAsStringAsync(Ct), StringComparison.Ordinal);
+        }
+
+        var approval = await DocumentAsync(client, page);
+        Assert.Contains(">Allow<", approval, StringComparison.Ordinal);
+        Assert.Contains($"value=\"{portal}\"", approval, StringComparison.Ordinal);
+    }
+
+    // A top-level load, as the pairing page insists on.
+    private static async Task<string> DocumentAsync(HttpClient client, string path)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Add("Sec-Fetch-Dest", "document");
+        using var response = await client.SendAsync(request, Ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        return await response.Content.ReadAsStringAsync(Ct);
     }
 
     [Fact]
