@@ -323,8 +323,7 @@ internal sealed class AgentChannel(
             case AgentOps.ImageUpdates when Images is not null:
                 // Only the images of this host's own containers: the control plane can't name a registry to call.
                 var force = ChannelMessages.ReadBody<ImageUpdatesArgs>(args)?.Force ?? false;
-                var own = (await operations.InventoryListAsync(ct)).Containers.Select(Followed);
-                return Ok(await Images.CheckAsync(own, force, ct));
+                return Ok(await ImageUpdatesAsync(Images, (await operations.InventoryListAsync(ct)).Containers, force, ct));
             case AgentOps.ProbeHttp when Http is not null:
                 return ChannelMessages.ReadBody<ProbeHttpArgs>(args) is { Targets: { Count: > 0 and <= ProbeHttpArgs.MaxTargets } targets }
                     && targets.All(t => t is { Container: { Length: > 0 and <= 256 }, Port: > 0 and <= 65535 } && HealthPaths.IsValid(t.Path))
@@ -569,12 +568,24 @@ internal sealed class AgentChannel(
         }
     }
 
-    // A container Rigging updated is pinned to the digest it was given; its tag is still what it follows for updates.
-    private static ImageInfo Followed(ContainerInfo c) =>
-        c.AllowedLabels.ContainsKey("io.rigging.managed") && c.Image.Reference.Split('@') is [var named, _]
-        && named.LastIndexOf(':') > named.LastIndexOf('/')
-            ? new ImageInfo(named, c.Image.Digest)
-            : c.Image;
+    // A container Rigging updated is pinned to the digest it was given; its tag is still what it follows for updates. The
+    // answer goes back under the reference the container has, which is what the control plane matches on.
+    internal static async Task<ImageUpdateReport> ImageUpdatesAsync(
+        Inventory.RegistryChecker images, IReadOnlyList<ContainerInfo> containers, bool force, CancellationToken ct)
+    {
+        var own = containers.Select(c => (c.Image, Followed:
+            c.AllowedLabels.TryGetValue("io.rigging.follows", out var tag) && c.Image.Reference == tag + "@" + c.Image.Digest
+                ? new ImageInfo(tag, c.Image.Digest)
+                : c.Image)).ToList();
+        var report = await images.CheckAsync(own.Select(o => o.Followed), force, ct);
+        return report with
+        {
+            Images = [.. report.Images.SelectMany(u => own
+                .Where(o => o.Followed.Reference == u.Reference && o.Followed.Digest == u.Local)
+                .Select(o => u with { Reference = o.Image.Reference })
+                .Distinct())],
+        };
+    }
 
     // A compose project name as Docker allows it, a service name likewise, and a plan hash when there is one.
     private static StackArgs? ReadStack(JsonElement args) =>

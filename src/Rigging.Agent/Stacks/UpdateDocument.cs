@@ -12,7 +12,7 @@ namespace Rigging.Agent.Stacks;
 internal sealed record RenderedService(string Name, string? Image, IReadOnlyList<string> Joins, int Replicas);
 
 /// <summary>One thing a service mounts: a host folder, a named volume, or (with neither) one Docker names itself.</summary>
-internal sealed record RenderedMount(string Target, string? Folder, string? Volume);
+internal sealed record RenderedMount(string Target, string? Folder, string? Volume, bool ReadOnly = false);
 
 /// <summary>What Compose is given to recreate the chosen services, or why it can't be given anything.</summary>
 internal sealed record UpdateTarget(
@@ -85,7 +85,7 @@ internal static partial class UpdateDocument
     /// <param name="labels">Rigging's own labels for the new containers.</param>
     public static UpdateTarget Build(
         string rendered, IReadOnlyDictionary<string, string> images, IReadOnlyList<string> folders, IReadOnlyList<string> volumes,
-        IReadOnlySet<string> hostNetworks, IReadOnlyDictionary<string, string> labels)
+        IReadOnlySet<string> hostNetworks, IReadOnlyDictionary<string, string> labels, IReadOnlyDictionary<string, string>? follows = null)
     {
         var problems = new List<string>();
         var mounts = new Dictionary<string, IReadOnlyList<RenderedMount>>(StringComparer.Ordinal);
@@ -220,6 +220,7 @@ internal static partial class UpdateDocument
                 }
 
                 var source = Text(mount["source"]);
+                var readOnly = Text(mount["read_only"]) == "true";
                 switch (Text(mount["type"]))
                 {
                     case "bind":
@@ -234,7 +235,7 @@ internal static partial class UpdateDocument
                             problems.Add($"{name} shares its mounts with the host (propagation).");
                         }
 
-                        mounted.Add(new RenderedMount(Trim(target), folder, null));
+                        mounted.Add(new RenderedMount(Trim(target), folder, null, readOnly));
                         break;
                     case "volume" when string.IsNullOrEmpty(source):
                         mounted.Add(new RenderedMount(Trim(target), null, null));
@@ -256,7 +257,7 @@ internal static partial class UpdateDocument
                             usedVolumes[source!] = new JsonObject { ["name"] = volume, ["external"] = true };
                         }
 
-                        mounted.Add(new RenderedMount(Trim(target), null, volume));
+                        mounted.Add(new RenderedMount(Trim(target), null, volume, readOnly));
                         break;
                     case "tmpfs":
                         var limit = (mount["tmpfs"] as JsonObject)?["size"];
@@ -317,6 +318,11 @@ internal static partial class UpdateDocument
             {
                 // Compose reads "$" as a variable, so one of ours is doubled, as "config" doubled the file's own.
                 marked[key] = value.Replace("$", "$$", StringComparison.Ordinal);
+            }
+
+            if (follows?.GetValueOrDefault(name) is { } tag)
+            {
+                marked["io.rigging.follows"] = tag.Replace("$", "$$", StringComparison.Ordinal);
             }
 
             copy["labels"] = marked;

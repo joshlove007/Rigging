@@ -1,10 +1,12 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using Rigging.Agent.Channel;
 using Rigging.Agent.Docker;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Jobs;
 using Rigging.Agent.Stacks;
 using Rigging.Contracts;
+using Rigging.Web.Images;
 
 namespace Rigging.Tests.Stacks;
 
@@ -22,6 +24,9 @@ public sealed partial class StackOperationsTests
     private readonly Registry _registry = new();
     private FakeCompose? _compose;
     private HealthState _newHealth = HealthState.None;
+    private string _bad = "server-new";
+    private bool _stepEnds = true;
+    private int _restarts;
 
     private static string Rendered() => $$$"""
         {
@@ -69,7 +74,7 @@ public sealed partial class StackOperationsTests
     }
 
     // Writes and updates on, immich adopted with both services running; the server's tag has moved on.
-    private async Task<StackOperations> UpdatableAsync()
+    private async Task<StackOperations> UpdatableAsync(Action? arrange = null)
     {
         _containers =
         [
@@ -87,10 +92,16 @@ public sealed partial class StackOperationsTests
         {
             if (write == ContainerWrite.Start && _containers.FindIndex(c => c.Id == id) is var at and >= 0)
             {
-                var health = _docker.ImageOf(id) == "server-new" ? _newHealth : HealthState.None;
-                _containers[at] = With(_containers[at], ContainerState.Running, health);
+                var c = _containers[at];
+                var bad = _docker.ImageOf(id) == _bad;
+                var ends = c.RestartPolicy == "no" && _stepEnds;
+                _containers[at] = new(c.Id, c.Name, ends ? ContainerState.Exited : ContainerState.Running,
+                    bad ? _newHealth : HealthState.None, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports, c.Networks, c.Mounts,
+                    c.LabelKeys, c.AllowedLabels, c.Risk, ends ? 0 : null,
+                    Runtime: new ContainerRuntime(bad ? _restarts : 0, false, null, null));
             }
         };
+        arrange?.Invoke();
         await AllowFolder();
         await WidenAsync(StackSettingKinds.WritesOn, "");
         await WidenAsync(StackSettingKinds.UpdatesOn, "");
@@ -356,6 +367,207 @@ public sealed partial class StackOperationsTests
         Assert.Equal("", _compose!.Copy);
     }
 
+    // The server waits for a one-off step, made from the same image, which has run and stopped.
+    private void WithStep()
+    {
+        var server = _containers[0];
+        _containers[0] = With(server, labels: new() { ["com.docker.compose.depends_on"] = "migrate:service_completed_successfully:false" });
+        var id = new string('9', 64);
+        _containers.Add(new(id, "immich-migrate", ContainerState.Exited, HealthState.None, "no", server.Created, server.Image,
+            new ComposeInfo("immich", "migrate", server.Compose!.WorkingDir, server.Compose.ConfigFiles, null), [], [], server.Mounts, [],
+            new Dictionary<string, string>(), server.Risk, 0));
+        _docker.Runs(id, "server-old");
+    }
+
+    private static string RenderedWithStep()
+    {
+        var doc = JsonNode.Parse(Rendered())!;
+        var step = doc["services"]!["server"]!.DeepClone();
+        step["depends_on"] = null;
+        doc["services"]!["migrate"] = step;
+        return doc.ToJsonString();
+    }
+
+    private string IdOf(string service) => _containers.Single(c => c.Compose!.Service == service).Id;
+
+    [Fact]
+    public async Task A_one_off_step_runs_and_finishes_before_what_waits_for_it_starts()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        var plan = (await UpdateAsync(ops)).Plan!;
+        Assert.Contains(plan.Steps, s => s.StartsWith("Runs immich-migrate again first", StringComparison.Ordinal));
+
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+        Assert.True(done.Ok, done.Message);
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("server"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task A_step_still_running_when_the_wait_ends_is_left_to_finish()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _stepEnds = false;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("migrate was still running", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose.Applied);
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task A_step_thats_still_working_isnt_recreated_under_itself()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _containers[^1] = With(_containers[^1], ContainerState.Running);
+        var reply = await UpdateAsync(ops);
+        Assert.False(reply.Ok);
+        Assert.Contains("migrate is still running", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_dependency_still_starting_when_the_wait_ends_isnt_rolled_back_from()
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            _containers[0] = With(_containers[0], labels: new() { ["com.docker.compose.depends_on"] = "db:service_healthy:false" });
+        });
+        var newDb = "sha256:" + new string('4', 64);
+        _registry.Tags["/v2/library/postgres/manifests/16"] = newDb;
+        _docker.Registry(DbRepo, newDb, "db-new");
+        (_bad, _newHealth) = ("db-new", HealthState.Starting);
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, anyway: true));
+
+        Assert.False(done.Ok);
+        Assert.Contains("db was still starting", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose!.Applied);
+    }
+
+    [Fact]
+    public async Task A_dependency_failing_before_anything_new_ran_is_undone_even_when_told_to_keep()
+    {
+        // db isn't updated, and turns unhealthy once the images are here: nothing new has run.
+        var ops = await UpdatableAsync(() =>
+        {
+            _containers[0] = With(_containers[0], labels: new() { ["com.docker.compose.depends_on"] = "db:service_healthy:false" });
+        });
+        var plan = (await UpdateAsync(ops, keep: true)).Plan!;
+        _compose!.Applying = () => _containers[1] = With(_containers[1], health: HealthState.Unhealthy);
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, keep: true));
+
+        Assert.False(done.Ok);
+        Assert.Contains("db failed", done.Message, StringComparison.Ordinal);
+        Assert.Contains("went back to the version before", done.Message, StringComparison.Ordinal);
+        Assert.Equal(2, _compose.Applied.Count);
+        // The version before is started again, unhealthy database or not, as it was running before.
+        var server = _containers.Single(c => c.Compose!.Service == "server");
+        Assert.Equal((ContainerState.Running, "server-old"), (server.State, _docker.ImageOf(server.Id)));
+        Assert.Equal([(ContainerWrite.Start, server.Id)], _writes.Made);
+    }
+
+    [Fact]
+    public async Task A_crash_loop_behind_a_health_check_goes_back()
+    {
+        var ops = await UpdatableAsync();
+        (_newHealth, _restarts) = (HealthState.Starting, 4);
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("went back to the version before", done.Message, StringComparison.Ordinal);
+        Assert.Equal(2, _compose!.Applied.Count);
+    }
+
+    [Fact]
+    public async Task A_roll_back_that_fails_and_is_undone_keeps_the_earlier_version_to_go_back_to()
+    {
+        var ops = await UpdatableAsync();
+        var up = (await UpdateAsync(ops)).Plan!;
+        Assert.True((await FinishedAsync(await UpdateAsync(ops, up.Hash))).Ok);
+
+        (_bad, _newHealth) = ("server-old", HealthState.Unhealthy);
+        var back = (await UpdateAsync(ops, op: AgentOps.StackRollback)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, back.Hash, AgentOps.StackRollback));
+
+        Assert.False(done.Ok);
+        var entry = Immich().Services.Single(s => s.Name == "server");
+        Assert.Equal((NewDigest, OldDigest), (entry.Digest, entry.PreviousDigest));
+    }
+
+    [Fact]
+    public async Task A_dependency_that_stays_and_isnt_healthy_stops_the_plan()
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            _containers[0] = With(_containers[0], labels: new() { ["com.docker.compose.depends_on"] = "db:service_healthy:false" });
+        });
+        _containers[1] = With(_containers[1], health: HealthState.Unhealthy);
+        var reply = await UpdateAsync(ops);
+        Assert.False(reply.Ok);
+        Assert.Contains("db isn't healthy", reply.Message, StringComparison.Ordinal);
+        Assert.Empty(_docker.Pulled);
+    }
+
+    [Fact]
+    public async Task A_service_with_one_replica_stopped_isnt_updated()
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            var server = _containers[0];
+            var id = new string('8', 64);
+            _containers.Add(new(id, "immich-server-2", ContainerState.Exited, HealthState.None, server.RestartPolicy, server.Created,
+                server.Image, server.Compose, [], [], server.Mounts, [], new Dictionary<string, string>(), server.Risk));
+            _docker.Runs(id, "server-old");
+        });
+        var doc = JsonNode.Parse(Rendered())!;
+        doc["services"]!["server"]!["scale"] = 2;
+        _compose!.Rendered = doc.ToJsonString();
+        var reply = await UpdateAsync(ops);
+        Assert.False(reply.Ok);
+        Assert.Contains("containers are running and some aren't", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_change_from_read_only_to_writable_is_refused()
+    {
+        var ops = await UpdatableAsync();
+        var doc = JsonNode.Parse(Rendered())!;
+        doc["services"]!["server"]!["volumes"]![0]!["read_only"] = true;
+        _compose!.Rendered = doc.ToJsonString();
+        var reply = await UpdateAsync(ops);
+        Assert.False(reply.Ok);
+        Assert.Contains("may write to /data", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_untagged_image_keeps_following_latest_and_the_check_reaches_the_container()
+    {
+        var ops = await UpdatableAsync(() => _containers[0] = Container(ServerId, "immich-server", "server", ServerRepo));
+        _compose!.Rendered = Rendered().Replace(ServerRepo + ":v1.120", ServerRepo, StringComparison.Ordinal);
+        _registry.Tags["/v2/immich-app/immich-server/manifests/latest"] = NewDigest;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+        Assert.True(done.Ok, done.Message);
+
+        var labels = JsonNode.Parse(_compose.Applied.Single())!["services"]!["server"]!["labels"]!;
+        Assert.Equal(ServerRepo + ":latest", labels["io.rigging.follows"]!.GetValue<string>());
+        var made = _containers.Single(c => c.Compose!.Service == "server");
+        Assert.Equal($"{ServerRepo}:latest@{NewDigest}", made.Image.Reference);
+
+        // The registry moves on: the answer is under the container's own reference.
+        _registry.Tags["/v2/immich-app/immich-server/manifests/latest"] = DbDigest;
+        var followed = With(made, labels: new() { ["io.rigging.follows"] = ServerRepo + ":latest" });
+        using var checker = new RegistryChecker(_registry, _time);
+        var report = await AgentChannel.ImageUpdatesAsync(checker, [followed], force: true, TestContext.Current.CancellationToken);
+        var check = new HostImageChecks(report.CheckedAt, [.. report.Images.Select(u => new ImageCheck(u, null))]).For(followed.Image);
+        Assert.True(check is { Available: true }, check?.Update.Message ?? "nothing for the container");
+    }
+
     private static UpdateTarget Checked(string key, params string[] volumes) => UpdateDocument.Build(
         "{\"services\":{\"a\":{\"image\":\"x\"" + (key.Length == 0 ? "" : ",") + key + "}},\"volumes\":{\"data\":{\"name\":\"p_data\"}}}",
         new Dictionary<string, string> { ["a"] = "x@" + NewDigest }, [DataFolder], volumes, new HashSet<string>(),
@@ -403,6 +615,7 @@ public sealed partial class StackOperationsTests
         public string Copy { get; private set; } = "";
         public string Errors { get; set; } = "";
         public bool Fails { get; set; }
+        public Action? Applying { get; set; }
         public List<string> Applied { get; } = [];
         public List<string[]> Recreated { get; } = [];
 
@@ -429,6 +642,7 @@ public sealed partial class StackOperationsTests
                 arguments.SkipWhile(a => a != "--no-start").Take(6));
             Assert.Equal("-", arguments[arguments.ToList().IndexOf("-f") + 1]);
             Applied.Add(input!);
+            Applying?.Invoke();
             if (Fails)
             {
                 return Task.FromResult(new ComposeResult(false, "", "no"));

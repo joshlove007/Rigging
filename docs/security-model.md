@@ -20,14 +20,16 @@ wiring plans (design §5) come in v1.
    requests. Changes to containers go through Arcane
    ([Library installs and app actions](#library-installs-and-app-actions-optional)), or, on a host where an admin
    turned it on, through a second small client that can only start, stop, restart and delete an
-   [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks.
+   [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks. A host with
+   [updates](#updating-adopted-apps-optional) also turned on can pull images by digest and recreate those containers
+   with the bundled Docker Compose.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
    `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`, `vpn.status`, `probe.http`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `compose.deploy`, `tunnel.deploy`, `arcane.action`, `vpn.restart`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `edge.deploy`, `edge.remove`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
-   alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`
-   and `stack.settings` (below); it reads reverse proxy rules
+   alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`,
+   `stack.settings`, `stack.apply` and `stack.rollback` (below); it reads reverse proxy rules
    with `proxy.rules`, its own Caddy with `edge.status`, its alert target with `alerts.get` and its project registry with `stack.status`.
    It never passes Docker's, Arcane's or a router's API through. Signing in to Azure (`azure.signin`, `azure.status`,
    `azure.cancel`) keeps the account's tokens in the agent's memory only.
@@ -218,7 +220,7 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
 - At most 30 container changes in any 10 minutes per host. Each write is journalled in `/state/journal/stacks.log`
   before and after, each applied plan is told to the alert target, and so is a refused one (at most once per reason
   and project in 10 minutes).
-- **What a compromised control plane can do** on a host with changes on: adopt unprotected compose projects, then
+- **What a compromised control plane can do** on a host with changes on and updates off: adopt unprotected compose projects, then
   stop, start, restart and remove them (volumes kept; the step-up for remove is the control plane's own rule, so it
   doesn't hold back a compromised one), up to the rate limits, with each plan reaching your alert target. It can't run
   anything, create a container, delete a volume, touch protected or non-compose containers, or turn changes on without the
@@ -228,6 +230,25 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
   delete rule also lets through `force` and `v`, which kill a running container and delete its anonymous volumes. The
   proxy can't enforce that volumes are kept: only the agent's own code does. A compromised agent (or its image) isn't
   held back.
+
+## Updating adopted apps (optional)
+
+[design-host-control.md](design-host-control.md): the agent can recreate an adopted project's services on another
+digest of the same image. It has a switch of its own, off unless it's turned on as well as container changes: the same
+working alert target, warning and 15 minutes, and turning container changes off turns it off too. The UI doesn't offer
+it yet, and the proxy rules Rigging ships don't let an update's Docker calls through.
+
+- The control plane names a project and perhaps a service. It never sends a digest, an image or a file. The agent takes
+  the digest the registry gives for the tag in the compose file, or the one it kept from before for a roll back.
+- The agent has the bundled Docker Compose render a private copy of exactly the adopted bytes, checks the result
+  against a list of what a service may use, and gives Compose that result and nothing else. Binds and volumes must be
+  ones the project had when adopted, with the same read-only setting; no volume or network is created.
+- **What a compromised control plane can do** on a host with updates on, and an agent whose Docker access allows it:
+  everything above, and recreate adopted projects' containers from their adopted compose files on the image their tag
+  or the kept earlier digest names. That creates containers, which run what that image holds. It can ask for updates
+  to be turned on, which takes the warning and the wait.
+- An agent that talks to Docker's socket itself, with no proxy in between, is not held back by any rules: there the
+  updates switch and the agent's own checks are what stands.
 
 ## DNS writes (optional)
 

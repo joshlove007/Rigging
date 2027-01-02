@@ -298,6 +298,7 @@
     private static string Words(StackPendingChange change) => change.Kind switch
     {
         StackSettingKinds.WritesOn => "Turn on starting and stopping apps",
+        StackSettingKinds.UpdatesOn => "Turn on updating apps",
         StackSettingKinds.AddFolder => $"Allow {change.Value}",
         StackSettingKinds.RemoveProtected => $"Stop protecting {change.Value}",
         _ => $"{change.Kind} {change.Value}",

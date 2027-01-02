@@ -107,7 +107,8 @@ internal sealed partial class LogbookAuditEvents(
                 (string, object?)[] of = [("hostId", id), ("hostName", LogbookBuilder.Name(set.Groups["name"].Value))];
                 return kind switch
                 {
-                    StackSettingKinds.WritesOn or StackSettingKinds.WritesOff or StackSettingKinds.AddFolder or StackSettingKinds.RemoveFolder =>
+                    StackSettingKinds.WritesOn or StackSettingKinds.WritesOff or StackSettingKinds.UpdatesOn or StackSettingKinds.UpdatesOff
+                        or StackSettingKinds.AddFolder or StackSettingKinds.RemoveFolder =>
                     [
                         Of(LogbookCatalogue.DockerChanged, "host/" + id, [.. of,
                             ("writePath", kind == StackSettingKinds.WritesOn ? "enabled" : kind == StackSettingKinds.WritesOff ? "disabled" : "changed"),
