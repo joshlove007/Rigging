@@ -15,6 +15,7 @@ using Rigging.Web.Apps;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
+using Rigging.Web.Framing;
 using Rigging.Web.Logbook;
 using Rigging.Web.Settings;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
@@ -348,6 +349,110 @@ public sealed class LogbookEventsTests
         Assert.EndsWith(": " + outcome, entry.Details, StringComparison.Ordinal);
         Assert.False(await db.Settings.AsNoTracking().AnyAsync(s => s.Key.StartsWith("audit.open."), Ct));
         Assert.Equal(events, (await producer.ReadAsync(db, after, Ct)).Events.Count(e => e.Draft.Type == LogbookCatalogue.DockerChanged));
+    }
+
+    // The job a start, stop, restart or remove runs on the host.
+    [Theory]
+    [InlineData("waited", "succeeded. Done.")]
+    [InlineData("page-closed", "succeeded. Done.")]
+    [InlineData("restarted", "not confirmed")]
+    public async Task A_started_job_records_how_it_ended(string how, string outcome)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        using var patience = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var page = CancellationTokenSource.CreateLinkedTokenSource(patience.Token);
+        using var agent = SigningKey.Create();
+        Assert.True(PeerKey.TryImport(agent.PublicKey, out var peer));
+        using var ownedPeer = peer;
+        var connections = app.Services.GetRequiredService<AgentConnections>();
+        using var socket = new ScriptedWebSocket();
+        var session = connections.RunAsync(HostId, "key", socket, peer!, patience.Token);
+        while (!connections.IsConnected(HostId))
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        var stacks = app.Services.GetRequiredService<StacksService>();
+        stacks.PollEvery = TimeSpan.FromMilliseconds(20);
+        var call = stacks.RunActionAsync(HostId, AgentOps.StackRestart, "blog", "0123456789", new Actor("admin alex"), null, page.Token);
+
+        async Task AnswerAsync<T>(string op, T result)
+        {
+            string? asked;
+            while ((asked = socket.Sent.ToArray().FirstOrDefault(m => m.Contains($"\"op\":\"{op}\"", StringComparison.Ordinal))) is null)
+            {
+                await Task.Delay(10, patience.Token);
+            }
+
+            var request = ChannelMessages.TryParse(Encoding.UTF8.GetBytes(asked))!;
+            socket.Deliver(ChannelMessages.Serialize(ChannelMessages.Create(agent, HostId, ChannelKinds.Response, request.Id, request.Op,
+                new ChannelResponse(true, JsonSerializer.SerializeToElement(result, RiggingJson.Options)), DateTimeOffset.UtcNow)));
+        }
+
+        await AnswerAsync(AgentOps.StackRestart, new StackReply(true, "Restarting.", Job: "job-1"));
+        while (!socket.Sent.ToArray().Any(m => m.Contains($"\"op\":\"{AgentOps.JobStatus}\"", StringComparison.Ordinal)))
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        if (how == "restarted")
+        {
+            // As the next start would find it: Rigging stopped while the job ran.
+            await stacks.SettleOpenChangesAsync(patience.Token);
+        }
+
+        if (how != "waited")
+        {
+            await page.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+        }
+
+        await AnswerAsync(AgentOps.JobStatus, new JobResult("job-1", JobStates.Succeeded, "Done."));
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        while (await db.Settings.AsNoTracking().AnyAsync(s => s.Key.StartsWith("audit.open."), patience.Token))
+        {
+            await Task.Delay(10, patience.Token);
+        }
+
+        // Nothing answers the inventory read that follows, so the connection ends.
+        socket.Hangup();
+        if (how == "waited")
+        {
+            Assert.True((await call).Ok);
+        }
+
+        await session.WaitAsync(patience.Token);
+        Assert.EndsWith(": started", (await db.Audit.AsNoTracking().SingleAsync(a => a.Action == AgentOps.StackRestart, Ct)).Details, StringComparison.Ordinal);
+        var result = await db.Audit.AsNoTracking().SingleAsync(a => a.Action == AgentOps.StackRestart + ".result", Ct);
+        Assert.Equal("admin alex", result.Actor);
+        Assert.EndsWith("blog, plan 01234567: " + outcome, result.Details, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_click_the_frame_guard_refuses_records_no_change()
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        var stacks = app.Services.GetRequiredService<StacksService>();
+        FramedSubmit.Enter(new FramedSubmits(null!, TimeProvider.System));
+        try
+        {
+            await Assert.ThrowsAsync<FramedSubmitRefusedException>(() =>
+                stacks.SettingsAsync(HostId, new StackSettingsArgs(StackSettingKinds.WritesOff), new Actor("admin alex"), null, Ct));
+        }
+        finally
+        {
+            FramedSubmit.Leave();
+        }
+
+        await using var scope = app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        Assert.False(await db.Audit.AsNoTracking().AnyAsync(a => a.Action == AgentOps.StackSettings, Ct));
+        Assert.False(await db.Settings.AsNoTracking().AnyAsync(s => s.Key.StartsWith("audit.open."), Ct));
     }
 
     [Theory]
