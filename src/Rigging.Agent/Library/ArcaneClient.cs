@@ -9,8 +9,12 @@ namespace Rigging.Agent.Library;
 /// A deploy that didn't work. <see cref="Exception.Message"/> is a fixed sentence that may go to the control plane;
 /// <see cref="Detail"/> is Arcane's own words, shown only on the host.
 /// </summary>
-internal sealed class ArcaneException(string message, string? detail = null, bool notFound = false) : Exception(message)
+internal sealed class ArcaneException(string message, string? detail = null, bool notFound = false, HttpStatusCode? status = null)
+    : Exception(message)
 {
+    /// <summary>What Arcane answered with; null when the trouble wasn't its status.</summary>
+    public HttpStatusCode? Status { get; } = status;
+
     public string? Detail { get; } = detail;
 
     /// <summary>Arcane answered 404: what was asked for, or the whole route, isn't there.</summary>
@@ -38,6 +42,9 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
 
     private readonly string _containers =
         $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}/containers";
+
+    private readonly string _environment =
+        $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}";
 
     private readonly string _volumes =
         $"{url.AbsoluteUri.TrimEnd('/')}/api/agents/{Uri.EscapeDataString(environment)}/volumes";
@@ -132,6 +139,52 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
         {
             throw new ArcaneException("Arcane's answer made no sense. Check its address.");
         }
+    }
+
+    /// <summary>Whether the environment has this container: the proof that it's the same Docker as the agent's.</summary>
+    public async Task<bool> HasContainerAsync(string containerId, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await SendAsync(HttpMethod.Get, $"{_containers}/{Uri.EscapeDataString(containerId)}", null,
+                "containers:read", ct);
+            return true;
+        }
+        catch (ArcaneException e) when (e.NotFound)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Removes images no container uses: only the untagged ones, or all of them.</summary>
+    /// <returns>The bytes Arcane says it freed, or null when it doesn't say.</returns>
+    public async Task<long?> PruneImagesAsync(bool all, CancellationToken ct)
+    {
+        using var options = new StringContent(all ? """{"mode":"all"}""" : """{"mode":"dangling"}""", Encoding.UTF8, "application/json");
+        // The query says it too: Arcane removes every unused image when it's told nothing.
+        using var response = await SendAsync(HttpMethod.Post, $"{_environment}/images/prune{(all ? "" : "?dangling=true")}", options,
+            "images:prune", ct);
+        try
+        {
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            return document.RootElement.GetProperty("data").TryGetProperty("spaceReclaimed", out var freed) && freed.TryGetInt64(out var bytes)
+                ? bytes
+                : null;
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            throw new ArcaneException("Arcane's answer made no sense. Check its address.");
+        }
+    }
+
+    /// <summary>
+    /// Starts Arcane's clean-up of the build cache nothing uses. The request names the build cache alone, so containers,
+    /// images, networks and volumes aren't touched. Arcane carries on after it answers.
+    /// </summary>
+    public async Task PruneBuildCacheAsync(CancellationToken ct)
+    {
+        using var options = new StringContent("""{"buildCache":{"mode":"unused"}}""", Encoding.UTF8, "application/json");
+        using var response = await SendAsync(HttpMethod.Post, $"{_environment}/system/prune", options, "system:prune", ct);
     }
 
     /// <summary><c>start</c>, <c>stop</c> or <c>restart</c> one container.</summary>
@@ -367,7 +420,7 @@ internal sealed class ArcaneClient(HttpClient http, Uri url, string environment,
                 HttpStatusCode.NotFound => notFound ?? "Arcane has no such environment or address. Rigging needs Arcane 3.",
                 _ => $"Arcane refused the request (HTTP {(int)response.StatusCode}).",
             }, $"HTTP {(int)response.StatusCode} {detail[..Math.Min(detail.Length, 2000)]}",
-                response.StatusCode == HttpStatusCode.NotFound);
+                response.StatusCode == HttpStatusCode.NotFound, response.StatusCode);
         }
     }
 }

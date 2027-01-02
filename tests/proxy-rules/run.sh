@@ -139,6 +139,9 @@ never rg-read "read rules" '403|405'
 # Stats are let through by full id only, never by name.
 expect 403 GET "/containers/rg-read/stats?stream=false"
 expect 200 GET "/containers/$(docker inspect -f '{{.Id}}' rg-read)/stats?stream=false"
+# Disk use: the one /system call let through.
+expect 200 GET "/system/df?type=image&type=volume&type=build-cache"
+expect 403 GET /system/events
 
 echo "== Start, stop, restart and remove"
 # A project of one, for the agent to remove: its container and the network Compose would have made for it.

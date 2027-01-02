@@ -36,6 +36,9 @@ public static class HostHealthCheck
     /// <summary>And alarms under 5% and this much, or under 1 GB whatever its size.</summary>
     public const long DiskBadBytes = 10L << 30;
 
+    /// <summary>Unused images are worth saying once they hold at least this much.</summary>
+    public const long UnusedImagesWarnBytes = 10L << 30;
+
     public static IReadOnlyList<HostHealthItem> Evaluate(HostFacts? facts, AgentClock? clock, bool connected)
     {
         var items = new List<HostHealthItem>();
@@ -59,6 +62,12 @@ public static class HostHealthCheck
                 }
 
                 items.AddRange(health.Disks.Select(Disk));
+                if (health.UnusedImageBytes is { } unused && unused >= UnusedImagesWarnBytes)
+                {
+                    items.Add(new HostHealthItem("images", Tone.Warn,
+                        string.Create(CultureInfo.InvariantCulture, $"Unused images hold at least {unused >> 30} GB"),
+                        "No container uses them. Disk use on the host's page lists them and cleans them up."));
+                }
             }
         }
 

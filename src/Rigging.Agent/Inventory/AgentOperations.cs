@@ -37,7 +37,7 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             ComposeVersion: null,
             DiskFreeBytes(),
             time.GetUtcNow(),
-            Health.Read(info, await OwnMountsAsync(ct)),
+            Health.Read(info, await OwnMountsAsync(ct)) with { UnusedImageBytes = measured?.Images.UnusedBytes },
             Addresses.Read());
     }
 

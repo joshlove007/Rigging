@@ -20,7 +20,9 @@
             <p class="rg-small">
                 In Arcane, make an API key for the one environment with these permissions:
                 <code>@string.Join(", ", AppsService.ArcanePermissions)</code>. The <code>containers:</code> ones are for
-                Start, Stop, Restart and Redeploy, and the <code>volumes:</code> and <code>backup</code> ones for backups. Treat the key like root on the host. The web address is where you open
+                Start, Stop, Restart and Redeploy, the <code>volumes:</code> and <code>backup</code> ones for backups, and <code>images:prune</code> with <code>containers:read</code> for removing unused images. Optional:
+                <code>system:prune</code>, only for <strong>Clear build cache</strong>; in Arcane it also lets the key remove
+                volumes, so leave it out unless you want that button. Treat the key like root on the host. The web address is where you open
                 Arcane yourself, for the links on app pages.
             </p>
         </details>

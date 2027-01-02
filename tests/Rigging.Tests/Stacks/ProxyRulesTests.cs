@@ -83,6 +83,7 @@ public sealed class ProxyRulesTests
             await operations.WritableLayerAsync("sonarr", ct);
             await operations.ProjectNetworksAsync("arr", ct);
             await operations.AppStatsAsync(new AppStatsArgs(Container: "sonarr"), ct);
+            await operations.DiskUsageAsync(false, ct);
         }
 
         Assert.Contains(docker.Requests, r => r.PathAndQuery.Contains("/stats?", StringComparison.Ordinal));

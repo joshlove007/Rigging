@@ -283,6 +283,10 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         ["TestButton.razor"] = ["() => OnTest.InvokeAsync(Channel)"],
         // Reads the app's CPU and memory again.
         ["AppUsagePanel.razor"] = ["AskAsync"],
+        // Measures what Docker uses on disk again.
+        ["HostDiskPanel.razor"] = ["MeasureAsync"],
+        // Reads what the agent says about its host again, after the disk figures changed.
+        ["HostDetail.razor"] = ["ReadFactsAsync"],
         ["AdoptAllPanel.razor"] = ["PickAsync"],
         ["AgentAlertsPanel.razor"] = ["PickAsync"],
         // The page's RemoveAsync asks first.

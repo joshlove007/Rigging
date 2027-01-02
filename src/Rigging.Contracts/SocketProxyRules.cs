@@ -23,6 +23,12 @@ public static class SocketProxyRules
     /// </summary>
     public const string Stats = @"-allowGET=(/v[\d.]+)?/containers/[a-f0-9]{64}/stats";
 
+    /// <summary>
+    /// What images, volumes and the build cache take. Added after the first hosts were set up, like any rule a host may
+    /// not have yet, and shown as a line to add (<see cref="ComposeLine"/>).
+    /// </summary>
+    public const string DiskUsage = @"-allowGET=(/v[\d.]+)?/system/df";
+
     /// <summary>A rule as a line of the proxy's <c>command:</c> in a Compose file.</summary>
     public static string ComposeLine(string rule) => $"- '{rule}'";
 
@@ -33,6 +39,7 @@ public static class SocketProxyRules
         @"-allowHEAD=(/v[\d.]+)?/_ping",
         @"-allowGET=(/v[\d.]+)?/version",
         @"-allowGET=(/v[\d.]+)?/info",
+        DiskUsage,
         @"-allowGET=(/v[\d.]+)?/containers/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes",
