@@ -105,9 +105,10 @@ internal static partial class FirewallCheck
                 || plan.Bridges.Any(b => b.Subnet.Equals(subnet) && b.Interface == name);
         }
 
-        // The script's fallback for a bridge it couldn't find names Docker's bridges by their prefix.
-        return name is "br-+" or "docker+" ? plan.Bridges.Any(b => b.Subnet.Equals(subnet) && b.Interface is null)
-            : IsDockerName(name) || plan.Bridges.Any(b => b.Subnet.Equals(subnet) && b.Interface == name);
+        // A name some network asked for is that network's alone; other Docker bridge names are the ones the host gave.
+        return plan.Bridges.Any(b => b.Interface == name)
+            ? plan.Bridges.Any(b => b.Interface == name && b.Subnet.Equals(subnet))
+            : IsDockerName(name);
     }
 
     private static bool IsDockerName(string name) => DockerName().IsMatch(name);
@@ -124,6 +125,6 @@ internal static partial class FirewallCheck
     [GeneratedRegex(@"^-s ([0-9./]+) -d \1 -i (br-\+|docker\+) -j RETURN\z")]
     private static partial Regex Own();
 
-    [GeneratedRegex(@"^-d ([0-9./]+) -i ([a-zA-Z0-9_.-]{1,15}|br-\+|docker\+) -j RETURN\z")]
+    [GeneratedRegex(@"^-d ([0-9./]+) -i ([a-zA-Z0-9_.-]{1,15}) -j RETURN\z")]
     private static partial Regex Named();
 }

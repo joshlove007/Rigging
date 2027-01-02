@@ -52,7 +52,8 @@
                     @if (!report.EvidenceMounted)
                     {
                         <li>
-                            Let the agent read the host's report: make the folder, add this line under the agent's volumes in
+                            Let the agent read the host's report: as root, make the folder (<code>mkdir -p</code>, then
+                            <code>chown root:root</code> and <code>chmod 755</code>), add this line under the agent's volumes in
                             its compose file (with <code>docker run</code>, as a <code>-v</code> option), start it again and press
                             Check again.
                             <CopyBox Value="- /path/to/docker/rigging/host-evidence:/host-evidence:ro" Label="Agent volume" />

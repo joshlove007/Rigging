@@ -31,12 +31,17 @@ public sealed class FirewallTests
         broadcast 192.168.1.255 dev ovs_eth0 table local proto kernel scope link src 192.168.1.10
         """;
 
-    private static DockerNetwork Net(string name, string subnet, string driver = "bridge", DockerBridgeOptions? options = null) =>
+    private static Dictionary<string, string> Options(string? name = null, string? masquerade = null, string? gatewayMode = null) =>
+        new[] { ("name", name), ("enable_ip_masquerade", masquerade), ("gateway_mode_ipv4", gatewayMode) }
+            .Where(o => o.Item2 is not null).ToDictionary(o => $"com.docker.network.bridge.{o.Item1}", o => o.Item2!);
+
+    private static DockerNetwork Net(
+        string name, string subnet, string driver = "bridge", Dictionary<string, string>? options = null) =>
         new() { Id = "abc", Name = name, Driver = driver, Options = options, IPAM = new DockerIpam { Config = [new DockerIpamConfig { Subnet = subnet }] } };
 
     private static DockerNetwork[] Nas() =>
     [
-        Net("bridge", "172.17.0.0/16", options: new DockerBridgeOptions { BridgeName = "docker0" }),
+        Net("bridge", "172.17.0.0/16", options: Options(name: "docker0")),
         Net("immich_default", "172.26.0.0/16"),
     ];
 
@@ -85,14 +90,21 @@ public sealed class FirewallTests
     }
 
     [Fact]
-    public async Task Before_Docker_has_started_each_network_still_lets_Dockers_bridges_in()
+    public async Task Run_before_Docker_has_started_it_lets_in_only_each_ranges_own_traffic()
     {
         var run = await ShellAsync(
             Script(Nas()), "default via 192.168.1.1 dev ovs_eth0",
             "1: lo    inet 127.0.0.1/8 scope host lo\n4: ovs_eth0    inet 192.168.1.10/24 scope global ovs_eth0");
 
         Assert.True(run.Exit == 0, run.Error);
-        Assert.Contains("-t raw -A RIGGING-DIRECT-1000 -d 172.26.0.0/16 -i br-+ -j RETURN", run.Calls);
+        // The default bridge's name is known; the other network's isn't yet.
+        Assert.Contains("-t raw -A RIGGING-DIRECT-1000 -d 172.17.0.0/16 -i docker0 -j RETURN", run.Calls);
+        Assert.Equal(
+            [
+                "-t raw -A RIGGING-DIRECT-1000 -s 172.26.0.0/16 -d 172.26.0.0/16 -i br-+ -j RETURN",
+                "-t raw -A RIGGING-DIRECT-1000 -s 172.26.0.0/16 -d 172.26.0.0/16 -i docker+ -j RETURN",
+            ],
+            run.Calls.Where(c => c.Contains("-d 172.26.0.0/16", StringComparison.Ordinal) && c.EndsWith("-j RETURN", StringComparison.Ordinal)));
         var rules = run.Calls.Where(c => c.StartsWith("-t raw -A ", StringComparison.Ordinal)).Select(c => c["-t raw ".Length..])
             .Prepend("-A PREROUTING -j RIGGING-DIRECT-1000").ToList();
         var reading = new FirewallEvidence.Reading(null, null, "b1", Now, rules, "b1");
@@ -139,9 +151,9 @@ public sealed class FirewallTests
 
         var network = Assert.Single(System.Text.Json.JsonSerializer.Deserialize(json, DockerJson.Default.IReadOnlyListDockerNetwork)!);
 
-        Assert.Equal("br-web", network.Options?.BridgeName);
-        Assert.Equal("false", network.Options?.Masquerade);
-        Assert.Equal("nat", network.Options?.GatewayMode);
+        // Read by those names: masquerading off leaves the network out.
+        Assert.Equal("br-web", network.Options?["com.docker.network.bridge.name"]);
+        Assert.Equal("odd", Assert.Single(FirewallPlanner.Build("24.0.2", [network], Pool).LeftOut).Name);
     }
 
     [Fact]
@@ -149,7 +161,7 @@ public sealed class FirewallTests
     {
         var script = Script(
             Net("$(reboot)", "172.28.0.0/16"),
-            Net("web", "172.29.0.0/16", options: new DockerBridgeOptions { BridgeName = "x; reboot" }),
+            Net("web", "172.29.0.0/16", options: Options(name: "x; reboot")),
             Net("odd", "not a subnet; reboot"));
 
         Assert.DoesNotContain("reboot", script, StringComparison.Ordinal);
@@ -161,8 +173,8 @@ public sealed class FirewallTests
     {
         var plan = FirewallPlanner.Build("24.0.2",
         [
-            Net("nomasq", "172.28.0.0/16", options: new DockerBridgeOptions { Masquerade = "false" }),
-            Net("routed", "172.29.0.0/16", options: new DockerBridgeOptions { GatewayMode = "routed" }),
+            Net("nomasq", "172.28.0.0/16", options: Options(masquerade: "false")),
+            Net("routed", "172.29.0.0/16", options: Options(gatewayMode: "routed")),
             Net("lan", "192.168.5.0/24", "macvlan"),
             Net("app", "172.30.0.0/16"),
         ], Pool);
@@ -189,7 +201,7 @@ public sealed class FirewallTests
     [InlineData(null, null, true)]
     public void Only_a_host_that_leaves_direct_routes_open_needs_it(string? engine, string? mode, bool needed) =>
         Assert.Equal(needed, FirewallPlanner.Build(
-            engine, [Net("app", "172.30.0.0/16", options: new DockerBridgeOptions { GatewayMode = mode })], Pool).Needed);
+            engine, [Net("app", "172.30.0.0/16", options: Options(gatewayMode: mode))], Pool).Needed);
 
     [Fact]
     public async Task The_report_of_the_rule_the_script_makes_is_verified_and_anything_less_is_not()
@@ -210,6 +222,11 @@ public sealed class FirewallTests
         Assert.Equal(FirewallState.NotCovering, State([.. rules.Where(r => !r.EndsWith("172.26.0.0/16 -j DROP", StringComparison.Ordinal))]));
         Assert.Equal(FirewallState.NotCovering, State([.. rules, "-A RIGGING-DIRECT-1000 -i ovs_eth0 -j ACCEPT"]));
         Assert.Equal(FirewallState.NotCovering, State([.. rules, "-A RIGGING-DIRECT-1000 -d 172.26.0.0/16 -i ovs_eth0 -j RETURN"]));
+        foreach (var other in (string[])["br-+", "docker+", "docker0"])
+        {
+            Assert.Equal(FirewallState.NotCovering,
+                State([.. rules.Take(3), $"-A RIGGING-DIRECT-1000 -d 172.26.0.0/16 -i {other} -j RETURN", .. rules.Skip(3)]));
+        }
         // A rule ahead of the jump could let packets past it.
         Assert.Equal(FirewallState.NotCovering, State([.. rules.Prepend("-A PREROUTING -j ACCEPT")]));
         // A network made since the script ran isn't covered, and the report says so.
@@ -230,12 +247,28 @@ public sealed class FirewallTests
     public async Task The_report_script_writes_what_the_agent_reads()
     {
         var script = FirewallPlanner.EvidenceScript("/tmp/x")!.Replace("DIR='/tmp/x'", "DIR='out'", StringComparison.Ordinal)
-            .Replace("/proc/sys/kernel/random/boot_id", "boot", StringComparison.Ordinal);
+            .Replace("/proc/sys/kernel/random/boot_id", "../boot", StringComparison.Ordinal);
 
         var run = await ShellAsync(script);
 
         Assert.True(run.Exit == 0, run.Error);
         Assert.Equal(["rigging-firewall 1", "boot b1", "time 1000", "-N RIGGING-DIRECT-1"], run.Report);
+        // The folder's owner and mode are read, never changed.
+        Assert.DoesNotContain(script.Split('\n'), l => l.StartsWith("chown ", StringComparison.Ordinal) || l.StartsWith("chmod 755", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("drwxr-xr-x 2 1026 100 4096 Jan 1 00:00 .")]
+    [InlineData("drwxrwxr-x 2 0 0 4096 Jan 1 00:00 .")]
+    [InlineData("drwxr-xrwx+ 2 0 0 4096 Jan 1 00:00 .")]
+    public async Task The_report_script_writes_only_into_roots_own_folder(string listing)
+    {
+        var script = FirewallPlanner.EvidenceScript("/tmp/x")!.Replace("DIR='/tmp/x'", "DIR='out'", StringComparison.Ordinal);
+
+        var run = await ShellAsync(script, listing: listing);
+
+        Assert.Equal(1, run.Exit);
+        Assert.Empty(run.Report);
     }
 
     [Fact]
@@ -266,7 +299,9 @@ public sealed class FirewallTests
     private sealed record Shell(int Exit, string Output, string Error, List<string> Calls, string[] Report);
 
     // Shell functions stand in for the commands, so nothing on the machine running the test is read or changed.
-    private static async Task<Shell> ShellAsync(string script, string routes = Routes, string addresses = Addresses)
+    private static async Task<Shell> ShellAsync(
+        string script, string routes = Routes, string addresses = Addresses,
+        string listing = "drwxr-xr-x 2 0 0 4096 Jan 1 00:00 .")
     {
         var folder = Directory.CreateTempSubdirectory("rigging-firewall-").FullName;
         try
@@ -277,11 +312,12 @@ public sealed class FirewallTests
             Put("routes", routes);
             Put("calls", "");
             Put("boot", "b1");
+            Put("listing", listing);
             Put("run.sh", """
                 id() { echo 0; }
                 modprobe() { :; }
                 insmod() { :; }
-                chown() { :; }
+                ls() { cat ../listing; }
                 date() { echo 1000; }
                 ip() { case "$*" in "-4 -o addr show") cat addresses ;; "-4 route show table all") cat routes ;; *) return 1 ;; esac; }
                 iptables() {

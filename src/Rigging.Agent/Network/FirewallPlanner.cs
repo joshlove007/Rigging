@@ -23,6 +23,16 @@ internal static partial class FirewallPlanner
     /// <param name="Interface">Its interface, when Docker was told a name; otherwise the script finds it on the host.</param>
     internal sealed record Bridge(string Name, IPNetwork Subnet, string? Interface);
 
+    /// <summary>The few bridge options the rule turns on.</summary>
+    private sealed record BridgeOptions(string? BridgeName, string? Masquerade, string? GatewayMode, string? TrustedInterfaces)
+    {
+        public static BridgeOptions From(IReadOnlyDictionary<string, string>? options)
+        {
+            string? Read(string name) => options?.GetValueOrDefault($"com.docker.network.bridge.{name}");
+            return new(Read("name"), Read("enable_ip_masquerade"), Read("gateway_mode_ipv4"), Read("trusted_host_interfaces"));
+        }
+    }
+
     /// <param name="Pool">The range Rigging's own networks come from, or null when something else uses it.</param>
     internal sealed record Plan(
         bool Needed, IReadOnlyList<Bridge> Bridges, IReadOnlyList<FirewallLeftOut> LeftOut, IPNetwork? Pool, string? PoolProblem);
@@ -63,9 +73,9 @@ internal static partial class FirewallPlanner
                 .Where(s => s.BaseAddress.AddressFamily == AddressFamily.InterNetwork)
                 .Distinct()
                 .ToList();
-            var options = network.Options;
+            var options = BridgeOptions.From(network.Options);
             var isBridge = network.Driver == "bridge";
-            var own = isBridge && subnets is [var only] && options?.BridgeName is { } set && PoolBridge(pool, only) == set;
+            var own = isBridge && subnets is [var only] && options.BridgeName is { } set && PoolBridge(pool, only) == set;
 
             // Anything else in the pool, a LAN-facing network included, means the pool isn't Rigging's alone.
             if (!own && subnets.Any(s => Overlap(s, pool)))
@@ -78,8 +88,8 @@ internal static partial class FirewallPlanner
                 continue; // macvlan and ipvlan are on the LAN itself; host and none have no addresses of their own
             }
 
-            unprotected |= options?.GatewayMode == "nat-unprotected";
-            if (options?.BridgeName is { } bridge && !InterfaceName().IsMatch(bridge))
+            unprotected |= options.GatewayMode == "nat-unprotected";
+            if (options.BridgeName is { } bridge && !InterfaceName().IsMatch(bridge))
             {
                 leftOut.Add(new FirewallLeftOut(name, "Its interface name is one Rigging won't put in a script."));
                 continue;
@@ -105,7 +115,7 @@ internal static partial class FirewallPlanner
 
             if (!own)
             {
-                bridges.AddRange(subnets.Select(s => new Bridge(name, s, options?.BridgeName)));
+                bridges.AddRange(subnets.Select(s => new Bridge(name, s, options.BridgeName)));
             }
         }
 
@@ -264,10 +274,9 @@ internal static partial class FirewallPlanner
             }
             else
             {
-                // Not found, as before Docker has started at boot: any Docker bridge, and Docker keeps those apart.
+                // Not found, as before Docker has started at boot: only the range's own traffic below gets in.
                 var variable = string.Create(CultureInfo.InvariantCulture, $"B{index++}");
-                text.Append(CultureInfo.InvariantCulture, $"if [ -n \"${variable}\" ]; then run -A \"$NEW\" -d {subnet} -i \"${variable}\" -j RETURN\n")
-                    .Append(CultureInfo.InvariantCulture, $"else run -A \"$NEW\" -d {subnet} -i br-+ -j RETURN; run -A \"$NEW\" -d {subnet} -i docker+ -j RETURN; fi\n");
+                text.Append(CultureInfo.InvariantCulture, $"[ -z \"${variable}\" ] || run -A \"$NEW\" -d {subnet} -i \"${variable}\" -j RETURN\n");
             }
 
             AppendOwnTraffic(text, subnet);
@@ -333,22 +342,30 @@ internal static partial class FirewallPlanner
             return null;
         }
 
-        return $"""
+        // The folder's owner and mode are only ever read: changing them as root would follow whatever is there by then.
+        return $$"""
             #!/bin/sh
             # Tells Rigging what the firewall really holds. Run as root every five minutes.
             set -eu
+            set -f
             PATH="$PATH:/usr/sbin:/sbin"
-            DIR='{folder}'
-            [ ! -L "$DIR" ] || exit 1
-            mkdir -p "$DIR"
-            chown root:root "$DIR"
-            chmod 755 "$DIR"
-            TMP="$DIR/.firewall.$$"
+            umask 022
+            DIR='{{folder}}'
+            stop() { echo "Rigging firewall report: $1" >&2; exit 1; }
+            [ ! -L "$DIR" ] || stop "$DIR is a link."
+            [ -d "$DIR" ] || mkdir -p "$DIR"
+            cd "$DIR"
+            set -- $(ls -ldn .)
+            case "$3 $1" in
+              0\ d????-??-?*) ;;
+              *) stop "$DIR must be root's own. As root: chown root:root '$DIR' && chmod 755 '$DIR'" ;;
+            esac
+            TMP=".firewall.$$"
             rm -f "$TMP"
             RULES=$(iptables -t raw -S)
             printf '%s\n' "rigging-firewall 1" "boot $(cat /proc/sys/kernel/random/boot_id)" "time $(date +%s)" "$RULES" > "$TMP"
             chmod 644 "$TMP"
-            mv -f "$TMP" "$DIR/{FirewallEvidence.FileName}"
+            mv -f "$TMP" {{FirewallEvidence.FileName}}
 
             """.ReplaceLineEndings("\n");
     }
