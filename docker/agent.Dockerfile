@@ -43,6 +43,8 @@ FROM mcr.microsoft.com/dotnet/runtime:11.0-resolute-chiseled
 WORKDIR /app
 COPY --from=build /app ./
 COPY --from=compose /docker-compose /usr/local/bin/docker-compose
+# The licence and notices go with the binaries (Apache-2.0 section 4).
+COPY LICENSE NOTICE ./
 COPY --from=build --chown=$APP_UID:$APP_UID --chmod=700 /state-dir /state
 
 ENV DOTNET_gcServer=0

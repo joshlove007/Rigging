@@ -223,6 +223,9 @@ jobs:
           compose=$(docker run --rm --entrypoint /usr/local/bin/docker-compose rigging-agent:smoke version --short)
           echo "Compose version: $compose"
           printf '%s\n' "$compose" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          id=$(docker create rigging-agent:smoke)
+          for f in LICENSE NOTICE; do docker cp "$id:/app/$f" - >/dev/null; done
+          docker rm "$id" >/dev/null
           user=$(docker inspect -f '{{.Config.User}}' rigging-agent:smoke)
           echo "Agent user: $user"
           case "$user" in
@@ -233,6 +236,26 @@ jobs:
           paired=$(docker run --rm -v agent-smoke-state:/state rigging-agent:smoke pair --url http://127.0.0.1:1 --code 0000-0000-0000 || true)
           echo "$paired"
           case "$paired" in *"Couldn't reach"*) ;; *) echo "::error::The agent can't write to a new volume at /state"; exit 1 ;; esac
+      # The arm64 image carries its own Compose binary, so it's built and run too, emulated. Publishing waits for this.
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+      - name: Build agent image for arm64
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/agent.Dockerfile
+          platforms: linux/arm64
+          load: true
+          tags: rigging-agent:smoke-arm64
+          cache-from: type=gha,scope=agent
+      - name: Run the arm64 image's Compose
+        run: |
+          user=$(docker inspect -f '{{.Config.User}}' rigging-agent:smoke-arm64)
+          compose=$(docker run --rm --platform linux/arm64 --entrypoint /usr/local/bin/docker-compose rigging-agent:smoke-arm64 version --short)
+          echo "Compose on arm64, as user $user: $compose"
+          case "$user" in "" | 0 | 0:* | root | root:*) echo "::error::The agent image must not run as root"; exit 1 ;; esac
+          printf '%s\n' "$compose" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+$'
 
   publish:
     name: Publish images
