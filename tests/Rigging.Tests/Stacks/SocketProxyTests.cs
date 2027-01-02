@@ -31,6 +31,11 @@ public sealed class SocketProxyTests
         Assert.True(container.Inspected);
         Assert.NotNull(await operations.WritableLayerAsync(name, ct));
 
+        var stats = await operations.AppStatsAsync(new AppStatsArgs(Project: container.Compose!.Project), ct);
+        Assert.False(stats.Blocked);
+        var used = Assert.Single(stats.Containers);
+        Assert.NotNull(used.CpuPercent);
+        Assert.True(used.MemoryBytes > 0);
         var disk = await operations.DiskUsageAsync(true, ct);
         Assert.False(disk.Blocked);
 

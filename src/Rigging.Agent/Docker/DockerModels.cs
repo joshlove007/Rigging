@@ -38,6 +38,49 @@ internal sealed class DockerContainerSummary
     public ContainerLabels? Labels { get; init; }
 }
 
+/// <summary>The parts of <c>/containers/{id}/stats</c> that say how busy and how big a container is.</summary>
+internal sealed class DockerStats
+{
+    [JsonPropertyName("cpu_stats")]
+    public DockerCpuStats? Cpu { get; init; }
+
+    /// <summary>The sample before, about a second earlier: CPU use is the difference between the two.</summary>
+    [JsonPropertyName("precpu_stats")]
+    public DockerCpuStats? PreviousCpu { get; init; }
+
+    [JsonPropertyName("memory_stats")]
+    public DockerMemoryStats? Memory { get; init; }
+}
+
+internal sealed class DockerCpuStats
+{
+    [JsonPropertyName("cpu_usage")]
+    public DockerCpuUsage? Usage { get; init; }
+
+    /// <summary>The whole host's CPU time, every processor together.</summary>
+    [JsonPropertyName("system_cpu_usage")]
+    public ulong? System { get; init; }
+}
+
+internal sealed class DockerCpuUsage
+{
+    [JsonPropertyName("total_usage")]
+    public ulong? Total { get; init; }
+}
+
+internal sealed class DockerMemoryStats
+{
+    [JsonPropertyName("usage")]
+    public ulong? Usage { get; init; }
+
+    [JsonPropertyName("limit")]
+    public ulong? Limit { get; init; }
+
+    /// <summary>The cgroup's own counters, for the file cache that can be dropped at any time.</summary>
+    [JsonPropertyName("stats")]
+    public IReadOnlyDictionary<string, ulong>? Stats { get; init; }
+}
+
 /// <summary>The parts of <c>/system/df</c> that say what takes the room. Volume options and build commands aren't read.</summary>
 internal sealed class DockerDiskUsage
 {
@@ -395,6 +438,7 @@ internal sealed class PropertyNamesConverter : JsonConverter<IReadOnlyList<strin
         throw new NotSupportedException("Docker answers are only read.");
 }
 
+[JsonSerializable(typeof(DockerStats))]
 [JsonSerializable(typeof(DockerDiskUsage))]
 [JsonSerializable(typeof(DockerVersionInfo))]
 [JsonSerializable(typeof(DockerSystemInfo))]

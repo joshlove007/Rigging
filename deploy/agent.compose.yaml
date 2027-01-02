@@ -58,6 +58,7 @@ services:
       - '-allowGET=(/v[\d.]+)?/containers/json'
       - '-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json'
       - '-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes'
+      - '-allowGET=(/v[\d.]+)?/containers/[a-f0-9]{64}/stats'
       - '-allowGET=(/v[\d.]+)?/volumes/[a-zA-Z0-9][a-zA-Z0-9_.-]*'
       - '-allowGET=(/v[\d.]+)?/images/sha256:[a-f0-9]{64}/json'
       - '-allowGET=(/v[\d.]+)?/networks'

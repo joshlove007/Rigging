@@ -15,6 +15,9 @@ public static class AgentOps
     /// <summary>What an app's containers keep in their writable layers: lost when they're recreated or removed.</summary>
     public const string InventoryWritable = "inventory.writable";
 
+    /// <summary>CPU and memory of one app's running containers, as Docker counts them. Read only.</summary>
+    public const string AppStats = "stats.app";
+
     /// <summary>What Docker's images, volumes and build cache take on the host. Read only.</summary>
     public const string DiskUsage = "disk.usage";
 
@@ -189,7 +192,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp, DiskUsage,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp, AppStats, DiskUsage,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -219,6 +222,9 @@ public interface IAgentOperations
 
     /// <summary>One container's writable layer by id or name, or null when there's no such container.</summary>
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
+
+    /// <summary>CPU and memory of the app's running containers.</summary>
+    Task<AppStatsReport> AppStatsAsync(AppStatsArgs args, CancellationToken ct) => throw new NotSupportedException();
 
     /// <summary>What Docker uses on disk; without <paramref name="force"/> a measurement from the last day does.</summary>
     Task<DiskUsageReport> DiskUsageAsync(bool force, CancellationToken ct) => throw new NotSupportedException();

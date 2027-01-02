@@ -18,6 +18,12 @@ public static class SocketProxyRules
     public const string Label = "io.rigging.proxy";
 
     /// <summary>
+    /// CPU and memory of one container, by its full id only. Added after the first hosts were set up, so a proxy there
+    /// doesn't have it until someone adds the line (<see cref="ComposeLine"/>).
+    /// </summary>
+    public const string Stats = @"-allowGET=(/v[\d.]+)?/containers/[a-f0-9]{64}/stats";
+
+    /// <summary>
     /// What images, volumes and the build cache take. Added after the first hosts were set up, like any rule a host may
     /// not have yet, and shown as a line to add (<see cref="ComposeLine"/>).
     /// </summary>
@@ -37,6 +43,7 @@ public static class SocketProxyRules
         @"-allowGET=(/v[\d.]+)?/containers/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes",
+        Stats,
         @"-allowGET=(/v[\d.]+)?/volumes/[a-zA-Z0-9][a-zA-Z0-9_.-]*",
         @"-allowGET=(/v[\d.]+)?/images/sha256:[a-f0-9]{64}/json",
         @"-allowGET=(/v[\d.]+)?/networks",

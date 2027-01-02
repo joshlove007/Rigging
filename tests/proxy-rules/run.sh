@@ -92,6 +92,8 @@ never() {
   expect "$no" POST "/containers/$c/attach"
   expect 403 GET "/containers/$c/logs?stdout=1"
   expect 403 GET "/containers/$c/export"
+  expect 403 GET "/containers/$c/top"
+  expect 403 GET /events
   expect "$no" POST "/containers/$c/kill"
   expect "$no" POST "/containers/$c/pause"
   expect "$no" POST /containers/prune
@@ -134,6 +136,9 @@ for call in start stop restart; do expect '403|405' POST "/containers/rg-read/$c
 expect '403|405' DELETE /containers/rg-read
 expect '403|405' POST /containers/create '{}'
 never rg-read "read rules" '403|405'
+# Stats are let through by full id only, never by name.
+expect 403 GET "/containers/rg-read/stats?stream=false"
+expect 200 GET "/containers/$(docker inspect -f '{{.Id}}' rg-read)/stats?stream=false"
 # Disk use: the one /system call let through.
 expect 200 GET "/system/df?type=image&type=volume&type=build-cache"
 expect 403 GET /system/events
