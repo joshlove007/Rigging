@@ -159,13 +159,17 @@ public sealed class DockerClientTests
     [InlineData("bridge", false, "192.168.1.1", null, "true")]
     [InlineData("bridge", false, "192.168.1.1", null, "1")]
     [InlineData("bridge", false, "172.20.0.1", "172.20.0.1", "false")]
+    // Docker told to send the bridge's containers elsewhere: the gateway isn't the bridge's own address.
+    [InlineData("bridge", false, "192.168.1.254", null, null, "192.168.1.1")]
+    [InlineData("bridge", false, "172.20.0.1", null, null, "")]
+    [InlineData("bridge", false, "172.20.0.1", "172.20.0.1", null, "172.20.0.1/16")]
     public async Task The_hosts_address_is_the_gateway_of_a_bridge_the_agent_is_on(
-        string driver, bool isolated, string gateway, string? expected, string? inhibited = null)
+        string driver, bool isolated, string gateway, string? expected, string? inhibited = null, string? bridgeAddress = null)
     {
         var id = "0123456789ab" + new string('0', 52);
         var self = $$$$$"""{"Id":"{{{{{id}}}}}","NetworkSettings":{"Networks":{"mine":{"Gateway":"{{{{{gateway}}}}}"}}}}""";
         var options = inhibited is null ? "null" : $$"""{"com.docker.network.bridge.inhibit_ipv4":"{{inhibited}}"}""";
-        var networks = $$"""[{"Name":"mine","Driver":"{{driver}}","Internal":{{(isolated ? "true" : "false")}},"Options":{{options}} },{"Name":"other","Driver":"bridge"}]""";
+        var networks = $$"""[{"Name":"mine","Driver":"{{driver}}","Internal":{{(isolated ? "true" : "false")}},"Options":{{options}},"IPAM":{"Config":[{"Gateway":"{{bridgeAddress ?? gateway}}"}]} },{"Name":"other","Driver":"bridge"}]""";
         using var client = new DockerClient(new StubHandler((request, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/networks", StringComparison.Ordinal) ? networks : self),

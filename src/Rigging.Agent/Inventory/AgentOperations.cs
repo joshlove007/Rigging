@@ -83,6 +83,13 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     /// <summary>The gateways this process routes through (a test sets them).</summary>
     internal Func<IReadOnlyList<string>> DefaultGateways { get; init; } = Edge.EdgeOperations.DefaultGateways;
 
+    // The container's gateway on the network, only when it's the bridge's own address as the network records it.
+    private static string? BridgeAddress(DockerNetwork network, string? gateway) =>
+        IPAddress.TryParse(gateway, out var address)
+        && (network.IPAM?.Config ?? []).Any(c => IPAddress.TryParse(c?.Gateway?.Split('/')[0], out var own) && own.Equals(address))
+            ? gateway
+            : null;
+
     // With inhibit_ipv4 Docker gives the bridge no address, so the "gateway" is whatever else has it. Docker reads the
     // option as a boolean.
     private static bool HostHasAddress(DockerNetwork network) =>
@@ -101,11 +108,12 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
                 return null;
             var networks = await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct) ?? [];
             var routed = DefaultGateways();
-            // Only a bridge's gateway is the host: on macvlan and ipvlan it's the router, and so it can be on a bridge told
-            // to give the host no address. An internal network can't reach what other networks publish.
+            // Only a bridge's own address is the host: on macvlan and ipvlan the gateway is the router, so it can be on a
+            // bridge told to give the host no address, and Docker can be told to send a bridge's containers elsewhere
+            // (default-gateway). An internal network can't reach what other networks publish.
             return networks
                 .Where(n => n is { Driver: "bridge", Internal: false, Name: not null } && attached.ContainsKey(n.Name) && HostHasAddress(n))
-                .Select(n => attached[n.Name!]?.Gateway)
+                .Select(n => BridgeAddress(n, attached[n.Name!]?.Gateway))
                 .Where(g => IPAddress.TryParse(g, out var address) && LanAddresses.IsLan(address))
                 .OrderByDescending(g => routed.Contains(g!, StringComparer.Ordinal))
                 .ThenBy(g => g, StringComparer.Ordinal)

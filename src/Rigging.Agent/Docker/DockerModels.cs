@@ -240,6 +240,9 @@ internal sealed class DockerIpam
 internal sealed class DockerIpamConfig
 {
     public string? Subnet { get; init; }
+
+    /// <summary>The address the bridge itself has. Some Docker versions write it with the prefix length.</summary>
+    public string? Gateway { get; init; }
 }
 
 /// <summary>A container's label keys, and the values of the allow-listed labels that passed their checks.</summary>
