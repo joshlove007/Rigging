@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Rigging.Contracts;
 
 namespace Rigging.Agent.Stacks;
@@ -9,7 +10,7 @@ namespace Rigging.Agent.Stacks;
 /// blanked texts compared line by line, so a value that alone changed shows as a note, never as text. Every other file is
 /// an environment file, compared by variable name only. Nothing of either file leaves here unblanked.
 /// </summary>
-internal static class ComposeDiff
+internal static partial class ComposeDiff
 {
     private const int Context = 2;
 
@@ -97,9 +98,15 @@ internal static class ComposeDiff
             : "Only variable names are shown.";
         return new(path, lines, note);
 
+        // A comment at the end of a line isn't meaning either. Only one with no quote in it: otherwise the "#" may be
+        // inside a quoted value, with something after it.
         static IEnumerable<string> Meaningful(string? text) =>
-            (text ?? "").TrimStart('\uFEFF').Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && l[0] != '#');
+            (text ?? "").Split('\n').Select(l => EndComment().Replace(l.TrimStart('\uFEFF').Trim(), ""))
+                .Where(l => l.Length > 0 && l[0] != '#');
     }
+
+    [GeneratedRegex(@"\s+#[^""']*\z")]
+    private static partial Regex EndComment();
 
     // "- " and "+ " for what differs, "  " for a little around it, "…" between parts. Null when too big to compare.
     private static List<string>? Lines(string[] old, string[] current)
