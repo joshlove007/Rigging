@@ -46,7 +46,10 @@ internal sealed partial class StackOperations
     {
         var containers = ProjectContainers(await operations.InventoryListAsync(ct), entry.Project);
         var running = containers.SelectMany(c => c.Compose!.ConfigFiles).ToHashSet(StringComparer.Ordinal);
-        var kept = KeptSnapshot(entry.Project);
+        var snapshot = Kept(entry.Project);
+        var kept = snapshot?.Files ?? new Dictionary<string, string>();
+        // Which files adoption took for compose files. An older copy didn't note it.
+        var roles = snapshot?.Compose?.ToHashSet(StringComparer.Ordinal);
         var folders = settings.Current().Folders;
         string? Now(string path) => Inside(path, folders) && ReadFile(path) is { } bytes ? Encoding.UTF8.GetString(bytes) : null;
 
@@ -94,7 +97,9 @@ internal sealed partial class StackOperations
 
         // What Docker says it was made from; with no containers left, the YAML files adoption saw.
         bool IsCompose(string path) => !Path.GetFileName(path).EndsWith(".env", StringComparison.OrdinalIgnoreCase)
-            && (running.Count == 0 ? IsYaml(path) : running.Contains(path) || OverrideNames.Contains(Path.GetFileName(path)));
+            && (running.Count == 0
+                ? roles?.Contains(path) ?? IsYaml(path)
+                : running.Contains(path) || (OverrideNames.Contains(Path.GetFileName(path)) && (roles?.Contains(path) ?? true)));
 
         static bool IsYaml(string path) =>
             path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase);

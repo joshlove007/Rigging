@@ -218,7 +218,7 @@ internal static partial class ComposeRedactor
             .Where(p => p.Length >= MinKnown && !p.Contains('$', StringComparison.Ordinal))
             .SelectMany(p => new[] { p, Uri.UnescapeDataString(p) });
 
-    // "-p 6379", "-p 8080:80" and "-u 1000" are settings, and common ones: not something to blank everywhere.
+    // "-p 6379" and "-p 8080:80" are settings, and common ones: not something to blank everywhere.
     private static bool IsPortOrAddress(string value) =>
         ushort.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)
         || (value.All(c => char.IsAsciiDigit(c) || c is '.' or ':') && value.AsSpan().ContainsAny('.', ':'));
@@ -304,20 +304,19 @@ internal static partial class ComposeRedactor
             }
         }
 
-        // For a value blanked under its name: judged by the last part of it. "app.cookie" names a secret, so its copies
-        // go too. A router merely called "authentik" or "keycloak" doesn't make "websecure" one: that would blank it all
-        // over the file. "password.value" still counts as the password.
+        // For a value blanked under its name. Where the last part names a secret ("app.cookie"), its copies go too.
+        // Otherwise only as for any variable: a router merely called "authentik" doesn't make "websecure" a secret, and
+        // blanking it all over the file would ruin it.
         private void LearnBlanked(string key, string value)
         {
-            var parts = key.Split('.');
-            var name = parts.Length > 1 && parts[^1] is "value" or "default" ? $"{parts[^2]}.{parts[^1]}" : parts[^1];
-            if (SecretMask.Mentions(name) && !NotASecretName().IsMatch(name) && !Measure().IsMatch(name))
+            var last = key[(key.LastIndexOf('.') + 1)..];
+            if (SecretMask.Mentions(last) && !NotASecretName().IsMatch(last) && !Measure().IsMatch(last))
             {
                 Remember(value);
             }
             else
             {
-                Learn(name, value);
+                Learn(key, value);
             }
         }
 
@@ -554,7 +553,10 @@ internal static partial class ComposeRedactor
         // "--password=x", "--password x" and "PASSWORD=x", whether the command is a list or one line.
         private void LearnFromCommand(List<string> words)
         {
-            Scan([.. words.SelectMany(w => w.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Select(w => w.Trim('"', '\'', ';'))]);
+            List<string> split = [.. words.SelectMany(w => w.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Select(w => w.Trim('"', '\'', ';'))];
+            // "-u name:password" is curl's. Elsewhere "-u" is who to run as.
+            var curl = split.Exists(w => w.EndsWith("curl", StringComparison.Ordinal));
+            Scan(split);
             // In a list, an argument is one item, spaces and all.
             if (words.Count > 1)
             {
@@ -576,7 +578,7 @@ internal static partial class ComposeRedactor
                         Value(parts[i].TrimStart('-'), next);
                     }
 
-                    ShortFlag(parts[i], next);
+                    ShortFlag(parts[i], next, curl);
                     Value("", parts[i]);
                 }
             }
@@ -589,24 +591,33 @@ internal static partial class ComposeRedactor
         }
 
         // -a, -p, -u and --user take passwords in redis-cli, mysql, curl and the like, with or without a space.
-        private void ShortFlag(string flag, string? next)
+        private void ShortFlag(string flag, string? next, bool curl)
         {
             switch (flag)
             {
-                case "-a" or "-p":
+                case "-a":
                     Password(next);
                     break;
-                case "-u" or "--user" or "--proxy-user":
+                case "-p":
+                    PasswordOrPort(next);
+                    break;
+                case "-u" or "--user" when curl:
                     UserAndPassword(next);
                     break;
-                case ['-', 'a' or 'p', .. var attached]:
-                    Password(attached.TrimStart('=').Trim('"', '\''));
+                case "--proxy-user":
+                    UserAndPassword(next);
                     break;
-                case ['-', 'u', .. var attached]:
-                    UserAndPassword(attached.TrimStart('=').Trim('"', '\''));
+                case ['-', 'a', .. var attached]:
+                    Password(Bare(attached));
+                    break;
+                case ['-', 'p', .. var attached]:
+                    PasswordOrPort(Bare(attached));
+                    break;
+                case ['-', 'u', .. var attached] when curl:
+                    UserAndPassword(Bare(attached));
                     break;
                 default:
-                    if (flag.StartsWith("--user=", StringComparison.Ordinal) || flag.StartsWith("--proxy-user=", StringComparison.Ordinal))
+                    if ((curl && flag.StartsWith("--user=", StringComparison.Ordinal)) || flag.StartsWith("--proxy-user=", StringComparison.Ordinal))
                     {
                         UserAndPassword(flag[(flag.IndexOf('=', StringComparison.Ordinal) + 1)..]);
                     }
@@ -614,21 +625,30 @@ internal static partial class ComposeRedactor
                     break;
             }
 
+            static string Bare(string attached) => attached.TrimStart('=').Trim('"', '\'');
+
             void UserAndPassword(string? value)
             {
-                // A name on its own isn't a secret, and neither is "1000:1000" (a user and a group).
-                if (value?.IndexOf(':', StringComparison.Ordinal) is { } colon and >= 0
-                    && !value.All(c => char.IsAsciiDigit(c) || c == ':'))
+                if (value?.IndexOf(':', StringComparison.Ordinal) is { } colon and >= 0)
                 {
                     Password(value);
                     Password(value[(colon + 1)..]);
                 }
             }
 
+            // "-p" is as often a port as a password.
+            void PasswordOrPort(string? value)
+            {
+                if (value is not null && !IsPortOrAddress(value))
+                {
+                    Password(value);
+                }
+            }
+
+            // "mkdir -p" and "rsync -a" are followed by folders, not passwords.
             void Password(string? value)
             {
-                // "mkdir -p" and "rsync -a" are followed by folders, not passwords.
-                if (value is not null && !IsPortOrAddress(value) && !IsPath(value))
+                if (value is not null && !IsPath(value))
                 {
                     Remember(value);
                 }
