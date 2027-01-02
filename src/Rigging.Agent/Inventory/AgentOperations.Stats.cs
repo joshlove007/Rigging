@@ -19,21 +19,23 @@ internal sealed partial class AgentOperations
     public async Task<AppStatsReport> AppStatsAsync(AppStatsArgs args, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(args);
-        var summaries = await docker.GetJsonAsync("/containers/json?all=1", DockerJson.Default.IReadOnlyListDockerContainerSummary, ct) ?? [];
+        // The clock covers the list too, so the whole answer stays inside what the control plane waits.
+        using var deadline = new CancellationTokenSource(StatsDeadline, time);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
+        var summaries = await docker.GetJsonAsync("/containers/json?all=1", DockerJson.Default.IReadOnlyListDockerContainerSummary, linked.Token) ?? [];
         var running = summaries
             .Where(s => s.State == "running" && ContainerId().IsMatch(s.Id) && (args.Project is { } project
                 ? s.Labels?.Allowed.GetValueOrDefault("com.docker.compose.project") == project
                 : NameOf(s) == args.Container))
             .OrderBy(NameOf, StringComparer.Ordinal)
-            .Take(MaxStatsContainers)
             .ToList();
+        // Only so many are asked about; the answer says how many weren't.
+        var omitted = Math.Max(0, running.Count - MaxStatsContainers);
 
-        using var deadline = new CancellationTokenSource(StatsDeadline, time);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, deadline.Token);
         using var gate = new SemaphoreSlim(StatsAtOnce);
         var blocked = false;
 
-        var rows = await Task.WhenAll(running.Select(async summary =>
+        var rows = await Task.WhenAll(running.Take(MaxStatsContainers).Select(async summary =>
         {
             try
             {
@@ -60,7 +62,7 @@ internal sealed partial class AgentOperations
             }
         }));
 
-        return blocked ? new AppStatsReport([], Blocked: true) : new AppStatsReport([.. rows.OfType<ContainerStats>()]);
+        return blocked ? new AppStatsReport([], Blocked: true) : new AppStatsReport([.. rows.OfType<ContainerStats>()], Omitted: omitted);
     }
 
     private static string NameOf(DockerContainerSummary summary) => summary.Names is [var name, ..] ? name.TrimStart('/') : "";

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -55,6 +56,34 @@ public sealed class AppStatsTests
         var report = await operations.AppStatsAsync(new AppStatsArgs(Container: "solo"), TestContext.Current.CancellationToken);
 
         Assert.Equal("solo", Assert.Single(report.Containers).Name);
+    }
+
+    [Fact]
+    public async Task An_app_with_more_containers_than_are_asked_about_says_how_many_are_missing()
+    {
+        var list = "[" + string.Join(',', Enumerable.Range(0, 53).Select(i =>
+            $$$"""{"Id":"{{{i.ToString("x64", CultureInfo.InvariantCulture)}}}","Names":["/c{{{i:00}}}"],"State":"running","Labels":{"com.docker.compose.project":"big"}}""")) + "]";
+        var docker = new Daemon(_ => (HttpStatusCode.OK, Sample)) { Containers = list };
+        using var operations = docker.Operations();
+
+        var report = await operations.AppStatsAsync(new AppStatsArgs(Project: "big"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(50, report.Containers.Count);
+        Assert.Equal(3, report.Omitted);
+        Assert.Equal(50, docker.Asked.Count(p => p.Contains("/stats?", StringComparison.Ordinal)));
+        Assert.Equal("Only the first 50 by name are shown. 3 more running containers aren't.", AppUsagePanel.Omitted(report));
+    }
+
+    [Fact]
+    public async Task The_deadline_counts_the_time_the_list_takes()
+    {
+        var docker = new Daemon(_ => (HttpStatusCode.OK, Sample)) { ListHangs = true };
+        using var operations = docker.Operations(TimeSpan.FromMilliseconds(50));
+
+        // Docker's own request timeout is 30 s: only the deadline can end this sooner.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            operations.AppStatsAsync(new AppStatsArgs(Project: "arr"), TestContext.Current.CancellationToken)
+                .WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -123,9 +152,14 @@ public sealed class AppStatsTests
 
         public List<string> Asked { get; } = [];
 
-        public AgentOperations Operations() => new(new DockerClient(this, "fake"), TimeProvider.System);
+        public string Containers { get; init; } = List;
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        public bool ListHangs { get; init; }
+
+        public AgentOperations Operations(TimeSpan? deadline = null) =>
+            new(new DockerClient(this, "fake"), TimeProvider.System) { StatsDeadline = deadline ?? TimeSpan.FromSeconds(20) };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var path = request.RequestUri!.PathAndQuery;
             lock (_lock)
@@ -133,12 +167,17 @@ public sealed class AppStatsTests
                 Asked.Add(path);
             }
 
+            if (ListHangs && path.EndsWith("/containers/json?all=1", StringComparison.Ordinal))
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
             var (status, body) = path == "/_ping" ? (HttpStatusCode.OK, "OK")
-                : path.EndsWith("/containers/json?all=1", StringComparison.Ordinal) ? (HttpStatusCode.OK, List)
+                : path.EndsWith("/containers/json?all=1", StringComparison.Ordinal) ? (HttpStatusCode.OK, Containers)
                 : stats(path);
             var response = new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
             response.Headers.Add("Api-Version", "1.47");
-            return Task.FromResult(response);
+            return response;
         }
     }
 }

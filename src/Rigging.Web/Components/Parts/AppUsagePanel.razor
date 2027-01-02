@@ -10,6 +10,11 @@
     @if (_problem is not null)
     {
         <p class="rg-muted rg-small">@_problem</p>
+        @if (_tooOld)
+        {
+            @* Nothing asks again by itself after this one. *@
+            <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_asking" OnClick="AskAsync">Check again</MudButton>
+        }
     }
     else if (_report is null)
     {
@@ -50,6 +55,10 @@
                 </tbody>
             </table>
         </div>
+        @if (_report.Omitted > 0)
+        {
+            <p class="rg-small">@Omitted(_report)</p>
+        }
         <p class="rg-small rg-muted">CPU is the share of the whole host. Updated every 10 seconds while this page is open.</p>
     }
 </section>
@@ -171,6 +180,9 @@
         ChannelErrors.Timeout => "The host took too long to answer. Rigging asks again in a moment.",
         _ => "The host couldn't say how much it uses just now. Rigging asks again in a moment.",
     };
+
+    internal static string Omitted(AppStatsReport report) => string.Create(CultureInfo.InvariantCulture,
+        $"Only the first {report.Containers.Count} by name are shown. {report.Omitted} more running containers aren't.");
 
     internal static string Cpu(double? percent) => percent switch
     {
