@@ -174,16 +174,19 @@ public sealed partial class HostingSettingsTests
         Assert.All(alerts.Raised, a => Assert.Equal("admin alex", a.Actor));
         Assert.Equal(["172.18.0.2/32"], hosting.TrustedProxyEntries.Select(e => e.Value));
 
-        // The first one says that none were trusted before; the next doesn't.
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct)
-            || await hosting.AddTrustedProxyAsync("172.18.0.3", Admin, session, Ct) is { Outcome: HostingOutcome.Saved });
-        await hosting.AddTrustedProxyAsync("172.18.0.4", Admin, session, Ct);
+        // Each entry says what it changed: the first that none were trusted before, and one inside a range that it adds nothing.
+        foreach (var proxy in new[] { "172.18.0.3", "172.18.0.0/24", "172.18.0.9" })
+        {
+            Assert.Equal(HostingOutcome.Saved, (await hosting.AddTrustedProxyAsync(proxy, Admin, session, Ct)).Outcome);
+        }
+
         await using var scope = app.Services.CreateAsyncScope();
         var details = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Audit
             .Where(a => a.Action == "settings.hosting.trusted-proxy.added").OrderBy(a => a.Id).Select(a => a.Details!).ToListAsync(Ct);
         Assert.EndsWith(HostingSettings.NoProxiesBefore, details[0], StringComparison.Ordinal);
-        Assert.All(details.Skip(1), d => Assert.DoesNotContain(HostingSettings.NoProxiesBefore, d, StringComparison.Ordinal));
-        Assert.True(details.Count > 1);
+        Assert.EndsWith("are believed", details[1], StringComparison.Ordinal);
+        Assert.EndsWith("are believed", details[2], StringComparison.Ordinal);
+        Assert.EndsWith(HostingSettings.ProxyAlreadyTrusted, details[3], StringComparison.Ordinal);
     }
 
     [Theory]

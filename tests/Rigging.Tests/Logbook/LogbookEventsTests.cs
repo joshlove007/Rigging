@@ -622,6 +622,7 @@ public sealed class LogbookEventsTests
 
         var drafts = await DraftsAsync(app, ("settings.confirm.weakened", details),
             ("settings.hosting.trusted-proxy.added", "client addresses forwarded by 172.18.0.2/32 are believed" + HostingSettings.NoProxiesBefore),
+            ("settings.hosting.trusted-proxy.added", "client addresses forwarded by 172.18.0.3/32 are believed" + HostingSettings.ProxyAlreadyTrusted),
             ("settings.hosting.trusted-proxy.removed", "client addresses forwarded by 172.18.0.2/32 are no longer believed"),
             ("settings.confirm.changed", "from off to on, every 8 hours"));
 

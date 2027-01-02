@@ -480,7 +480,7 @@ an admin may hear of one twice.
 | --- | --- | --- |
 | `confirm-its-you` | "Confirm it's you" is turned off, or asks less often | `on` to `off`, or `on` to `on` (more hours) |
 | `confirm-recovery`, `confirm-host-control`, `confirm-adopt`, `confirm-installs`, `confirm-host-alerts`, `confirm-address`, `confirm-dynamic-dns` | that group's own choice asks less | `every-time`, `follow-setting`, `dont-ask` |
-| `trusted-proxies` | a proxy is trusted that wasn't: added in Settings, or found in `Rigging:TrustedProxies` at startup (then no `by`) | `none` or `listed` to `listed` |
+| `trusted-proxies` | an address is trusted that wasn't: added in Settings, or found in `Rigging:TrustedProxies` at startup (then no `by`) | `none` or `listed` to `listed` |
 
 Exposure `kind`s and their `detail`:
 

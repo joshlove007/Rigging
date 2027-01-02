@@ -236,8 +236,8 @@ internal sealed partial class LogbookAuditEvents(
             case "settings.hosting.full-app.on":
             case "settings.hosting.full-app.off":
                 return [Framing("changed", by)];
-            // Removing a trusted proxy only makes things stricter, so only adding one is sent.
-            case "settings.hosting.trusted-proxy.added":
+            // Removing a trusted proxy only makes things stricter, and adding what was already covered changes nothing.
+            case "settings.hosting.trusted-proxy.added" when !details.EndsWith(HostingSettings.ProxyAlreadyTrusted, StringComparison.Ordinal):
                 return [Weakened(TrustedProxiesSetting,
                     details.EndsWith(HostingSettings.NoProxiesBefore, StringComparison.Ordinal) ? "none" : "listed", "listed", by)];
             // The list after the mark is Rigging's own words: "<name> <before> to <after>, ...".
