@@ -234,7 +234,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         return [.. (Items(answer.Json) ?? []).Select(c => Text(c, "name")).OfType<string>()];
     }
 
-    /// <summary>Deletes of the gate app and tab that carry <paramref name="ownerRef"/>. A category stays.</summary>
+    /// <summary>
+    /// Deletes of the gate app and tab that carry <paramref name="ownerRef"/>, the gate app first. A category stays.
+    /// </summary>
     public async Task<Drafted> DraftUnwireAsync(Uri url, string token, string ownerRef, CancellationToken ct)
     {
         // The full lists, not the status snapshot: that leaves out tabs whose address it can't match, and one of them
@@ -243,8 +245,9 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         var lines = new List<string>();
         foreach (var (path, op, what, label) in new[]
         {
-            (HomePortClient.TabsPath, "tab.delete", "tab", "name"),
+            // First, so a refusal of its delete leaves the tab in place for the same plan.
             (HomePortClient.GateAppsPath, "gate.app.delete", "gate app", "host"),
+            (HomePortClient.TabsPath, "tab.delete", "tab", "name"),
         })
         {
             var answer = await SendAsync(HttpMethod.Get, url, token, path, null, ct);

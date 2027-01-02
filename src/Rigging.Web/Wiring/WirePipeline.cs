@@ -850,9 +850,11 @@ public sealed partial class WirePipeline(
 
     /// <summary>Follows a plan until HomePort settles it; the outcome is null when it's still waiting at the limit.</summary>
     private async Task<(PlanRef Plan, string? Outcome)> FollowAsync(
-        Running run, string step, WiringService wiring, Uri url, string token, PlanRef plan, CancellationToken ct)
+        Running run, string step, WiringService wiring, Uri url, string token, PlanRef plan, CancellationToken ct,
+        string detail = "")
     {
-        Set(run, step, StepState.Waiting, "Waiting for approval in HomePort.", plan.ApprovalUrl);
+        var waiting = "Waiting for approval in HomePort." + detail;
+        Set(run, step, StepState.Waiting, waiting, plan.ApprovalUrl);
         var deadline = time.GetUtcNow() + ApprovalLimit;
         var missing = 0;
         while (time.GetUtcNow() < deadline)
@@ -861,7 +863,7 @@ public sealed partial class WirePipeline(
             if (polled.Plan != plan)
             {
                 plan = polled.Plan;
-                Set(run, step, StepState.Waiting, "Waiting for approval in HomePort.", plan.ApprovalUrl);
+                Set(run, step, StepState.Waiting, waiting, plan.ApprovalUrl);
             }
 
             // A plan sent without an answer may still be arriving.
@@ -1095,11 +1097,16 @@ public sealed partial class WirePipeline(
 
             // Saved before any write, so it's audited and a lost answer or restart still finds what was asked.
             await SaveAsync(db, key, record with { Unwire = new PlanRef(draft.ClientRef) }, isNew: false, actor, "wiring.unwire");
-            var applied = await wiring.ApplyAsync(url, token, draft, CancellationToken.None);
+            // A wiring that needed approval is removed the same way: both deletes in one plan, neither going ahead of it.
+            var applied = record.Wire.Direct || draft.Lines.Count == 1
+                ? await wiring.ApplyAsync(url, token, draft, CancellationToken.None)
+                : new Applied(0, draft);
             if (applied.Problem is not null)
             {
                 await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire-dropped");
-                return Fail(applied.Problem);
+                return Fail(applied.Done == 0
+                    ? applied.Problem
+                    : applied.Problem + await StillThereAsync(wiring, url, token, record.OwnerRef, ct));
             }
 
             if (applied.Remaining is not { } remaining)
@@ -1111,14 +1118,17 @@ public sealed partial class WirePipeline(
             if (sent.Plan is null)
             {
                 await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire-dropped");
-                return Fail(sent.Problem);
+                return Fail(applied.Done == 0
+                    ? sent.Problem
+                    : sent.Problem + await StillThereAsync(wiring, url, token, record.OwnerRef, ct));
             }
 
             record = record with { Unwire = sent.Plan };
             await SaveAsync(db, key, record, isNew: false, actor, "wiring.unwire");
         }
 
-        var (plan, outcome) = await FollowAsync(run, WireSteps.HomePort, wiring, url, token, record.Unwire!, ct);
+        var (plan, outcome) = await FollowAsync(run, WireSteps.HomePort, wiring, url, token, record.Unwire!, ct,
+            await StillThereAsync(wiring, url, token, record.OwnerRef, ct));
         if (outcome == "applied")
         {
             return await ConfirmGoneAsync(run, wiring, db, key, record, url, token,
@@ -1127,10 +1137,20 @@ public sealed partial class WirePipeline(
 
         // A settled plan that didn't apply leaves the app wired; a pending one is followed again next time.
         await SaveAsync(db, key, record with { Unwire = outcome is null ? plan : null }, isNew: false, actor, "wiring.unwire-dropped");
-        return Fail(outcome is null
+        return Fail((outcome is null
             ? "The plan to unrig it is still waiting in HomePort."
-            : $"The plan to unrig it is {outcome}; the app is still rigged.");
+            : $"The plan to unrig it is {outcome}.") + await StillThereAsync(wiring, url, token, record.OwnerRef, ct));
     }
+
+    /// <summary>
+    /// What HomePort still lists of a wiring, as a sentence to end an unrig's message with; empty when there's nothing or
+    /// it can't be read. Part of it may have gone ahead of a plan.
+    /// </summary>
+    private static async Task<string> StillThereAsync(
+        WiringService wiring, Uri url, string token, string ownerRef, CancellationToken ct) =>
+        (await wiring.DraftUnwireAsync(url, token, ownerRef, ct)).Draft is { } left
+            ? $" Still in HomePort: {string.Join(", ", left.Lines.Select(line => line["Delete ".Length..]))}."
+            : "";
 
     /// <summary>
     /// Whether HomePort's own lists show nothing left with this wiring's <c>ownerRef</c>, after its delete was read as
