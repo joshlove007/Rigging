@@ -17,9 +17,14 @@
     }
     else if (_report.Blocked)
     {
+        <p class="rg-small">This host's Docker socket proxy doesn't let the agent read CPU and memory yet.</p>
         <p class="rg-small">
-            This host's Docker socket proxy doesn't let the agent read CPU and memory yet. Add this line to the proxy's
-            <code>command:</code> in its compose file, then start the proxy again.
+            A host set up with <a class="rg-link" href="/hosts">Add host</a>: run Add host again with this host's name, and run
+            the new command there. Tick <strong>Let Rigging start and stop apps</strong> again if the host had it, or this takes
+            it away.
+        </p>
+        <p class="rg-small">
+            A host run from a compose file: add this line to the proxy's <code>command:</code>, then start the proxy again.
         </p>
         <CopyBox Value="@SocketProxyRules.ComposeLine(SocketProxyRules.Stats)" Label="Socket proxy rule for CPU and memory" />
         <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_asking" OnClick="AskAsync">Check again</MudButton>

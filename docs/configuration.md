@@ -910,15 +910,17 @@ is set against the container's limit (the host's memory when it has none). Nothi
 and runs nothing inside a container.
 
 The agent gets it from Docker's stats (`GET /containers/{id}/stats`). A host added with **Add host** from this release on
-has the socket proxy rule for it. On a host added earlier the page says so and shows the line to add to the proxy's
-`command:` in its compose file, next to the other `-allowGET` lines:
+has the socket proxy rule for it. A host added earlier doesn't, and the page says so:
+
+- **Set up with Add host** (there's no compose file): run **Hosts > Add host** again with the host's name and run the new
+  command there. Tick **Let Rigging start and stop apps** again if the host had it, or running it again takes that away.
+- **Run from a compose file:** add this line to the proxy's `command:`, next to the other `-allowGET` lines:
 
 ```yaml
       - '-allowGET=(/v[\d.]+)?/containers/[a-f0-9]{64}/stats'
 ```
 
-Then recreate the proxy (`docker compose up -d`). Running **Add host** again does the same for a host that isn't run by
-Compose. It needs an agent from this release too.
+Then recreate the proxy (`docker compose up -d`). It needs an agent from this release too.
 
 ## VPN containers
 
