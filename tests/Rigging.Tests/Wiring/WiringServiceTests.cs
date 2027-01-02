@@ -113,8 +113,78 @@ public sealed class WiringServiceTests
         var draft = (await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct)).Draft!;
 
         var steps = draft.Body["steps"]!.AsArray();
-        Assert.Equal(["tab.delete:12", "tab.delete:14", "gate.app.delete:7"], steps.Select(s => $"{s!["op"]}:{s["id"]}"));
+        Assert.Equal(["gate.app.delete:7", "tab.delete:12", "tab.delete:14"], steps.Select(s => $"{s!["op"]}:{s["id"]}"));
         Assert.Equal(new Drafted(null), await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-gone", Ct));
+    }
+
+    [Theory]
+    // Only the gate app's delete is refused; the tab's would have been allowed.
+    [InlineData("DELETE gate/apps/7", "auth.high-risk", false)]
+    [InlineData("DELETE gate/apps/7", "owner.not-yours", false)]
+    // The gate app's delete would have been allowed, but not the tab's.
+    [InlineData("DELETE tabs/", "auth.scope", false)]
+    [InlineData(null, null, true)]
+    public async Task An_unrig_that_needs_approval_for_either_part_deletes_neither(string? refused, string? code, bool docked)
+    {
+        var homePort = Rigged(docked);
+        homePort.RefuseWrite = write => refused is not null && write.StartsWith(refused, StringComparison.Ordinal)
+            ? (HttpStatusCode.Forbidden, code!)
+            : null;
+        var wiring = Service(homePort);
+        var draft = (await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct)).Draft!;
+
+        var applied = await wiring.ApplyAsync(BaseUrl, Token, draft, Ct);
+
+        Assert.Equal((0, null), (applied.Done, applied.Problem));
+        Assert.Equal(["gate.app.delete", "tab.delete"], applied.Remaining!.Body["steps"]!.AsArray().Select(s => (string?)s!["op"]));
+        Assert.Single(homePort.GateApps);
+        Assert.Single(homePort.Tabs);
+    }
+
+    [Fact]
+    public async Task An_unrig_the_token_may_make_deletes_the_gate_app_then_the_tab()
+    {
+        var homePort = Rigged(docked: false);
+        var wiring = Service(homePort);
+        var draft = (await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct)).Draft!;
+
+        var applied = await wiring.ApplyAsync(BaseUrl, Token, draft, Ct);
+
+        Assert.Equal(new Applied(2, null), applied);
+        // The first only asks whether a tab may be deleted: there is no tab 0.
+        Assert.Equal(["DELETE tabs/0", "DELETE gate/apps/7", "DELETE tabs/12"], homePort.Writes);
+        Assert.Empty(homePort.GateApps);
+        Assert.Empty(homePort.Tabs);
+    }
+
+    [Fact]
+    public async Task An_unrig_writes_nothing_when_it_cant_tell_whether_the_tab_may_be_deleted()
+    {
+        var homePort = Rigged(docked: false);
+        homePort.RefuseWrite = _ => (HttpStatusCode.TooManyRequests, "rate-limited");
+        var wiring = Service(homePort);
+        var draft = (await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct)).Draft!;
+
+        var applied = await wiring.ApplyAsync(BaseUrl, Token, draft, Ct);
+
+        Assert.NotNull(applied.Problem);
+        Assert.Null(applied.Remaining);
+        Assert.Equal(["DELETE tabs/0"], homePort.Writes);
+    }
+
+    private static Engine.FakeHomePort Rigged(bool docked)
+    {
+        var homePort = new Engine.FakeHomePort { DirectAllowed = true };
+        homePort.GateApps[7] = JsonNode.Parse("""{ "id": 7, "host": "uptime.example.com", "ownerRef": "rigging-wire-abc" }""")!;
+        homePort.Tabs[12] = JsonNode.Parse("""{ "id": 12, "name": "Uptime", "ownerRef": "rigging-wire-abc" }""")!;
+        homePort.Tabs[12]["docked"] = docked;
+        return homePort;
+    }
+
+    private static WiringService Service(HttpMessageHandler homePort)
+    {
+        var http = new HttpClient(homePort);
+        return new WiringService(http, new HomePortClient(http, TimeProvider.System));
     }
 
     [Fact]

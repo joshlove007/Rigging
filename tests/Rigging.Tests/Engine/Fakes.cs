@@ -236,6 +236,9 @@ internal sealed class FakeHomePort : HttpMessageHandler
 
     public List<string> Writes { get; } = [];
 
+    /// <summary>Refuses one direct write ("DELETE gate/apps/11") of a token that may otherwise make them.</summary>
+    public Func<string, (HttpStatusCode Status, string Code)?>? RefuseWrite { get; set; }
+
     /// <summary>Answer deletes as done but keep the items, as a HomePort whose delete didn't take.</summary>
     public bool KeepDeleted { get; set; }
 
@@ -279,7 +282,12 @@ internal sealed class FakeHomePort : HttpMessageHandler
         {
             if (int.TryParse(path.Split('/')[^1], out var id))
             {
-                var found = Json(HttpStatusCode.OK, items[id].ToJsonString());
+                if (!items.TryGetValue(id, out var item))
+                {
+                    return Json(HttpStatusCode.NotFound, "");
+                }
+
+                var found = Json(HttpStatusCode.OK, item.ToJsonString());
                 found.Headers.ETag = new($"\"{id}\"");
                 return found;
             }
@@ -294,12 +302,23 @@ internal sealed class FakeHomePort : HttpMessageHandler
             return Json(Refusal.Status, $$"""{ "code": "{{Refusal.Code}}" }""");
         }
 
+        if (RefuseWrite?.Invoke($"{request.Method} {path}") is { } refused)
+        {
+            return Json(refused.Status, $$"""{ "code": "{{refused.Code}}" }""");
+        }
+
         if (request.Method == HttpMethod.Delete)
         {
             Assert.True(request.Headers.Contains("If-Match"));
+            var deleted = int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture);
+            if (!items.ContainsKey(deleted))
+            {
+                return Json(HttpStatusCode.NotFound, "");
+            }
+
             if (!KeepDeleted)
             {
-                items.Remove(int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture));
+                items.Remove(deleted);
             }
 
             return new HttpResponseMessage(HttpStatusCode.NoContent);
