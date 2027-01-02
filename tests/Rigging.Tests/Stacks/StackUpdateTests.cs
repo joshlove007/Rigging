@@ -28,6 +28,7 @@ public sealed partial class StackOperationsTests
     private bool _stepEnds = true;
     private Action? _looking;
     private int _stepExit;
+    private TimeSpan _updateLimit = TimeSpan.FromMinutes(90);
     private HealthState _stepHealth = HealthState.None;
     private int _restarts;
 
@@ -73,6 +74,7 @@ public sealed partial class StackOperationsTests
             Writes = _writes,
             Jobs = _jobs ??= new AgentJobs(TextWriter.Null, _time),
             DependencyPoll = TimeSpan.FromMilliseconds(2),
+            UpdateJobLimit = _updateLimit,
             Compose = _compose,
             Docker = _docker,
             Registries = new RegistryChecker(_registry, _time),
@@ -816,6 +818,31 @@ public sealed partial class StackOperationsTests
         Assert.Contains("immich-db is unhealthy", done.Message, StringComparison.Ordinal);
         Assert.Contains("went back to the version before", done.Message, StringComparison.Ordinal);
         Assert.Equal(2, _compose.Applied.Count);
+    }
+
+    [Fact]
+    public async Task The_jobs_time_limit_doesnt_cut_off_the_recreate_or_the_way_back()
+    {
+        _updateLimit = TimeSpan.FromSeconds(3);
+        var ops = await UpdatableAsync();
+        (_bad, _newHealth) = ("server-new", HealthState.Unhealthy);
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var slept = false;
+        _compose!.Applying = () =>
+        {
+            if (!slept)
+            {
+                // Past the limit with the containers half done.
+                slept = true;
+                Thread.Sleep(_updateLimit + TimeSpan.FromSeconds(1));
+            }
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("went back to the version before, which is up again", done.Message, StringComparison.Ordinal);
+        var server = _containers.Single(c => c.Compose!.Service == "server");
+        Assert.Equal((ContainerState.Running, "server-old"), (server.State, _docker.ImageOf(server.Id)));
     }
 
     [Fact]

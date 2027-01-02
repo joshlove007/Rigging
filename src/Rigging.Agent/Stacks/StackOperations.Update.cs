@@ -25,7 +25,8 @@ internal sealed partial class StackOperations
     /// <summary>How long one with no health check has to stay up.</summary>
     public static readonly TimeSpan HealthSettle = TimeSpan.FromSeconds(60);
 
-    private static readonly TimeSpan UpdateJobLimit = TimeSpan.FromMinutes(90);
+    /// <summary>How long getting the images may take. What comes after has its own limits, step by step.</summary>
+    internal TimeSpan UpdateJobLimit { get; init; } = TimeSpan.FromMinutes(90);
 
     // The first Engine API that takes all of a container's networks when it's created; before it, each needs a connect call.
     private static readonly Version ManyNetworks = new(1, 44);
@@ -747,7 +748,11 @@ internal sealed partial class StackOperations
             journalled = true;
 
             // Everything is on the host before anything is touched.
+            var stopping = Jobs!.Stopping;
             var ids = await PullAsync(update, toNew: true, Record, project, ct);
+            // The job's limit ends here. Containers get touched from now on, and being cut off part way would leave the app
+            // stopped, the way back included: each step has a limit of its own, and only the agent stopping ends it early.
+            ct = stopping;
             // A pull can take half an hour, so everything the plan was made from is looked at again.
             update = await StillAsync(plan, args, chosen, ct);
             var inventory = await operations.InventoryListAsync(ct);
@@ -785,6 +790,13 @@ internal sealed partial class StackOperations
         catch (AgentRefusal e)
         {
             said = e.Message;
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // For the alert; the job says its own.
+            said = changed ? "The agent stopped before it finished. Look at the app on the host."
+                : "Getting the images took too long, or the agent stopped, so nothing was changed.";
             throw;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException or TimeoutException or InvalidDataException or JsonException)
