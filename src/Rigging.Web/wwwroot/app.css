@@ -1429,6 +1429,21 @@ a.rg-list-row:hover {
   align-items: flex-start;
 }
 
+/* What changed in a compose file: lines kept as they are, scrolled rather than wrapped. */
+.rg-diff {
+    max-height: 22rem;
+    overflow: auto;
+    padding: 8px 10px;
+    margin: 4px 0 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    white-space: pre;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 4px;
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+}
+
 .rg-command pre {
   flex: 1;
   margin: 0;

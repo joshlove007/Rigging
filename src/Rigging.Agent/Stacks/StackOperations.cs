@@ -43,7 +43,8 @@ internal sealed partial class StackOperations(
     /// <summary>Whether the agent sees a folder at a host path. Tests swap in their own.</summary>
     internal Func<string, bool> FolderExists { get; init; } = Directory.Exists;
 
-    private sealed record Snapshot(IReadOnlyDictionary<string, string> Files);
+    // Compose: which of the files are compose files; the rest are environment files. Null in a copy kept before that was noted.
+    private sealed record Snapshot(IReadOnlyDictionary<string, string> Files, IReadOnlyList<string>? Compose = null);
 
     // What an adoption would record, or why it can't happen.
     private sealed record Candidate(RegistryEntry? Entry, Snapshot? Snapshot, IReadOnlyList<string> Problems, IReadOnlyList<string> Services);
@@ -121,6 +122,17 @@ internal sealed partial class StackOperations(
                 copy,
                 "Nothing in Docker changes: no container is restarted, relabelled or recreated.",
             ]);
+        if (existing is not null)
+        {
+            // With no kept copy to read there's nothing to compare with: every file would look new.
+            plan = plan with
+            {
+                Diffs = Kept(entry.Project) is { Files.Count: > 0 } kept
+                    ? ComposeDiff.Of(kept.Files, candidate.Snapshot.Files, ComposeAmong(kept, candidate.Snapshot))
+                    : [new("The copy kept at adoption", [], "Rigging couldn't read it, so it can't show what changed. Compare the files yourself.")],
+            };
+        }
+
         if (args.Plan is null)
         {
             return new(true, "Here's the plan.", Plan: plan);
@@ -255,6 +267,7 @@ internal sealed partial class StackOperations(
         var files = containers.SelectMany(c => c.Compose!.ConfigFiles).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
         var snapshot = new Dictionary<string, string>(StringComparer.Ordinal);
         var recorded = new List<RegistryFile>();
+        var composePaths = new HashSet<string>(files, StringComparer.Ordinal);
         if (containers.Any(c => c.LabelKeys.Contains("com.docker.compose.project.environment_file")))
         {
             problems.Add("It was started with --env-file, which Rigging doesn't track.");
@@ -270,7 +283,7 @@ internal sealed partial class StackOperations(
         }
         else
         {
-            TrackFiles(containers, files, state, problems, snapshot, recorded);
+            TrackFiles(containers, files, state, problems, snapshot, recorded, composePaths);
         }
 
         if (problems.Count > 0)
@@ -293,7 +306,7 @@ internal sealed partial class StackOperations(
                 return new RegistryService(s, ProtectedImages.Repository(image.Reference), image.Digest, null,
                     [.. of.Select(c => c.Id).Order(StringComparer.Ordinal)]);
             })]);
-        return new(entry, new Snapshot(snapshot), [], services);
+        return new(entry, new Snapshot(snapshot, [.. composePaths.Where(snapshot.ContainsKey).Order(StringComparer.Ordinal)]), [], services);
     }
 
     // Every file that shapes the project, hashed into the entry (and so into the plan's basis) and kept in the
@@ -301,7 +314,7 @@ internal sealed partial class StackOperations(
     // One that's there but can't be read, or reads files Rigging can't follow, stops the adoption.
     private void TrackFiles(
         IReadOnlyList<ContainerInfo> containers, IReadOnlyList<string> composeFiles, HostControlSettings.State state,
-        List<string> problems, Dictionary<string, string> snapshot, List<RegistryFile> recorded)
+        List<string> problems, Dictionary<string, string> snapshot, List<RegistryFile> recorded, HashSet<string> composePaths)
     {
         var projectDirs = containers
             .Select(c => c.Compose!.WorkingDir ?? (c.Compose.ConfigFiles.Count > 0 ? c.Compose.ConfigFiles[0][..Math.Max(0, c.Compose.ConfigFiles[0].LastIndexOf('/'))] : null))
@@ -384,6 +397,8 @@ internal sealed partial class StackOperations(
                 continue;
             }
 
+            composePaths.UnionWith(OverrideNames.Concat(ComposeNames).Select(name => dir + "/" + name));
+
             foreach (var name in OverrideNames)
             {
                 Read(dir + "/" + name, Track(dir + "/" + name, required: false));
@@ -405,7 +420,14 @@ internal sealed partial class StackOperations(
         {
             foreach (var dir in env.Path.StartsWith('/') ? [""] : projectDirs)
             {
-                Track(ContainerMapper.NormalizePath(env.Path.StartsWith('/') ? env.Path : dir + "/" + env.Path), env.Required);
+                var path = ContainerMapper.NormalizePath(env.Path.StartsWith('/') ? env.Path : dir + "/" + env.Path);
+                // Named like a compose file or not, it's an environment file, unless Docker says a container was made from it.
+                if (!composeFiles.Contains(path, StringComparer.Ordinal))
+                {
+                    composePaths.Remove(path);
+                }
+
+                Track(path, env.Required);
             }
         }
 

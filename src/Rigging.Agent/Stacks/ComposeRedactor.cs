@@ -32,34 +32,62 @@ internal static partial class ComposeRedactor
 
     /// <summary>The file with its values blanked, or null when it can't be read well enough to be sure.</summary>
     /// <param name="known">Secret values from the <c>.env</c>, blanked wherever else they turn up.</param>
-    public static string? Redact(string compose, IEnumerable<string>? known = null)
-    {
-        try
-        {
-            var walk = new Walk();
-            foreach (var value in known ?? [])
-            {
-                walk.Remember(value);
-            }
+    public static string? Redact(string compose, IEnumerable<string>? known = null) => RedactAll([compose], known)[0];
 
-            // Compose skips a byte order mark, so it's no part of the first key here either.
-            var root = ComposeYaml.Parse(compose.TrimStart('\uFEFF'));
-            if (root is not ComposeYaml.Map map)
+    /// <summary>
+    /// Several files blanked with what's secret in any of them: every file is read before any is written, so a value one
+    /// of them shows to be secret is blanked in all of them. Null for a file that can't be read well enough to be sure.
+    /// </summary>
+    /// <param name="known">Secret values from the <c>.env</c>, blanked wherever else they turn up.</param>
+    public static IReadOnlyList<string?> RedactAll(IReadOnlyList<string> composes, IEnumerable<string>? known = null)
+    {
+        var walk = new Walk();
+        foreach (var value in known ?? [])
+        {
+            walk.Remember(value);
+        }
+
+        var read = new (ComposeYaml.Map Map, ComposeYaml.Map Redacted)?[composes.Count];
+        for (var i = 0; i < composes.Count; i++)
+        {
+            try
+            {
+                // Compose skips a byte order mark, so it's no part of the first key here either.
+                if (ComposeYaml.Parse(composes[i].TrimStart('\uFEFF')) is ComposeYaml.Map map)
+                {
+                    walk.NextFile();
+                    read[i] = (map, walk.Root(map));
+                }
+            }
+            catch (ComposeYaml.Unreadable)
+            {
+            }
+        }
+
+        foreach (var file in read.Where(f => f is not null))
+        {
+            walk.ForgetNames(file!.Value.Map);
+        }
+
+        return [.. read.Select(file =>
+        {
+            if (file is not { } found)
             {
                 return null;
             }
 
-            var redacted = walk.Root(map);
-            walk.ForgetNames(map);
-            var text = ComposeYaml.Write(walk.WithoutKnownAnywhere(redacted));
-            // What's written has to read back.
-            ComposeYaml.Parse(text);
-            return text;
-        }
-        catch (ComposeYaml.Unreadable)
-        {
-            return null;
-        }
+            try
+            {
+                var text = ComposeYaml.Write(walk.WithoutKnownAnywhere(found.Redacted));
+                // What's written has to read back.
+                ComposeYaml.Parse(text);
+                return text;
+            }
+            catch (ComposeYaml.Unreadable)
+            {
+                return null;
+            }
+        })];
     }
 
     /// <summary>
@@ -68,15 +96,38 @@ internal static partial class ComposeRedactor
     /// </summary>
     public static (IReadOnlyList<string> Names, IReadOnlyList<string> Secrets) Env(string text)
     {
+        var read = ReadEnv(text);
+        return (read.Names, read.Secrets);
+    }
+
+    /// <summary>
+    /// Each variable of a <c>.env</c> file with its value, and the lines that aren't one of them or a comment, for telling
+    /// what changed. Values and lines stay on the host.
+    /// </summary>
+    public static (IReadOnlyDictionary<string, string> Values, IReadOnlyList<string> Others) EnvValues(string text)
+    {
+        var read = ReadEnv(text);
+        return (read.Values, read.Others);
+    }
+
+    private static (List<string> Names, List<string> Secrets, Dictionary<string, string> Values, List<string> Others) ReadEnv(string text)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        var rest = new List<string>();
         var names = new List<string>();
         var secrets = new List<string>();
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        for (var i = 0; i < lines.Length && names.Count < 500; i++)
+        for (var i = 0; i < lines.Length; i++)
         {
             // A byte order mark may start the text, or each file where several were put together: not part of the name.
             // Only here, where a line starts a variable: inside a quoted value it's part of the value.
             if (EnvLine().Match(lines[i].TrimStart('\uFEFF')) is not { Success: true } line)
             {
+                if (lines[i].TrimStart('\uFEFF').Trim() is { Length: > 0 } other && other[0] != '#')
+                {
+                    rest.Add(other);
+                }
+
                 continue;
             }
 
@@ -88,16 +139,16 @@ internal static partial class ComposeRedactor
                 // A quoted value ends at its first quote without a backslash, and may go over lines. None of those
                 // lines is a name, even one with an "=" in it.
                 var quote = value[0];
-                var rest = value[1..];
+                var left = value[1..];
                 var whole = new StringBuilder();
                 int end;
-                while ((end = ClosingQuote(rest, quote)) < 0 && i + 1 < lines.Length)
+                while ((end = ClosingQuote(left, quote)) < 0 && i + 1 < lines.Length)
                 {
-                    whole.Append(rest).Append('\n');
-                    rest = lines[++i];
+                    whole.Append(left).Append('\n');
+                    left = lines[++i];
                 }
 
-                value = whole.Append(end < 0 ? rest : rest[..end]).ToString();
+                value = whole.Append(end < 0 ? left : left[..end]).ToString();
                 unescaped = value.Replace("\\" + quote, quote.ToString(), StringComparison.Ordinal);
                 if (quote == '"')
                 {
@@ -117,13 +168,16 @@ internal static partial class ComposeRedactor
             // A long mixed-case "name" is more likely a stray line of a key than a variable.
             if (name.Length >= 24 && SecretMask.HasSecretShape(name))
             {
+                rest.Add(lines[i].Trim());
                 continue;
             }
 
-            if (!names.Contains(name))
+            if (names.Count < 500 && !names.Contains(name))
             {
                 names.Add(name);
             }
+
+            values[name] = value;
 
             if (HoldsSecret(name, value))
             {
@@ -133,9 +187,13 @@ internal static partial class ComposeRedactor
                     secrets.Add(unescaped);
                 }
             }
+            else
+            {
+                secrets.AddRange(PasswordsIn(unescaped));
+            }
         }
 
-        return (names, secrets);
+        return (names, secrets, values, rest);
 
         static int ClosingQuote(string text, char quote)
         {
@@ -154,6 +212,11 @@ internal static partial class ComposeRedactor
             return -1;
         }
     }
+
+    private static IEnumerable<string> PasswordsIn(string value) =>
+        UrlPassword().Matches(value).Concat(PairPassword().Matches(value)).Select(m => m.Groups["password"].Value)
+            .Where(p => p.Length >= MinKnown && !p.Contains('$', StringComparison.Ordinal))
+            .SelectMany(p => new[] { p, Uri.UnescapeDataString(p) });
 
     // Whether this variable's value is worth looking for elsewhere: it's called like a password, or it holds one. Not
     // merely secret-sounding: AUTH_PROVIDER=authelia or KEYCLOAK_HOST would blank an app's own name everywhere.
@@ -192,6 +255,9 @@ internal static partial class ComposeRedactor
         private readonly HashSet<string> _known = new(StringComparer.Ordinal);
         private int _nodes;
 
+        // The size limit is for one file.
+        public void NextFile() => _nodes = 0;
+
         public void Remember(string value)
         {
             if (value.Length >= MinKnown && !References().IsMatch(value)
@@ -200,21 +266,38 @@ internal static partial class ComposeRedactor
                 _known.Add(value);
             }
 
-            // The password inside an address or a connection string is as secret as the whole of it.
-            foreach (Match m in UrlPassword().Matches(value).Concat(PairPassword().Matches(value)))
+            RememberInside(value);
+        }
+
+        // The password inside an address or a connection string is as secret as the whole of it.
+        private void RememberInside(string value) => _known.UnionWith(PasswordsIn(value));
+
+        // What's blanked for its name or its shape is remembered, so a copy of it somewhere else is blanked too.
+        private void Learn(string name, string value)
+        {
+            if (HoldsSecret(name, value))
             {
-                var password = m.Groups["password"].Value;
-                if (password.Length >= MinKnown && !password.Contains('$', StringComparison.Ordinal))
-                {
-                    _known.Add(password);
-                    _known.Add(Uri.UnescapeDataString(password));
-                }
+                Remember(value);
+            }
+            else
+            {
+                RememberInside(value);
+            }
+        }
+
+        // ${DB_PASSWORD:-x}: the default is a literal value, and it's dropped from what's shown.
+        private void LearnDefaults(string name, string value)
+        {
+            foreach (Match m in Default().Matches(value))
+            {
+                Learn(name, m.Groups["value"].Value);
+                Learn(m.Groups["name"].Value, m.Groups["value"].Value);
             }
         }
 
         public ComposeYaml.Map Root(ComposeYaml.Map root) => Each(root, (key, value) => key switch
         {
-            "services" => value is ComposeYaml.Map services ? Each(services, (_, service) => Service(service)) : Generic(value, key),
+            "services" => value is ComposeYaml.Map services ? Named(services, Service) : Generic(value, key),
             // By definition, so a volume or network that happens to be called "authelia" isn't blanked for its name.
             "secrets" or "configs" or "volumes" or "networks" => Definitions(value),
             "name" or "version" or "include" => Plain(value),
@@ -244,9 +327,26 @@ internal static partial class ComposeRedactor
             {
                 "args" => Environment(value),
                 "labels" => Labels(value),
-                "dockerfile_inline" => Count(Blank),
+                "dockerfile_inline" => Count(Inline(value)),
                 _ => Generic(value, key),
             });
+
+        // A file written out in place is never shown, but what's in it may be repeated somewhere that is.
+        private ComposeYaml.Scalar Inline(ComposeYaml.Node node)
+        {
+            if (node is ComposeYaml.Scalar scalar)
+            {
+                var text = scalar.Value.Trim();
+                if (!text.Contains('\n', StringComparison.Ordinal))
+                {
+                    Remember(text);
+                }
+
+                LearnFromCommand([text]);
+            }
+
+            return Blank;
+        }
 
         private ComposeYaml.Node Hooks(ComposeYaml.Node node) => node is not ComposeYaml.Seq hooks
             ? Command(node)
@@ -267,15 +367,39 @@ internal static partial class ComposeRedactor
 
         private ComposeYaml.Node Definitions(ComposeYaml.Node node) => node is not ComposeYaml.Map all
             ? Generic(node, "")
-            : Each(all, (_, definition) => definition is not ComposeYaml.Map map
+            : Named(all, definition => definition is not ComposeYaml.Map map
                 ? Generic(definition, "")
                 : Each(map, (key, value) => key switch
                 {
-                    "content" => Count(Blank),
+                    "content" => Count(Inline(value)),
                     "file" or "external" or "name" or "environment" or "driver" or "template_driver" => Plain(value),
                     "labels" => Labels(value),
                     _ => Generic(value, key),
                 }));
+
+        // The keys under services, volumes and the like are names, ones starting "x-" too. Such a name with a bare value
+        // under it isn't a service or a volume, and the value is blanked whole.
+        private ComposeYaml.Map Named(ComposeYaml.Map all, Func<ComposeYaml.Node, ComposeYaml.Node> definition)
+        {
+            Count(all);
+            return all with
+            {
+                Entries = [.. all.Entries.Select(e => (e.Key, e.Key.StartsWith("x-", StringComparison.Ordinal)
+                    && e.Value is not (ComposeYaml.Map or ComposeYaml.Scalar { Plain: true, Value: "" or "~" or "null" })
+                        ? Count<ComposeYaml.Node>(Bare(e.Key, e.Value))
+                        : definition(e.Value)))],
+            };
+        }
+
+        private ComposeYaml.Scalar Bare(string name, ComposeYaml.Node value)
+        {
+            if (value is ComposeYaml.Scalar scalar)
+            {
+                Learn(name, scalar.Value);
+            }
+
+            return Blank;
+        }
 
         // "x-" fields only matter where they're used, and that's where an alias has already put them.
         private ComposeYaml.Map Each(ComposeYaml.Map map, Func<string, ComposeYaml.Node, ComposeYaml.Node> change)
@@ -327,6 +451,7 @@ internal static partial class ComposeRedactor
                 var name = equals < 0 ? scalar.Value : scalar.Value[..equals];
                 if (!VariableName().IsMatch(name))
                 {
+                    LearnFromCommand([scalar.Value]);
                     return Blank;
                 }
 
@@ -348,6 +473,7 @@ internal static partial class ComposeRedactor
                 return value;
             }
 
+            LearnDefaults(name, value.Value);
             if (References().Match(value.Value) is { Success: true } references)
             {
                 // Without their defaults, which are literal values too.
@@ -355,11 +481,7 @@ internal static partial class ComposeRedactor
                 return new(bare, false) { Tag = value.Tag };
             }
 
-            if (HoldsSecret(name, value.Value))
-            {
-                Remember(value.Value);
-            }
-
+            Learn(name, value.Value);
             return Blank;
         }
 
@@ -368,8 +490,13 @@ internal static partial class ComposeRedactor
         {
             var words = new List<string>();
             Gather(node);
-            var secret = words.Exists(SecretMask.HasSecretShape) || SecretMask.Mentions(string.Join(' ', words));
-            return secret ? Count(Blank) : Plain(node);
+            if (!words.Exists(SecretMask.HasSecretShape) && !SecretMask.Mentions(string.Join(' ', words)))
+            {
+                return Plain(node);
+            }
+
+            LearnFromCommand(words);
+            return Count(Blank);
 
             void Gather(ComposeYaml.Node at)
             {
@@ -398,6 +525,33 @@ internal static partial class ComposeRedactor
             }
         }
 
+        // "--password=x", "--password x" and "PASSWORD=x", whether the command is a list or one line.
+        private void LearnFromCommand(List<string> words)
+        {
+            var parts = words.SelectMany(w => w.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                .Select(w => w.Trim('"', '\'', ';')).ToList();
+            for (var i = 0; i < parts.Count; i++)
+            {
+                var equals = parts[i].IndexOf('=', StringComparison.Ordinal);
+                if (equals > 0)
+                {
+                    Value(parts[i][..equals].TrimStart('-'), parts[i][(equals + 1)..].Trim('"', '\''));
+                }
+                else if (parts[i].StartsWith('-') && i + 1 < parts.Count && !parts[i + 1].StartsWith('-'))
+                {
+                    Value(parts[i].TrimStart('-'), parts[i + 1]);
+                }
+
+                Value("", parts[i]);
+            }
+
+            void Value(string name, string value)
+            {
+                LearnDefaults(name, value);
+                Learn(name, value);
+            }
+        }
+
         private ComposeYaml.Node Labels(ComposeYaml.Node node) => node switch
         {
             ComposeYaml.Map map => Each(map, (key, value) => Generic(value, key)),
@@ -412,8 +566,15 @@ internal static partial class ComposeRedactor
 
                     var equals = scalar.Value.IndexOf('=', StringComparison.Ordinal);
                     var (key, value) = equals < 0 ? ("", scalar.Value) : (scalar.Value[..equals], scalar.Value[(equals + 1)..]);
-                    return !Secretive(key, value) ? Count(scalar)
-                        : Count(equals < 0 ? Blank : new ComposeYaml.Scalar($"{key}={ComposeExport.Blank}", false));
+                    LearnDefaults(key, value);
+                    if (!Secretive(key, value))
+                    {
+                        RememberInside(value);
+                        return Count(scalar);
+                    }
+
+                    Learn(key, value);
+                    return Count(equals < 0 ? Blank : new ComposeYaml.Scalar($"{key}={ComposeExport.Blank}", false));
                 })],
             },
             _ => Generic(node, ""),
@@ -431,7 +592,15 @@ internal static partial class ComposeRedactor
                     Count(seq);
                     return seq with { Items = [.. seq.Items.Select(item => Generic(item, key))] };
                 case ComposeYaml.Scalar scalar:
-                    return Count(Secretive(key, scalar.Value) ? Blank : WithoutSecretDefaults(scalar));
+                    LearnDefaults(key, scalar.Value);
+                    if (Secretive(key, scalar.Value))
+                    {
+                        Learn(key, scalar.Value);
+                        return Count(Blank);
+                    }
+
+                    RememberInside(scalar.Value);
+                    return Count(WithoutSecretDefaults(scalar));
                 default:
                     throw new ComposeYaml.Unreadable();
             }
@@ -447,7 +616,14 @@ internal static partial class ComposeRedactor
                     Count(seq);
                     return seq with { Items = [.. seq.Items.Select(Plain)] };
                 case ComposeYaml.Scalar scalar:
-                    return Count(SecretMask.HasSecretShape(scalar.Value) ? Blank : WithoutSecretDefaults(scalar));
+                    LearnDefaults("", scalar.Value);
+                    if (SecretMask.HasSecretShape(scalar.Value))
+                    {
+                        Remember(scalar.Value);
+                        return Count(Blank);
+                    }
+
+                    return Count(WithoutSecretDefaults(scalar));
                 default:
                     throw new ComposeYaml.Unreadable();
             }
@@ -542,7 +718,7 @@ internal static partial class ComposeRedactor
     [GeneratedRegex(@"^(?:\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)(?::?[-?+][^${}]*)?\}|\$(?<name>[A-Za-z_][A-Za-z0-9_]*))+\z")]
     private static partial Regex References();
 
-    [GeneratedRegex(@"\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*):?[-+][^{}]*\}")]
+    [GeneratedRegex(@"\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*):?[-+](?<value>[^{}]*)\}")]
     private static partial Regex Default();
 
     [GeneratedRegex(@"^[A-Za-z_][A-Za-z0-9_.\-]{0,200}\z")]
@@ -562,7 +738,7 @@ internal static partial class ComposeRedactor
     private static partial Regex Measure();
 
     // Compose also takes "NAME: value" in a .env.
-    [GeneratedRegex(@"^\s{0,200}(?:export\s{1,20})?(?<name>[A-Za-z_][A-Za-z0-9_]{0,99})\s{0,20}[=:](?<value>.*)$")]
+    [GeneratedRegex(@"^\s{0,200}(?:export\s{1,20})?(?<name>[A-Za-z_][A-Za-z0-9_.\-]{0,99})\s{0,20}[=:](?<value>.*)$")]
     private static partial Regex EnvLine();
 
     [GeneratedRegex(@"://[^/\s]{0,2000}@")]

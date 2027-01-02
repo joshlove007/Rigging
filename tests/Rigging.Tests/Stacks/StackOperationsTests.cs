@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent;
 using Rigging.Agent.Alerts;
@@ -46,10 +47,11 @@ public sealed partial class StackOperationsTests : IDisposable
         }
     }
 
-    private static ContainerInfo Container(string id, string name, string service, string image, RiskFlags? risk = null, string project = "immich") =>
+    private static ContainerInfo Container(string id, string name, string service, string image, RiskFlags? risk = null, string project = "immich",
+        string? composeFile = null) =>
         new(id, name, ContainerState.Running, HealthState.None, "unless-stopped", DateTimeOffset.UnixEpoch,
             new ImageInfo(image, "sha256:" + new string('1', 64)),
-            new ComposeInfo(project, service, Folder + "/" + project, [Folder + "/" + project + "/compose.yaml"], null),
+            new ComposeInfo(project, service, Folder + "/" + project, [composeFile ?? Folder + "/" + project + "/compose.yaml"], null),
             [], [], [new MountInfo(MountKind.Bind, "/data", Folder + "/" + project + "/data", null, null, null, false)], [],
             new Dictionary<string, string>(), risk ?? new RiskFlags(false, false, false, false, false, []));
 
@@ -161,6 +163,213 @@ public sealed partial class StackOperationsTests : IDisposable
         var other = await ops.ExportAsync(new("elsewhere"), TestContext.Current.CancellationToken);
         Assert.Empty(other.Files);
         Assert.Contains("isn't adopted", other.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Accepting_changes_shows_what_changed_with_the_values_blanked()
+    {
+        await AllowFolder();
+        var env = Folder + "/immich/.env";
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                environment:
+                  TOKEN: CanaryOldToken
+                  DB_PASSWORD: ${DB_PASSWORD}
+            """;
+        _files[env] = "DB_PASSWORD=CanaryOldPassword1\nTZ=CanaryZone\n";
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                environment:
+                  TOKEN: CanaryNewToken
+                  DB_PASSWORD: ${DB_PASSWORD}
+                ports:
+                  - "9999:2283"
+                command: ["--password", "CanaryOldPassword1"]
+            """;
+        _files[env] = "DB_PASSWORD=CanaryNewPassword2\nADDED=CanaryAdded\n";
+
+        var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
+
+        var compose = plan.Diffs!.Single(d => d.Path == ComposePath);
+        Assert.Contains(compose.Lines, l => l.StartsWith("+ ", StringComparison.Ordinal) && l.Contains("9999:2283", StringComparison.Ordinal));
+        var variables = plan.Diffs!.Single(d => d.Path == env);
+        Assert.Equal(["+ ADDED", "- TZ", "~ DB_PASSWORD has a new value"], variables.Lines);
+        // The old file's secrets too, and one that's now written out somewhere else.
+        Assert.DoesNotContain("Canary", JsonSerializer.Serialize(plan), StringComparison.Ordinal);
+
+        // The first adoption has nothing to compare with.
+        var release = await ops.ReleaseAsync(new("immich"));
+        Assert.True((await ops.ReleaseAsync(new("immich", release.Plan!.Hash))).Ok);
+        Assert.Null((await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!.Diffs);
+    }
+
+    [Fact]
+    public void A_change_only_to_a_blanked_value_says_so_and_shows_no_line()
+    {
+        var diff = Assert.Single(ComposeDiff.Of(
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: one\n" },
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: two\n" }, ComposeAt));
+
+        Assert.Empty(diff.Lines);
+        Assert.Contains("blanked values", diff.Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_the_lines_around_a_change_are_shown_and_a_file_that_cant_be_read_safely_shows_none()
+    {
+        static string Services(int ports) =>
+            "services:\n  a:\n    image: nginx\n    ports:\n" + string.Concat(Enumerable.Range(0, ports).Select(i => $"      - \"{8000 + i}:80\"\n"));
+        var diff = Assert.Single(ComposeDiff.Of(
+            new Dictionary<string, string> { ["/a/compose.yaml"] = Services(20) },
+            new Dictionary<string, string> { ["/a/compose.yaml"] = Services(21) }, ComposeAt));
+
+        Assert.Equal("…", diff.Lines[0]);
+        Assert.Equal(3, diff.Lines.Count(l => l != "…"));
+        Assert.Contains("8020:80", diff.Lines[^1], StringComparison.Ordinal);
+
+        var unreadable = Assert.Single(ComposeDiff.Of(
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services: {}\n" },
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "- CanaryNotACompose\n" }, ComposeAt));
+        Assert.Empty(unreadable.Lines);
+        Assert.Contains("compare it yourself", unreadable.Note, StringComparison.Ordinal);
+    }
+
+    private static readonly HashSet<string> ComposeAt = ["/a/compose.yaml", "/a/compose.conf"];
+
+    private static IReadOnlyList<StackFileDiff> Diff(string path, string before, string after) => ComposeDiff.Of(
+        new Dictionary<string, string> { [path] = before }, new Dictionary<string, string> { [path] = after }, ComposeAt);
+
+    // The same literal is secret on one side by its name, and sits in a command with nothing to mark it on the other.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void What_either_side_shows_to_be_secret_is_blanked_in_both(bool secretFirst)
+    {
+        const string AsPassword = "services:\n  a:\n    environment:\n      DB_PASSWORD: CanaryWord77x\n";
+        const string InCommand = "services:\n  a:\n    command: [\"serve\", \"CanaryWord77x\"]\n";
+
+        var diff = secretFirst ? Diff("/a/compose.yaml", AsPassword, InCommand) : Diff("/a/compose.yaml", InCommand, AsPassword);
+
+        Assert.NotEmpty(Assert.Single(diff).Lines);
+        Assert.DoesNotContain("CanaryWord77x", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+    }
+
+    // A credential blanked by its name somewhere, and the same literal with nothing to mark it in the other version.
+    [Theory]
+    [InlineData("labels:\n      homepage.widget.password: 90817263", true)]
+    [InlineData("labels:\n      homepage.widget.password: 90817263", false)]
+    [InlineData("labels:\n      - homepage.widget.password=90817263", true)]
+    [InlineData("x_settings:\n      api_token: 90817263", false)]
+    [InlineData("command: [\"serve\", \"--password\", \"90817263\"]", true)]
+    [InlineData("command: serve --db-password=90817263", false)]
+    [InlineData("environment:\n      DATABASE_URL: postgres://app:90817263@db/app", true)]
+    [InlineData("environment:\n      DB_PASSWORD: ${DB_PASSWORD:-90817263}", true)]
+    [InlineData("labels:\n      app.token: ${APP_TOKEN:-90817263}", false)]
+    [InlineData("command: [\"serve\", \"--password=${P:-90817263}\"]", false)]
+    [InlineData("image: x\nsecrets:\n  db_pw:\n    content: \"90817263\"", true)]
+    public void A_credential_blanked_anywhere_is_blanked_wherever_else_it_turns_up(string marked, bool markedFirst)
+    {
+        var withMark = $"services:\n  a:\n    {marked}\n";
+        const string Bare = "services:\n  a:\n    command: [\"serve\", \"90817263\"]\n";
+
+        var diff = markedFirst ? Diff("/a/compose.yaml", withMark, Bare) : Diff("/a/compose.yaml", Bare, withMark);
+
+        Assert.NotEmpty(Assert.Single(diff).Lines);
+        Assert.DoesNotContain("90817263", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+        // The export, which reads one file at a time here.
+        Assert.DoesNotContain("90817263",
+            ComposeRedactor.Redact(withMark + "  b:\n    command: [\"serve\", \"90817263\"]\n"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_environment_file_named_like_a_compose_file_is_compared_by_name()
+    {
+        await AllowFolder();
+        var project = Folder + "/immich/project.conf";
+        var env = Folder + "/immich/compose.yaml";
+        _containers = [Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server", composeFile: project)];
+        _files[project] = "services:\n  server:\n    env_file: compose.yaml\n";
+        _files[env] = "APP_SETTING: CanaryOld\n";
+        var ops = Ops();
+        var adopted = await AdoptAsync(ops);
+        Assert.True(adopted.Ok, adopted.Message);
+        _files[env] = "APP_SETTING: CanaryNew\n";
+
+        var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
+
+        Assert.Equal(["~ APP_SETTING has a new value"], Assert.Single(plan.Diffs!).Lines);
+        Assert.DoesNotContain("Canary", JsonSerializer.Serialize(plan), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("A.B=one\nC-D=one\n", "A.B=two\nC-D=one\n", "~ A.B has a new value", "Only variable names")]
+    [InlineData("FROM_SHELL\n", "OTHER_SHELL\n", null, "can't name")]
+    [InlineData("A=1\n", "A=2\nFROM_SHELL\n", "~ A has a new value", "can't name")]
+    [InlineData("A=\"x\" one\n", "A=\"x\" two\n", null, "can't name")]
+    [InlineData("A=1\n", "# now with a comment\n\nA=1\n", null, "Only comments or layout changed")]
+    [InlineData("\uFEFF# one\nA=1\n", "\uFEFF# two\nA=1\n", null, "Only comments or layout changed")]
+    [InlineData("A=1 # before\n", "A=1 # after\n", null, "Only comments or layout changed")]
+    [InlineData("A=\"x # y\" one\n", "A=\"x # y\" two\n", null, "can't name")]
+    public void An_environment_file_says_only_comments_changed_only_when_they_did(string before, string after, string? line, string note)
+    {
+        var diff = Assert.Single(Diff("/a/.env", before, after));
+
+        Assert.Equal(line is null ? [] : [line], diff.Lines);
+        Assert.Contains(note, diff.Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Every_variable_is_compared_however_many_there_are()
+    {
+        var before = string.Concat(Enumerable.Range(0, 600).Select(i => $"V{i}=1\n"));
+
+        var diff = Assert.Single(Diff("/a/.env", before, before.Replace("V599=1", "V599=2", StringComparison.Ordinal)));
+
+        Assert.Equal(["~ V599 has a new value"], diff.Lines);
+    }
+
+    // A file's role decides, not its name: a compose file can be called anything, and so can an environment file.
+    [Fact]
+    public void Compose_files_are_compared_by_line_and_every_other_file_by_name()
+    {
+        var compose = Assert.Single(Diff("/a/compose.conf", "services:\n  a:\n    image: nginx\n", "services:\n  a:\n    image: caddy\n"));
+        Assert.Contains(compose.Lines, l => l.Contains("caddy", StringComparison.Ordinal));
+
+        var env = Assert.Single(Diff("/a/settings.yaml", "APP_SETTING: CanaryOld\n", "APP_SETTING: CanaryNew\n"));
+        Assert.Equal(["~ APP_SETTING has a new value"], env.Lines);
+    }
+
+    [Fact]
+    public void A_service_or_volume_named_x_is_still_shown()
+    {
+        const string Before = "services:\n  x-worker:\n    image: nginx\nvolumes:\n  x-data:\n";
+
+        var diff = Assert.Single(Diff("/a/compose.yaml", Before, Before.Replace("nginx", "caddy", StringComparison.Ordinal) + "  x-note: CanaryBare\n"));
+
+        Assert.Contains(diff.Lines, l => l.Contains("caddy", StringComparison.Ordinal));
+        Assert.Contains(diff.Lines, l => l.Contains("x-note", StringComparison.Ordinal));
+        Assert.DoesNotContain("CanaryBare", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task With_the_kept_copy_gone_the_plan_says_why_it_shows_nothing()
+    {
+        await AllowFolder();
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+        _store.ChangeReserved(new Dictionary<string, SecretPut?> { [StackOperations.SnapshotPrefix + "immich"] = null });
+        _files[ComposePath] += "# changed\n";
+
+        var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
+
+        Assert.Contains("couldn't read it", Assert.Single(plan.Diffs!).Note, StringComparison.Ordinal);
     }
 
     [Fact]
