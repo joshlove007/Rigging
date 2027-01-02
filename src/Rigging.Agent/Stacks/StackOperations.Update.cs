@@ -524,9 +524,9 @@ internal sealed partial class StackOperations
             }
         }
 
-        // Nor may a step run another version while something on its image keeps running the one it has: they work on the
-        // same data. Why it isn't moving doesn't matter (not asked for, no earlier version, can't be updated, or only
-        // recreated along with something else), nor whether the files say it waits for the step.
+        // Nor may a step run one version while something on its image ends up on another: they work on the same data. One
+        // that moves is judged by where it goes; one that doesn't by what it runs, whatever the reason (not asked for, no
+        // earlier version, can't be updated, or only recreated along with something else). The files needn't say it waits.
         foreach (var step in ordered.Where(s => s.From != s.To && starting.Contains(s.Service) && model.IsStep(s.Service)))
         {
             var repository = ProtectedImages.Repository(step.Image);
@@ -535,9 +535,14 @@ internal sealed partial class StackOperations
                 var moves = swaps.TryGetValue(other, out var swap) && swap.From != swap.To;
                 var shares = (model.Find(other)?.Image is { } image && ProtectedImages.Repository(image) == repository)
                     || (known.TryGetValue(other, out var recorded) && recorded.Repository == repository);
-                if (moves || !shares || (await RunningAsync(other, repository)).Contains(step.To, StringComparer.Ordinal))
+                if (!shares || (moves ? swap!.To == step.To : (await RunningAsync(other, repository)).Contains(step.To, StringComparer.Ordinal)))
                 {
                     continue;
+                }
+
+                if (moves)
+                {
+                    return No(cant + $"{step.Service} and {other} run the same image and would end up on different versions of it. Update them with Docker Compose yourself.");
                 }
 
                 var why = cannot.GetValueOrDefault(other)

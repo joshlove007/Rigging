@@ -777,6 +777,19 @@ public sealed partial class StackOperationsTests
     }
 
     [Fact]
+    public async Task A_step_and_its_app_dont_go_to_different_versions_of_one_image()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _registry.Tags["/v2/immich-app/immich-server/manifests/v1.120-cli"] = "sha256:" + new string('5', 64);
+        _compose!.Rendered = RenderedWithStep(step => step["image"] = ServerRepo + ":v1.120-cli");
+        var reply = await UpdateAsync(ops);
+
+        Assert.False(reply.Ok);
+        Assert.Contains("would end up on different versions", reply.Message, StringComparison.Ordinal);
+        Assert.Empty(_docker.Pulled);
+    }
+
+    [Fact]
     public async Task A_step_isnt_rolled_back_under_an_app_with_no_earlier_version()
     {
         var ops = await UpdatableAsync(WithStep);
