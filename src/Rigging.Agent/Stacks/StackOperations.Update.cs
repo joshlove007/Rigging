@@ -523,13 +523,25 @@ internal sealed partial class StackOperations
             }
         }
 
-        // Nor may a step change what it works on under something that stays as it is and waits for it.
-        foreach (var swap in ordered.Where(s => s.From != s.To && starting.Contains(s.Service) && model.IsStep(s.Service)))
+        // Nor may a step run another version while something on its image keeps running the one it has: they work on the
+        // same data. Why it isn't moving doesn't matter (not asked for, no earlier version, can't be updated, or only
+        // recreated along with something else), nor whether the files say it waits for the step.
+        foreach (var step in ordered.Where(s => s.From != s.To && starting.Contains(s.Service) && model.IsStep(s.Service)))
         {
-            if (cannot.Keys.FirstOrDefault(c => up.Contains(c) && model.Find(c)?.Image == swap.Image
-                && model.StepsBefore(c).Contains(swap.Service)) is { } stays)
+            var repository = ProtectedImages.Repository(step.Image);
+            foreach (var other in up.Order(StringComparer.Ordinal))
             {
-                return No(cant + $"{swap.Service} would run the new version while {stays}, which waits for it, stays as it is. {cannot[stays]}");
+                var moves = swaps.TryGetValue(other, out var swap) && swap.From != swap.To;
+                var shares = (model.Find(other)?.Image is { } image && ProtectedImages.Repository(image) == repository)
+                    || (known.TryGetValue(other, out var recorded) && recorded.Repository == repository);
+                if (moves || !shares || (await RunningAsync(other, repository)).Contains(step.To, StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
+                var why = cannot.GetValueOrDefault(other)
+                    ?? (args.Service is null ? $"Stop {other} first, or use Docker Compose yourself." : "Do the whole app instead.");
+                return No(cant + $"{step.Service} would run {(rollback ? "the version before" : "the new version")} while {other}, on the same image, keeps running the one it has. {why}");
             }
         }
 
@@ -976,7 +988,9 @@ internal sealed partial class StackOperations
                 var next = new Target(ContainerWrite.Start, c.Id, c.Name.TrimStart('/'), [.. waits]);
                 if (await DependenciesAsync(next, startedAny, warnings, ct) is { } held)
                 {
-                    return held;
+                    // A wait that ran out on something still working says nothing about what's started already: one of
+                    // those that failed meanwhile still goes back.
+                    return held.Starting && await HealthAsync(watched, warnings, ct) is { Starting: false } broken ? broken : held;
                 }
 
                 StopIfUpdateWithdrawn(project);

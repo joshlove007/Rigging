@@ -739,6 +739,86 @@ public sealed partial class StackOperationsTests
     }
 
     [Fact]
+    public async Task A_step_asked_for_alone_doesnt_run_under_the_old_app()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        var reply = await UpdateAsync(ops, service: "migrate");
+
+        Assert.False(reply.Ok);
+        Assert.Contains("migrate would run the new version while server", reply.Message, StringComparison.Ordinal);
+        Assert.Empty(_docker.Pulled);
+    }
+
+    [Fact]
+    public async Task One_service_isnt_updated_with_a_step_another_on_its_image_also_uses()
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            WithStep();
+            var server = _containers[0];
+            var id = new string('7', 64);
+            _containers.Add(new(id, "immich-worker", ContainerState.Running, HealthState.None, server.RestartPolicy, server.Created, server.Image,
+                new ComposeInfo("immich", "worker", server.Compose!.WorkingDir, server.Compose.ConfigFiles, null), [], [], server.Mounts, [],
+                new Dictionary<string, string>(), server.Risk));
+            _docker.Runs(id, "server-old");
+        });
+        var doc = JsonNode.Parse(RenderedWithStep())!;
+        doc["services"]!["worker"] = doc["services"]!["server"]!.DeepClone();
+        _compose!.Rendered = doc.ToJsonString();
+        var one = await UpdateAsync(ops, service: "server");
+
+        Assert.False(one.Ok);
+        Assert.Contains("while worker, on the same image", one.Message, StringComparison.Ordinal);
+        // Both move together.
+        Assert.NotNull((await UpdateAsync(ops)).Plan);
+    }
+
+    [Fact]
+    public async Task A_step_isnt_rolled_back_under_an_app_with_no_earlier_version()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        var up = (await UpdateAsync(ops)).Plan!;
+        Assert.True((await FinishedAsync(await UpdateAsync(ops, up.Hash))).Ok);
+        new ProjectRegistry(_state, _store).Change(entries => [.. entries.Select(e => e with
+        {
+            Services = [.. e.Services.Select(s => s.Name == "server" ? s with { PreviousDigest = null } : s)],
+        })]);
+        var reply = await UpdateAsync(ops, op: AgentOps.StackRollback);
+
+        Assert.False(reply.Ok);
+        Assert.Contains("migrate would run the version before while server", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task One_that_fails_during_a_later_wait_goes_back()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        var newDb = "sha256:" + new string('4', 64);
+        _registry.Tags["/v2/library/postgres/manifests/16"] = newDb;
+        _docker.Registry(DbRepo, newDb, "db-new");
+        _compose!.Rendered = RenderedWithStep();
+        _stepEnds = false;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var looks = 0;
+        _looking = () =>
+        {
+            // While the app waits for the migration, which is still at work when the wait runs out.
+            if (_containers[^1].State == ContainerState.Running && ++looks == 3)
+            {
+                _containers[1] = With(_containers[1], health: HealthState.Unhealthy);
+            }
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, anyway: true));
+
+        Assert.False(done.Ok);
+        Assert.Contains("immich-db is unhealthy", done.Message, StringComparison.Ordinal);
+        Assert.Contains("went back to the version before", done.Message, StringComparison.Ordinal);
+        Assert.Equal(2, _compose.Applied.Count);
+    }
+
+    [Fact]
     public async Task A_first_start_the_proxy_refuses_is_undone_even_when_told_to_keep()
     {
         var ops = await UpdatableAsync();
