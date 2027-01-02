@@ -160,6 +160,9 @@ internal sealed class DockerNetworkEndpoint
 {
     public string? IPAddress { get; init; }
     public string? GlobalIPv6Address { get; init; }
+
+    /// <summary>The host's address on this network. Empty on an internal one.</summary>
+    public string? Gateway { get; init; }
     public IReadOnlyList<string>? Aliases { get; init; }
     public IReadOnlyList<string>? DNSNames { get; init; }
 }
@@ -221,6 +224,7 @@ internal sealed class DockerNetwork
     /// <summary>Only Compose's project label is read, to tell which project made it. Never reported.</summary>
     public IReadOnlyDictionary<string, string>? Labels { get; init; }
     public string? Driver { get; init; }
+    public bool Internal { get; init; }
     public DockerIpam? IPAM { get; init; }
 }
 

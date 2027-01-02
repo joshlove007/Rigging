@@ -870,9 +870,11 @@ nothing to set up.
   nothing about the app, and the app page says so.
 - It runs when the status is worked out: at most once a minute while someone is looking. It doesn't send alerts; those
   follow Docker's own health checks and stopped containers ([Health over time](#health-over-time)).
-- It needs an agent from this release that knows the host's LAN address. The agent finds it when it runs on the host's
-  network; the pairing command also passes it on (`RIGGING_HOST_ADDRESS`). Without it the app page says so and nothing is
-  asked.
+- The agent finds the host's LAN address itself when it runs on the host's network, and the pairing command passes it on
+  (`RIGGING_HOST_ADDRESS`). There's nothing to set: an agent in a container that knows neither asks the Docker host at the
+  address of a bridge network the agent is on, for ports published on every address. There, a connection it can't make
+  says nothing about the app. A port published on one address only, or an agent with no such network, isn't checked, and
+  the app page says so.
 
 ## Health over time
 

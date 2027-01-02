@@ -13,8 +13,9 @@ namespace Rigging.Agent.Health;
 
 /// <summary>
 /// <c>probe.http</c> (contract C25): a plain <c>GET</c> of a path on a port a running container publishes, at the host's
-/// own LAN address. The control plane picks the container, the port and the path, never the address: that's the agent's
-/// own, and the port has to be one Docker publishes there. The request carries nothing but the <c>Host</c> header, no
+/// own LAN address, or where the agent doesn't know it, at the host's address on a Docker bridge network
+/// (<see cref="Gateway"/>), for ports published on every address. The control plane picks the container, the port and
+/// the path, never the address: that's the agent's own, and the port has to be one Docker publishes there. The request carries nothing but the <c>Host</c> header, no
 /// redirect is followed, no proxy is used, and only the status line of the answer is read. It speaks to the socket
 /// itself so that all of that stays true.
 /// </summary>
@@ -39,6 +40,12 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
     /// <summary>Opens the TCP connection (replaced in tests).</summary>
     internal Func<IPEndPoint, CancellationToken, ValueTask<Stream>> Connect { get; init; } = DialAsync;
 
+    /// <summary>
+    /// The host's address on a Docker bridge network the agent is on, as Docker names it; asked only when no LAN address
+    /// is known.
+    /// </summary>
+    public Func<CancellationToken, Task<string?>> Gateway { get; init; } = _ => Task.FromResult<string?>(null);
+
     public async Task<HttpProbeReport> ProbeAsync(IReadOnlyList<HttpProbeTarget> targets, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(targets);
@@ -57,12 +64,13 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
             round.CancelAfter(RoundTimeout);
             try
             {
+                var gateway = lan.Count == 0 && IPAddress.TryParse(await Gateway(round.Token), out var bridge) ? bridge : null;
                 var options = new ParallelOptions { MaxDegreeOfParallelism = Parallelism, CancellationToken = round.Token };
                 await Parallel.ForEachAsync(targets.Take(ProbeHttpArgs.MaxTargets).Distinct(), options, async (target, token) =>
                 {
                     try
                     {
-                        answers.Add(await AnswerAsync(target, lan, token));
+                        answers.Add(await AnswerAsync(target, lan, gateway, token));
                     }
                     catch (Exception e) when (e is not OperationCanceledException || !token.IsCancellationRequested)
                     {
@@ -83,7 +91,7 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
         }
     }
 
-    private async Task<HttpProbeAnswer> AnswerAsync(HttpProbeTarget target, List<IPAddress> lan, CancellationToken ct)
+    private async Task<HttpProbeAnswer> AnswerAsync(HttpProbeTarget target, List<IPAddress> lan, IPAddress? gateway, CancellationToken ct)
     {
         var refused = new HttpProbeAnswer(target, HttpProbeOutcome.NotPublished);
         if (!HealthPaths.IsValid(target.Path)
@@ -100,16 +108,21 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
             return refused;
         }
 
-        if (lan.Count == 0)
+        var noAddress = new HttpProbeAnswer(target, HttpProbeOutcome.NoAddress);
+        List<IPAddress> hosts = lan.Count > 0 ? lan : gateway is null ? [] : [gateway];
+        if (hosts.Count == 0)
         {
-            return new HttpProbeAnswer(target, HttpProbeOutcome.NoAddress);
+            return noAddress;
         }
 
         // An empty host IP is what older Docker writes for "every IPv4 address". A port on 127.0.0.1, or on some other
         // address of the host, isn't on the LAN address.
-        if (lan.FirstOrDefault(a => bindings.Any(b => b.HostIp is "" or "0.0.0.0" || b.HostIp == a.ToString())) is not { } address)
+        if (hosts.FirstOrDefault(a => bindings.Any(b => b.HostIp is "" or "0.0.0.0" || b.HostIp == a.ToString())) is not { } address)
         {
-            return refused;
+            // Without the LAN address, a port published on one of the host's addresses may or may not be on it.
+            return lan.Count == 0 && bindings.Any(b => !IPAddress.TryParse(b.HostIp, out var bound) || !IPAddress.IsLoopback(bound))
+                ? noAddress
+                : refused;
         }
 
         var endpoint = new IPEndPoint(address, target.Port);
@@ -117,14 +130,14 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
         var request = Encoding.ASCII.GetBytes(
             $"GET {url.PathAndQuery} HTTP/1.1\r\nHost: {url.Authority}\r\nConnection: close\r\n\r\n");
         var tlsFirst = bindings.Any(b => b.ContainerPort is 443 or 8443 or 9443);
-        return await AskAsync(target, endpoint, request, tlsFirst, ct);
+        return await AskAsync(target, endpoint, request, tlsFirst, throughBridge: lan.Count == 0, ct);
     }
 
     // Plain first (TLS first on the usual TLS ports), then the other way when something accepted the connection but
     // didn't answer in HTTP. A 400 to the plain request is also what many TLS servers say to it, so TLS is tried then too,
     // and its answer counts if there is one.
     private async Task<HttpProbeAnswer> AskAsync(
-        HttpProbeTarget target, IPEndPoint endpoint, byte[] request, bool tlsFirst, CancellationToken ct)
+        HttpProbeTarget target, IPEndPoint endpoint, byte[] request, bool tlsFirst, bool throughBridge, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TargetTimeout);
@@ -154,8 +167,10 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
             }
             catch (SocketException e) when (!connected)
             {
-                return new HttpProbeAnswer(target,
-                    e.SocketErrorCode == SocketError.ConnectionRefused ? HttpProbeOutcome.Refused : HttpProbeOutcome.Unreachable);
+                // Through a bridge address a refusal may be the host's firewall, so it says nothing about the app.
+                return new HttpProbeAnswer(target, e.SocketErrorCode == SocketError.ConnectionRefused && !throughBridge
+                    ? HttpProbeOutcome.Refused
+                    : HttpProbeOutcome.Unreachable);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

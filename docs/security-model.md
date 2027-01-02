@@ -278,7 +278,10 @@ through Arcane, never Rigging or Arcane itself.
 **Health checks** ([configuration.md](configuration.md#health-rigging-checks-itself)). `probe.http` names a container, a
 port and a path, never an address or a URL. The agent asks only when that container is running and Docker publishes that
 TCP port for it on every address or on the host's own LAN address, and it dials the LAN address it found itself (or the
-one the pairing command passed in). It writes the request on the socket: `GET`, the path, `Host` and
+one the pairing command passed in). When it knows neither, it dials the gateway of a Docker `bridge` network its own
+container is on, which is the host, and only for ports published on every address; that address comes from Docker's
+answer about the agent's container, never from the control plane, and a macvlan or ipvlan gateway (the router) is never
+used. It writes the request on the socket: `GET`, the path, `Host` and
 `Connection: close`, with no cookie, credential, other header or proxy. It reads the status line (past interim 1xx
 responses, 8 KB of them at most) and closes, so a redirect is just a number and no body is read. Over HTTPS any certificate is accepted (nothing secret is sent) and
 nothing the certificate points at is fetched. A request names at most 64 targets, 16 are asked at once, one request runs
