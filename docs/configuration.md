@@ -578,7 +578,8 @@ HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
   DNS, Reverse proxy, Network, Settings) moves into HomePort's bar, so the frame shows one menu. **Settings > Portals >
   Keep Rigging's own side menu when docked** keeps the side menu instead. Light or dark follows HomePort. Sign-out is on Rigging's Settings page.
 - HomePort's Ctrl+K finds Rigging's pages, apps, containers and hosts, and Ctrl+K inside Rigging opens it. **Settings >
-  Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages.
+  Portals > Let HomePort's search find apps, containers and hosts** (on by default) narrows it to Rigging's pages. Turning it off takes something away, so
+  it asks you to confirm it's you only as **Address and proxy settings** is set, like removing a framing site.
 - Docked, every page works inside the frame, Alerts, Users, Sign-in settings, API tokens and Your account included,
   as long as **Everything works inside** is on for that site (Dock section 12.2, full-app framing). It's on for every
   site unless you turn it off on **Settings > Address and framing**, and Compose's sites take it from
