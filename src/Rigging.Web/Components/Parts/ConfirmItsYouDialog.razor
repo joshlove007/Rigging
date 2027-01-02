@@ -140,8 +140,7 @@
             await _field.FocusAsync();
         }
 
-        // Where a code works too, the window waits for its button.
-        if (_opened || _url is null || _need?.Way != StepUpWay.Provider)
+        if (_opened || _url is null)
         {
             return;
         }
@@ -149,8 +148,9 @@
         _opened = true;
         try
         {
+            // Loading it is what makes the button open the small window; where a code works too, that waits for the button.
             await using var module = await JS.InvokeAsync<IJSObjectReference>("import", _cts.Token, "./js/confirm.js");
-            if (!await module.InvokeAsync<bool>("openWindow", _cts.Token, _url))
+            if (_need!.Way == StepUpWay.Provider && !await module.InvokeAsync<bool>("openWindow", _cts.Token, _url))
             {
                 _problem = "Your browser blocked the window. Open it with the button.";
                 StateHasChanged();
