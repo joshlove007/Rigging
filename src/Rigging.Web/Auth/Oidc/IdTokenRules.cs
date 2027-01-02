@@ -2,7 +2,10 @@ using System.Text.Json;
 
 namespace Rigging.Web.Auth;
 
-/// <summary>What an ID token is checked against: the provider, this sign-in's nonce, and the time.</summary>
+/// <summary>
+/// What an ID token is checked against: the provider, this sign-in's nonce, and the time. <paramref name="RequestedAt"/>
+/// is when Rigging started a request that asked for a new sign-in (<c>prompt=login</c>, <c>max_age=0</c>), else null.
+/// </summary>
 internal sealed record IdTokenExpectations(
     string Issuer,
     string ClientId,
@@ -11,7 +14,8 @@ internal sealed record IdTokenExpectations(
     DateTimeOffset Now,
     long? MaxAgeSeconds = null,
     bool Admin = false,
-    string? TwoFactorAcr = null);
+    string? TwoFactorAcr = null,
+    DateTimeOffset? RequestedAt = null);
 
 /// <summary>
 /// The ID token checks of the OwnWaters sign-in profile §2.2 (docs/design-signin.md §7), run on the decoded header and
@@ -79,8 +83,13 @@ internal static class IdTokenRules
 
         var hasAuthTime = claims.TryGetProperty("auth_time", out _);
         var authTime = Number(claims, "auth_time");
+        // prompt=login and max_age=0 ask for a new sign-in: the token says when it happened, and not before the request.
+        // max_age=0 is judged only that way, since measured from now a slow second factor would make a new sign-in look
+        // old. A larger max_age is measured from now, and with prompt=login both rules apply.
+        var newSignIn = expect.RequestedAt is not null || expect.MaxAgeSeconds == 0;
         if ((hasAuthTime && (authTime is null || authTime > now + skew)) ||
-            (expect.MaxAgeSeconds is { } maxAge && (authTime is null || now - authTime > maxAge + skew)))
+            (expect.MaxAgeSeconds is > 0 and var maxAge && (authTime is null || now - authTime > maxAge + skew)) ||
+            (newSignIn && (authTime is null || expect.RequestedAt is not { } requested || authTime < requested.ToUnixTimeSeconds() - skew)))
         {
             return "auth-time";
         }

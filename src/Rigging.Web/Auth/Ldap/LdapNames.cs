@@ -58,8 +58,8 @@ internal static class LdapNames
         return start == rdns.Count ? null : string.Join(',', rdns.Skip(start).Select(rdn => "DC=" + Rfc4514Value(rdn[0].Value)));
     }
 
-    // A value written back into a DN, with the characters RFC 4514 reserves escaped.
-    private static string Rfc4514Value(string value)
+    // A value written back into a DN, with the characters RFC 4514 reserves escaped. Internal for the profile's vectors.
+    internal static string Rfc4514Value(string value)
     {
         var builder = new StringBuilder(value.Length);
         for (var i = 0; i < value.Length; i++)

@@ -21,7 +21,7 @@ internal sealed record TokenExchange(
 }
 
 /// <summary>
-/// The <c>prompt=none</c> renewal contract of the OwnWaters sign-in profile 1.1 §2.7, as R3 implements it. Rigging sends
+/// The <c>prompt=none</c> renewal contract of the OwnWaters sign-in profile §2.7, as R3 implements it. Rigging sends
 /// <c>prompt=none</c>, <c>id_token_hint</c> (the last ID token for this person) and the provider's <c>acr_values</c>, and
 /// maps every answer to a <see cref="RenewalResult"/>: only <c>access_denied</c> from a provider that declares it follows
 /// rules 3 and 4 (<see cref="SignInProvider.DeniedMeansDeprovision"/>) is a "no"; server errors, timeouts and a missing
