@@ -113,7 +113,7 @@ public sealed class SideDoorTests
     [Fact]
     public async Task The_panel_shows_what_would_change_with_names_as_text_only()
     {
-        var app = Row("x", Inv.Container("<b>web</b>", ports: [Inv.Port("0.0.0.0", 80, 80)]));
+        var app = Row("x", Inv.Container("<b>web</b>", project: "x", service: "web", ports: [Inv.Port("0.0.0.0", 80, 80)]));
         await using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
 
@@ -124,7 +124,7 @@ public sealed class SideDoorTests
             }))).ToHtmlString());
 
         Assert.Contains("Side door open", html, StringComparison.Ordinal);
-        Assert.Contains("What closing it would change", html, StringComparison.Ordinal);
+        Assert.Contains("stops being published", html, StringComparison.Ordinal);
         Assert.Contains("&lt;b&gt;web&lt;/b&gt;", html, StringComparison.Ordinal);
         Assert.DoesNotContain("<b>web</b>", html, StringComparison.Ordinal);
         // Nothing to press: it changes nothing.
