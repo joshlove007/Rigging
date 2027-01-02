@@ -30,6 +30,7 @@ public sealed partial class StackOperationsTests
     private int _stepExit;
     private TimeSpan _updateLimit = TimeSpan.FromMinutes(90);
     private HealthState _stepHealth = HealthState.None;
+    private Func<string, bool>? _read;
 
     private static string Rendered() => $$$"""
         {
@@ -54,6 +55,7 @@ public sealed partial class StackOperationsTests
     private StackOperations Updater()
     {
         _compose ??= new FakeCompose(this);
+        _docker.Reading = key => _read?.Invoke(key);
         return new(new FakeOperations(() => _containers)
             {
                 Networks = [new(DefaultNetwork, "immich_default")],
@@ -64,6 +66,7 @@ public sealed partial class StackOperationsTests
                     _time.Advance(TimeSpan.FromSeconds(10));
                     _looking?.Invoke();
                 },
+                Read = key => _read?.Invoke(key) == true,
             }, _ => Task.FromResult(_arcane),
             new ProjectRegistry(_state, _store), _settings, _store, _alerts, _ => Task.FromResult(_probe), _time)
         {
@@ -858,6 +861,139 @@ public sealed partial class StackOperationsTests
         Assert.Equal((ContainerState.Running, "server-old"), (server.State, _docker.ImageOf(server.Id)));
     }
 
+    // From the first recreate on, every other answer to each question is a failure, or a container not read in full.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task A_read_that_fails_once_is_asked_again(bool partial, bool unhealthy)
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _newHealth = unhealthy ? HealthState.Unhealthy : HealthState.None;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var asked = new Dictionary<string, int>(StringComparer.Ordinal);
+        var missed = new List<string>();
+        _compose.Applying = () => _read = key =>
+        {
+            asked[key] = asked.GetValueOrDefault(key) + 1;
+            if (asked[key] % 2 == 0)
+            {
+                return false;
+            }
+
+            missed.Add(key.Split(':')[0]);
+            // Only a container's read can come back in part; the others fail either way.
+            return partial && (key == "list" || key.StartsWith("get:", StringComparison.Ordinal))
+                ? true
+                : throw new TimeoutException("slow");
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        // Only the way back asks about images once the containers are being changed.
+        Assert.Equal(unhealthy ? ["get", "id", "image", "list"] : ["get", "id", "list"], missed.Distinct().Order(StringComparer.Ordinal));
+        Assert.Equal(!unhealthy, done.Ok);
+        Assert.Equal(unhealthy ? 2 : 1, _compose.Applied.Count);
+        Assert.Contains(unhealthy ? "went back to the version before, which is up again" : "Updated ", done.Message, StringComparison.Ordinal);
+        Assert.Equal(unhealthy ? OldDigest : NewDigest, Immich().Services.Single(s => s.Name == "server").Digest);
+    }
+
+    // Docker stops answering some question at some point and never does again: nothing more is done to the containers.
+    [Theory]
+    [InlineData("list", false, false, 1, 0)]
+    [InlineData("id:", false, false, 1, 0)]
+    [InlineData("get:", false, false, 1, 0)]
+    // With the step already started, and then containers that only ever come back read in part.
+    [InlineData("get:", false, true, 1, 1)]
+    [InlineData("get:", true, false, 1, 0)]
+    [InlineData("list", true, false, 1, 0)]
+    public async Task Docker_not_answering_leaves_the_containers_as_they_are(string question, bool partial, bool afterStart, int applied, int starts)
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _stepEnds = false;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        _compose.Applying = () => _read = key => Silent(key, question, partial, !afterStart || _writes.Made.Count > 0);
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("left as they are", done.Message, StringComparison.Ordinal);
+        Assert.Equal(applied, _compose.Applied.Count);
+        Assert.Equal(starts, _writes.Made.Count);
+    }
+
+    [Fact]
+    public async Task Docker_not_answering_about_what_was_started_doesnt_roll_it_back()
+    {
+        var ops = await UpdatableAsync();
+        _newHealth = HealthState.Unhealthy;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        // The database is asked about before the start; the server only once it has started.
+        _compose!.Applying = () => _read = key => Silent(key, "get:", false, _writes.Made.Count > 0);
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("Docker still didn't say how immich-server is", done.Message, StringComparison.Ordinal);
+        Assert.Contains("left as they are", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose.Applied);
+        Assert.Equal(NewDigest, Immich().Services.Single(s => s.Name == "server").Digest);
+    }
+
+    // The way back reads too: its image before anything, then what it recreated and started.
+    [Theory]
+    [InlineData("image:", 1)]
+    [InlineData("list", 1)]
+    [InlineData("list", 2)]
+    [InlineData("get:", 2)]
+    public async Task Docker_not_answering_on_the_way_back_leaves_the_containers_as_they_are(string question, int applied)
+    {
+        var ops = await UpdatableAsync();
+        _newHealth = HealthState.Unhealthy;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var ups = 0;
+        var looked = false;
+        _compose!.Applying = () => ups++;
+        _read = key =>
+        {
+            // Once the new server has been seen unhealthy, or only once the way back has recreated.
+            looked |= ups == 1 && _writes.Made.Count > 0 && key == "get:" + IdOf("server");
+            return Silent(key, question, false, applied == 2 ? ups == 2 : looked && !key.StartsWith("get:", StringComparison.Ordinal));
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("is unhealthy. Rigging couldn't finish going back", done.Message, StringComparison.Ordinal);
+        Assert.Contains("left as they are", done.Message, StringComparison.Ordinal);
+        Assert.Equal(applied, _compose.Applied.Count);
+    }
+
+    // Fails every read that starts with the question, or answers it in part. The clock moves, so waits run out.
+    private bool Silent(string key, string question, bool partial, bool now)
+    {
+        if (!now || !key.StartsWith(question, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        _time.Advance(TimeSpan.FromSeconds(10));
+        return partial ? true : throw new HttpRequestException("gone");
+    }
+
+    [Fact]
+    public void A_step_something_needs_started_isnt_optional()
+    {
+        static RenderedService Service(string name, params Dependency[] needs) => new(name, "x", [], 1, needs);
+        var optional = Service("app", new Dependency("migrate", Dependency.Completed, Required: false));
+
+        Assert.True(new ProjectModel([Service("migrate"), optional]).IsOptional("migrate"));
+        foreach (var condition in new[] { Dependency.Started, Dependency.Healthy })
+        {
+            Assert.False(new ProjectModel([Service("migrate"), optional, Service("proxy", new Dependency("migrate", condition))])
+                .IsOptional("migrate"));
+        }
+    }
+
     // The server on this image restarts again between any two looks.
     private void KeepsRestarting(string image)
     {
@@ -1263,6 +1399,8 @@ public sealed partial class StackOperationsTests
             Assert.False(envFiles);
             Assert.Equal(["--no-start", "--no-deps", "--pull", "never", "--no-build", "--force-recreate"],
                 arguments.SkipWhile(a => a != "--no-start").Take(6));
+            // Service names come after "--", so one starting with "-" isn't read as an option.
+            Assert.Equal("--", arguments.SkipWhile(a => a != "--force-recreate").ElementAt(1));
             Assert.Equal("-", arguments[arguments.ToList().IndexOf("-f") + 1]);
             Applied.Add(input!);
             Applying?.Invoke();
@@ -1271,7 +1409,7 @@ public sealed partial class StackOperationsTests
                 return Task.FromResult(new ComposeResult(false, "", "no"));
             }
 
-            var services = arguments.SkipWhile(a => a != "--force-recreate").Skip(1).ToArray();
+            var services = arguments.SkipWhile(a => a != "--").Skip(1).ToArray();
             Recreated.Add(services);
             var doc = JsonNode.Parse(input!)!;
             foreach (var service in services)
@@ -1307,6 +1445,7 @@ public sealed partial class StackOperationsTests
         public List<(string Repository, string Digest)> Pulled { get; } = [];
         public WriteAnswer PullAnswer { get; set; } = new(WriteOutcome.Done);
         public Action? Pulling { get; set; }
+        public Action<string>? Reading { get; set; }
 
         public void Has(string id, string repository, string digest)
         {
@@ -1327,11 +1466,17 @@ public sealed partial class StackOperationsTests
 
         public Task<Version?> ApiVersionAsync(CancellationToken ct) => Task.FromResult<Version?>(new Version(1, 47));
 
-        public Task<string?> ContainerImageIdAsync(string containerId, CancellationToken ct) =>
-            Task.FromResult(_containers.GetValueOrDefault(containerId));
+        public Task<string?> ContainerImageIdAsync(string containerId, CancellationToken ct)
+        {
+            Reading?.Invoke("id:" + containerId);
+            return Task.FromResult(_containers.GetValueOrDefault(containerId));
+        }
 
-        public Task<LocalImage?> ImageAsync(string idOrReference, CancellationToken ct) =>
-            Task.FromResult(_local.GetValueOrDefault(idOrReference));
+        public Task<LocalImage?> ImageAsync(string idOrReference, CancellationToken ct)
+        {
+            Reading?.Invoke("image:" + idOrReference);
+            return Task.FromResult(_local.GetValueOrDefault(idOrReference));
+        }
 
         public Task<WriteAnswer> PullAsync(string repository, string digest, RegistryLogin? login, CancellationToken ct)
         {

@@ -15,7 +15,8 @@ namespace Rigging.Agent.Stacks;
 /// share their network. What needs what, and which services are steps that finish, comes from that checked result
 /// (<see cref="ProjectModel"/>), never from what the old containers say. No named volume or network is made, and none is removed (a new image's own <c>VOLUME</c> gets an
 /// unnamed one). Writes and the separate updates switch must both be on.
-/// If what it started doesn't come up healthy, it goes back to the digests before.
+/// If what it started doesn't come up healthy, it goes back to the digests before. Once containers are being changed, a
+/// read Docker doesn't answer in full says nothing about them: it's asked again, and with no answer in time they're left.
 /// </summary>
 internal sealed partial class StackOperations
 {
@@ -65,7 +66,8 @@ internal sealed partial class StackOperations
     /// <param name="Started">A new container was started, so the new version may have run.</param>
     /// <param name="Untouched">Every container is still there and as it was: there's nothing to go back from.</param>
     /// <param name="Starting">Nothing failed: a health check simply hasn't decided yet.</param>
-    private sealed record Failure(string Why, bool Started, bool Untouched = false, bool Starting = false);
+    /// <param name="Unknown">Docker didn't say how things are, so nothing more is done to the containers.</param>
+    private sealed record Failure(string Why, bool Started, bool Untouched = false, bool Starting = false, bool Unknown = false);
 
     public async Task<StackReply> UpdateAsync(string op, StackArgs args, CancellationToken ct)
     {
@@ -620,7 +622,7 @@ internal sealed partial class StackOperations
         {
             steps.Add(args.KeepOnFailure
                 ? "If they don't come up healthy, they're left as they are for you to look at: you said the new version changes its data."
-                : $"Watches them until each is healthy, or, with no health check, has stayed up for {HealthSettle.TotalSeconds:0} seconds. If one turns unhealthy, stops or keeps restarting before then, or isn't up after {HealthWait.TotalMinutes:0} minutes, they go back to the version before. One whose health check is still starting by then is left running: it may be changing its data.");
+                : $"Watches them until each is healthy, or, with no health check, has stayed up for {HealthSettle.TotalSeconds:0} seconds. If one turns unhealthy, stops or keeps restarting before then, or isn't up after {HealthWait.TotalMinutes:0} minutes, they go back to the version before. One whose health check is still starting by then is left running: it may be changing its data. They're also left as they are if Docker doesn't say how they are.");
         }
 
         // Compose would restart these too. Left alone, as only what's recreated is touched.
@@ -778,6 +780,12 @@ internal sealed partial class StackOperations
                 throw new AgentRefusal(failure.Why + " Nothing was changed.");
             }
 
+            // Going back would recreate containers nobody can see, one changing its data among them.
+            if (failure.Unknown)
+            {
+                throw new AgentRefusal($"{failure.Why} The containers are left as they are, and some may be stopped. Look at the app on the host.");
+            }
+
             if (failure.Started && (keepOnFailure || failure.Starting))
             {
                 throw new AgentRefusal($"{failure.Why} The new containers are left as they are{(keepOnFailure ? ", as asked" : "")}. Rigging can take it back from the app's page; back up first if the new version changed its data.");
@@ -785,13 +793,26 @@ internal sealed partial class StackOperations
 
             // Back to the digests before. The old images are still here: Rigging removes none.
             Record("rollback", [.. update.Swaps.Select(s => s.Service)], null);
-            var old = await PullAsync(update, toNew: false, Record, project, ct);
-            var back = await RecreateAsync(Config(update, project, toNew: false, plan.Hash, networks), update, toNew: false, old, Record, SentBack, [], project, ct);
+            Failure? back;
+            try
+            {
+                var old = await PullAsync(update, toNew: false, Record, project, ct);
+                back = await RecreateAsync(Config(update, project, toNew: false, plan.Hash, networks), update, toNew: false, old, Record, SentBack, [], project, ct);
+            }
+            catch (Exception e) when (Unanswered(e))
+            {
+                back = new("Docker didn't answer.", false, Unknown: true);
+            }
+
             result = back is null or { Starting: true } ? "rolled back" : "failed";
-            throw new AgentRefusal(back is null or { Starting: true }
+            throw new AgentRefusal(back switch
+            {
                 // One still at work says what that is: the app itself may not have been started yet.
-                ? $"{failure.Why} Rigging went back to the version before{(back is null ? ", which is up again." : $". {back.Why}")}"
-                : $"{failure.Why} Going back to the version before didn't work either: {back.Why} Look at the app on the host.");
+                null => $"{failure.Why} Rigging went back to the version before, which is up again.",
+                { Starting: true } => $"{failure.Why} Rigging went back to the version before. {back.Why}",
+                { Unknown: true } => $"{failure.Why} Rigging couldn't finish going back to the version before. {back.Why} The containers are left as they are, and some may be stopped. Look at the app on the host.",
+                _ => $"{failure.Why} Going back to the version before didn't work either: {back.Why} Look at the app on the host.",
+            });
         }
         catch (AgentRefusal e)
         {
@@ -890,7 +911,7 @@ internal sealed partial class StackOperations
             var digest = toNew ? swap.To : swap.From;
             var repository = ProtectedImages.Repository(swap.Image);
             var reference = repository + "@" + digest;
-            var image = await Docker!.ImageAsync(reference, ct);
+            var image = await AskAsync(() => Docker!.ImageAsync(reference, ct), ct);
             if (image is null)
             {
                 StopIfUpdateWithdrawn(project);
@@ -906,7 +927,7 @@ internal sealed partial class StackOperations
                         : $"Docker couldn't pull the image for {swap.Service}; the agent's journal has what it said.");
                 }
 
-                image = await Docker!.ImageAsync(reference, ct);
+                image = await AskAsync(() => Docker!.ImageAsync(reference, ct), ct);
             }
 
             // The digest must be one this repository's image is known by: not just an image that happens to answer.
@@ -937,7 +958,8 @@ internal sealed partial class StackOperations
             }
 
             StopIfUpdateWithdrawn(project);
-            var was = ProjectContainers(await operations.InventoryListAsync(ct), project).ToDictionary(c => c.Id, Runs, StringComparer.Ordinal);
+            var was = ProjectContainers(await AskAsync(() => operations.InventoryListAsync(ct), ct), project)
+                .ToDictionary(c => c.Id, Runs, StringComparer.Ordinal);
             var services = update.Swaps.Select(s => s.Service).ToList();
             foreach (var c in update.Swaps.SelectMany(s => s.Old))
             {
@@ -947,10 +969,12 @@ internal sealed partial class StackOperations
 
             var made = await Compose!.RunAsync(
                 ["--project-name", project, "--project-directory", update.Directory, "-f", "-", "up",
-                    "--no-start", "--no-deps", "--pull", "never", "--no-build", "--force-recreate", .. services],
+                    "--no-start", "--no-deps", "--pull", "never", "--no-build", "--force-recreate", "--", .. services],
                 target.Json, envFiles: false, ct);
             record("step-end", services, made.Ok ? "Done" : "Failed");
-            var containers = ProjectContainers(await operations.InventoryListAsync(ct), project);
+            // After a failed run only which containers there are and run matters; going on needs each one read in full.
+            var containers = ProjectContainers(await AskAsync(() => operations.InventoryListAsync(ct), ct,
+                listed => !made.Ok || ProjectContainers(listed, project).All(c => c.Inspected)), project);
             if (!made.Ok)
             {
                 var same = containers.Count == was.Count && containers.All(c => was.TryGetValue(c.Id, out var ran) && ran == Runs(c));
@@ -969,7 +993,7 @@ internal sealed partial class StackOperations
                 foreach (var c in mine)
                 {
                     // Never started unless it's on the image the plan named.
-                    if (await Docker!.ContainerImageIdAsync(c.Id, ct) != imageIds[swap.Service])
+                    if (await AskAsync(() => Docker!.ContainerImageIdAsync(c.Id, ct), ct) != imageIds[swap.Service])
                     {
                         return new($"The new container for {swap.Service} isn't on the image asked for.", false);
                     }
@@ -1038,9 +1062,9 @@ internal sealed partial class StackOperations
 
             return await HealthAsync(watched, warnings, ct);
         }
-        catch (Exception e) when (e is HttpRequestException or TimeoutException or InvalidDataException or JsonException)
+        catch (Exception e) when (Unanswered(e))
         {
-            return new("Docker stopped answering.", startedAny);
+            return new("Docker didn't say how the containers are.", startedAny, Unknown: true);
         }
     }
 
@@ -1144,7 +1168,19 @@ internal sealed partial class StackOperations
                 var last = (Restarts: 0, At: time.GetUtcNow());
                 while (true)
                 {
-                    var needed = await operations.InventoryGetAsync(id, ct);
+                    var (known, needed) = await LookAtAsync(id, ct);
+                    if (!known)
+                    {
+                        // Not even an optional one is passed over: it may be at work, and so may what's beside it.
+                        if (time.GetUtcNow() >= until)
+                        {
+                            return new($"Docker didn't say how {service} is, so {target.Name} wasn't started.", started, Unknown: true);
+                        }
+
+                        await Task.Delay(DependencyPoll, ct);
+                        continue;
+                    }
+
                     var restarts = needed?.Runtime?.RestartCount ?? 0;
                     if (restarts != last.Restarts)
                     {
@@ -1203,12 +1239,22 @@ internal sealed partial class StackOperations
         var since = new Dictionary<string, (DateTimeOffset At, int Restarts)>(StringComparer.Ordinal);
         var passed = new HashSet<string>(StringComparer.Ordinal);
         var undecided = new HashSet<string>(StringComparer.Ordinal);
+        var unseen = new HashSet<string>(StringComparer.Ordinal);
         while (true)
         {
             undecided.Clear();
+            unseen.Clear();
             foreach (var (id, (name, step, optional)) in waiting.ToList())
             {
-                var c = await operations.InventoryGetAsync(id, ct);
+                var (known, c) = await LookAtAsync(id, ct);
+                if (!known)
+                {
+                    // Not passed until it's seen again. Since when it has run stands: the restart count will tell.
+                    unseen.Add(id);
+                    passed.Remove(id);
+                    continue;
+                }
+
                 if (c is null && optional)
                 {
                     warnings.Add($"{name} is gone; the compose files say the rest can do without it.");
@@ -1301,8 +1347,14 @@ internal sealed partial class StackOperations
                 var held = late.Where(w => !w.Value.Optional).ToList();
                 if (held.Count == 0)
                 {
-                    warnings.AddRange(late.Select(w => $"{w.Value.Name} didn't finish; the compose files say the rest can do without it."));
+                    warnings.AddRange(late.Select(w => $"{(unseen.Contains(w.Key) ? $"Docker didn't say how {w.Value.Name} is" : $"{w.Value.Name} didn't finish")}; the compose files say the rest can do without it."));
                     return null;
+                }
+
+                // One there's no answer about, optional or not, may be changing data: going back could cut it off.
+                if (late.Where(w => unseen.Contains(w.Key)).Select(w => w.Value.Name).ToList() is { Count: > 0 } silent)
+                {
+                    return new($"After {HealthWait.TotalMinutes:0} minutes Docker still didn't say how {string.Join(", ", silent)} {(silent.Count == 1 ? "is" : "are")}.", true, Unknown: true);
                 }
 
                 var names = string.Join(", ", held.Select(w => w.Value.Name));
@@ -1312,6 +1364,53 @@ internal sealed partial class StackOperations
             }
 
             await Task.Delay(DependencyPoll, ct);
+        }
+    }
+
+    // What a read throws when Docker doesn't answer it, or answers with nothing usable.
+    private static bool Unanswered(Exception e) => e is HttpRequestException or TimeoutException or InvalidDataException or JsonException;
+
+    // For a read outside a wait: asked again until Docker answers, for as long as the health watch would run. An answer
+    // that isn't whole counts as none.
+    private async Task<T> AskAsync<T>(Func<Task<T>> read, CancellationToken ct, Func<T, bool>? whole = null)
+    {
+        var until = time.GetUtcNow() + HealthWait;
+        while (true)
+        {
+            try
+            {
+                var answer = await read();
+                if (whole?.Invoke(answer) != false)
+                {
+                    return answer;
+                }
+            }
+            catch (Exception e) when (Unanswered(e))
+            {
+                // Asked again below.
+            }
+
+            if (time.GetUtcNow() >= until)
+            {
+                throw new TimeoutException("Docker didn't answer.");
+            }
+
+            await Task.Delay(DependencyPoll, ct);
+        }
+    }
+
+    // Not known when the read failed or the container couldn't be inspected in full: neither says how it is. Known and
+    // null means there's no such container.
+    private async Task<(bool Known, ContainerInfo? Container)> LookAtAsync(string id, CancellationToken ct)
+    {
+        try
+        {
+            var container = await operations.InventoryGetAsync(id, ct);
+            return (container is not { Inspected: false }, container);
+        }
+        catch (Exception e) when (Unanswered(e))
+        {
+            return (false, null);
         }
     }
 

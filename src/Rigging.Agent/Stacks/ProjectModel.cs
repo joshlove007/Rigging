@@ -26,9 +26,12 @@ internal sealed class ProjectModel(IReadOnlyList<RenderedService> services)
     public bool IsStep(string service) =>
         services.Any(s => s.Needs.Any(n => n.Service == service && n.Condition == Dependency.Completed));
 
-    /// <summary>A step everything waiting for says it can do without ("required: false").</summary>
+    /// <summary>
+    /// A step that everything needing it, whether to have ended, started or be healthy, says it can do without
+    /// ("required: false").
+    /// </summary>
     public bool IsOptional(string service) => IsStep(service) &&
-        !services.Any(s => s.Needs.Any(n => n.Service == service && n.Condition == Dependency.Completed && n.Required));
+        !services.Any(s => s.Needs.Any(n => n.Service == service && n.Required));
 
     /// <summary>The steps that have to finish before this one starts, and before those, and so on.</summary>
     public IReadOnlySet<string> StepsBefore(string service)
