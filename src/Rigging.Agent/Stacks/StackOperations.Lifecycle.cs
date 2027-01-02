@@ -67,7 +67,12 @@ internal sealed partial class StackOperations
         }
     }
 
-    private sealed record Issued(string Op, string Project, string? Service, DateTimeOffset ExpiresAt);
+    /// <param name="Update">For apply and rollback: the digests the plan chose, so approving it doesn't ask again.</param>
+    private sealed record Issued(string Op, string Project, string? Service, DateTimeOffset ExpiresAt, Chosen? Update = null);
+
+    private sealed record Gate(
+        RegistryEntry Entry, HostControlSettings.State State, InventorySnapshot Inventory, IReadOnlyList<ContainerInfo> Containers,
+        (IReadOnlySet<string>? Names, string? Problem) Arcane);
 
     /// <summary>A service this one needs healthy or finished first, by the containers it has now.</summary>
     private sealed record Wait(string Service, string Condition, IReadOnlyList<string> Ids);
@@ -90,86 +95,20 @@ internal sealed partial class StackOperations
         };
         var project = args.Project;
 
-        // A refused write is journalled and, unless the plan only ran out, told to the alert target: once per reason and
-        // project in 10 minutes, so a flood of requests can't fill the journal or bury the alerts.
-        StackReply Refuse(string code, string message, StackPlan? next = null)
-        {
-            // A name that isn't in the registry is the sender's own choice, so those count as one.
-            var key = code is StackCodes.NotAdopted or StackCodes.RegistryDamaged ? code : code + " " + project;
-            if (args.Plan is { } hash && FirstLately(key))
-            {
-                TryJournal(new(time.GetUtcNow(), "refused", hash, op, project, Result: code));
-                if (code != StackCodes.Expired)
-                {
-                    alerts.Send(new AgentAlert("change refused", $"Rigging refused to {verb} {project} on this host: {message}"));
-                }
-            }
-
-            return new(false, message, code, next);
-        }
+        StackReply Refuse(string code, string message, StackPlan? next = null) => Refusal(op, verb, args, code, message, next);
 
         if (!CanWrite)
         {
             return Refuse(StackCodes.NotAllowed, "This agent can't change containers.");
         }
 
-        if (registry.Read().Problem is { } damaged)
+        var (gate, refused) = await GateAsync(op, verb, args, ct);
+        if (gate is null)
         {
-            return Refuse(StackCodes.RegistryDamaged, damaged);
+            return refused!;
         }
 
-        if (registry.Find(project) is not { } entry)
-        {
-            return Refuse(StackCodes.NotAdopted, $"{project} isn't adopted. Adopt it first.");
-        }
-
-        var state = settings.Current();
-        if (!state.WritesOn)
-        {
-            return Refuse(StackCodes.WritesOff, "Rigging doesn't change containers on this host. Turn it on in Settings > Container managers.");
-        }
-
-        if (!alerts.IsWorking)
-        {
-            return Refuse(StackCodes.WritesOff, $"This host has no working alert target, so Rigging won't change containers. Set one up in {AgentAlertWords.Where}.");
-        }
-
-        var inventory = await operations.InventoryListAsync(ct);
-        var arcaneProjects = await ArcaneNamesAsync(ct);
-        if (arcaneProjects.Problem is { } arcaneProblem)
-        {
-            return Refuse(StackCodes.NotAllowed, $"Arcane is set up but couldn't be asked about its projects ({arcaneProblem})");
-        }
-
-        if (arcaneProjects.Names?.Contains(project) == true)
-        {
-            MarkNeedsALook(project);
-            return Refuse(StackCodes.ExecutorIsArcane, $"Arcane lists {project} now, so Arcane does its changes.");
-        }
-
-        if (entry.Executor != StackExecutors.Agent)
-        {
-            return Refuse(StackCodes.BasisMoved, $"{project} needs a look: Arcane listed it. Accept the changes on its app page to have Rigging run it again.");
-        }
-
-        var containers = ProjectContainers(inventory, project);
-        if (containers.Any(c => ProtectedImages.IsProtected(c.Image.Reference, state.Protected))
-            || entry.Services.Any(s => ProtectedImages.IsProtected(s.Repository, state.Protected)))
-        {
-            return Refuse(StackCodes.Protected, $"{project} has a protected app in it, so Rigging won't change it.");
-        }
-
-        var candidate = Consider(project, inventory, arcaneProjects, state);
-        if (candidate.Entry is null)
-        {
-            return Refuse(StackCodes.NotAllowed, $"Rigging can't {verb} {project}: {string.Join(" ", candidate.Problems)}");
-        }
-
-        if (Changes(entry, candidate.Entry) is { Count: > 0 } changes)
-        {
-            return Refuse(StackCodes.BasisMoved,
-                $"{project} changed since it was adopted ({string.Join("; ", changes)}). Accept the changes on its app page, or leave it.");
-        }
+        var (entry, state, inventory, containers, _) = gate;
 
         if (write == ContainerWrite.Remove && args.Service is not null)
         {
@@ -295,6 +234,93 @@ internal sealed partial class StackOperations
                 }
             }
         }
+    }
+
+    // What every change needs first, whatever it does: writes on, a working alert target, an adopted project that
+    // Arcane doesn't run, that isn't protected and is still as it was adopted.
+    private async Task<(Gate? Gate, StackReply? Refused)> GateAsync(string op, string verb, StackArgs args, CancellationToken ct)
+    {
+        var project = args.Project;
+        (Gate?, StackReply?) Refuse(string code, string message) => (null, Refusal(op, verb, args, code, message));
+
+        if (registry.Read().Problem is { } damaged)
+        {
+            return Refuse(StackCodes.RegistryDamaged, damaged);
+        }
+
+        if (registry.Find(project) is not { } entry)
+        {
+            return Refuse(StackCodes.NotAdopted, $"{project} isn't adopted. Adopt it first.");
+        }
+
+        var state = settings.Current();
+        if (!state.WritesOn)
+        {
+            return Refuse(StackCodes.WritesOff, "Rigging doesn't change containers on this host. Turn it on in Settings > Container managers.");
+        }
+
+        if (!alerts.IsWorking)
+        {
+            return Refuse(StackCodes.WritesOff, $"This host has no working alert target, so Rigging won't change containers. Set one up in {AgentAlertWords.Where}.");
+        }
+
+        var inventory = await operations.InventoryListAsync(ct);
+        var arcaneProjects = await ArcaneNamesAsync(ct);
+        if (arcaneProjects.Problem is { } arcaneProblem)
+        {
+            return Refuse(StackCodes.NotAllowed, $"Arcane is set up but couldn't be asked about its projects ({arcaneProblem})");
+        }
+
+        if (arcaneProjects.Names?.Contains(project) == true)
+        {
+            MarkNeedsALook(project);
+            return Refuse(StackCodes.ExecutorIsArcane, $"Arcane lists {project} now, so Arcane does its changes.");
+        }
+
+        if (entry.Executor != StackExecutors.Agent)
+        {
+            return Refuse(StackCodes.BasisMoved, $"{project} needs a look: Arcane listed it. Accept the changes on its app page to have Rigging run it again.");
+        }
+
+        var containers = ProjectContainers(inventory, project);
+        if (containers.Any(c => ProtectedImages.IsProtected(c.Image.Reference, state.Protected))
+            || entry.Services.Any(s => ProtectedImages.IsProtected(s.Repository, state.Protected)))
+        {
+            return Refuse(StackCodes.Protected, $"{project} has a protected app in it, so Rigging won't change it.");
+        }
+
+        var candidate = Consider(project, inventory, arcaneProjects, state);
+        if (candidate.Entry is null)
+        {
+            return Refuse(StackCodes.NotAllowed, $"Rigging can't {verb} {project}: {string.Join(" ", candidate.Problems)}");
+        }
+
+        if (Changes(entry, candidate.Entry) is { Count: > 0 } changes)
+        {
+            return Refuse(StackCodes.BasisMoved,
+                $"{project} changed since it was adopted ({string.Join("; ", changes)}). Accept the changes on its app page, or leave it.");
+        }
+
+        return (new Gate(entry, state, inventory, containers, arcaneProjects), null);
+    }
+
+    // A refused write is journalled and, unless the plan only ran out, told to the alert target: once per reason and
+    // project in 10 minutes, so a flood of requests can't fill the journal or bury the alerts.
+    private StackReply Refusal(string op, string verb, StackArgs args, string code, string message, StackPlan? next = null)
+    {
+        var project = args.Project;
+        // A name that isn't in the registry is the sender's own choice, so those count as one.
+        var key = code is StackCodes.NotAdopted or StackCodes.RegistryDamaged ? code : code + " " + project;
+        if (args.Plan is { } hash && FirstLately(key))
+        {
+            TryJournal(new(time.GetUtcNow(), "refused", hash, op, project, Result: code));
+            if (code != StackCodes.Expired)
+            {
+                alerts.Send(new AgentAlert("change refused", $"Rigging refused to {verb} {project} on this host: {message}"));
+            }
+        }
+
+        return new(false, message, code, next);
     }
 
     private async Task<string> RunAsync(

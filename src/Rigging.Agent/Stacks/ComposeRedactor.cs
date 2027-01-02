@@ -557,11 +557,8 @@ internal static partial class ComposeRedactor
             // "-u name:password" is curl's. Elsewhere "-u" is who to run as.
             var curl = split.Exists(w => w.EndsWith("curl", StringComparison.Ordinal));
             Scan(split);
-            // In a list, an argument is one item, spaces and all.
-            if (words.Count > 1)
-            {
-                Scan([.. words.Select(w => w.Trim('"', '\''))]);
-            }
+            // In a list, an argument is one item, spaces and all, even when it's the only one.
+            Scan([.. words.Select(w => w.Trim('"', '\''))]);
 
             void Scan(List<string> parts)
             {

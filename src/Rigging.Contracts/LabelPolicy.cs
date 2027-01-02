@@ -25,6 +25,8 @@ public static partial class LabelPolicy
         ["io.rigging.managed"] = v => v == "true",
         ["io.rigging.app"] = v => RiggingAppId().IsMatch(v),
         ["io.rigging.plan"] = v => PlanHash().IsMatch(v),
+        // The compose files of a container Rigging recreated: Compose itself only records "-" for those.
+        ["io.rigging.files"] = IsSafePathList,
     };
 
     public static IReadOnlyCollection<string> AllowedKeys => Checks.Keys;

@@ -81,6 +81,17 @@ internal sealed class WriteBudget
         }
     }
 
+    /// <summary>
+    /// A write that nothing was taken for (going back after a failed update): never refused, but it counts.
+    /// </summary>
+    public void SentUntaken()
+    {
+        lock (_gate)
+        {
+            _sent.Add(_time.GetUtcNow());
+        }
+    }
+
     /// <summary>Hands back writes that were taken and never sent.</summary>
     public void Return(int writes)
     {

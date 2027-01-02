@@ -1,0 +1,973 @@
+using System.Text;
+using System.Text.Json;
+using Rigging.Agent.Alerts;
+using Rigging.Agent.Docker;
+using Rigging.Agent.Inventory;
+using Rigging.Contracts;
+
+namespace Rigging.Agent.Stacks;
+
+/// <summary>
+/// <c>stack.apply</c> and <c>stack.rollback</c> (docs/design-host-control.md A.1, A.6): recreate an adopted project's
+/// services on another digest of the same image. The control plane names the project; the agent picks the digest (what
+/// the compose file's tag points at, or the one it kept from before), renders the project with the bundled Compose,
+/// checks the result, and gives Compose exactly that. Only services whose image changes are recreated, with those that
+/// share their network. No volume or network is made or removed. Writes and the separate updates switch must both be on.
+/// If what it started doesn't come up healthy, it goes back to the digests before.
+/// </summary>
+internal sealed partial class StackOperations
+{
+    /// <summary>How long the new containers have to come up.</summary>
+    public static readonly TimeSpan HealthWait = TimeSpan.FromMinutes(3);
+
+    /// <summary>How long one with no health check has to stay up.</summary>
+    public static readonly TimeSpan HealthSettle = TimeSpan.FromSeconds(60);
+
+    private static readonly TimeSpan UpdateJobLimit = TimeSpan.FromMinutes(90);
+
+    // The first Engine API that takes all of a container's networks when it's created; before it, each needs a connect call.
+    private static readonly Version ManyNetworks = new(1, 44);
+
+    /// <summary>The bundled Compose, and what updating asks Docker; without them and a registry, no updates.</summary>
+    internal IComposeRunner? Compose { get; init; }
+
+    internal IUpdateDocker? Docker { get; init; }
+
+    internal RegistryChecker? Registries { get; init; }
+
+    internal Func<string, RegistryLogin?>? RegistryLogins { get; init; }
+
+    /// <summary>For the <c>io.rigging.host</c> label.</summary>
+    internal string? HostId { get; init; }
+
+    public bool CanUpdate => CanWrite && Compose is not null && Docker is not null && Registries is not null;
+
+    /// <summary>The digest each service was to get, as the plan chose it.</summary>
+    private sealed record Chosen(IReadOnlyDictionary<string, string> Digests, bool KeepOnFailure);
+
+    /// <summary>One service to recreate: its image as the files name it, and the digests it goes from and to.</summary>
+    private sealed record Swap(string Service, string Image, string From, string To, IReadOnlyList<ContainerInfo> Old);
+
+    private sealed record Update(
+        string Op, string Directory, IReadOnlyList<string> Files, string Rendered, IReadOnlyList<Swap> Swaps, RegistryEntry Entry)
+    {
+        // The rendered config holds the project's settings, secrets among them.
+        public override string ToString() => nameof(Update);
+    }
+
+    private sealed record Prepared(Update? Update, StackPlan? Plan, Chosen? Chosen, string? Code, string Message);
+
+    /// <param name="Started">A new container was started, so the new version may have run.</param>
+    /// <param name="Untouched">Every container is still there and as it was: there's nothing to go back from.</param>
+    /// <param name="Starting">Nothing failed: a health check simply hasn't decided yet.</param>
+    private sealed record Failure(string Why, bool Started, bool Untouched = false, bool Starting = false);
+
+    public async Task<StackReply> UpdateAsync(string op, StackArgs args, CancellationToken ct)
+    {
+        var rollback = op switch
+        {
+            AgentOps.StackApply => false,
+            AgentOps.StackRollback => true,
+            _ => throw new ArgumentOutOfRangeException(nameof(op)),
+        };
+        var verb = rollback ? "roll back" : "update";
+        var project = args.Project;
+        StackReply Refuse(string code, string message, StackPlan? next = null) => Refusal(op, verb, args, code, message, next);
+
+        if (!CanUpdate)
+        {
+            return Refuse(StackCodes.NotAllowed, "This agent can't update apps.");
+        }
+
+        var (gate, refused) = await GateAsync(op, verb, args, ct);
+        if (gate is null)
+        {
+            return refused!;
+        }
+
+        if (!gate.State.UpdatesOn)
+        {
+            return Refuse(StackCodes.WritesOff, "Rigging doesn't update apps on this host. Turn updates on in Settings > Container managers.");
+        }
+
+        if (args.Service is not null && gate.Entry.Services.All(s => s.Name != args.Service))
+        {
+            return Refuse(StackCodes.NotAllowed, $"{project} has no service {args.Service}.");
+        }
+
+        var now = time.GetUtcNow();
+        Issued? issued = null;
+        if (args.Plan is not null)
+        {
+            lock (_planGate)
+            {
+                _issued.TryGetValue(args.Plan, out issued);
+            }
+
+            if (issued is not { Update: not null } || issued.Op != op || issued.Project != project || issued.Service != args.Service
+                || now >= issued.ExpiresAt || issued.Update.KeepOnFailure != args.KeepOnFailure)
+            {
+                issued = null;
+            }
+        }
+
+        // Approving uses the digests the admin was shown: a registry that moved on meanwhile changes nothing here.
+        var prepared = await PrepareAsync(op, args, gate, issued?.Update, ct);
+        if (prepared.Update is not { } update || prepared.Plan is not { } plan)
+        {
+            return prepared.Code is { } code ? Refuse(code, prepared.Message) : new(true, prepared.Message);
+        }
+
+        void IssueThis() => Issue(plan.Hash, new(op, project, args.Service, now + PlanLifetime, prepared.Chosen));
+        if (args.Plan is null)
+        {
+            IssueThis();
+            return new(true, "Here's the plan.", Plan: plan);
+        }
+
+        if (issued is null)
+        {
+            IssueThis();
+            return Refuse(StackCodes.Expired, "That plan has expired. Look at the new one.", plan);
+        }
+
+        if (args.Plan != plan.Hash)
+        {
+            IssueThis();
+            return Refuse(StackCodes.BasisMoved, $"{project} changed since the plan was made. Look at the new plan.", plan);
+        }
+
+        if (plan.NeedsAnyway && !args.Anyway)
+        {
+            return new(false, $"Updating {project} would lose files its containers keep outside their volumes. Approve it with \"Update anyway\" if that's fine.",
+                StackCodes.NotAllowed, plan);
+        }
+
+        lock (_planGate)
+        {
+            if (!_busy.Add(project))
+            {
+                return new(false, $"Another change to {project} is still running. Try again when it's done.", StackCodes.NotAllowed);
+            }
+
+            _issued.Remove(args.Plan);
+        }
+
+        var started = false;
+        try
+        {
+            // A recreate and a start for each container.
+            var writes = 2 * update.Swaps.Sum(s => s.Old.Count);
+            if (!Budget.TryTake(writes))
+            {
+                return Refuse(StackCodes.RateLimited,
+                    $"Too many changes: this host allows {WriteBudget.Limit} in {WriteBudget.Window.TotalMinutes:0} minutes, and this takes {writes}. Try again later, or update one service at a time.");
+            }
+
+            var by = string.IsNullOrWhiteSpace(args.By) ? "" : $", asked by {ReadCommands.TerminalSafe(args.By)}";
+            var job = Jobs!.Start($"{op} {project} {plan.Hash[..8]}", null, UpdateJobLimit,
+                stop => RunUpdateAsync(plan, update, writes, args.KeepOnFailure, by, stop));
+            started = true;
+            var result = await Jobs.WaitAsync(job.Id!, TimeSpan.FromSeconds(5), ct);
+            return new(result.State != JobStates.Failed,
+                result.Message ?? $"{(rollback ? "Rolling back" : "Updating")} {project}…", null, plan, job.Id);
+        }
+        finally
+        {
+            if (!started)
+            {
+                lock (_planGate)
+                {
+                    _busy.Remove(project);
+                }
+            }
+        }
+    }
+
+    // Everything the plan is made from: nothing here changes anything, on the host or in the registry.
+    private async Task<Prepared> PrepareAsync(string op, StackArgs args, Gate gate, Chosen? chosen, CancellationToken ct)
+    {
+        var (entry, state, inventory, containers, arcaneProjects) = gate;
+        var project = args.Project;
+        var rollback = op == AgentOps.StackRollback;
+        var verb = rollback ? "roll back" : "update";
+        Prepared No(string message, string code = StackCodes.NotAllowed) => new(null, null, null, code, message);
+        Prepared Nothing(string message) => new(null, null, null, null, message);
+        var cant = $"Rigging can't {verb} {project}: ";
+        var moved = $"{project} changed since the plan was made. Ask for a new one.";
+
+        var files = containers.Count == 0 ? [] : containers[0].Compose!.ConfigFiles;
+        var directory = containers.Count == 0 ? null : containers[0].Compose!.WorkingDir;
+        if (files.Count == 0 || directory is null || !containers.All(c => c.Compose!.WorkingDir == directory && c.Compose.ConfigFiles.SequenceEqual(files, StringComparer.Ordinal)))
+        {
+            return No(cant + "its containers weren't all made from the same compose files. Run docker compose up once, then accept the changes.");
+        }
+
+        var tracked = entry.Files.Where(f => f.Hash.Length > 0).Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        if (!files.All(tracked.Contains) || !Inside(directory.TrimEnd('/') + "/x", state.Folders))
+        {
+            return No(cant + "its compose files or project folder aren't the ones adopted. Accept the changes on its app page.");
+        }
+
+        var read = Consider(project, inventory, arcaneProjects, state);
+        if (read.Entry is not { } asRead || read.Snapshot is not { } snapshot || Changes(entry, asRead).Count > 0)
+        {
+            return No(cant + "its files changed while they were read. Try again.", StackCodes.BasisMoved);
+        }
+
+        if (ReadsPastTheCopy(directory, files.Select(f => snapshot.Files[f])))
+        {
+            return No(cant + "an env_file is given by its full path (or climbs above the root). Give it relative to the project folder.");
+        }
+
+        var rendered = await RenderAsync(project, directory, files, snapshot.Files, ct);
+        if (!rendered.Ok)
+        {
+            return No(cant + $"Docker Compose couldn't read its files. Run \"docker compose config\" in {directory} to see why.");
+        }
+
+        if (UpdateDocument.UnsetVariables(rendered.Errors) is { Count: > 0 } unset)
+        {
+            return No(cant + $"its compose files use {string.Join(", ", unset.Take(10))}, not set in .env, which would be left empty. Docker Compose may have taken them from your shell when you started it.");
+        }
+
+        var (services, problem) = UpdateDocument.Services(rendered.Output);
+        if (services is null)
+        {
+            return No(cant + problem);
+        }
+
+        var ofService = containers.GroupBy(c => c.Compose!.Service, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
+        var known = entry.Services.ToDictionary(s => s.Name, StringComparer.Ordinal);
+        var swaps = new Dictionary<string, Swap>(StringComparer.Ordinal);
+
+        // The digests of the repository that the image a service runs is known by; empty when there are none.
+        async Task<IReadOnlyList<string>> RunningAsync(string service, string repository)
+        {
+            var ids = new List<string?>();
+            foreach (var container in ofService[service])
+            {
+                ids.Add(await Docker!.ContainerImageIdAsync(container.Id, ct));
+            }
+
+            return ids is [{ } id, ..] && ids.All(i => i == id) && await Docker!.ImageAsync(id, ct) is { } image
+                ? [.. DigestsOf(image, repository)]
+                : [];
+        }
+
+        // Why a service can't get a new image, or null with its image and the digests it runs.
+        async Task<(string? Problem, string Image, IReadOnlyList<string> Running)> LookAsync(string service)
+        {
+            (string?, string, IReadOnlyList<string>) Cannot(string why) => (why, "", []);
+            if (services.FirstOrDefault(s => s.Name == service) is not { } file)
+            {
+                return Cannot($"the compose files don't have the service {service} any more.");
+            }
+
+            if (file.Image is not { Length: > 0 } image)
+            {
+                return Cannot($"{service} has no image, so it's built on this host.");
+            }
+
+            var repository = ProtectedImages.Repository(image);
+            if (!known.TryGetValue(service, out var recorded) || recorded.Repository != repository)
+            {
+                return Cannot($"the compose files run {ReadCommands.TerminalSafe(repository)} for {service} now. Rigging only updates within the same image.");
+            }
+
+            if (ProtectedImages.IsProtected(image, state.Protected))
+            {
+                return Cannot($"{service} runs a protected image.");
+            }
+
+            if (ofService[service].Count != file.Replicas)
+            {
+                return Cannot($"the compose files ask for {file.Replicas} of {service}, and {ofService[service].Count} exist.");
+            }
+
+            var running = await RunningAsync(service, repository);
+            return running.Count == 0
+                ? Cannot($"there's no registry digest for the image {service} runs (it was built here, never pulled, or its containers run different images).")
+                : (null, image, running);
+        }
+
+        // The digest it stays on, or goes back from: the one recorded, when the image is still known by it.
+        string Current(string service, IReadOnlyList<string> running) =>
+            known[service].Digest is { } was && running.Contains(was, StringComparer.Ordinal) ? was : running[0];
+
+        // A service that can't be updated is left as it is and said so; asked for by name, that's a refusal.
+        var left = new List<string>();
+        foreach (var service in entry.Services.Select(s => s.Name).Where(s => ofService.ContainsKey(s) && (args.Service is null || s == args.Service)))
+        {
+            // Approving recreates what was shown, nothing more. Going back only takes what was updated.
+            if ((chosen is not null && !chosen.Digests.ContainsKey(service)) || (rollback && known[service].PreviousDigest is null))
+            {
+                continue;
+            }
+
+            var (why, image, running) = await LookAsync(service);
+            if (why is not null)
+            {
+                left.Add(why);
+                continue;
+            }
+
+            string? target;
+            if (chosen is not null)
+            {
+                target = chosen.Digests[service];
+            }
+            else if (rollback)
+            {
+                target = known[service].PreviousDigest;
+            }
+            else if (ImageDigests.FromReference(image) is { } pinned)
+            {
+                target = pinned;
+            }
+            else
+            {
+                var answer = await Registries!.LookAsync(new ImageInfo(image, Current(service, running)), ct);
+                if (answer.State is not (ImageUpdateStates.Current or ImageUpdateStates.Available) || answer.Remote is null)
+                {
+                    left.Add($"{service}: {answer.Message}");
+                    continue;
+                }
+
+                target = answer.Remote;
+            }
+
+            if (DockerUpdateClient.IsDigest(target) && !running.Contains(target, StringComparer.Ordinal))
+            {
+                swaps[service] = new Swap(service, image, Current(service, running), target!, ofService[service]);
+            }
+        }
+
+        if (swaps.Count == 0)
+        {
+            if (chosen is not null)
+            {
+                return No(moved, StackCodes.BasisMoved);
+            }
+
+            var what = args.Service ?? project;
+            return left.Count > 0 ? No(cant + string.Join(" ", left.Distinct()))
+                : Nothing(rollback ? $"Rigging has no earlier version of {what} to go back to." : $"{what} is up to date: there's nothing to update.");
+        }
+
+        // What joins a recreated container's network or IPC loses it unless it's recreated too.
+        for (var more = true; more;)
+        {
+            more = false;
+            var old = swaps.Values.SelectMany(s => s.Old).ToList();
+            var joiners = services.Where(s => ofService.ContainsKey(s.Name) && s.Joins.Any(swaps.ContainsKey)).Select(s => s.Name).ToList();
+            foreach (var c in inventory.Containers.Where(c => old.All(o => o.Id != c.Id)))
+            {
+                var joins = new[] { c.Risk.NetworkContainer, c.Risk.IpcContainer }.OfType<string>();
+                if (!joins.Any(j => old.Any(o => o.Id == j || o.Name.TrimStart('/') == j || (j.Length >= 12 && o.Id.StartsWith(j, StringComparison.Ordinal)))))
+                {
+                    continue;
+                }
+
+                if (containers.All(m => m.Id != c.Id))
+                {
+                    return No(cant + $"{c.Name.TrimStart('/')} uses the network or IPC of a container it would recreate, and would lose it.");
+                }
+
+                joiners.Add(c.Compose!.Service);
+            }
+
+            foreach (var service in joiners.Distinct(StringComparer.Ordinal).Where(s => !swaps.ContainsKey(s)))
+            {
+                var (why, image, running) = await LookAsync(service);
+                if (why is not null)
+                {
+                    return No(cant + why);
+                }
+
+                var stays = Current(service, running);
+                swaps[service] = new Swap(service, image, stays, stays, ofService[service]);
+                more = true;
+            }
+        }
+
+        if (chosen is not null && !swaps.Keys.Order(StringComparer.Ordinal).SequenceEqual(chosen.Digests.Keys.Order(StringComparer.Ordinal), StringComparer.Ordinal))
+        {
+            return No(moved, StackCodes.BasisMoved);
+        }
+
+        var ordered = swaps.Values.OrderBy(s => s.Service, StringComparer.Ordinal).ToList();
+        var update = new Update(op, directory, files, rendered.Output, ordered, entry);
+        var config = Config(update, project, toNew: true, plan: null, Names(inventory));
+        if (config.Json is null)
+        {
+            return No(cant + string.Join(" ", config.Problems) + " Update it with Docker Compose yourself.");
+        }
+
+        if (config.Networks.Any(n => n.Value.Count > 1) && !(await Docker!.ApiVersionAsync(ct) >= ManyNetworks))
+        {
+            return No(cant + "a service on more than one network needs Docker 25 or newer. Update it with Docker Compose yourself.");
+        }
+
+        var notes = new List<string>();
+        foreach (var swap in ordered)
+        {
+            foreach (var c in swap.Old)
+            {
+                var name = c.Name.TrimStart('/');
+                foreach (var m in c.Mounts.Where(m => m.Kind is MountKind.Bind or MountKind.Volume))
+                {
+                    var at = m.Destination.Length > 1 ? m.Destination.TrimEnd('/') : m.Destination;
+                    var next = config.Mounts[swap.Service].FirstOrDefault(n => n.Target == at);
+                    var unnamed = m.Kind == MountKind.Volume && m.VolumeName is { Length: 64 } v && v.All(char.IsAsciiHexDigitLower);
+                    var kept = m.Kind == MountKind.Bind
+                        ? next?.Folder is { } folder && folder == (m.Source ?? "").TrimEnd('/')
+                        : unnamed ? next is null or { Folder: null, Volume: null }
+                        : next?.Volume == m.VolumeName;
+                    if (!kept)
+                    {
+                        // The new container would start without what this one has there.
+                        return No(cant + $"the compose files no longer mount what {name} has at {ReadCommands.TerminalSafe(m.Destination)}. Update it with Docker Compose yourself.");
+                    }
+
+                    if (unnamed)
+                    {
+                        notes.Add($"{name} keeps {ReadCommands.TerminalSafe(m.Destination)} in an unnamed volume, {m.VolumeName}. Note the name: if the new version no longer asks for it, the volume stays but isn't attached.");
+                    }
+                }
+
+                var joined = config.Networks[swap.Service];
+                if (c.Risk.NetworkContainer is null && joined.Count > 0)
+                {
+                    notes.AddRange(c.Networks.Where(n => !joined.Contains(n.Name, StringComparer.Ordinal))
+                        .Select(n => $"{name} is on the network {ReadCommands.TerminalSafe(n.Name)}, which its compose files don't list: the new container won't be."));
+                }
+            }
+        }
+
+        var lost = new List<string>();
+        foreach (var c in ordered.SelectMany(s => s.Old))
+        {
+            var name = c.Name.TrimStart('/');
+            WritableLayer? layer;
+            try
+            {
+                layer = await operations.WritableLayerAsync(c.Id, ct);
+            }
+            catch (Exception e) when (e is HttpRequestException or TimeoutException or InvalidDataException or JsonException)
+            {
+                layer = null;
+            }
+
+            if (layer is null)
+            {
+                lost.Add($"Couldn't check what {name} keeps outside its volumes. Anything there is deleted with the old container.");
+            }
+            else if (layer.Changed > 0)
+            {
+                lost.Add($"{name} keeps files outside its volumes, which are deleted with the old container, such as {string.Join(", ", layer.Sample)}.");
+            }
+        }
+
+        var steps = new List<string>();
+        foreach (var swap in ordered)
+        {
+            var image = ReadCommands.TerminalSafe(swap.Image.Split('@')[0]);
+            steps.Add(swap.From == swap.To
+                ? $"Recreates {swap.Service} on the same image, because it shares a network or memory with what changes."
+                : rollback
+                    ? $"Takes {swap.Service} back from {ShortDigest(swap.From)} to {ShortDigest(swap.To)} of {image}."
+                    : $"Updates {swap.Service} from {ShortDigest(swap.From)} to {ShortDigest(swap.To)} of {image}.");
+        }
+
+        var all = ordered.SelectMany(s => s.Old).ToList();
+        var up = all.Where(Runs).Select(c => c.Name.TrimStart('/')).ToList();
+        steps.Add($"Recreates {string.Join(", ", all.Select(c => c.Name.TrimStart('/')))} from the compose files as they are now: anything you changed in them since the containers were made takes effect too. Volumes stay.");
+        steps.Add(up.Count == 0
+            ? "Nothing is started, as none of them is running."
+            : $"Starts {string.Join(", ", up)} again. They're unavailable for a while.");
+        if (up.Count > 0)
+        {
+            steps.Add(args.KeepOnFailure
+                ? "If they don't come up healthy, they're left as they are for you to look at: you said the new version changes its data."
+                : $"If one turns unhealthy, stops or keeps restarting within {HealthWait.TotalMinutes:0} minutes, they go back to the version before. One whose health check is still starting by then is left running: it may be changing its data.");
+        }
+
+        var tagged = ordered.Where(s => s.From != s.To && ImageDigests.FromReference(s.Image) is null).Select(s => ReadCommands.TerminalSafe(s.Image)).ToList();
+        if (tagged.Count > 0)
+        {
+            steps.Add($"Your compose files still say {string.Join(", ", tagged)}. Run \"docker compose pull\" before \"docker compose up\" yourself, or it may put an older version back.");
+        }
+
+        steps.AddRange(left.Distinct().Select(why => $"Leaves the rest as it is: {why}"));
+        steps.AddRange(lost);
+        steps.AddRange(notes.Distinct());
+
+        var canonical = JsonSerializer.Serialize(
+            new
+            {
+                op,
+                service = args.Service,
+                args.KeepOnFailure,
+                entry = entry with { AdoptedAt = DateTimeOffset.MinValue },
+                swaps = ordered.Select(s => new { s.Service, s.From, s.To, containers = s.Old.Select(c => $"{c.Id} {Runs(c)}") }),
+                target = config.Json,
+                lost = lost.Count > 0,
+            }, Json);
+        // Keyed, as the file hashes are: the config holds the project's secrets, and the hash leaves the host.
+        var hash = registry.FileHash(Encoding.UTF8.GetBytes(canonical));
+        var made = time.GetUtcNow();
+        var plan = new StackPlan(op, project, hash, steps, made, made + PlanLifetime, NeedsAnyway: lost.Count > 0);
+        return new(update, plan, new Chosen(ordered.ToDictionary(s => s.Service, s => s.To, StringComparer.Ordinal), args.KeepOnFailure), null, "");
+    }
+
+    // Compose renders a private copy of exactly the bytes that were hashed, never the folder: nothing swapped on the host
+    // while it reads (a link to the agent's own files, say) can reach what's applied.
+    private async Task<ComposeResult> RenderAsync(
+        string project, string directory, IReadOnlyList<string> files, IReadOnlyDictionary<string, string> snapshot, CancellationToken ct)
+    {
+        var copy = Directory.CreateTempSubdirectory("rigging-render-");
+        try
+        {
+            var root = copy.FullName.Replace('\\', '/').TrimEnd('/');
+            foreach (var (path, text) in snapshot)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(root + path)!);
+                await File.WriteAllTextAsync(root + path, text, new UTF8Encoding(false), ct);
+            }
+
+            var folder = root + directory.TrimEnd('/');
+            Directory.CreateDirectory(folder);
+            var result = await Compose!.RunAsync(
+                ["--project-name", project, "--project-directory", folder, .. files.SelectMany(f => new[] { "-f", root + f }), "config", "--format", "json"],
+                null, envFiles: true, ct);
+            // Relative folders were resolved against the copy.
+            return result with { Output = result.Output.Replace(root, "", StringComparison.Ordinal) };
+        }
+        finally
+        {
+            try
+            {
+                copy.Delete(recursive: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Left in the container's own /tmp, which only the agent reads; it goes with the container.
+            }
+        }
+    }
+
+    // A full path, or one with more ".." than the folder is deep, is read from outside the copy.
+    private static bool ReadsPastTheCopy(string directory, IEnumerable<string> composeFiles)
+    {
+        foreach (var env in composeFiles.SelectMany(text => ComposeFiles.Inspect(text.TrimStart('\uFEFF')).EnvFiles))
+        {
+            var depth = directory.Split('/', StringSplitOptions.RemoveEmptyEntries).Length;
+            if (env.Path.StartsWith('/') || env.Path.Split('/').Any(part => (depth += part switch { ".." => -1, "" or "." => 0, _ => 1 }) < 0))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private UpdateTarget Config(Update update, string project, bool toNew, string? plan, IReadOnlySet<string> networks)
+    {
+        var labels = new Dictionary<string, string>
+        {
+            ["io.rigging.managed"] = "true",
+            ["io.rigging.project"] = project,
+            ["io.rigging.files"] = string.Join(',', update.Files),
+        };
+        if (HostId is not null)
+        {
+            labels["io.rigging.host"] = HostId;
+        }
+
+        if (plan is not null)
+        {
+            labels["io.rigging.plan"] = "sha256:" + plan;
+        }
+
+        // The name and tag stay, so people can still read which version line it follows; the digest decides.
+        var images = update.Swaps.ToDictionary(s => s.Service, s => $"{s.Image.Split('@')[0]}@{(toNew ? s.To : s.From)}", StringComparer.Ordinal);
+        return UpdateDocument.Build(update.Rendered, images, update.Entry.Folders, update.Entry.Volumes, networks, labels);
+    }
+
+    private async Task<string> RunUpdateAsync(
+        StackPlan plan, Update update, int writes, bool keepOnFailure, string by, CancellationToken ct)
+    {
+        var (op, project) = (plan.Op, plan.Project);
+        var rollback = op == AgentOps.StackRollback;
+        var taken = 0;
+        var changed = false;
+        var result = "failed";
+        var journalled = false;
+        var said = "";
+        try
+        {
+            Record("start", [.. update.Swaps.SelectMany(s => s.Old).Select(c => c.Name.TrimStart('/'))],
+                string.Join(" ", update.Swaps.Select(s => $"{s.Service} {s.From} {s.To}")));
+            journalled = true;
+
+            // Everything is on the host before anything is touched.
+            var ids = await PullAsync(update, toNew: true, Record, project, ct);
+            var inventory = await operations.InventoryListAsync(ct);
+            var arcaneProjects = await ArcaneNamesAsync(ct);
+            if (Consider(project, inventory, arcaneProjects, settings.Current()).Entry is not { } still || Changes(update.Entry, still).Count > 0)
+            {
+                throw new AgentRefusal($"{project} changed while its images were pulled, so nothing was changed.");
+            }
+
+            var running = update.Swaps.Where(s => s.Old.Any(Runs)).Select(s => s.Service).ToHashSet(StringComparer.Ordinal);
+            var networks = Names(inventory);
+            var failure = await RecreateAsync(Config(update, project, toNew: true, plan.Hash, networks), update, toNew: true, ids, running, Record, Sent, project, ct);
+            if (failure is null)
+            {
+                result = "done";
+                said = $"{(rollback ? "Rolled back" : "Updated")} {string.Join(", ", update.Swaps.Where(s => s.From != s.To).Select(s => s.Service))}"
+                    + (running.Count == 0 ? ". Nothing was started, as nothing was running." : ".");
+                return said;
+            }
+
+            if (!changed || failure.Untouched)
+            {
+                throw new AgentRefusal(failure.Why + " Nothing was changed.");
+            }
+
+            if (failure.Started && (keepOnFailure || failure.Starting))
+            {
+                throw new AgentRefusal($"{failure.Why} The new containers are left as they are{(keepOnFailure ? ", as asked" : "")}. Rigging can take it back from the app's page; back up first if the new version changed its data.");
+            }
+
+            // Back to the digests before. The old images are still here: Rigging removes none.
+            Record("rollback", [.. update.Swaps.Select(s => s.Service)], null);
+            var old = await PullAsync(update, toNew: false, Record, project, ct);
+            var back = await RecreateAsync(Config(update, project, toNew: false, plan.Hash, networks), update, toNew: false, old, running, Record, SentBack, project, ct);
+            result = back is null or { Starting: true } ? "rolled back" : "failed";
+            throw new AgentRefusal(back is null or { Starting: true }
+                ? $"{failure.Why} Rigging went back to the version before, which is {(back is null ? "up again" : "still starting")}."
+                : $"{failure.Why} Going back to the version before didn't work either: {back.Why} Look at the app on the host.");
+        }
+        catch (AgentRefusal e)
+        {
+            said = e.Message;
+            throw;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or HttpRequestException or TimeoutException or InvalidDataException or JsonException)
+        {
+            said = changed ? "The agent couldn't finish. Look at the app on the host." : "The agent couldn't finish, so nothing was changed.";
+            throw new AgentRefusal(said, e);
+        }
+        finally
+        {
+            Budget.Return(Math.Max(0, writes - taken));
+            if (journalled)
+            {
+                TryJournal(new(time.GetUtcNow(), "end", plan.Hash, op, project, Result: result));
+                var to = string.Join(", ", update.Swaps.Where(s => s.From != s.To).Select(s => $"{s.Service} to {ShortDigest(s.To)}"));
+                var tried = $"Rigging tried to {(rollback ? "roll back" : "update")} {project} on this host ({to})";
+                alerts.Send(result switch
+                {
+                    "done" => new AgentAlert(rollback ? "project rolled back" : "project updated",
+                        $"Rigging {(rollback ? "rolled back" : "updated")} {project} on this host ({to}), plan {plan.Hash[..8]}{by}.", Urgent: false),
+                    "rolled back" => new AgentAlert("update undone", $"{tried}, plan {plan.Hash[..8]}{by}. {said}"),
+                    _ => new AgentAlert(rollback ? "roll back failed" : "update failed", $"{tried} and failed, plan {plan.Hash[..8]}{by}. {said}"),
+                });
+            }
+
+            lock (_planGate)
+            {
+                _busy.Remove(project);
+            }
+        }
+
+        // Before anything changed, a journal that can't be written stops the update. After, stopping would leave the app down.
+        void Record(string kind, IReadOnlyList<string> names, string? outcome)
+        {
+            var line = new JournalLine(time.GetUtcNow(), kind, plan.Hash, op, project, names, outcome);
+            if (changed)
+            {
+                TryJournal(line);
+            }
+            else
+            {
+                Journal.Append(line);
+            }
+        }
+
+        void Sent()
+        {
+            changed = true;
+            taken++;
+            Budget.Sent();
+        }
+
+        // Going back isn't refused by the rate limit, but counts against it.
+        void SentBack() => Budget.SentUntaken();
+    }
+
+    /// <summary>Pulls what isn't here and gives each service's expected image id.</summary>
+    private async Task<IReadOnlyDictionary<string, string>> PullAsync(
+        Update update, bool toNew, Action<string, IReadOnlyList<string>, string?> record, string project, CancellationToken ct)
+    {
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var swap in update.Swaps)
+        {
+            var digest = toNew ? swap.To : swap.From;
+            var repository = ProtectedImages.Repository(swap.Image);
+            var reference = repository + "@" + digest;
+            var image = await Docker!.ImageAsync(reference, ct);
+            if (image is null)
+            {
+                StopIfUpdateWithdrawn(project);
+                record("pull-start", [swap.Service], reference);
+                var login = RegistryImage.Parse(swap.Image.Split('@')[0]) is { } parts ? RegistryLogins?.Invoke(parts.Host) : null;
+                var answer = await Docker!.PullAsync(repository, digest, login, ct);
+                var detail = answer.Detail is { } words ? " " + ReadCommands.TerminalSafe(words[..Math.Min(words.Length, 200)]) : "";
+                record("pull-end", [swap.Service], answer.Outcome + detail);
+                if (answer.Outcome != WriteOutcome.Done)
+                {
+                    throw new AgentRefusal(answer.Outcome == WriteOutcome.Blocked
+                        ? $"The Docker socket proxy on this host doesn't let Rigging pull images (see Settings > Container managers), so {swap.Service} wasn't pulled."
+                        : $"Docker couldn't pull the image for {swap.Service}; the agent's journal has what it said.");
+                }
+
+                image = await Docker!.ImageAsync(reference, ct);
+            }
+
+            // The digest must be one this repository's image is known by: not just an image that happens to answer.
+            if (image is null || !DigestsOf(image, repository).Contains(digest, StringComparer.Ordinal))
+            {
+                throw new AgentRefusal($"The image Docker has for {swap.Service} isn't the one asked for.");
+            }
+
+            ids[swap.Service] = image.Id;
+        }
+
+        return ids;
+    }
+
+    // Creates the containers from what was checked, makes sure they're on the expected images, records them, starts what
+    // was running and watches it. Null when all of that worked.
+    private async Task<Failure?> RecreateAsync(
+        UpdateTarget target, Update update, bool toNew, IReadOnlyDictionary<string, string> imageIds, HashSet<string> running,
+        Action<string, IReadOnlyList<string>, string?> record, Action sent, string project, CancellationToken ct)
+    {
+        var startedAny = false;
+        try
+        {
+            if (target.Json is null)
+            {
+                return new("Rigging couldn't write the config for Compose.", false);
+            }
+
+            StopIfUpdateWithdrawn(project);
+            var was = ProjectContainers(await operations.InventoryListAsync(ct), project).ToDictionary(c => c.Id, Runs, StringComparer.Ordinal);
+            var services = update.Swaps.Select(s => s.Service).ToList();
+            foreach (var c in update.Swaps.SelectMany(s => s.Old))
+            {
+                record("step-start", [c.Name.TrimStart('/')], "recreate");
+                sent();
+            }
+
+            var made = await Compose!.RunAsync(
+                ["--project-name", project, "--project-directory", update.Directory, "-f", "-", "up",
+                    "--no-start", "--no-deps", "--pull", "never", "--no-build", "--force-recreate", .. services],
+                target.Json, envFiles: false, ct);
+            record("step-end", services, made.Ok ? "Done" : "Failed");
+            var containers = ProjectContainers(await operations.InventoryListAsync(ct), project);
+            if (!made.Ok)
+            {
+                var same = containers.Count == was.Count && containers.All(c => was.TryGetValue(c.Id, out var ran) && ran == Runs(c));
+                return new("Docker Compose couldn't recreate the containers (the socket proxy may not allow it: see Settings > Container managers).", false, same);
+            }
+
+            var fresh = containers.Where(c => !was.ContainsKey(c.Id) && services.Contains(c.Compose!.Service)).ToList();
+            foreach (var swap in update.Swaps)
+            {
+                var mine = fresh.Where(c => c.Compose!.Service == swap.Service).ToList();
+                if (mine.Count != swap.Old.Count)
+                {
+                    return new($"Compose made {mine.Count} containers for {swap.Service} instead of {swap.Old.Count}.", false);
+                }
+
+                foreach (var c in mine)
+                {
+                    // Never started unless it's on the image the plan named.
+                    if (await Docker!.ContainerImageIdAsync(c.Id, ct) != imageIds[swap.Service])
+                    {
+                        return new($"The new container for {swap.Service} isn't on the image asked for.", false);
+                    }
+                }
+            }
+
+            try
+            {
+                Remember(project, update, toNew, containers);
+            }
+            catch (Exception e) when (e is AgentRefusal or IOException or UnauthorizedAccessException)
+            {
+                // The app still gets started; it then shows as changed, to be accepted.
+                record("not-recorded", services, null);
+            }
+
+            var starting = Targets(ContainerWrite.Start, containers, null)
+                .Where(t => fresh.Any(c => c.Id == t.Id && running.Contains(c.Compose!.Service))).ToList();
+            var live = containers.Where(c => c.State == ContainerState.Running).Select(c => c.Id).Concat(starting.Select(t => t.Id)).ToHashSet(StringComparer.Ordinal);
+            foreach (var next in starting)
+            {
+                StopIfUpdateWithdrawn(project);
+                try
+                {
+                    // Only what's running or about to be is waited for: a dependency left stopped stays so.
+                    await WaitForAsync(next with { Waits = [.. next.Waits.Where(w => w.Ids.All(live.Contains))] }, ct);
+                }
+                catch (AgentRefusal e)
+                {
+                    return new(e.Message, true);
+                }
+
+                StopIfUpdateWithdrawn(project);
+                record("step-start", [next.Name], "start");
+                sent();
+                startedAny = true;
+                var answer = await Writes!.WriteAsync(ContainerWrite.Start, next.Id, ct);
+                record("step-end", [next.Name], answer.Outcome.ToString());
+                if (answer.Outcome is not (WriteOutcome.Done or WriteOutcome.Already))
+                {
+                    return new($"Docker couldn't start {next.Name}.", true);
+                }
+            }
+
+            return await HealthAsync(starting, ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or TimeoutException or InvalidDataException or JsonException)
+        {
+            return new("Docker stopped answering.", startedAny);
+        }
+    }
+
+    // The new containers, and what each recreated service now runs and ran before.
+    private void Remember(string project, Update update, bool toNew, IReadOnlyList<ContainerInfo> containers)
+    {
+        var swaps = update.Swaps.ToDictionary(s => s.Service, StringComparer.Ordinal);
+        var rollback = update.Op == AgentOps.StackRollback;
+        var volumes = containers.SelectMany(c => c.Mounts).Where(m => m.Kind == MountKind.Volume && m.VolumeName is not null)
+            .Select(m => m.VolumeName!).ToHashSet(StringComparer.Ordinal);
+        registry.Change(entries => [.. entries.Select(e => e.Project != project ? e : e with
+        {
+            // A named volume is never added here: only one Docker named itself, for a folder the new image asks for.
+            Volumes = [.. volumes.Where(v => e.Volumes.Contains(v, StringComparer.Ordinal) || (v.Length == 64 && v.All(char.IsAsciiHexDigitLower)))
+                .Order(StringComparer.Ordinal)],
+            Services = [.. e.Services.Select(s => !swaps.TryGetValue(s.Name, out var swap) ? s : s with
+            {
+                ContainerIds = [.. containers.Where(c => c.Compose!.Service == s.Name).Select(c => c.Id).Order(StringComparer.Ordinal)],
+                Digest = toNew ? swap.To : swap.From,
+                // After going back by itself there's nothing to go back to: the other version is the one that failed.
+                PreviousDigest = swap.From == swap.To ? s.PreviousDigest : toNew ? swap.From : rollback ? s.PreviousDigest : null,
+            })],
+        })]);
+    }
+
+    // Docker's health check where there is one, else staying up for a while without restarting.
+    private async Task<Failure?> HealthAsync(IReadOnlyList<Target> started, CancellationToken ct)
+    {
+        var until = time.GetUtcNow() + HealthWait;
+        var waiting = started.ToDictionary(t => t.Id, t => t.Name, StringComparer.Ordinal);
+        var since = new Dictionary<string, (DateTimeOffset At, int Restarts)>(StringComparer.Ordinal);
+        while (true)
+        {
+            var undecided = 0;
+            foreach (var (id, name) in waiting.ToList())
+            {
+                var c = await operations.InventoryGetAsync(id, ct);
+                if (c is null)
+                {
+                    return new($"{name} is gone.", true);
+                }
+
+                var now = time.GetUtcNow();
+                var restarts = c.Runtime?.RestartCount ?? 0;
+                if (c.Health == HealthState.Unhealthy)
+                {
+                    return new($"{name} is unhealthy.", true);
+                }
+
+                // A one-off step that finished well.
+                if (c.State == ContainerState.Exited && c.ExitCode == 0
+                    && (c.RestartPolicy == "no" || c.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal)))
+                {
+                    waiting.Remove(id);
+                }
+                else if (c.State is ContainerState.Exited or ContainerState.Dead && c.RestartPolicy == "no")
+                {
+                    return new($"{name} stopped.", true);
+                }
+                else if (c.State != ContainerState.Running)
+                {
+                    since.Remove(id);
+                }
+                else if (c.Health == HealthState.Starting)
+                {
+                    undecided++;
+                }
+                else if (c.Health == HealthState.Healthy)
+                {
+                    waiting.Remove(id);
+                }
+                else if (c.Health == HealthState.None)
+                {
+                    if (!since.TryGetValue(id, out var up) || up.Restarts != restarts)
+                    {
+                        since[id] = (now, restarts);
+                    }
+                    else if (now - up.At >= HealthSettle)
+                    {
+                        waiting.Remove(id);
+                    }
+                }
+            }
+
+            if (waiting.Count == 0)
+            {
+                return null;
+            }
+
+            if (time.GetUtcNow() >= until)
+            {
+                var names = string.Join(", ", waiting.Values);
+                return undecided == waiting.Count
+                    ? new($"{names} was still starting after {HealthWait.TotalMinutes:0} minutes.", true, Starting: true)
+                    : new($"{names} didn't come up healthy in {HealthWait.TotalMinutes:0} minutes.", true);
+            }
+
+            await Task.Delay(DependencyPoll, ct);
+        }
+    }
+
+    // Turning writes or updates off, releasing the project or protecting one of its images stops a running update.
+    private void StopIfUpdateWithdrawn(string project)
+    {
+        var state = settings.Current();
+        if (!state.WritesOn || !state.UpdatesOn || registry.Find(project) is not { Executor: StackExecutors.Agent } entry
+            || entry.Services.Any(s => ProtectedImages.IsProtected(s.Repository, state.Protected)))
+        {
+            throw new AgentRefusal($"Stopped: Rigging may no longer change {project}.");
+        }
+    }
+
+    private static HashSet<string> Names(InventorySnapshot inventory) =>
+        (inventory.Networks ?? []).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);
+
+    private static bool Runs(ContainerInfo c) => c.State is ContainerState.Running or ContainerState.Restarting or ContainerState.Paused;
+
+    private static IEnumerable<string> DigestsOf(LocalImage image, string repository) => image.RepoDigests
+        .Where(d => d.Contains('@', StringComparison.Ordinal) && ProtectedImages.Repository(d) == repository)
+        .Select(d => d[(d.IndexOf('@', StringComparison.Ordinal) + 1)..])
+        .Where(DockerUpdateClient.IsDigest)
+        .Order(StringComparer.Ordinal);
+
+    private static string ShortDigest(string digest) => digest.Length > 19 ? digest[..19] : digest;
+}

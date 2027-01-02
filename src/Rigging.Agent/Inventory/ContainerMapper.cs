@@ -17,6 +17,9 @@ internal static class ContainerMapper
     private const string ComposeConfigFiles = "com.docker.compose.project.config_files";
     private const string ComposeConfigHash = "com.docker.compose.config-hash";
 
+    // Rigging's own note of the files, for containers it recreated from a config it piped to Compose.
+    private const string RiggingFiles = "io.rigging.files";
+
     /// <param name="container">The container inspect answer.</param>
     /// <param name="volumes">Inspected <c>local</c> volumes by name; missing ones are reported without type and device.</param>
     /// <param name="imageDigest">The image's digest when known (from its <c>RepoDigests</c>).</param>
@@ -144,7 +147,7 @@ internal static class ContainerMapper
             project,
             service,
             allowed.GetValueOrDefault(ComposeWorkingDir),
-            allowed.TryGetValue(ComposeConfigFiles, out var files) ? files.Split(',') : [],
+            allowed.TryGetValue(ComposeConfigFiles, out var files) || allowed.TryGetValue(RiggingFiles, out files) ? files.Split(',') : [],
             allowed.GetValueOrDefault(ComposeConfigHash));
     }
 

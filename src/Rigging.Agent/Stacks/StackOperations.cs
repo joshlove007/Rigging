@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Rigging.Agent.Alerts;
+using Rigging.Agent.Docker;
 using Rigging.Agent.Inventory;
 using Rigging.Agent.Secrets;
 using Rigging.Contracts;
@@ -10,7 +11,7 @@ namespace Rigging.Agent.Stacks;
 
 /// <summary>
 /// <c>stack.status</c>, <c>stack.adopt</c>, <c>stack.release</c> and <c>stack.settings</c> (docs/design-host-control.md;
-/// start, stop and restart are in the other half of this class). Adopting records an existing compose project in the agent's registry and keeps an encrypted copy of its
+/// start, stop, restart, remove, apply and rollback are in the other parts of this class). Adopting records an existing compose project in the agent's registry and keeps an encrypted copy of its
 /// compose files and <c>.env</c>; releasing forgets both. Neither changes anything in Docker. Each is a plan: asked
 /// without a hash, the agent says what it would do and the hash of that; asked with the hash, it does it only if
 /// everything the plan was made from is still the same (<see cref="StackCodes.BasisMoved"/> otherwise).
@@ -74,9 +75,9 @@ internal sealed partial class StackOperations(
         }
 
         var calls = await ProbeAsync(ct);
-        return new StackStatus(list, calls, calls.All(c => c.State == ProbeStates.Allowed), Docker.DockerWriteClient.ProxyLines,
+        return new StackStatus(list, calls, calls.All(c => c.State == ProbeStates.Allowed), DockerWriteClient.ProxyLines,
             state.Folders, ProtectedImages.Defaults, state.Protected, HostControlSettings.PendingOf(state), alerts.IsWorking,
-            time.GetUtcNow(), problem, state.WritesOn);
+            time.GetUtcNow(), problem, state.WritesOn, state.UpdatesOn);
     }
 
     public Task<StackReply> SettingsAsync(StackSettingsArgs args) => Task.FromResult(settings.Apply(args));

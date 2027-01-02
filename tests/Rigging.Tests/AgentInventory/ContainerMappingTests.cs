@@ -76,6 +76,18 @@ public sealed class ContainerMappingTests
     }
 
     [Fact]
+    public void A_container_rigging_recreated_names_its_files_in_riggings_label()
+    {
+        var container = JsonSerializer.Deserialize<DockerContainer>(
+            """
+            {"Id":"abc","Name":"/x","Config":{"Labels":{"com.docker.compose.project":"arr","com.docker.compose.service":"sonarr",
+             "com.docker.compose.project.config_files":"-","io.rigging.files":"/path/to/docker/arr/compose.yaml"}}}
+            """, DockerJson.Default.DockerContainer)!;
+
+        Assert.Equal(["/path/to/docker/arr/compose.yaml"], ContainerMapper.Map(container, SonarrVolumes, null).Compose!.ConfigFiles);
+    }
+
+    [Fact]
     public void Maps_risk_flags_and_a_pinned_image()
     {
         var info = ContainerMapper.Map(Samples.Container("container-risky.json"), SonarrVolumes, "sha256:ignored");

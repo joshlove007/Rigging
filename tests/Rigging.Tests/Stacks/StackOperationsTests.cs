@@ -826,10 +826,17 @@ public sealed partial class StackOperationsTests : IDisposable
         public Task<HostFacts> HostFactsAsync(CancellationToken ct) => throw new NotSupportedException();
 
         public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct) =>
-            Task.FromResult(new InventorySnapshot(DateTimeOffset.UnixEpoch, [.. containers()]));
+            Task.FromResult(new InventorySnapshot(DateTimeOffset.UnixEpoch, [.. containers()], HostNetworks));
 
-        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
-            Task.FromResult(containers().FirstOrDefault(c => c.Id == idOrName));
+        public IReadOnlyList<NetworkInfo>? HostNetworks { get; init; }
+
+        public Action? Asked { get; init; }
+
+        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct)
+        {
+            Asked?.Invoke();
+            return Task.FromResult(containers().FirstOrDefault(c => c.Id == idOrName));
+        }
 
         public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct) =>
             Task.FromResult<WritableLayer?>(containers().FirstOrDefault(c => c.Id == idOrName) is not { } c ? null
