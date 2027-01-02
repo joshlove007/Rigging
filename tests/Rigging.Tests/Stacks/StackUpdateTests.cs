@@ -26,6 +26,7 @@ public sealed partial class StackOperationsTests
     private HealthState _newHealth = HealthState.None;
     private string _bad = "server-new";
     private bool _stepEnds = true;
+    private HealthState _stepHealth = HealthState.None;
     private int _restarts;
 
     private static string Rendered() => $$$"""
@@ -96,7 +97,7 @@ public sealed partial class StackOperationsTests
                 var bad = _docker.ImageOf(id) == _bad;
                 var ends = c.RestartPolicy == "no" && _stepEnds;
                 _containers[at] = new(c.Id, c.Name, ends ? ContainerState.Exited : ContainerState.Running,
-                    bad ? _newHealth : HealthState.None, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports, c.Networks, c.Mounts,
+                    ends ? _stepHealth : bad ? _newHealth : HealthState.None, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports, c.Networks, c.Mounts,
                     c.LabelKeys, c.AllowedLabels, c.Risk, ends ? 0 : null,
                     Runtime: new ContainerRuntime(bad ? _restarts : 0, false, null, null));
             }
@@ -635,6 +636,31 @@ public sealed partial class StackOperationsTests
         Assert.True(done.Ok, done.Message);
         Assert.Equal(["migrate", "server"], _compose.Recreated.Single());
         Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("server"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task A_steps_health_check_doesnt_count_only_how_it_ends()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _stepHealth = HealthState.Unhealthy;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Single(_compose.Applied);
+    }
+
+    [Fact]
+    public async Task A_step_isnt_run_without_what_it_needs()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _containers[1] = With(_containers[1], ContainerState.Exited);
+        var reply = await UpdateAsync(ops);
+
+        Assert.False(reply.Ok);
+        Assert.Contains("needs db, which isn't running", reply.Message, StringComparison.Ordinal);
     }
 
     [Fact]

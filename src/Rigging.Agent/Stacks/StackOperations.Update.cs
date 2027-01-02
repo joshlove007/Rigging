@@ -538,16 +538,23 @@ internal sealed partial class StackOperations
         var all = ordered.SelectMany(s => s.Old).ToList();
         var again = all.Where(Runs).Select(c => c.Name.TrimStart('/')).ToList();
         var first = all.Where(c => starting.Contains(c.Compose!.Service) && !wasRunning.Contains(c.Compose.Service)).Select(c => c.Name.TrimStart('/')).ToList();
+        var nothing = again.Count == 0 && first.Count == 0;
         steps.Add($"Recreates {string.Join(", ", all.Select(c => c.Name.TrimStart('/')))} from the compose files as they are now: anything you changed in them since the containers were made takes effect too. Volumes stay.");
         if (first.Count > 0)
         {
             steps.Add($"Runs {string.Join(", ", first)} again first, and waits for it to finish: what starts afterwards asks for that.");
         }
 
-        steps.Add(again.Count == 0
-            ? "Nothing is started, as none of them is running."
-            : $"Starts {string.Join(", ", again)} again. They're unavailable for a while.");
         if (again.Count > 0)
+        {
+            steps.Add($"Starts {string.Join(", ", again)} again. They're unavailable for a while.");
+        }
+        else if (nothing)
+        {
+            steps.Add("Nothing is started, as none of them is running.");
+        }
+
+        if (!nothing)
         {
             steps.Add(args.KeepOnFailure
                 ? "If they don't come up healthy, they're left as they are for you to look at: you said the new version changes its data."
@@ -994,6 +1001,16 @@ internal sealed partial class StackOperations
             }
         }
 
+        // A step does its work once: run without something it needs, it would only fail.
+        foreach (var service in starting.Where(model.IsStep).Order(StringComparer.Ordinal))
+        {
+            if (model.Needs(service).FirstOrDefault(n => n.Required && n.Condition != Dependency.Completed
+                && !starting.Contains(n.Service) && !ofService[n.Service].Any(Runs)) is { } stopped)
+            {
+                return $"{service} has to run again and needs {stopped.Service}, which isn't running. Start {stopped.Service} first.";
+            }
+        }
+
         // Recreating a step while it works would cut it off half way.
         return containers.FirstOrDefault(c => recreated.Contains(c.Compose!.Service) && model.IsStep(c.Compose.Service) && Runs(c)) is { } busy
             ? $"{busy.Compose!.Service} is still running. Let it finish, or stop it, first."
@@ -1045,8 +1062,9 @@ internal sealed partial class StackOperations
         return null;
     }
 
-    // A step has to end well. Anything else has to stay up: by Docker's health check where there is one, else for a while
-    // without restarting.
+    // A step has to end well, whatever a health check says of it meanwhile (it's often the image's own, meant for the
+    // app). Anything else has to stay up: by Docker's health check where there is one, else for a while without
+    // restarting.
     private async Task<Failure?> HealthAsync(IReadOnlyList<(Target Target, bool Step)> started, CancellationToken ct)
     {
         var until = time.GetUtcNow() + HealthWait;
@@ -1065,7 +1083,7 @@ internal sealed partial class StackOperations
 
                 var now = time.GetUtcNow();
                 var restarts = c.Runtime?.RestartCount ?? 0;
-                if (c.Health == HealthState.Unhealthy)
+                if (!step && c.Health == HealthState.Unhealthy)
                 {
                     return new($"{name} is unhealthy.", true);
                 }
