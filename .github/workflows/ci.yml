@@ -134,6 +134,14 @@ jobs:
             global.json
       - name: Run Docker's calls through the proxy
         run: tests/proxy-rules/run.sh
+      # An update and a roll back with the Compose binary the agent image ships, against this runner's Docker.
+      - name: Update an app with the bundled Docker Compose
+        env:
+          RIGGING_COMPOSE_TESTS: '1'
+        run: |
+          docker build --target compose -f docker/agent.Dockerfile --output "type=local,dest=$RUNNER_TEMP/compose" .
+          RIGGING_COMPOSE="$RUNNER_TEMP/compose/docker-compose" \
+            dotnet test --project tests/Rigging.Tests -c Release -- --filter-method '*With_the_real_compose*'
       # The command Settings shows for a host already added: it edits a compose file, and must be safe to run twice.
       - name: Allow start and stop on a host already added
         run: tests/proxy-rules/allow.sh

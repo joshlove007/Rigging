@@ -10,7 +10,8 @@ namespace Rigging.Agent.Stacks;
 /// <param name="Image">The image as the files name it, or null.</param>
 /// <param name="Joins">Services whose network or IPC it joins.</param>
 /// <param name="Replicas">How many containers the files ask for.</param>
-internal sealed record RenderedService(string Name, string? Image, IReadOnlyList<string> Joins, int Replicas);
+/// <param name="Needs">What it needs first.</param>
+internal sealed record RenderedService(string Name, string? Image, IReadOnlyList<string> Joins, int Replicas, IReadOnlyList<Dependency> Needs);
 
 /// <summary>One thing a service mounts: a host folder, a named volume, or (with neither) one Docker names itself.</summary>
 internal sealed record RenderedMount(string Target, string? Folder, string? Volume, bool ReadOnly = false);
@@ -32,6 +33,7 @@ internal sealed record UpdateTarget(
 /// Compose's hands off what already exists: volumes and networks are marked external, so Compose can't remake one, and
 /// services that aren't being recreated are left as empty stand-ins it's never asked to start. An image's own
 /// <c>VOLUME</c> can still give a container an unnamed one.
+/// Inside a service's volumes, networks and deploy settings, too, only listed keys are let through.
 /// Messages name keys, services, folders and variables, never a value.
 /// </summary>
 internal static partial class UpdateDocument
@@ -51,6 +53,33 @@ internal static partial class UpdateDocument
         "restart", "scale", "security_opt", "shm_size", "stdin_open", "stop_grace_period", "stop_signal", "tmpfs", "tty",
         "ulimits", "user", "volumes", "working_dir",
     };
+
+    // The keys let through inside a mount, a network attachment and "deploy", as compose-go 2.17 and 2.18 name them.
+    private static readonly HashSet<string> MountKeys = new(StringComparer.Ordinal)
+    {
+        "bind", "consistency", "read_only", "source", "target", "tmpfs", "type", "volume",
+    };
+
+    private static readonly HashSet<string> BindKeys = new(StringComparer.Ordinal) { "create_host_path", "propagation", "recursive", "selinux" };
+    private static readonly HashSet<string> VolumeKeys = new(StringComparer.Ordinal) { "labels", "nocopy" };
+    private static readonly HashSet<string> TmpfsKeys = new(StringComparer.Ordinal) { "mode", "size" };
+
+    private static readonly HashSet<string> AttachmentKeys = new(StringComparer.Ordinal)
+    {
+        "aliases", "gw_priority", "interface_name", "ipv4_address", "ipv6_address", "link_local_ips", "mac_address", "priority",
+        "use_service_name_alias",
+    };
+
+    // Swarm's own, which Compose doesn't act on here: left out of what it's given rather than refused.
+    private static readonly HashSet<string> SwarmKeys = new(StringComparer.Ordinal)
+    {
+        "endpoint_mode", "labels", "mode", "placement", "rollback_config", "update_config",
+    };
+
+    private static readonly HashSet<string> DeployKeys = new(StringComparer.Ordinal) { "replicas", "resources", "restart_policy" };
+    private static readonly HashSet<string> ResourceKeys = new(StringComparer.Ordinal) { "limits", "reservations" };
+    private static readonly HashSet<string> AmountKeys = new(StringComparer.Ordinal) { "cpus", "memory", "pids" };
+    private static readonly HashSet<string> RestartKeys = new(StringComparer.Ordinal) { "condition", "delay", "max_attempts", "window" };
 
     /// <summary>The services of a rendered config, or null with why when it can't be read.</summary>
     public static (IReadOnlyList<RenderedService>? Services, string? Problem) Services(string rendered)
@@ -72,7 +101,12 @@ internal static partial class UpdateDocument
                 .Where(m => m?.StartsWith("service:", StringComparison.Ordinal) == true)
                 .Select(m => m!["service:".Length..]).Distinct(StringComparer.Ordinal).ToList();
             var replicas = Number(service["scale"]) ?? Number((service["deploy"] as JsonObject)?["replicas"]) ?? 1;
-            list.Add(new RenderedService(name, Text(service["image"]), joins, (int)Math.Clamp(replicas, 0, int.MaxValue)));
+            if (Needs(service) is not { } needs)
+            {
+                return (null, $"{name} has dependencies Rigging can't read.");
+            }
+
+            list.Add(new RenderedService(name, Text(service["image"]), joins, (int)Math.Clamp(replicas, 0, int.MaxValue), needs));
         }
 
         return (list, null);
@@ -151,7 +185,7 @@ internal static partial class UpdateDocument
                 }
 
                 // pull_policy could ask for a pull or a build; what's pulled is decided here.
-                if (key != "pull_policy" && value is not null)
+                if (key is not ("pull_policy" or "deploy") && value is not null)
                 {
                     copy[key] = value.DeepClone();
                 }
@@ -186,9 +220,9 @@ internal static partial class UpdateDocument
                 problems.Add($"{name} shares memory outside the project (ipc).");
             }
 
-            if (Has(service["deploy"], "devices") || Has(service["deploy"], "generic_resources"))
+            if (Deploy(name, service["deploy"], problems) is { Count: > 0 } deploy)
             {
-                problems.Add($"{name} reserves host devices (deploy).");
+                copy["deploy"] = deploy;
             }
 
             if (service["environment"] is JsonObject environment)
@@ -221,6 +255,7 @@ internal static partial class UpdateDocument
                     continue;
                 }
 
+                CheckMount(name, mount, problems);
                 var source = Text(mount["source"]);
                 var readOnly = Text(mount["read_only"]) == "true";
                 switch (Text(mount["type"]))
@@ -280,15 +315,24 @@ internal static partial class UpdateDocument
                 foreach (var (key, settings) in attached)
                 {
                     var network = Text((topNetworks[key] as JsonObject)?["name"]);
+                    if (settings is JsonObject options)
+                    {
+                        if (!Nothing(options["driver_opts"]))
+                        {
+                            problems.Add($"{name} sets driver options on the network {Short(network ?? key)}.");
+                        }
+
+                        Unlisted(name, "networks", options, AttachmentKeys, problems, "driver_opts");
+                    }
+                    else if (settings is not null)
+                    {
+                        problems.Add($"{name} has network settings Rigging can't read.");
+                    }
+
                     if (network is null || !hostNetworks.Contains(network))
                     {
                         problems.Add($"{name} uses the network {Short(network ?? key)}, which this host doesn't have.");
                         continue;
-                    }
-
-                    if ((settings as JsonObject)?["driver_opts"] is not null)
-                    {
-                        problems.Add($"{name} sets driver options on the network {Short(network)}.");
                     }
 
                     usedNetworks[key] = new JsonObject { ["name"] = network, ["external"] = true };
@@ -317,22 +361,14 @@ internal static partial class UpdateDocument
             }
 
             // Compose's own label will list only the dependencies recreated with it (--no-deps), so all of them are noted.
-            var needs = new List<string>();
-            if (service["depends_on"] is JsonObject depends)
-            {
-                foreach (var (needed, settings) in depends)
-                {
-                    var condition = Text((settings as JsonObject)?["condition"]) ?? "service_started";
-                    var restart = Text((settings as JsonObject)?["restart"]) == "true" ? "true" : "false";
-                    needs.Add($"{needed}:{condition}:{restart}");
-                }
-            }
-            else if (service["depends_on"] is not null)
+            var needs = Needs(service);
+            if (needs is null)
             {
                 problems.Add($"{name} has dependencies Rigging can't read.");
             }
 
-            var dependencies = string.Join(',', needs.Order(StringComparer.Ordinal));
+            var dependencies = string.Join(',', (needs ?? [])
+                .Select(n => $"{n.Service}:{n.Condition}:{(n.Restart ? "true" : "false")}").Order(StringComparer.Ordinal));
             if (!LabelPolicy.IsDependsOn(dependencies))
             {
                 problems.Add($"{name} has dependencies Rigging can't note.");
@@ -382,6 +418,151 @@ internal static partial class UpdateDocument
         return new(doc.ToJsonString(), [], mounts, networks);
     }
 
+    // "depends_on" as "config" writes it, or null when it can't be read.
+    private static List<Dependency>? Needs(JsonObject service)
+    {
+        if (service["depends_on"] is null)
+        {
+            return [];
+        }
+
+        if (service["depends_on"] is not JsonObject depends)
+        {
+            return null;
+        }
+
+        var needs = new List<Dependency>();
+        foreach (var (needed, node) in depends)
+        {
+            var settings = node as JsonObject;
+            var condition = Text(settings?["condition"]) ?? Dependency.Started;
+            if (condition is not (Dependency.Started or Dependency.Healthy or Dependency.Completed))
+            {
+                return null;
+            }
+
+            needs.Add(new Dependency(needed, condition, Text(settings?["restart"]) == "true", Text(settings?["required"]) != "false"));
+        }
+
+        return needs;
+    }
+
+    // A mount's nested settings: one Rigging doesn't compare or know could change what the container sees.
+    private static void CheckMount(string name, JsonObject mount, List<string> problems)
+    {
+        Unlisted(name, "volumes", mount, MountKeys, problems);
+        if (mount["bind"] is JsonObject bind)
+        {
+            Unlisted(name, "volumes.bind", bind, BindKeys, problems);
+            if (!Nothing(bind["selinux"]) && Text(bind["selinux"]) is not ("z" or "Z"))
+            {
+                problems.Add($"{name} uses \"volumes.bind.selinux\" in a way Rigging doesn't know.");
+            }
+
+            if (!Nothing(bind["propagation"]) && Text(bind["propagation"]) is not ("private" or "rprivate" or "slave" or "rslave" or "shared" or "rshared"))
+            {
+                problems.Add($"{name} uses \"volumes.bind.propagation\" in a way Rigging doesn't know.");
+            }
+
+            if (!Nothing(bind["recursive"]) && Text(bind["recursive"]) != "enabled")
+            {
+                problems.Add($"{name} uses \"volumes.bind.recursive\".");
+            }
+        }
+
+        // Any volume settings object: "subpath" isn't listed, so one that says anything is refused.
+        if (mount["volume"] is JsonObject volume)
+        {
+            Unlisted(name, "volumes.volume", volume, VolumeKeys, problems);
+        }
+
+        if (mount["tmpfs"] is JsonObject tmpfs)
+        {
+            Unlisted(name, "volumes.tmpfs", tmpfs, TmpfsKeys, problems);
+        }
+
+        foreach (var key in new[] { "bind", "volume", "tmpfs" })
+        {
+            if (mount[key] is { } other and not JsonObject && !Nothing(other))
+            {
+                problems.Add($"{name} mounts something Rigging can't read.");
+            }
+        }
+    }
+
+    // What of "deploy" Compose is given: the replica count, limits and restart policy, and no devices.
+    private static JsonObject Deploy(string name, JsonNode? node, List<string> problems)
+    {
+        var copy = new JsonObject();
+        if (Nothing(node))
+        {
+            return copy;
+        }
+
+        if (node is not JsonObject deploy)
+        {
+            problems.Add($"{name} has deploy settings Rigging can't read.");
+            return copy;
+        }
+
+        Unlisted(name, "deploy", deploy, DeployKeys, problems, [.. SwarmKeys]);
+        foreach (var (key, value) in deploy)
+        {
+            if (DeployKeys.Contains(key) && !Nothing(value))
+            {
+                copy[key] = value!.DeepClone();
+            }
+        }
+
+        if (deploy["restart_policy"] is JsonObject restart)
+        {
+            Unlisted(name, "deploy.restart_policy", restart, RestartKeys, problems);
+        }
+
+        if (deploy["resources"] is JsonObject resources)
+        {
+            Unlisted(name, "deploy.resources", resources, ResourceKeys, problems);
+            foreach (var kind in ResourceKeys)
+            {
+                if (resources[kind] is not JsonObject amounts)
+                {
+                    continue;
+                }
+
+                if (!Nothing(amounts["devices"]) || !Nothing(amounts["generic_resources"]))
+                {
+                    problems.Add($"{name} reserves host devices (deploy).");
+                }
+
+                Unlisted(name, "deploy.resources." + kind, amounts, AmountKeys, problems, "devices", "generic_resources");
+            }
+        }
+
+        return copy;
+    }
+
+    // Keys that aren't on the list, unless empty (which asks for nothing) or an extension Compose ignores.
+    private static void Unlisted(
+        string name, string where, JsonObject node, HashSet<string> allowed, List<string> problems, params string[] checkedElsewhere)
+    {
+        foreach (var (key, value) in node)
+        {
+            if (!allowed.Contains(key) && !checkedElsewhere.Contains(key) && !key.StartsWith("x-", StringComparison.Ordinal) && !Nothing(value))
+            {
+                problems.Add($"{name} uses \"{where}.{Short(key)}\".");
+            }
+        }
+    }
+
+    // An absent setting, or one written out empty.
+    private static bool Nothing(JsonNode? node) => node switch
+    {
+        null => true,
+        JsonObject o => o.Count == 0,
+        JsonArray a => a.Count == 0,
+        _ => Text(node) is "",
+    };
+
     /// <summary>The variables Compose said weren't set, which it would have filled with nothing.</summary>
     public static IReadOnlyList<string> UnsetVariables(string errors) =>
         [.. Unset().Matches(errors).Select(m => m.Groups[1].Value).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
@@ -415,13 +596,6 @@ internal static partial class UpdateDocument
         null => [],
         JsonArray array => array,
         _ => new JsonArray(node.DeepClone()),
-    };
-
-    private static bool Has(JsonNode? node, string key) => node switch
-    {
-        JsonObject o => o.Any(p => (p.Key == key && p.Value is not null) || Has(p.Value, key)),
-        JsonArray a => a.Any(i => Has(i, key)),
-        _ => false,
     };
 
     // Docker's sizes: a number of bytes, or one with b, k, m or g.

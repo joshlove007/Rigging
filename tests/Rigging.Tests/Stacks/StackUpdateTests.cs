@@ -367,11 +367,11 @@ public sealed partial class StackOperationsTests
         Assert.Equal("", _compose!.Copy);
     }
 
-    // The server waits for a one-off step, made from the same image, which has run and stopped.
+    // A one-off step, made from the server's image, which has run and stopped. Only the rendered config says the server
+    // waits for it: the containers were made before it did.
     private void WithStep()
     {
         var server = _containers[0];
-        _containers[0] = With(server, labels: new() { ["com.docker.compose.depends_on"] = "migrate:service_completed_successfully:false" });
         var id = new string('9', 64);
         _containers.Add(new(id, "immich-migrate", ContainerState.Exited, HealthState.None, "no", server.Created, server.Image,
             new ComposeInfo("immich", "migrate", server.Compose!.WorkingDir, server.Compose.ConfigFiles, null), [], [], server.Mounts, [],
@@ -383,8 +383,7 @@ public sealed partial class StackOperationsTests
     {
         var doc = JsonNode.Parse(Rendered())!;
         var step = doc["services"]!["server"]!.DeepClone();
-        step["depends_on"] = null;
-        doc["services"]!["server"]!["depends_on"] = JsonNode.Parse("{\"migrate\":{\"condition\":\"service_completed_successfully\",\"required\":true}}");
+        doc["services"]!["server"]!["depends_on"]!["migrate"] = JsonNode.Parse("{\"condition\":\"service_completed_successfully\",\"required\":true}");
         doc["services"]!["migrate"] = step;
         return doc.ToJsonString();
     }
@@ -588,6 +587,139 @@ public sealed partial class StackOperationsTests
         Assert.True(check is { Available: true }, check?.Update.Message ?? "nothing for the container");
     }
 
+    [Fact]
+    public void Nested_settings_on_the_list_are_kept_and_swarms_own_left_out()
+    {
+        var doc = "{\"services\":{\"a\":{\"image\":\"x\",\"networks\":{\"default\":{\"aliases\":[\"db\"],\"priority\":5,\"driver_opts\":{}}},"
+            + "\"volumes\":[{\"type\":\"volume\",\"source\":\"data\",\"target\":\"/s\",\"volume\":{\"nocopy\":true,\"subpath\":\"\"}},"
+            + "{\"type\":\"bind\",\"source\":\"" + DataFolder + "\",\"target\":\"/b\",\"bind\":{\"create_host_path\":true,\"selinux\":\"z\"}}],"
+            + "\"deploy\":{\"mode\":\"replicated\",\"replicas\":1,\"placement\":{},\"update_config\":{\"order\":\"start-first\"},"
+            + "\"resources\":{\"limits\":{\"cpus\":0.5,\"memory\":\"67108864\"}},\"restart_policy\":{\"condition\":\"on-failure\"}}}},"
+            + "\"volumes\":{\"data\":{\"name\":\"p_data\"}},\"networks\":{\"default\":{\"name\":\"p_default\"}}}";
+        var target = UpdateDocument.Build(doc, new Dictionary<string, string> { ["a"] = "x@" + NewDigest }, [DataFolder], ["p_data"],
+            new HashSet<string> { "p_default" }, new Dictionary<string, string>());
+
+        Assert.True(target.Json is not null, string.Join(" ", target.Problems));
+        var a = JsonNode.Parse(target.Json)!["services"]!["a"]!;
+        Assert.Equal(["replicas", "resources", "restart_policy"], a["deploy"]!.AsObject().Select(p => p.Key).Order(StringComparer.Ordinal));
+        Assert.Equal(5, a["networks"]!["default"]!["priority"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task A_step_the_new_files_add_runs_though_no_container_says_it_is_needed()
+    {
+        // The server's old label names only the database; the files now have it wait for the migration too.
+        var ops = await UpdatableAsync(() =>
+        {
+            _containers[0] = With(_containers[0], labels: new() { ["com.docker.compose.depends_on"] = "db:service_healthy:false" });
+            WithStep();
+        });
+        _compose!.Rendered = RenderedWithStep();
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("server"))], _writes.Made);
+        Assert.Equal("db:service_healthy:false,migrate:service_completed_successfully:false",
+            _containers.Single(c => c.Compose!.Service == "server").AllowedLabels["com.docker.compose.depends_on"]);
+    }
+
+    [Fact]
+    public async Task Updating_one_service_takes_the_step_on_its_image_with_it()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        var plan = (await UpdateAsync(ops, service: "server")).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, service: "server"));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Equal(["migrate", "server"], _compose.Recreated.Single());
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("server"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task A_step_with_no_container_stops_the_update()
+    {
+        var ops = await UpdatableAsync();
+        _compose!.Rendered = RenderedWithStep();
+        var reply = await UpdateAsync(ops);
+        Assert.False(reply.Ok);
+        Assert.Contains("migrate, which has no container", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Only_a_step_may_end_well_an_app_that_stops_goes_back()
+    {
+        var ops = await UpdatableAsync(() => _containers[0] = new(ServerId, "immich-server", ContainerState.Running, HealthState.None, "no",
+            _containers[0].Created, _containers[0].Image, _containers[0].Compose, [], [], _containers[0].Mounts, [],
+            new Dictionary<string, string>(), _containers[0].Risk));
+        var plan = (await UpdateAsync(ops)).Plan!;
+        // The new one exits with code 0 at once; the one it goes back to exits too, as the fake's "no" policy does.
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("immich-server stopped", done.Message, StringComparison.Ordinal);
+        Assert.Equal(2, _compose!.Applied.Count);
+    }
+
+    [Theory]
+    [InlineData(false, "changed while its images were pulled")]
+    [InlineData(true, "db isn't healthy")]
+    public async Task What_changes_during_a_long_pull_is_seen_before_anything_is_touched(bool dependency, string why)
+    {
+        var ops = await UpdatableAsync();
+        var plan = (await UpdateAsync(ops)).Plan!;
+        _docker.Pulling = () =>
+        {
+            if (dependency)
+            {
+                _containers[1] = With(_containers[1], health: HealthState.Unhealthy);
+            }
+            else
+            {
+                // Stopped by hand: it mustn't be started again by the update.
+                _containers[0] = With(_containers[0], ContainerState.Exited);
+            }
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains(why, done.Message, StringComparison.Ordinal);
+        Assert.Contains("Nothing was changed", done.Message, StringComparison.Ordinal);
+        Assert.Empty(_compose!.Applied);
+        Assert.Empty(_writes.Made);
+    }
+
+    [Fact]
+    public async Task A_new_digest_of_the_very_image_that_runs_is_still_applied()
+    {
+        // The registry's index was pushed again and this platform's image is the same: once pulled, the running
+        // image is known by both digests.
+        var ops = await UpdatableAsync(() => _docker.Registry(ServerRepo, NewDigest, "server-old"));
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Single(_compose!.Applied);
+        var entry = Immich().Services.Single(s => s.Name == "server");
+        Assert.Equal((NewDigest, OldDigest), (entry.Digest, entry.PreviousDigest));
+    }
+
+    [Fact]
+    public async Task What_compose_would_restart_with_a_dependency_is_said_in_the_plan()
+    {
+        var ops = await UpdatableAsync();
+        var newDb = "sha256:" + new string('4', 64);
+        _registry.Tags["/v2/library/postgres/manifests/16"] = newDb;
+        _docker.Registry(DbRepo, newDb, "db-new");
+        var doc = JsonNode.Parse(Rendered())!;
+        doc["services"]!["server"]!["depends_on"]!["db"]!["restart"] = true;
+        _compose!.Rendered = doc.ToJsonString();
+        var plan = (await UpdateAsync(ops, service: "db")).Plan!;
+
+        Assert.Contains(plan.Steps, s => s.StartsWith("Doesn't restart server", StringComparison.Ordinal));
+    }
+
     private static UpdateTarget Checked(string key, params string[] volumes) => UpdateDocument.Build(
         "{\"services\":{\"a\":{\"image\":\"x\"" + (key.Length == 0 ? "" : ",") + key + "}},\"volumes\":{\"data\":{\"name\":\"p_data\"}}}",
         new Dictionary<string, string> { ["a"] = "x@" + NewDigest }, [DataFolder], volumes, new HashSet<string>(),
@@ -610,6 +742,16 @@ public sealed partial class StackOperationsTests
     [InlineData("\"volumes\": [{\"type\": \"npipe\", \"source\": \"x\", \"target\": \"/s\"}]", "kind of mount")]
     [InlineData("\"networks\": {\"lan\": null}", "which this host doesn't have")]
     [InlineData("\"annotations\": {\"a\": \"b\"}", "annotations")]
+    [InlineData("\"volumes\": [{\"type\": \"volume\", \"source\": \"data\", \"target\": \"/s\", \"volume\": {\"subpath\": \"other\"}}]", "volumes.volume.subpath")]
+    [InlineData("\"volumes\": [{\"type\": \"volume\", \"source\": \"data\", \"target\": \"/s\", \"driver_config\": {\"name\": \"x\"}}]", "volumes.driver_config")]
+    [InlineData("\"volumes\": [{\"type\": \"bind\", \"source\": \"/path/to/docker/immich/data\", \"target\": \"/s\", \"bind\": {\"recursive\": \"writable\"}}]", "volumes.bind.recursive")]
+    [InlineData("\"volumes\": [{\"type\": \"bind\", \"source\": \"/path/to/docker/immich/data\", \"target\": \"/s\", \"bind\": {\"idmap\": \"x\"}}]", "volumes.bind.idmap")]
+    [InlineData("\"networks\": {\"default\": {\"driver_opts\": {\"a\": \"b\"}}}", "driver options")]
+    [InlineData("\"networks\": {\"default\": {\"isolated\": true}}", "networks.isolated")]
+    [InlineData("\"deploy\": {\"devices\": [{\"path\": \"/dev/sda\"}]}", "deploy.devices")]
+    [InlineData("\"deploy\": {\"resources\": {\"limits\": {\"gpus\": 1}}}", "deploy.resources.limits.gpus")]
+    [InlineData("\"deploy\": {\"resources\": {\"reservations\": {\"generic_resources\": [{\"x\": 1}]}}}", "host devices")]
+    [InlineData("\"deploy\": {\"restart_policy\": {\"condition\": \"any\", \"privileged\": true}}", "deploy.restart_policy.privileged")]
     public void What_isnt_on_the_list_is_refused(string key, string why)
     {
         var target = Checked(key);
@@ -682,7 +824,8 @@ public sealed partial class StackOperationsTests
                 var labels = doc["services"]![service]!["labels"]!.AsObject()
                     .ToDictionary(l => l.Key, l => l.Value!.GetValue<string>().Replace("$$", "$", StringComparison.Ordinal), StringComparer.Ordinal);
                 var depends = (doc["services"]![service]!["depends_on"] as JsonObject ?? [])
-                    .Where(d => services.Contains(d.Key)).Select(d => $"{d.Key}:{d.Value!["condition"]!.GetValue<string>()}:false");
+                    .Where(d => services.Contains(d.Key))
+                    .Select(d => $"{d.Key}:{d.Value!["condition"]!.GetValue<string>()}:{(d.Value["restart"] is { } r && r.GetValue<bool>() ? "true" : "false")}");
                 labels["com.docker.compose.depends_on"] = string.Join(',', depends);
                 test._containers[at] = new(id, old.Name, ContainerState.Created, HealthState.None, old.RestartPolicy, old.Created,
                     new ImageInfo(image, image[(image.IndexOf('@', StringComparison.Ordinal) + 1)..]), old.Compose, [], [], old.Mounts, [],
@@ -702,12 +845,15 @@ public sealed partial class StackOperationsTests
 
         public List<(string Repository, string Digest)> Pulled { get; } = [];
         public WriteAnswer PullAnswer { get; set; } = new(WriteOutcome.Done);
+        public Action? Pulling { get; set; }
 
         public void Has(string id, string repository, string digest)
         {
-            var image = new LocalImage(id, [repository + "@" + digest]);
-            _local[id] = image;
-            _local[repository + "@" + digest] = image;
+            var image = new LocalImage(id, [.. _local.GetValueOrDefault(id)?.RepoDigests ?? [], repository + "@" + digest]);
+            foreach (var name in image.RepoDigests.Append(id))
+            {
+                _local[name] = image;
+            }
         }
 
         public void Registry(string repository, string digest, string id) => _registry[digest] = (repository, id);
@@ -732,6 +878,7 @@ public sealed partial class StackOperationsTests
             {
                 Pulled.Add((repository, digest));
                 Has(_registry[digest].Id, repository, digest);
+                Pulling?.Invoke();
             }
 
             return Task.FromResult(PullAnswer);

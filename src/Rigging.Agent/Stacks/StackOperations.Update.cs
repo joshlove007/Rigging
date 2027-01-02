@@ -12,7 +12,8 @@ namespace Rigging.Agent.Stacks;
 /// services on another digest of the same image. The control plane names the project; the agent picks the digest (what
 /// the compose file's tag points at, or the one it kept from before), renders the project with the bundled Compose,
 /// checks the result, and gives Compose exactly that. Only services whose image changes are recreated, with those that
-/// share their network. No named volume or network is made, and none is removed (a new image's own <c>VOLUME</c> gets an
+/// share their network. What needs what, and which services are steps that finish, comes from that checked result
+/// (<see cref="ProjectModel"/>), never from what the old containers say. No named volume or network is made, and none is removed (a new image's own <c>VOLUME</c> gets an
 /// unnamed one). Writes and the separate updates switch must both be on.
 /// If what it started doesn't come up healthy, it goes back to the digests before.
 /// </summary>
@@ -43,14 +44,16 @@ internal sealed partial class StackOperations
 
     public bool CanUpdate => CanWrite && Compose is not null && Docker is not null && Registries is not null;
 
-    /// <summary>The digest each service was to get, as the plan chose it.</summary>
-    private sealed record Chosen(IReadOnlyDictionary<string, string> Digests, bool KeepOnFailure);
+    /// <summary>The digests each service goes from and to, as the plan chose them.</summary>
+    private sealed record Chosen(IReadOnlyDictionary<string, (string From, string To)> Digests, bool KeepOnFailure);
 
     /// <summary>One service to recreate: its image as the files name it, and the digests it goes from and to.</summary>
     private sealed record Swap(string Service, string Image, string From, string To, IReadOnlyList<ContainerInfo> Old);
 
+    /// <param name="Starting">The services started once recreated.</param>
     private sealed record Update(
-        string Op, string Directory, IReadOnlyList<string> Files, string Rendered, IReadOnlyList<Swap> Swaps, RegistryEntry Entry)
+        string Op, string Directory, IReadOnlyList<string> Files, string Rendered, IReadOnlyList<Swap> Swaps, RegistryEntry Entry,
+        ProjectModel Model, HashSet<string> Starting)
     {
         // The rendered config holds the project's settings, secrets among them.
         public override string ToString() => nameof(Update);
@@ -167,7 +170,7 @@ internal sealed partial class StackOperations
 
             var by = string.IsNullOrWhiteSpace(args.By) ? "" : $", asked by {ReadCommands.TerminalSafe(args.By)}";
             var job = Jobs!.Start($"{op} {project} {plan.Hash[..8]}", null, UpdateJobLimit,
-                stop => RunUpdateAsync(plan, update, writes, args.KeepOnFailure, by, stop));
+                stop => RunUpdateAsync(plan, update, prepared.Chosen!, args, writes, by, stop));
             started = true;
             var result = await Jobs.WaitAsync(job.Id!, TimeSpan.FromSeconds(5), ct);
             return new(result.State != JobStates.Failed,
@@ -238,6 +241,7 @@ internal sealed partial class StackOperations
             return No(cant + problem);
         }
 
+        var model = new ProjectModel(services);
         var ofService = containers.GroupBy(c => c.Compose!.Service, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.Ordinal);
         var known = entry.Services.ToDictionary(s => s.Name, StringComparer.Ordinal);
         var swaps = new Dictionary<string, Swap>(StringComparer.Ordinal);
@@ -260,7 +264,7 @@ internal sealed partial class StackOperations
         async Task<(string? Problem, string Image, IReadOnlyList<string> Running)> LookAsync(string service)
         {
             (string?, string, IReadOnlyList<string>) Cannot(string why) => (why, "", []);
-            if (services.FirstOrDefault(s => s.Name == service) is not { } file)
+            if (model.Find(service) is not { } file)
             {
                 return Cannot($"the compose files don't have the service {service} any more.");
             }
@@ -302,12 +306,19 @@ internal sealed partial class StackOperations
         string Current(string service, IReadOnlyList<string> running) =>
             known[service].Digest is { } was && running.Contains(was, StringComparer.Ordinal) ? was : running[0];
 
+        // One service is updated with the steps that run before it on the same image: it mustn't start without them.
+        var asked = args.Service is null ? null : model.StepsBefore(args.Service)
+            .Where(s => model.Find(s)?.Image is { } image && image == model.Find(args.Service)?.Image)
+            .Append(args.Service).ToHashSet(StringComparer.Ordinal);
+
         // A service that can't be updated is left as it is and said so; asked for by name, that's a refusal.
         var left = new List<string>();
-        foreach (var service in entry.Services.Select(s => s.Name).Where(s => ofService.ContainsKey(s) && (args.Service is null || s == args.Service)))
+        var cannot = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var service in entry.Services.Select(s => s.Name).Where(ofService.ContainsKey))
         {
             // Approving recreates what was shown, nothing more. Going back only takes what was updated.
-            if ((chosen is not null && !chosen.Digests.ContainsKey(service)) || (rollback && known[service].PreviousDigest is null))
+            if (chosen is not null ? !chosen.Digests.ContainsKey(service)
+                : (asked is not null && !asked.Contains(service)) || (rollback && known[service].PreviousDigest is null))
             {
                 continue;
             }
@@ -316,15 +327,25 @@ internal sealed partial class StackOperations
             if (why is not null)
             {
                 left.Add(why);
+                cannot[service] = why;
+                continue;
+            }
+
+            if (chosen is not null)
+            {
+                // What was shown is what's done, though the host may know the image by the new digest already: a
+                // pull of it can add that name to the very image that's running.
+                var (from, to) = chosen.Digests[service];
+                if (running.Contains(from, StringComparer.Ordinal))
+                {
+                    swaps[service] = new Swap(service, image, from, to, ofService[service]);
+                }
+
                 continue;
             }
 
             string? target;
-            if (chosen is not null)
-            {
-                target = chosen.Digests[service];
-            }
-            else if (rollback)
+            if (rollback)
             {
                 target = known[service].PreviousDigest;
             }
@@ -338,6 +359,7 @@ internal sealed partial class StackOperations
                 if (answer.State is not (ImageUpdateStates.Current or ImageUpdateStates.Available) || answer.Remote is null)
                 {
                     left.Add($"{service}: {answer.Message}");
+                    cannot[service] = $"{service}: {answer.Message}";
                     continue;
                 }
 
@@ -404,7 +426,7 @@ internal sealed partial class StackOperations
         }
 
         var ordered = swaps.Values.OrderBy(s => s.Service, StringComparer.Ordinal).ToList();
-        var update = new Update(op, directory, files, rendered.Output, ordered, entry);
+        var update = new Update(op, directory, files, rendered.Output, ordered, entry, model, []);
         var config = Config(update, project, toNew: true, plan: null, Names(inventory));
         if (config.Json is null)
         {
@@ -459,10 +481,20 @@ internal sealed partial class StackOperations
 
         var recreated = swaps.Keys.ToHashSet(StringComparer.Ordinal);
         var wasRunning = ordered.Where(s => s.Old.Any(Runs)).Select(s => s.Service).ToHashSet(StringComparer.Ordinal);
-        var starting = ToStart(containers, wasRunning, recreated);
-        if (Unready(containers, starting, recreated) is { } unready)
+        var up = containers.Where(Runs).Select(c => c.Compose!.Service).ToHashSet(StringComparer.Ordinal);
+        var starting = model.ToStart(up, recreated);
+        if (Unready(model, containers, starting, recreated) is { } unready)
         {
             return No(cant + unready);
+        }
+
+        // Starting a new version without a step that has to run before it could leave its data half changed.
+        foreach (var swap in ordered.Where(s => s.From != s.To && starting.Contains(s.Service)))
+        {
+            if (model.StepsBefore(swap.Service).FirstOrDefault(step => cannot.ContainsKey(step) && model.Find(step)?.Image == swap.Image) is { } step)
+            {
+                return No(cant + $"{swap.Service} waits for {step} to finish, and {step} can't be updated with it. {cannot[step]}");
+            }
         }
 
         notes.AddRange(ordered.SelectMany(s => s.Old).Where(c => Runs(c) && c.Health == HealthState.Starting)
@@ -504,7 +536,7 @@ internal sealed partial class StackOperations
         }
 
         var all = ordered.SelectMany(s => s.Old).ToList();
-        var up = all.Where(Runs).Select(c => c.Name.TrimStart('/')).ToList();
+        var again = all.Where(Runs).Select(c => c.Name.TrimStart('/')).ToList();
         var first = all.Where(c => starting.Contains(c.Compose!.Service) && !wasRunning.Contains(c.Compose.Service)).Select(c => c.Name.TrimStart('/')).ToList();
         steps.Add($"Recreates {string.Join(", ", all.Select(c => c.Name.TrimStart('/')))} from the compose files as they are now: anything you changed in them since the containers were made takes effect too. Volumes stay.");
         if (first.Count > 0)
@@ -512,15 +544,20 @@ internal sealed partial class StackOperations
             steps.Add($"Runs {string.Join(", ", first)} again first, and waits for it to finish: what starts afterwards asks for that.");
         }
 
-        steps.Add(up.Count == 0
+        steps.Add(again.Count == 0
             ? "Nothing is started, as none of them is running."
-            : $"Starts {string.Join(", ", up)} again. They're unavailable for a while.");
-        if (up.Count > 0)
+            : $"Starts {string.Join(", ", again)} again. They're unavailable for a while.");
+        if (again.Count > 0)
         {
             steps.Add(args.KeepOnFailure
                 ? "If they don't come up healthy, they're left as they are for you to look at: you said the new version changes its data."
-                : $"If one turns unhealthy, stops or keeps restarting within {HealthWait.TotalMinutes:0} minutes, they go back to the version before. One whose health check is still starting by then is left running: it may be changing its data.");
+                : $"Watches them until each is healthy, or, with no health check, has stayed up for {HealthSettle.TotalSeconds:0} seconds. If one turns unhealthy, stops or keeps restarting before then, or isn't up after {HealthWait.TotalMinutes:0} minutes, they go back to the version before. One whose health check is still starting by then is left running: it may be changing its data.");
         }
+
+        // Compose would restart these too. Left alone, as only what's recreated is touched.
+        steps.AddRange(up.Where(s => !recreated.Contains(s)).Order(StringComparer.Ordinal).SelectMany(s => model.Needs(s)
+            .Where(n => n.Restart && starting.Contains(n.Service))
+            .Select(n => $"Doesn't restart {s}, which your compose files say to restart along with {n.Service}. Restart it yourself if it loses its connection.")));
 
         var tagged = ordered.Where(s => s.From != s.To && ImageDigests.FromReference(s.Image) is null).Select(s => ReadCommands.TerminalSafe(s.Image)).ToList();
         if (tagged.Count > 0)
@@ -540,6 +577,7 @@ internal sealed partial class StackOperations
                 args.KeepOnFailure,
                 entry = entry with { AdoptedAt = DateTimeOffset.MinValue },
                 swaps = ordered.Select(s => new { s.Service, s.From, s.To, containers = s.Old.Select(c => $"{c.Id} {Runs(c)}") }),
+                starting = starting.Order(StringComparer.Ordinal),
                 target = config.Json,
                 lost = lost.Count > 0,
             }, Json);
@@ -547,7 +585,8 @@ internal sealed partial class StackOperations
         var hash = registry.FileHash(Encoding.UTF8.GetBytes(canonical));
         var made = time.GetUtcNow();
         var plan = new StackPlan(op, project, hash, steps, made, made + PlanLifetime, NeedsAnyway: lost.Count > 0);
-        return new(update, plan, new Chosen(ordered.ToDictionary(s => s.Service, s => s.To, StringComparer.Ordinal), args.KeepOnFailure), null, "");
+        return new(update with { Starting = starting }, plan,
+            new Chosen(ordered.ToDictionary(s => s.Service, s => (s.From, s.To), StringComparer.Ordinal), args.KeepOnFailure), null, "");
     }
 
     // Compose renders a private copy of exactly the bytes that were hashed, never the folder: nothing swapped on the host
@@ -629,9 +668,9 @@ internal sealed partial class StackOperations
     }
 
     private async Task<string> RunUpdateAsync(
-        StackPlan plan, Update update, int writes, bool keepOnFailure, string by, CancellationToken ct)
+        StackPlan plan, Update update, Chosen chosen, StackArgs args, int writes, string by, CancellationToken ct)
     {
-        var (op, project) = (plan.Op, plan.Project);
+        var (op, project, keepOnFailure) = (plan.Op, plan.Project, args.KeepOnFailure);
         var rollback = op == AgentOps.StackRollback;
         var taken = 0;
         var changed = false;
@@ -646,28 +685,16 @@ internal sealed partial class StackOperations
 
             // Everything is on the host before anything is touched.
             var ids = await PullAsync(update, toNew: true, Record, project, ct);
+            // A pull can take half an hour, so everything the plan was made from is looked at again.
+            update = await StillAsync(plan, args, chosen, ct);
             var inventory = await operations.InventoryListAsync(ct);
-            var arcaneProjects = await ArcaneNamesAsync(ct);
-            if (Consider(project, inventory, arcaneProjects, settings.Current()).Entry is not { } still || Changes(update.Entry, still).Count > 0)
-            {
-                throw new AgentRefusal($"{project} changed while its images were pulled, so nothing was changed.");
-            }
-
-            var containers = ProjectContainers(inventory, project);
-            var recreated = update.Swaps.Select(s => s.Service).ToHashSet(StringComparer.Ordinal);
-            var running = ToStart(containers, update.Swaps.Where(s => s.Old.Any(Runs)).Select(s => s.Service).ToHashSet(StringComparer.Ordinal), recreated);
-            if (Unready(containers, running, recreated) is { } unready)
-            {
-                throw new AgentRefusal($"Nothing was changed: {unready}");
-            }
-
             var networks = Names(inventory);
-            var failure = await RecreateAsync(Config(update, project, toNew: true, plan.Hash, networks), update, toNew: true, ids, running, Record, Sent, project, ct);
+            var failure = await RecreateAsync(Config(update, project, toNew: true, plan.Hash, networks), update, toNew: true, ids, Record, Sent, project, ct);
             if (failure is null)
             {
                 result = "done";
                 said = $"{(rollback ? "Rolled back" : "Updated")} {string.Join(", ", update.Swaps.Where(s => s.From != s.To).Select(s => s.Service))}"
-                    + (running.Count == 0 ? ". Nothing was started, as nothing was running." : ".");
+                    + (update.Starting.Count == 0 ? ". Nothing was started, as nothing was running." : ".");
                 return said;
             }
 
@@ -684,7 +711,7 @@ internal sealed partial class StackOperations
             // Back to the digests before. The old images are still here: Rigging removes none.
             Record("rollback", [.. update.Swaps.Select(s => s.Service)], null);
             var old = await PullAsync(update, toNew: false, Record, project, ct);
-            var back = await RecreateAsync(Config(update, project, toNew: false, plan.Hash, networks), update, toNew: false, old, running, Record, SentBack, project, ct);
+            var back = await RecreateAsync(Config(update, project, toNew: false, plan.Hash, networks), update, toNew: false, old, Record, SentBack, project, ct);
             result = back is null or { Starting: true } ? "rolled back" : "failed";
             throw new AgentRefusal(back is null or { Starting: true }
                 ? $"{failure.Why} Rigging went back to the version before, which is {(back is null ? "up again" : "still starting")}."
@@ -748,6 +775,28 @@ internal sealed partial class StackOperations
         void SentBack() => Budget.SentUntaken();
     }
 
+    // Prepares again, with the digests chosen, and goes on only if it's the very plan that was approved: the gate,
+    // the containers and what runs, their mounts, the config and the health of what they depend on.
+    private async Task<Update> StillAsync(StackPlan plan, StackArgs args, Chosen chosen, CancellationToken ct)
+    {
+        var verb = plan.Op == AgentOps.StackRollback ? "roll back" : "update";
+        // Without the hash, a refusal here isn't journalled or alerted by itself: the failed job is.
+        var (gate, refused) = await GateAsync(plan.Op, verb, args with { Plan = null }, ct);
+        if (gate is null)
+        {
+            throw new AgentRefusal($"{refused!.Message} Nothing was changed.");
+        }
+
+        var now = await PrepareAsync(plan.Op, args, gate, chosen, ct);
+        if (now.Update is { } update && now.Plan?.Hash == plan.Hash)
+        {
+            return update;
+        }
+
+        var why = now.Update is null ? now.Message : $"{plan.Project} changed while its images were pulled.";
+        throw new AgentRefusal($"{why} Nothing was changed.");
+    }
+
     /// <summary>Pulls what isn't here and gives each service's expected image id.</summary>
     private async Task<IReadOnlyDictionary<string, string>> PullAsync(
         Update update, bool toNew, Action<string, IReadOnlyList<string>, string?> record, string project, CancellationToken ct)
@@ -792,7 +841,7 @@ internal sealed partial class StackOperations
     // Creates the containers from what was checked, makes sure they're on the expected images, records them, starts what
     // was running and watches it. Null when all of that worked.
     private async Task<Failure?> RecreateAsync(
-        UpdateTarget target, Update update, bool toNew, IReadOnlyDictionary<string, string> imageIds, HashSet<string> running,
+        UpdateTarget target, Update update, bool toNew, IReadOnlyDictionary<string, string> imageIds,
         Action<string, IReadOnlyList<string>, string?> record, Action sent, string project, CancellationToken ct)
     {
         var startedAny = false;
@@ -853,17 +902,23 @@ internal sealed partial class StackOperations
                 record("not-recorded", services, null);
             }
 
-            // What was running, and the one-off steps those wait for.
-            var starting = Targets(ContainerWrite.Start, containers, null)
-                .Where(t => fresh.Any(c => c.Id == t.Id && running.Contains(c.Compose!.Service))).ToList();
-            var live = containers.Where(c => c.State == ContainerState.Running).Select(c => c.Id).Concat(starting.Select(t => t.Id)).ToHashSet(StringComparer.Ordinal);
-            foreach (var next in starting)
+            // What was running, and the steps those wait for, each after what it needs.
+            var model = update.Model;
+            var starting = model.InOrder(update.Starting).SelectMany(s => fresh.Where(c => c.Compose!.Service == s)).ToList();
+            var live = containers.Where(Runs).Concat(starting).Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+            var watched = new List<(Target Target, bool Step)>();
+            foreach (var c in starting)
             {
                 StopIfUpdateWithdrawn(project);
+                var service = c.Compose!.Service;
                 // Only what's running or about to be is waited for: a dependency left stopped stays so. Going back, nor is
                 // one that wasn't recreated: the version before ran beside it as it is, and mustn't be left stopped for it.
-                var waits = next.Waits.Where(w => w.Ids.All(live.Contains) && (toNew || services.Contains(w.Service)));
-                if (await DependenciesAsync(next with { Waits = [.. waits] }, startedAny, ct) is { } held)
+                var waits = model.Needs(service)
+                    .Where(n => toNew || services.Contains(n.Service))
+                    .Select(n => new Wait(n.Service, n.Condition, [.. containers.Where(o => o.Compose!.Service == n.Service).Select(o => o.Id)]))
+                    .Where(w => w.Ids.All(live.Contains));
+                var next = new Target(ContainerWrite.Start, c.Id, c.Name.TrimStart('/'), [.. waits]);
+                if (await DependenciesAsync(next, startedAny, ct) is { } held)
                 {
                     return held;
                 }
@@ -878,9 +933,11 @@ internal sealed partial class StackOperations
                 {
                     return new($"Docker couldn't start {next.Name}.", true);
                 }
+
+                watched.Add((next, model.IsStep(service)));
             }
 
-            return await HealthAsync(starting, ct);
+            return await HealthAsync(watched, ct);
         }
         catch (Exception e) when (e is HttpRequestException or TimeoutException or InvalidDataException or JsonException)
         {
@@ -914,47 +971,31 @@ internal sealed partial class StackOperations
         })]);
     }
 
-    // The services to start: those that were running, and any recreated one-off step that one of them waits to have finished.
-    private static HashSet<string> ToStart(IReadOnlyList<ContainerInfo> containers, HashSet<string> wasRunning, HashSet<string> recreated)
+    // Why these can't be recreated now: a dependency that stays as it is and isn't well, or isn't there, would leave
+    // what's recreated stopped or started without it, whichever way it then went.
+    private static string? Unready(ProjectModel model, IReadOnlyList<ContainerInfo> containers, HashSet<string> starting, HashSet<string> recreated)
     {
-        var start = new HashSet<string>(wasRunning, StringComparer.Ordinal);
-        for (var more = true; more;)
+        var ofService = containers.ToLookup(c => c.Compose!.Service, StringComparer.Ordinal);
+        foreach (var service in starting.Order(StringComparer.Ordinal))
         {
-            more = false;
-            foreach (var service in containers.Where(c => start.Contains(c.Compose!.Service)).ToList())
+            foreach (var need in model.Needs(service).Where(n => !recreated.Contains(n.Service) && n.Condition != Dependency.Started))
             {
-                foreach (var (needed, condition) in Dependencies(service.AllowedLabels.GetValueOrDefault("com.docker.compose.depends_on")))
+                var needed = ofService[need.Service];
+                if (!needed.Any() && need.Required)
                 {
-                    more |= condition == "service_completed_successfully" && recreated.Contains(needed) && start.Add(needed);
+                    return $"{service} waits for {need.Service}, which has no container. Run docker compose up once, then accept the changes.";
+                }
+
+                if (need.Condition == Dependency.Healthy && needed.Any(d => Runs(d)
+                    && (d.State != ContainerState.Running || d.Health is not (HealthState.Healthy or HealthState.None))))
+                {
+                    return $"{need.Service} isn't healthy, so {service} couldn't start again. See to {need.Service} first.";
                 }
             }
         }
 
-        return start;
-    }
-
-    // Why these can't be recreated now: a dependency that stays as it is and isn't well would leave what's recreated
-    // stopped, whichever way it then went.
-    private static string? Unready(IReadOnlyList<ContainerInfo> containers, HashSet<string> starting, HashSet<string> recreated)
-    {
-        foreach (var c in containers.Where(c => recreated.Contains(c.Compose!.Service) && starting.Contains(c.Compose.Service)))
-        {
-            foreach (var (needed, condition) in Dependencies(c.AllowedLabels.GetValueOrDefault("com.docker.compose.depends_on")))
-            {
-                if (condition == "service_healthy" && !recreated.Contains(needed)
-                    && containers.Any(d => d.Compose!.Service == needed && Runs(d)
-                        && (d.State != ContainerState.Running || d.Health is not (HealthState.Healthy or HealthState.None))))
-                {
-                    return $"{needed} isn't healthy, so {c.Compose!.Service} couldn't start again. See to {needed} first.";
-                }
-            }
-        }
-
-        // Recreating a one-off step while it works would cut it off half way.
-        var steps = containers.SelectMany(c => Dependencies(c.AllowedLabels.GetValueOrDefault("com.docker.compose.depends_on")))
-            .Where(d => d.Condition == "service_completed_successfully" && recreated.Contains(d.Service))
-            .Select(d => d.Service).ToHashSet(StringComparer.Ordinal);
-        return containers.FirstOrDefault(c => steps.Contains(c.Compose!.Service) && Runs(c)) is { } busy
+        // Recreating a step while it works would cut it off half way.
+        return containers.FirstOrDefault(c => recreated.Contains(c.Compose!.Service) && model.IsStep(c.Compose.Service) && Runs(c)) is { } busy
             ? $"{busy.Compose!.Service} is still running. Let it finish, or stop it, first."
             : null;
     }
@@ -1004,16 +1045,17 @@ internal sealed partial class StackOperations
         return null;
     }
 
-    // Docker's health check where there is one, else staying up for a while without restarting.
-    private async Task<Failure?> HealthAsync(IReadOnlyList<Target> started, CancellationToken ct)
+    // A step has to end well. Anything else has to stay up: by Docker's health check where there is one, else for a while
+    // without restarting.
+    private async Task<Failure?> HealthAsync(IReadOnlyList<(Target Target, bool Step)> started, CancellationToken ct)
     {
         var until = time.GetUtcNow() + HealthWait;
-        var waiting = started.ToDictionary(t => t.Id, t => t.Name, StringComparer.Ordinal);
+        var waiting = started.ToDictionary(t => t.Target.Id, t => (t.Target.Name, t.Step), StringComparer.Ordinal);
         var since = new Dictionary<string, (DateTimeOffset At, int Restarts)>(StringComparer.Ordinal);
         while (true)
         {
             var undecided = 0;
-            foreach (var (id, name) in waiting.ToList())
+            foreach (var (id, (name, step)) in waiting.ToList())
             {
                 var c = await operations.InventoryGetAsync(id, ct);
                 if (c is null)
@@ -1028,30 +1070,30 @@ internal sealed partial class StackOperations
                     return new($"{name} is unhealthy.", true);
                 }
 
-                // A one-off step that finished well.
-                if (c.State == ContainerState.Exited && c.ExitCode == 0
-                    && (c.RestartPolicy == "no" || c.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal)))
+                var ended = c.State is ContainerState.Exited or ContainerState.Dead;
+                if (step && c.State == ContainerState.Exited && c.ExitCode == 0)
                 {
                     waiting.Remove(id);
                 }
-                else if (c.State is ContainerState.Exited or ContainerState.Dead && c.RestartPolicy == "no")
+                // Docker won't start it again: there's no policy, or it only restarts what failed and this didn't.
+                else if (ended && (c.RestartPolicy == "no" || (c.ExitCode == 0 && c.RestartPolicy.StartsWith("on-failure", StringComparison.Ordinal))))
                 {
-                    return new($"{name} stopped.", true);
+                    return new($"{name} {(step ? "failed" : "stopped")}.", true);
                 }
                 else if (c.State != ContainerState.Running)
                 {
                     since.Remove(id);
                 }
                 // One that has restarted is crashing, however often Docker sets its health back to "starting".
-                else if (c.Health == HealthState.Starting && restarts == 0)
+                else if (restarts == 0 && (step || c.Health == HealthState.Starting))
                 {
                     undecided++;
                 }
-                else if (c.Health == HealthState.Healthy)
+                else if (!step && c.Health == HealthState.Healthy)
                 {
                     waiting.Remove(id);
                 }
-                else if (c.Health == HealthState.None)
+                else if (!step && c.Health == HealthState.None)
                 {
                     if (!since.TryGetValue(id, out var up) || up.Restarts != restarts)
                     {
@@ -1071,9 +1113,9 @@ internal sealed partial class StackOperations
 
             if (time.GetUtcNow() >= until)
             {
-                var names = string.Join(", ", waiting.Values);
+                var names = string.Join(", ", waiting.Values.Select(w => w.Name));
                 return undecided == waiting.Count
-                    ? new($"{names} was still starting after {HealthWait.TotalMinutes:0} minutes.", true, Starting: true)
+                    ? new($"{names} was still {(waiting.Values.All(w => w.Step) ? "running" : "starting")} after {HealthWait.TotalMinutes:0} minutes.", true, Starting: true)
                     : new($"{names} didn't come up healthy in {HealthWait.TotalMinutes:0} minutes.", true);
             }
 
