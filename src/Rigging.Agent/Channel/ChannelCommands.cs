@@ -282,6 +282,9 @@ internal static class ChannelCommands
                 Environment.GetEnvironmentVariable, TimeProvider.System, Console.Out);
             using var apps = new AppActions(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            using var cleanup = new DiskCleanup(
+                connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out);
+            var diskLoop = operations.KeepDiskUsageAsync(stop.Token);
             using var backups = new AppBackupOperations(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out, TimeProvider.System);
             using var alertTransport = new AlertTransport(TimeProvider.System);
@@ -329,6 +332,7 @@ internal static class ChannelCommands
                 Library = library,
                 Backups = backups,
                 Apps = apps,
+                Cleanup = cleanup,
                 Jobs = jobs,
                 Router = router,
                 Store = new StoreOperations(secrets, pairing.HostId, state.SealingKeyPath),
@@ -343,6 +347,7 @@ internal static class ChannelCommands
             await hostControlLoop;
             await homeLoop;
             await edgeLoop;
+            await diskLoop;
         }
 
         return 0;

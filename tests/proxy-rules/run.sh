@@ -134,6 +134,9 @@ for call in start stop restart; do expect '403|405' POST "/containers/rg-read/$c
 expect '403|405' DELETE /containers/rg-read
 expect '403|405' POST /containers/create '{}'
 never rg-read "read rules" '403|405'
+# Disk use: the one /system call let through.
+expect 200 GET "/system/df?type=image&type=volume&type=build-cache"
+expect 403 GET /system/events
 
 echo "== Start, stop, restart and remove"
 # A project of one, for the agent to remove: its container and the network Compose would have made for it.

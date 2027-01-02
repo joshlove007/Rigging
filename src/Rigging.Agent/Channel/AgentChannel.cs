@@ -66,6 +66,9 @@ internal sealed class AgentChannel(
     /// <summary>The Arcane app ops.</summary>
     internal AppActions? Apps { get; init; }
 
+    /// <summary>Removes unused images and build cache through Arcane.</summary>
+    internal DiskCleanup? Cleanup { get; init; }
+
     /// <summary>What Arcane has backed up, and "Back up now".</summary>
     internal AppBackupOperations? Backups { get; init; }
 
@@ -304,6 +307,12 @@ internal sealed class AgentChannel(
                     && (writable.Project is null) != (writable.Container is null)
                     && (writable.Project ?? writable.Container)!.Length is > 0 and <= 256
                     ? Ok(await WritableLayers.ForAppAsync(operations, writable, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.DiskUsage:
+                return Ok(await operations.DiskUsageAsync(ChannelMessages.ReadBody<DiskUsageArgs>(args)?.Force ?? false, ct));
+            case AgentOps.DiskCleanup when Cleanup is not null:
+                return ChannelMessages.ReadBody<DiskCleanupArgs>(args) is { } clean && Cleanup.Request(clean) is { } cleaning
+                    ? Ok(await ChangedAsync(Task.FromResult(cleaning), r => $"disk.cleanup {ReadCommands.TerminalSafe(clean.What)}: {r.State}"))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.ImageUpdates when Images is not null:
                 // Only the images of this host's own containers: the control plane can't name a registry to call.

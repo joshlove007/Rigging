@@ -17,6 +17,15 @@ public static class SocketProxyRules
     /// <summary>Marks a proxy the Add host command made, so it may be replaced by one with other rules.</summary>
     public const string Label = "io.rigging.proxy";
 
+    /// <summary>
+    /// What images, volumes and the build cache take. Added after the first hosts were set up, like any rule a host may
+    /// not have yet, and shown as a line to add (<see cref="ComposeLine"/>).
+    /// </summary>
+    public const string DiskUsage = @"-allowGET=(/v[\d.]+)?/system/df";
+
+    /// <summary>A rule as a line of the proxy's <c>command:</c> in a Compose file.</summary>
+    public static string ComposeLine(string rule) => $"- '{rule}'";
+
     /// <summary>Every call the agent reads Docker with. Without the write rules, this is the whole list.</summary>
     public static readonly IReadOnlyList<string> Read =
     [
@@ -24,6 +33,7 @@ public static class SocketProxyRules
         @"-allowHEAD=(/v[\d.]+)?/_ping",
         @"-allowGET=(/v[\d.]+)?/version",
         @"-allowGET=(/v[\d.]+)?/info",
+        DiskUsage,
         @"-allowGET=(/v[\d.]+)?/containers/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes",

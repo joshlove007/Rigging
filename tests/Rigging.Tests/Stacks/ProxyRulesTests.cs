@@ -80,6 +80,7 @@ public sealed class ProxyRulesTests
             await operations.InventoryGetAsync("sonarr", ct);
             await operations.WritableLayerAsync("sonarr", ct);
             await operations.ProjectNetworksAsync("arr", ct);
+            await operations.DiskUsageAsync(false, ct);
         }
 
         Assert.All(docker.Requests, r => Assert.True(Allows(SocketProxyRules.Read, r.Method, r.PathAndQuery),

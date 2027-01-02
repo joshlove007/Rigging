@@ -281,6 +281,8 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         // Dates a person types in for things Rigging can't read.
         ["SettingsExpiring.razor"] = ["() => ClearAsync(item)", "() => Edit(item)", "() => SaveAsync(item)", "() => _editing = null", "CheckAsync"],
         ["TestButton.razor"] = ["() => OnTest.InvokeAsync(Channel)"],
+        // Measures what Docker uses on disk again.
+        ["HostDiskPanel.razor"] = ["MeasureAsync"],
         ["AdoptAllPanel.razor"] = ["PickAsync"],
         ["AgentAlertsPanel.razor"] = ["PickAsync"],
         // The page's RemoveAsync asks first.

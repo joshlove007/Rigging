@@ -38,6 +38,54 @@ internal sealed class DockerContainerSummary
     public ContainerLabels? Labels { get; init; }
 }
 
+/// <summary>The parts of <c>/system/df</c> that say what takes the room. Volume options and build commands aren't read.</summary>
+internal sealed class DockerDiskUsage
+{
+    /// <summary>What every image's layers take together, each layer once.</summary>
+    public long LayersSize { get; init; }
+
+    public IReadOnlyList<DockerDiskImage>? Images { get; init; }
+    public IReadOnlyList<DockerDiskVolume>? Volumes { get; init; }
+    public IReadOnlyList<DockerBuildCache>? BuildCache { get; init; }
+}
+
+internal sealed class DockerDiskImage
+{
+    public string? Id { get; init; }
+    public IReadOnlyList<string>? RepoTags { get; init; }
+    public IReadOnlyList<string>? RepoDigests { get; init; }
+    public long Size { get; init; }
+
+    /// <summary>What it shares with other images; -1 when Docker didn't work it out.</summary>
+    public long SharedSize { get; init; } = -1;
+
+    /// <summary>How many containers use it; -1 when Docker didn't count.</summary>
+    public long Containers { get; init; } = -1;
+}
+
+internal sealed class DockerDiskVolume
+{
+    public string? Name { get; init; }
+
+    [JsonConverter(typeof(ContainerLabelsConverter))]
+    public ContainerLabels? Labels { get; init; }
+
+    public DockerVolumeUsage? UsageData { get; init; }
+}
+
+internal sealed class DockerVolumeUsage
+{
+    public long Size { get; init; } = -1;
+    public long RefCount { get; init; } = -1;
+}
+
+internal sealed class DockerBuildCache
+{
+    public long Size { get; init; }
+    public bool InUse { get; init; }
+    public bool Shared { get; init; }
+}
+
 internal sealed class DockerContainer
 {
     public string Id { get; init; } = "";
@@ -347,6 +395,7 @@ internal sealed class PropertyNamesConverter : JsonConverter<IReadOnlyList<strin
         throw new NotSupportedException("Docker answers are only read.");
 }
 
+[JsonSerializable(typeof(DockerDiskUsage))]
 [JsonSerializable(typeof(DockerVersionInfo))]
 [JsonSerializable(typeof(DockerSystemInfo))]
 [JsonSerializable(typeof(IReadOnlyList<DockerContainerSummary>))]

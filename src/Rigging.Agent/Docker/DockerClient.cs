@@ -62,7 +62,8 @@ internal sealed class DockerClient : IDisposable
     /// <exception cref="TimeoutException">The answer, body included, took longer than the request timeout.</exception>
     /// <exception cref="InvalidDataException">The answer is larger than the body limit.</exception>
     /// <exception cref="JsonException">The answer isn't the JSON expected.</exception>
-    public async Task<T?> GetJsonAsync<T>(string path, JsonTypeInfo<T> type, CancellationToken ct) where T : class
+    /// <param name="timeout">For the one answer Docker can take minutes over (<c>/system/df</c>).</param>
+    public async Task<T?> GetJsonAsync<T>(string path, JsonTypeInfo<T> type, CancellationToken ct, TimeSpan? timeout = null) where T : class
     {
         ArgumentNullException.ThrowIfNull(path);
         ArgumentNullException.ThrowIfNull(type);
@@ -70,7 +71,7 @@ internal sealed class DockerClient : IDisposable
             throw new ArgumentException("The path must be an absolute API path.", nameof(path));
 
         apiPrefix ??= await NegotiateAsync(ct);
-        var response = await GetAsync(apiPrefix + path, path, ct);
+        var response = await GetAsync(apiPrefix + path, path, ct, timeout);
         if (response.Status == HttpStatusCode.NotFound)
             return null;
         if (!response.IsSuccess)
@@ -112,10 +113,11 @@ internal sealed class DockerClient : IDisposable
 
     // The only place a request is made. Always GET, never a body. The timeout covers the whole exchange, body
     // included, and the body is read only up to the limit.
-    private async Task<DockerResponse> GetAsync(string relativeUri, string path, CancellationToken ct)
+    private async Task<DockerResponse> GetAsync(string relativeUri, string path, CancellationToken ct, TimeSpan? longer = null)
     {
+        var limit = longer ?? requestTimeout;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(requestTimeout);
+        timeout.CancelAfter(limit);
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(relativeUri, UriKind.Relative));
@@ -131,7 +133,7 @@ internal sealed class DockerClient : IDisposable
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException(string.Create(CultureInfo.InvariantCulture,
-                $"Docker didn't answer GET {path} within {requestTimeout.TotalSeconds:0.#} seconds."));
+                $"Docker didn't answer GET {path} within {limit.TotalSeconds:0.#} seconds."));
         }
     }
 

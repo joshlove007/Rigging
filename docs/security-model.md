@@ -461,6 +461,10 @@ other's keys.
   to the agent, kept in its secret store bound to the registry's address, never sent back, and used only after the
   registry asks: over HTTPS, to the registry's own host or its token service (`auth.docker.io` for Docker Hub,
   `gitlab.com` for `registry.gitlab.com`), never anywhere else a registry points and never after a redirect.
+- `disk.usage` reads Docker's `/system/df` for images, volumes and build cache. That answer also holds volume paths,
+  options and labels and the build cache's Dockerfile commands, which can have secrets in them; the agent sends none of
+  those, only names, sizes, counts and a volume's compose project. `disk.cleanup` removes nothing itself: it asks Arcane
+  to prune images or build cache, never volumes, containers or networks.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
   what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
   address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in

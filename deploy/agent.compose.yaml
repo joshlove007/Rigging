@@ -54,6 +54,7 @@ services:
       - '-allowHEAD=(/v[\d.]+)?/_ping'
       - '-allowGET=(/v[\d.]+)?/version'
       - '-allowGET=(/v[\d.]+)?/info'
+      - '-allowGET=(/v[\d.]+)?/system/df'
       - '-allowGET=(/v[\d.]+)?/containers/json'
       - '-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json'
       - '-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes'

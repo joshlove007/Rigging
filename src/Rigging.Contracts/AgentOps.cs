@@ -15,6 +15,12 @@ public static class AgentOps
     /// <summary>What an app's containers keep in their writable layers: lost when they're recreated or removed.</summary>
     public const string InventoryWritable = "inventory.writable";
 
+    /// <summary>What Docker's images, volumes and build cache take on the host. Read only.</summary>
+    public const string DiskUsage = "disk.usage";
+
+    /// <summary>Asks Arcane to remove unused images or build cache. Never volumes.</summary>
+    public const string DiskCleanup = "disk.cleanup";
+
     public const string CertStatus = "cert.status";
 
     /// <summary>
@@ -183,7 +189,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp, DiskUsage,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -192,7 +198,7 @@ public static class AgentOps
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
-        StackStart, StackStop, StackRestart, StackRemove, EdgeDeploy, EdgeRemove, VpnRestart,
+        StackStart, StackStop, StackRestart, StackRemove, EdgeDeploy, EdgeRemove, VpnRestart, DiskCleanup,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);
@@ -213,6 +219,17 @@ public interface IAgentOperations
 
     /// <summary>One container's writable layer by id or name, or null when there's no such container.</summary>
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
+
+    /// <summary>What Docker uses on disk; without <paramref name="force"/> a measurement from the last day does.</summary>
+    Task<DiskUsageReport> DiskUsageAsync(bool force, CancellationToken ct) => throw new NotSupportedException();
+
+    /// <summary>Drops the kept measurement, after something was removed.</summary>
+    void ForgetDiskUsage()
+    {
+    }
+
+    /// <summary>Measures disk use now and then, for as long as the agent runs.</summary>
+    Task KeepDiskUsageAsync(CancellationToken ct) => Task.CompletedTask;
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
 

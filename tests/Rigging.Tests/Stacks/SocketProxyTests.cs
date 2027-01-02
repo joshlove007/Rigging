@@ -31,6 +31,9 @@ public sealed class SocketProxyTests
         Assert.True(container.Inspected);
         Assert.NotNull(await operations.WritableLayerAsync(name, ct));
 
+        var disk = await operations.DiskUsageAsync(true, ct);
+        Assert.False(disk.Blocked);
+
         using var writes = DockerWriteClient.FromEnvironment();
         var calls = await writes.ProbeAsync(ct);
         Assert.All(calls, c => Assert.Equal(ProbeStates.Allowed, c.State));

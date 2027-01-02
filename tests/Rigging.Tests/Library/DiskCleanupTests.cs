@@ -1,0 +1,113 @@
+using System.Net;
+using System.Text;
+using Rigging.Agent.Jobs;
+using Rigging.Agent.Library;
+using Rigging.Contracts;
+using Rigging.Tests.Engine;
+
+namespace Rigging.Tests.Library;
+
+/// <summary><c>disk.cleanup</c>: what Arcane is asked to remove, and what it never is.</summary>
+public sealed class DiskCleanupTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static ContainerInfo Web => FakeDocker.Container("app-web-1", "nginx:1.27", "app");
+
+    [Theory]
+    [InlineData(DiskCleanups.DanglingImages, "/api/agents/0/images/prune?dangling=true", """{"mode":"dangling"}""")]
+    [InlineData(DiskCleanups.UnusedImages, "/api/agents/0/images/prune", """{"mode":"all"}""")]
+    [InlineData(DiskCleanups.BuildCache, "/api/agents/0/system/prune", """{"buildCache":{"mode":"unused"}}""")]
+    public async Task Only_what_was_asked_for_is_pruned_and_never_a_volume(string what, string path, string body)
+    {
+        var arcane = new Arcane();
+        var web = Web;
+
+        var result = await RunAsync(arcane, what, [web]);
+
+        Assert.Equal(JobStates.Succeeded, result.State);
+        Assert.Equal(
+        [
+            ("GET", $"/api/agents/0/containers/{web.Id}", ""),
+            ("POST", path, body),
+        ], arcane.Requests);
+        Assert.DoesNotContain(arcane.Requests, r => (r.Path + r.Body).Contains("volume", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task The_freed_space_is_said_when_Arcane_says_it()
+    {
+        var result = await RunAsync(new Arcane { Answer = """{"data":{"spaceReclaimed":1610612736}}""" }, DiskCleanups.UnusedImages, [Web]);
+
+        Assert.Equal("Arcane removed the unused images and freed 1.5 GB.", result.Message);
+    }
+
+    [Theory]
+    // Another host's Arcane environment doesn't have this host's container.
+    [InlineData(HttpStatusCode.NotFound, "doesn't have this host's containers")]
+    [InlineData(HttpStatusCode.Forbidden, "containers:read")]
+    public async Task Nothing_is_removed_unless_Arcane_shows_it_has_this_hosts_containers(HttpStatusCode status, string says)
+    {
+        var arcane = new Arcane { Container = status };
+
+        var result = await RunAsync(arcane, DiskCleanups.UnusedImages, [Web]);
+
+        Assert.Equal(JobStates.Failed, result.State);
+        Assert.Contains(says, result.Message, StringComparison.Ordinal);
+        Assert.Equal("GET", Assert.Single(arcane.Requests).Method);
+    }
+
+    [Fact]
+    public async Task Nothing_is_removed_when_there_is_no_container_to_check_against_or_the_environment_is_a_list()
+    {
+        var arcane = new Arcane();
+
+        Assert.Equal(JobStates.Failed, (await RunAsync(arcane, DiskCleanups.UnusedImages, [])).State);
+        Assert.Equal(JobStates.Failed, (await RunAsync(arcane, DiskCleanups.UnusedImages, [Web], "0,1")).State);
+        Assert.Empty(arcane.Requests);
+    }
+
+    [Theory]
+    [InlineData("volumes")]
+    [InlineData("containers")]
+    [InlineData("")]
+    public void Anything_else_isnt_a_clean_up(string what)
+    {
+        using var jobs = new AgentJobs(TextWriter.Null, TimeProvider.System);
+        using var cleanup = new DiskCleanup(() => Settings("0"), () => new FakeDocker(), new Arcane(), jobs, TextWriter.Null);
+
+        Assert.Null(cleanup.Request(new(what)));
+    }
+
+    private static ArcaneSettings Settings(string environment) => new("http://arcane.test:3552", null, environment, "key");
+
+    private static async Task<JobResult> RunAsync(
+        Arcane arcane, string what, IReadOnlyList<ContainerInfo> containers, string environment = "0")
+    {
+        using var jobs = new AgentJobs(TextWriter.Null, TimeProvider.System);
+        var docker = new FakeDocker { Containers = () => containers };
+        using var cleanup = new DiskCleanup(() => Settings(environment), () => docker, arcane, jobs, TextWriter.Null);
+
+        var started = cleanup.Request(new(what))!;
+        return await jobs.WaitAsync(started.Id!, TimeSpan.FromSeconds(10), Ct);
+    }
+
+    private sealed class Arcane : HttpMessageHandler
+    {
+        public HttpStatusCode Container { get; init; } = HttpStatusCode.OK;
+
+        public string Answer { get; init; } = """{"data":{}}""";
+
+        public List<(string Method, string Path, string Body)> Requests { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is { } content ? await content.ReadAsStringAsync(cancellationToken) : "";
+            Requests.Add((request.Method.Method, request.RequestUri!.PathAndQuery, body));
+            return new HttpResponseMessage(request.Method == HttpMethod.Get ? Container : HttpStatusCode.OK)
+            {
+                Content = new StringContent(Answer, Encoding.UTF8, "application/json"),
+            };
+        }
+    }
+}

@@ -1,0 +1,355 @@
+@using System.Globalization
+@using Microsoft.AspNetCore.Components.Authorization
+@using Rigging.Contracts.Channel
+@using Rigging.Web.Agents
+@using Rigging.Web.Disk
+@implements IDisposable
+@inject AgentConnections Agents
+@inject DiskActions Actions
+@inject IServiceScopeFactory Scopes
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Components.Parts.ConfirmDialogs Confirm
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+
+@* What Docker's images, volumes and build cache take. Image and volume names are untrusted text. *@
+<section class="rg-panel mt-4" aria-labelledby="disk-use">
+    <h2 id="disk-use" class="rg-panel-title">Disk use</h2>
+    @if (!Connected)
+    {
+        <p class="rg-muted rg-small">Shown once the agent is connected again.</p>
+    }
+    else if (_problem is not null)
+    {
+        <p class="rg-muted rg-small">@_problem</p>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_asking" OnClick="MeasureAsync">Try again</MudButton>
+    }
+    else if (_report is null)
+    {
+        <p class="rg-muted rg-small">Asking the host…</p>
+    }
+    else if (_report.Blocked)
+    {
+        <p class="rg-small">This host's Docker socket proxy doesn't let the agent read disk use yet.</p>
+        <p class="rg-small">
+            A host set up with <a class="rg-link" href="/hosts">Add host</a>: run Add host again with this host's name, and run
+            the new command there. Tick <strong>Let Rigging start and stop apps</strong> again if the host had it, or this takes
+            it away.
+        </p>
+        <p class="rg-small">
+            A host run from a compose file: add this line to the proxy's <code>command:</code>, then start the proxy again.
+        </p>
+        <CopyBox Value="@SocketProxyRules.ComposeLine(SocketProxyRules.DiskUsage)" Label="Socket proxy rule for disk use" />
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_asking" OnClick="MeasureAsync">Check again</MudButton>
+    }
+    else
+    {
+        if (_report.Problem is { } why)
+        {
+            <p class="rg-muted rg-small">@why</p>
+        }
+
+        if (_report.Measuring)
+        {
+            <div class="rg-small rg-muted rg-waiting mb-2" role="status">
+                <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                Docker is measuring. With many or big volumes this can take a few minutes.
+            </div>
+        }
+
+        if (_report.MeasuredAt is { } measuredAt)
+        {
+            <div class="rg-table-scroll">
+                <table class="rg-table rg-table-cards">
+                    <thead><tr><th>What</th><th>How many</th><th>Size</th><th>Not in use</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td data-label="What">Images</td>
+                            <td data-label="How many">@_report.Images.Count</td>
+                            <td data-label="Size">@Bytes(_report.Images.Bytes)</td>
+                            <td data-label="Not in use" class="@(_report.Images.UnusedBytes >= HostHealthCheck.UnusedImagesWarnBytes ? "rg-text-warn" : null)">
+                                @(_report.Images.UnusedCount == 0 ? "None" : $"{_report.Images.UnusedCount}, at least {Bytes(_report.Images.UnusedBytes)}")
+                            </td>
+                        </tr>
+                        <tr>
+                            <td data-label="What">Volumes</td>
+                            <td data-label="How many">@_report.Volumes.Count</td>
+                            <td data-label="Size">@Bytes(_report.Volumes.Bytes)</td>
+                            <td data-label="Not in use">@(_report.Volumes.UnusedCount == 0 ? "None" : $"{_report.Volumes.UnusedCount}, {Bytes(_report.Volumes.UnusedBytes)}")</td>
+                        </tr>
+                        <tr>
+                            <td data-label="What">Build cache</td>
+                            <td data-label="How many">@_report.BuildCache.Count</td>
+                            <td data-label="Size">@Bytes(_report.BuildCache.Bytes)</td>
+                            <td data-label="Not in use">@(_report.BuildCache.UnusedCount == 0 ? "None" : Bytes(_report.BuildCache.UnusedBytes))</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="d-flex flex-wrap gap-2 mt-3">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="@(_cleaning || _report.Images.UnusedCount == 0)"
+                           OnClick="() => CleanUpAsync(DiskCleanups.DanglingImages)" data-rg-safe>Remove leftover images</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="@(_cleaning || _report.Images.UnusedCount == 0)"
+                           OnClick="() => CleanUpAsync(DiskCleanups.UnusedImages)" data-rg-safe>Remove unused images</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" Disabled="@(_cleaning || _report.BuildCache.UnusedCount == 0)"
+                           OnClick="() => CleanUpAsync(DiskCleanups.BuildCache)" data-rg-safe>Clear build cache</MudButton>
+            </div>
+            @if (_cleaning)
+            {
+                <div class="rg-small rg-muted rg-waiting mt-2" role="status">
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" /> Cleaning up…
+                </div>
+            }
+            <p class="rg-small rg-muted mt-2">
+                Cleaning up goes through Arcane. Rigging never removes volumes: their data can't be brought back.
+            </p>
+
+            @if (_report.UnusedImages.Count > 0)
+            {
+                <details class="mb-2">
+                    <summary class="rg-small">@Listed("Unused images", _report.UnusedImages.Count, _report.Images.UnusedCount)</summary>
+                    <ul class="rg-list">
+                        @foreach (var image in _report.UnusedImages)
+                        {
+                            <li class="rg-list-row">
+                                <span class="rg-grow"><code>@image.Name</code>@(image.Tagged ? "" : " (leftover)")</span>
+                                <span class="rg-muted rg-small">@Bytes(image.Bytes)</span>
+                            </li>
+                        }
+                    </ul>
+                </details>
+            }
+
+            @if (_report.LargestVolumes.Count > 0)
+            {
+                <details class="mb-2">
+                    <summary class="rg-small">@Listed("Volumes", _report.LargestVolumes.Count, _report.Volumes.Count)</summary>
+                    <ul class="rg-list">
+                        @foreach (var volume in _report.LargestVolumes)
+                        {
+                            <li class="rg-list-row">
+                                <span class="rg-grow"><code>@volume.Name</code>@(volume.Project is { } project ? $" ({project})" : "")</span>
+                                <span class="rg-muted rg-small">@Used(volume.UsedBy), @(volume.Bytes is { } size ? Bytes(size) : "size unknown")</span>
+                            </li>
+                        }
+                    </ul>
+                </details>
+            }
+
+            <p class="rg-small rg-muted mb-0">Measured <LocalTime Value="measuredAt.UtcDateTime" /></p>
+        }
+
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="@(_asking || _report.Measuring)" OnClick="MeasureAsync">
+            Measure again
+        </MudButton>
+    }
+</section>
+
+@code {
+    private static readonly TimeSpan Again = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+
+    [Parameter, EditorRequired]
+    public string HostId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string HostName { get; set; } = "";
+
+    [Parameter]
+    public bool Connected { get; set; }
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    private readonly CancellationTokenSource _closed = new();
+    private DiskUsageReport? _report;
+    private string? _problem;
+    private string? _for;
+    private bool _asking, _cleaning, _polling, _live;
+
+    // Another host can be opened on the same page, and an agent comes and goes.
+    protected override void OnParametersSet()
+    {
+        var key = $"{HostId}/{Connected}";
+        if (_for != key)
+        {
+            (_for, _report, _problem) = (key, null, null);
+            if (_live)
+            {
+                _ = ShowAsync();
+            }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _live = true;
+            await ShowAsync();
+        }
+    }
+
+    // Nothing renders after these on their own.
+    private async Task ShowAsync()
+    {
+        await AskAsync(force: false);
+        StateHasChanged();
+        await FollowAsync();
+    }
+
+    private async Task MeasureAsync()
+    {
+        await AskAsync(force: true);
+        StateHasChanged();
+        await FollowAsync();
+    }
+
+    // Asks until Docker is done. One of these at a time.
+    private async Task FollowAsync()
+    {
+        if (_polling)
+        {
+            return;
+        }
+
+        _polling = true;
+        try
+        {
+            while (_report is { Measuring: true } && !_closed.IsCancellationRequested)
+            {
+                await Task.Delay(Again, _closed.Token);
+                await AskAsync(force: false);
+                StateHasChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
+
+    private async Task AskAsync(bool force)
+    {
+        if (!Connected || _asking || _closed.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _asking = true;
+        var key = _for;
+        DiskUsageReport? report = null;
+        string? problem = null;
+        try
+        {
+            report = await Agents.CallAsync<DiskUsageReport?>(HostId, AgentOps.DiskUsage, new DiskUsageArgs(force), Wait, _closed.Token);
+            problem = report is null ? "The agent didn't answer with anything." : null;
+        }
+        catch (AgentCallException e)
+        {
+            problem = Problem(e.Code);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            _asking = false;
+        }
+
+        if (key != _for)
+        {
+            // The page moved to another host while this was asked.
+            await AskAsync(force: false);
+            return;
+        }
+
+        (_report, _problem) = (report, problem);
+    }
+
+    private async Task CleanUpAsync(string what)
+    {
+        var (title, message, yes) = Question(what, HostName);
+        if (!await Confirm.AskAsync(title, message, yes))
+        {
+            return;
+        }
+
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _closed.Token) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor(Navigation.Uri), forceLoad: true);
+            return;
+        }
+
+        if (_cleaning)
+        {
+            return;
+        }
+
+        _cleaning = true;
+        StateHasChanged();
+        try
+        {
+            // Followed to the end even if the page closes, so how it went is audited.
+            var result = await Actions.CleanUpAsync(HostId, HostName, what, actor, CancellationToken.None);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+        }
+        finally
+        {
+            _cleaning = false;
+        }
+
+        // The agent forgot what it had measured, so this measures again.
+        await ShowAsync();
+    }
+
+    internal static (string Title, string Message, string Yes) Question(string what, string host) => what switch
+    {
+        DiskCleanups.UnusedImages => (
+            $"Remove every unused image on {host}?",
+            "Every image no container uses is removed. Stopped containers keep theirs. An image that was built on the host "
+                + "can't be pulled again. Arcane does it.",
+            "Remove images"),
+        DiskCleanups.BuildCache => (
+            $"Clear the build cache on {host}?",
+            "The next image build on this host starts from scratch. Running apps aren't touched. Arcane does it.",
+            "Clear"),
+        _ => (
+            $"Remove leftover images on {host}?",
+            "Images that no longer have a name and that no container uses, usually left behind by updates. Arcane removes them.",
+            "Remove"),
+    };
+
+    internal static string Problem(string code) => code switch
+    {
+        ChannelErrors.OpNotAllowed => "This host's agent is too old to report disk use. Update the agent to see it here.",
+        ChannelErrors.NotConnected or ChannelErrors.Disconnected => "Shown once the host's agent is connected again.",
+        ChannelErrors.Timeout => "The host took too long to answer. Try again in a moment.",
+        _ => "The host couldn't say what it uses just now. Try again in a moment.",
+    };
+
+    internal static string Listed(string what, int shown, int all) => shown < all
+        ? string.Create(CultureInfo.InvariantCulture, $"{what}: the biggest {shown} of {all}")
+        : $"{what}, biggest first";
+
+    internal static string Used(int? containers) => containers switch
+    {
+        null => "use unknown",
+        0 => "not in use",
+        1 => "1 container",
+        _ => string.Create(CultureInfo.InvariantCulture, $"{containers} containers"),
+    };
+
+    internal static string Bytes(long bytes) => bytes >= 1L << 30
+        ? (bytes / (double)(1L << 30)).ToString("0.0 'GB'", CultureInfo.InvariantCulture)
+        : (bytes / (double)(1L << 20)).ToString("0 'MB'", CultureInfo.InvariantCulture);
+
+    // Cancelled, not disposed: a call still finishing after the page closed reads the token.
+    public void Dispose() => _closed.Cancel();
+}

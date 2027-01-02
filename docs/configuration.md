@@ -902,6 +902,41 @@ out-of-memory flag need an agent from this release; an older one still gets the 
 clears the out-of-memory flag when a container starts again, so one that is restarted straight away shows as "keeps
 restarting" (if it happens often enough) rather than "ran out of memory".
 
+## Disk use
+
+A host's page shows what Docker's images, volumes and build cache take, how much of each nothing uses, the biggest
+unused images and the biggest volumes. An image's unused size counts only what it shares with no other image, so it's
+the least that removing it frees.
+
+The agent gets it from Docker (`GET /system/df`). Docker reads through every volume to size it, which can take minutes on
+a big host, so the agent measures about once a day and keeps the answer; **Measure again** asks now. When unused images
+hold 10 GB or more, the host's **Health** and **Home > Attention** say so.
+
+**Cleaning up** goes through [Arcane](#arcane), never the agent's own Docker access:
+
+| Button | What Arcane removes |
+| --- | --- |
+| Remove leftover images | Images with no name that no container uses |
+| Remove unused images | Every image no container uses, also ones built on the host, which can't be pulled again |
+| Clear build cache | Build cache nothing uses |
+
+Nothing here removes a volume, a container or a network. Before it removes anything, the agent checks that Arcane's
+environment has one of this host's containers, so a wrong environment doesn't get another host cleaned. It needs the
+`images:prune`, `system:prune` and `containers:read` permissions.
+
+A host added with **Add host** from this release on has the socket proxy rule for the measuring. A host added earlier
+doesn't, and the page says so:
+
+- **Set up with Add host** (there's no compose file): run **Hosts > Add host** again with the host's name and run the new
+  command there. Tick **Let Rigging start and stop apps** again if the host had it, or running it again takes that away.
+- **Run from a compose file:** add this line to the proxy's `command:`, next to the other `-allowGET` lines:
+
+```yaml
+      - '-allowGET=(/v[\d.]+)?/system/df'
+```
+
+Then recreate the proxy (`docker compose up -d`). It needs an agent from this release too.
+
 ## VPN containers
 
 **VPN** lists the VPN containers on your hosts: every gluetun, and another VPN client (its image name says VPN or
@@ -1066,6 +1101,7 @@ runs.
    | `volumes:read` | Showing when each volume was last backed up |
    | `projects:backup`, `volumes:backup` | **Back up now** |
    | `projects:down` | **Back up now** on a running project, which Arcane stops for the copy |
+   | `images:prune`, `system:prune`, `containers:read` | Cleaning up [disk use](#disk-use): unused images, the build cache, and checking first that it's this host |
 2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
