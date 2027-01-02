@@ -1,0 +1,192 @@
+@using System.Globalization
+@using Rigging.Contracts.Channel
+@using Rigging.Web.Agents
+@implements IDisposable
+@inject AgentConnections Agents
+
+@* CPU and memory now, asked of the host's agent while the page is open. Container names are untrusted text. *@
+<section class="rg-panel" aria-labelledby="usage">
+    <h2 id="usage" class="rg-panel-title">CPU and memory</h2>
+    @if (_problem is not null)
+    {
+        <p class="rg-muted rg-small">@_problem</p>
+    }
+    else if (_report is null)
+    {
+        <p class="rg-muted rg-small">Asking the host…</p>
+    }
+    else if (_report.Blocked)
+    {
+        <p class="rg-small">
+            This host's Docker socket proxy doesn't let the agent read CPU and memory yet. Add this line to the proxy's
+            <code>command:</code> in its compose file, then start the proxy again.
+        </p>
+        <CopyBox Value="@SocketProxyRules.ComposeLine(SocketProxyRules.Stats)" Label="Socket proxy rule for CPU and memory" />
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_asking" OnClick="AskAsync">Check again</MudButton>
+    }
+    else if (_report.Containers.Count == 0)
+    {
+        <p class="rg-muted rg-small">Nothing is running, so it uses no CPU or memory.</p>
+    }
+    else
+    {
+        <div class="rg-table-scroll">
+            <table class="rg-table rg-table-cards">
+                <thead><tr><th>Container</th><th>CPU</th><th>Memory</th></tr></thead>
+                <tbody>
+                    @foreach (var container in _report.Containers)
+                    {
+                        <tr>
+                            <td data-label="Container">@container.Name</td>
+                            <td data-label="CPU">@Cpu(container.CpuPercent)</td>
+                            <td data-label="Memory" class="@(NearLimit(container) ? "rg-text-warn" : null)">@Memory(container)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <p class="rg-small rg-muted">CPU is the share of the whole host. Updated every 10 seconds while this page is open.</p>
+    }
+</section>
+
+@code {
+    private static readonly TimeSpan Every = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+
+    [Parameter, EditorRequired]
+    public string HostId { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public string AppId { get; set; } = "";
+
+    private readonly CancellationTokenSource _closed = new();
+    private AppStatsReport? _report;
+    private string? _problem;
+    private string? _for;
+    private bool _asking, _tooOld, _live;
+
+    // Another app can be opened on the same page.
+    protected override void OnParametersSet()
+    {
+        var key = $"{HostId}/{AppId}";
+        if (_for != key)
+        {
+            (_for, _report, _problem, _tooOld) = (key, null, null, false);
+            if (_live)
+            {
+                _ = ShowAsync();
+            }
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        _live = true;
+        try
+        {
+            await ShowAsync();
+            using var timer = new PeriodicTimer(Every);
+            while (await timer.WaitForNextTickAsync(_closed.Token))
+            {
+                // A proxy or agent that can't answer stays that way until someone changes the host.
+                if (!_tooOld && _report?.Blocked != true)
+                {
+                    await InvokeAsync(ShowAsync);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // Asked by the timer or a new app, which nothing renders after; a button press renders by itself.
+    private async Task ShowAsync()
+    {
+        await AskAsync();
+        StateHasChanged();
+    }
+
+    private async Task AskAsync()
+    {
+        if (_asking || _closed.IsCancellationRequested)
+        {
+            return;
+        }
+
+        _asking = true;
+        var key = _for;
+        var args = Args(AppId);
+        AppStatsReport? report = null;
+        string? problem = null;
+        var tooOld = false;
+        try
+        {
+            report = await Agents.CallAsync<AppStatsReport?>(HostId, AgentOps.AppStats, args, Wait, _closed.Token);
+            problem = report is null ? "The agent didn't answer with anything." : null;
+        }
+        catch (AgentCallException e)
+        {
+            tooOld = e.Code == ChannelErrors.OpNotAllowed;
+            problem = Problem(e.Code);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        finally
+        {
+            _asking = false;
+        }
+
+        if (key != _for)
+        {
+            // The page moved to another app while this was asked.
+            await AskAsync();
+            return;
+        }
+
+        (_report, _problem, _tooOld) = (report, problem, tooOld);
+    }
+
+    internal static AppStatsArgs Args(string appId) => appId.StartsWith("compose:", StringComparison.Ordinal)
+        ? new AppStatsArgs(Project: appId["compose:".Length..])
+        : new AppStatsArgs(Container: appId[(appId.IndexOf(':', StringComparison.Ordinal) + 1)..]);
+
+    internal static string Problem(string code) => code switch
+    {
+        ChannelErrors.OpNotAllowed => "This host's agent is too old to report CPU and memory. Update the agent to see them here.",
+        ChannelErrors.NotConnected or ChannelErrors.Disconnected => "Shown once the host's agent is connected again.",
+        ChannelErrors.Timeout => "The host took too long to answer. Rigging asks again in a moment.",
+        _ => "The host couldn't say how much it uses just now. Rigging asks again in a moment.",
+    };
+
+    internal static string Cpu(double? percent) => percent switch
+    {
+        null => "unknown",
+        > 0 and < 0.1 => "under 0.1%",
+        >= 10 => percent.Value.ToString("0", CultureInfo.InvariantCulture) + "%",
+        _ => percent.Value.ToString("0.#", CultureInfo.InvariantCulture) + "%",
+    };
+
+    internal static string Memory(ContainerStats container) => container.MemoryBytes is not { } used
+        ? "unknown"
+        : container.MemoryLimitBytes is { } limit ? $"{Bytes(used)} of {Bytes(limit)}" : Bytes(used);
+
+    // 90% of the most it may have: the next thing is being killed for running out.
+    internal static bool NearLimit(ContainerStats container) =>
+        container is { MemoryBytes: { } used, MemoryLimitBytes: { } limit and > 0 } && used >= limit * 0.9;
+
+    private static string Bytes(long bytes) => bytes >= 1L << 30
+        ? (bytes / (double)(1L << 30)).ToString("0.0 'GB'", CultureInfo.InvariantCulture)
+        : (bytes / (double)(1L << 20)).ToString("0 'MB'", CultureInfo.InvariantCulture);
+
+    // Cancelled, not disposed: a call still finishing after the page closed reads the token.
+    public void Dispose() => _closed.Cancel();
+}

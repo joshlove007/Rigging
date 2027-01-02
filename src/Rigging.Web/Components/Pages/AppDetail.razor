@@ -260,6 +260,7 @@ else
                     }
                 </div>
             </section>
+            <div class="mt-4"><AppUsagePanel HostId="@app.HostId" AppId="@app.AppId" /></div>
             break;
 
         case "compose":
@@ -670,6 +671,8 @@ else
                 <p class="rg-small rg-text-warn" role="alert">@backupsProblem <a href="/settings/containers">Container managers</a></p>
             }
         </section>
+
+        <AppUsagePanel HostId="@app.HostId" AppId="@app.AppId" />
 
         @if (Compose is { } adoptable)
         {

@@ -460,6 +460,9 @@ other's keys.
   to the agent, kept in its secret store bound to the registry's address, never sent back, and used only after the
   registry asks: over HTTPS, to the registry's own host or its token service (`auth.docker.io` for Docker Hub,
   `gitlab.com` for `registry.gitlab.com`), never anywhere else a registry points and never after a redirect.
+- `stats.app` reads CPU and memory of one app's running containers from Docker's stats, which hold numbers only: no
+  environment variables, commands or output. The socket proxy lets it through by a container's full id only. The proxy
+  ignores query strings, so the rule also allows a stream of the same numbers; the agent never asks for one.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
   what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
   address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in
