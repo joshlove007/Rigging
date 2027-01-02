@@ -98,6 +98,7 @@ internal static partial class WebSetup
         await app.Services.GetRequiredService<HostingSettings>().LoadAsync(app.Lifetime.ApplicationStopping);
         await app.Services.GetRequiredService<StepUp>().KeepStrongerAsync(app.Lifetime.ApplicationStopping);
         await app.Services.GetRequiredService<Agents.AgentTiming>().LoadAsync(app.Lifetime.ApplicationStopping);
+        await app.Services.GetRequiredService<Apps.StacksService>().SettleOpenChangesAsync(app.Lifetime.ApplicationStopping);
     }
 
     /// <summary>The providers from the database, imported from the settings the first time (needs the database migrated).</summary>

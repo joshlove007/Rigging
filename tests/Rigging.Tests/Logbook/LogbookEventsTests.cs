@@ -254,11 +254,17 @@ public sealed class LogbookEventsTests
 
     // Through the real call, to a scripted agent.
     [Theory]
-    [InlineData("offline", "refused", 0)]
-    [InlineData("busy", "refused", 0)]
-    [InlineData("hangs-up", "not confirmed", 1)]
-    [InlineData("page-closed", "not confirmed", 1)]
-    public async Task A_host_setting_records_its_outcome(string how, string outcome, int events)
+    [InlineData(AgentOps.StackSettings, "offline", "refused", 0)]
+    [InlineData(AgentOps.StackSettings, "busy", "refused", 0)]
+    [InlineData(AgentOps.StackSettings, "hangs-up", "not confirmed", 1)]
+    [InlineData(AgentOps.StackSettings, "page-closed", "not confirmed", 1)]
+    [InlineData(AgentOps.StackSettings, "restarted", "not confirmed", 1)]
+    [InlineData(AgentOps.StackAdopt, "offline", "refused", 0)]
+    [InlineData(AgentOps.StackAdopt, "hangs-up", "not confirmed", 0)]
+    [InlineData(AgentOps.StackRestart, "busy", "refused", 0)]
+    [InlineData(AgentOps.StackRestart, "page-closed", "not confirmed", 0)]
+    [InlineData(AgentOps.StackRestart, "restarted", "not confirmed", 0)]
+    public async Task A_host_change_records_its_outcome(string op, string how, string outcome, int events)
     {
         await using var factory = new RiggingFactory();
         var (app, _) = Start(factory);
@@ -287,19 +293,33 @@ public sealed class LogbookEventsTests
         await producer.ReadAsync(db, after, Ct);
         await db.SaveChangesAsync(Ct);
 
-        var call = app.Services.GetRequiredService<StacksService>().SettingsAsync(
-            HostId, new StackSettingsArgs(StackSettingKinds.WritesOff), new Actor("admin alex"), null, page.Token);
+        var stacks = app.Services.GetRequiredService<StacksService>();
+        var actor = new Actor("admin alex");
+        var call = op switch
+        {
+            AgentOps.StackSettings => stacks.SettingsAsync(HostId, new StackSettingsArgs(StackSettingKinds.WritesOff), actor, null, page.Token),
+            AgentOps.StackAdopt => stacks.RunAsync(HostId, "blog", adopt: true, "0123456789", actor, page.Token),
+            _ => stacks.RunActionAsync(HostId, op, "blog", "0123456789", actor, null, page.Token),
+        };
         string? asked = null;
         if (how != "offline")
         {
             // Rigging sends other requests of its own to a host that just connected.
-            while ((asked = socket.Sent.ToArray().FirstOrDefault(m => m.Contains("\"op\":\"stack.settings\"", StringComparison.Ordinal))) is null)
+            while ((asked = socket.Sent.ToArray().FirstOrDefault(m => m.Contains($"\"op\":\"{op}\"", StringComparison.Ordinal))) is null)
             {
                 await Task.Delay(10, patience.Token);
             }
         }
 
-        if (how == "page-closed")
+        if (how == "restarted")
+        {
+            // As the next start would find it: Rigging stopped while it was still waiting.
+            await stacks.SettleOpenChangesAsync(patience.Token);
+            await page.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+            socket.Hangup();
+        }
+        else if (how == "page-closed")
         {
             await page.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
@@ -323,8 +343,10 @@ public sealed class LogbookEventsTests
         }
 
         await session.WaitAsync(patience.Token);
-        var entry = await db.Audit.AsNoTracking().SingleAsync(a => a.Action == AgentOps.StackSettings, Ct);
+        var entry = await db.Audit.AsNoTracking().SingleAsync(a => a.Action == op, Ct);
+        Assert.Equal("admin alex", entry.Actor);
         Assert.EndsWith(": " + outcome, entry.Details, StringComparison.Ordinal);
+        Assert.False(await db.Settings.AsNoTracking().AnyAsync(s => s.Key.StartsWith("audit.open."), Ct));
         Assert.Equal(events, (await producer.ReadAsync(db, after, Ct)).Events.Count(e => e.Draft.Type == LogbookCatalogue.DockerChanged));
     }
 

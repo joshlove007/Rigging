@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Rigging.Contracts;
 using Rigging.Contracts.Channel;
@@ -23,6 +24,8 @@ internal sealed class StacksService(
     IServiceScopeFactory scopes, AgentConnections agents, IConfirmCheck confirm, InventoryRefresh inventory, StatusService status, TimeProvider time)
 {
     public const string ConfirmFirst = "Confirm it's you first.";
+    private const string OpenPrefix = "audit.open.";
+    private const string NotConfirmed = "not confirmed";
     private const string UpdateAgent = "Update this host's agent to let Rigging adopt and change its projects.";
 
     internal TimeSpan PollEvery { get; set; } = TimeSpan.FromSeconds(1.5);
@@ -48,9 +51,9 @@ internal sealed class StacksService(
     {
         ArgumentNullException.ThrowIfNull(actor);
         var op = adopt ? AgentOps.StackAdopt : AgentOps.StackRelease;
-        var reply = await AskAsync(hostId, op, new StackArgs(project, plan), ct);
-        await AuditAsync(hostId, actor, op, $"{project}, plan {Short(plan)}: {(reply.Ok ? "done" : reply.Code ?? "refused")}");
-        return reply;
+        return await ChangeAsync(
+            hostId, op, new StackArgs(project, plan), actor, $"{project}, plan {Short(plan)}",
+            r => r.Ok ? "done" : r.Code ?? "refused", ct);
     }
 
     /// <summary>The agent's plan to start, stop, restart or remove an adopted project; nothing changes.</summary>
@@ -69,8 +72,9 @@ internal sealed class StacksService(
         }
 
         var by = actor.Name.Length > 100 ? actor.Name[..100] : actor.Name;
-        var reply = await AskAsync(hostId, Lifecycle(op), new StackArgs(project, plan, By: by), ct);
-        await AuditAsync(hostId, actor, op, $"{project}, plan {Short(plan)}: {(reply.Job is not null ? "started" : reply.Ok ? "nothing to do" : reply.Code ?? "refused")}");
+        var reply = await ChangeAsync(
+            hostId, Lifecycle(op), new StackArgs(project, plan, By: by), actor, $"{project}, plan {Short(plan)}",
+            r => r.Job is not null ? "started" : r.Ok ? "nothing to do" : r.Code ?? "refused", ct);
         if (reply.Job is not { } id)
         {
             return reply;
@@ -136,31 +140,92 @@ internal sealed class StacksService(
             return new(false, ConfirmFirst);
         }
 
-        Task Audit(string outcome) =>
-            AuditAsync(hostId, actor, AgentOps.StackSettings, $"{(args.Cancel ? "cancel " : "")}{args.Kind} {args.Value}: {outcome}");
+        return await ChangeAsync(
+            hostId, AgentOps.StackSettings, args, actor, $"{(args.Cancel ? "cancel " : "")}{args.Kind} {args.Value}",
+            r => r.Ok ? "done" : "refused", ct);
+    }
 
-        StackReply reply;
-        string outcome;
+    /// <summary>
+    /// At startup: a change Rigging was still waiting on when it stopped gets its audit entry now, as not confirmed.
+    /// </summary>
+    public async Task SettleOpenChangesAsync(CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var open = await db.Settings.Where(s => s.Key.StartsWith(OpenPrefix)).OrderBy(s => s.UpdatedAt).ToListAsync(ct);
+        foreach (var row in open)
+        {
+            if (JsonSerializer.Deserialize<OpenChange>(row.Value ?? "null") is { } change)
+            {
+                AgentAudit.Add(db, time, change.Actor, change.Action, $"{change.Details}: {NotConfirmed}", change.Address);
+            }
+
+            db.Settings.Remove(row);
+        }
+
+        await db.SaveChangesAsync(ct);
+    }
+
+    // A change asked of an agent. Its audit entry says how it ended, so it's written afterwards; a note kept meanwhile
+    // makes sure there is one even when Rigging stops before the answer.
+    private async Task<StackReply> ChangeAsync(
+        string hostId, string op, object args, Actor actor, string what, Func<StackReply, string> outcomeOf, CancellationToken ct)
+    {
+        var note = await OpenAsync(hostId, actor, op, what);
+        var outcome = NotConfirmed;
         try
         {
-            reply = await agents.AskAsync<StackReply>(hostId, AgentOps.StackSettings, args, ct, TimeSpan.FromSeconds(60));
-            outcome = reply.Ok ? "done" : "refused";
+            var reply = await agents.AskAsync<StackReply>(hostId, op, args, ct, TimeSpan.FromSeconds(60));
+            outcome = outcomeOf(reply);
+            return reply;
         }
         catch (AgentCallException e)
         {
             // Refused only when the agent can't have acted; without its answer, what happened isn't known.
-            reply = new(false, Describe(e));
-            outcome = e.Code is ChannelErrors.NotConnected or ChannelErrors.OpNotAllowed or ChannelErrors.BadArgs or ChannelErrors.Busy
-                ? "refused" : "not confirmed";
+            if (e.Code is ChannelErrors.NotConnected or ChannelErrors.OpNotAllowed or ChannelErrors.BadArgs or ChannelErrors.Busy)
+            {
+                outcome = "refused";
+            }
+
+            return new(false, Describe(e));
         }
-        catch (OperationCanceledException)
+        finally
         {
-            await Audit("not confirmed");
-            throw;
+            await CloseAsync(note, outcome);
+        }
+    }
+
+    private async Task<string> OpenAsync(string hostId, Actor actor, string action, string what)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var key = OpenPrefix + Guid.NewGuid().ToString("N");
+        var change = new OpenChange(actor.Name, actor.Address, action, await DetailsAsync(db, hostId, what));
+        db.Settings.Add(new Setting { Key = key, Value = JsonSerializer.Serialize(change), UpdatedAt = time.GetUtcNow() });
+        await db.SaveChangesAsync(CancellationToken.None);
+        return key;
+    }
+
+    // The entry is written and the note goes in one save.
+    private async Task CloseAsync(string note, string outcome)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        var row = await db.Settings.FirstOrDefaultAsync(s => s.Key == note, CancellationToken.None);
+        if (row is null || JsonSerializer.Deserialize<OpenChange>(row.Value ?? "null") is not { } change)
+        {
+            return;
         }
 
-        await Audit(outcome);
-        return reply;
+        AgentAudit.Add(db, time, change.Actor, change.Action, $"{change.Details}: {outcome}", change.Address);
+        db.Settings.Remove(row);
+        await db.SaveChangesAsync(CancellationToken.None);
+    }
+
+    private static async Task<string> DetailsAsync(RiggingDb db, string hostId, string what)
+    {
+        var name = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId).Select(h => h.Name).FirstOrDefaultAsync(CancellationToken.None);
+        return $"{AgentAudit.Agent(name ?? hostId, hostId)}: {what}";
     }
 
     private async Task<StackReply> AskAsync(string hostId, string op, object args, CancellationToken ct)
@@ -179,8 +244,7 @@ internal sealed class StacksService(
     {
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        var host = await db.Hosts.AsNoTracking().Where(h => h.Id == hostId).Select(h => new { h.Id, h.Name }).FirstOrDefaultAsync(CancellationToken.None);
-        AgentAudit.Add(db, time, actor.Name, action, $"{AgentAudit.Agent(host?.Name ?? hostId, hostId)}: {details}", actor.Address);
+        AgentAudit.Add(db, time, actor.Name, action, await DetailsAsync(db, hostId, details), actor.Address);
         await db.SaveChangesAsync(CancellationToken.None);
     }
 
@@ -191,4 +255,6 @@ internal sealed class StacksService(
     private static string Describe(AgentCallException e) => e.Code == ChannelErrors.OpNotAllowed ? UpdateAgent : AgentMessages.Describe(e.Code);
 
     private static string Short(string plan) => plan.Length > 8 ? plan[..8] : plan;
+
+    private sealed record OpenChange(string Actor, string? Address, string Action, string Details);
 }
