@@ -17,3 +17,4 @@ The web and agent images include YamlDotNet (Copyright (c) Antoine Aubry and con
 
 The agent image includes Docker Compose (Copyright 2020 Docker Compose authors), unmodified, as released at
 https://github.com/docker/compose, under the Apache License, Version 2.0 (see LICENSE).
+Docker Compose includes software developed at Docker, Inc. (https://www.docker.com).

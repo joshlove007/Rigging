@@ -251,6 +251,13 @@ jobs:
           cache-from: type=gha,scope=agent
       - name: Run the arm64 image's Compose
         run: |
+          # This runner is amd64 and would run an amd64 binary in the arm64 image without complaint, so look first:
+          # bytes 18 and 19 of an ELF file name its processor, 183 being AArch64.
+          id=$(docker create --platform linux/arm64 rigging-agent:smoke-arm64)
+          docker cp "$id:/usr/local/bin/docker-compose" "$RUNNER_TEMP/compose-arm64"
+          docker rm "$id" >/dev/null
+          machine=$(od -An -tu2 -j18 -N2 "$RUNNER_TEMP/compose-arm64" | tr -d ' ')
+          [ "$machine" = 183 ] || { echo "::error::The arm64 image's Compose isn't built for AArch64 (ELF machine $machine)"; exit 1; }
           user=$(docker inspect -f '{{.Config.User}}' rigging-agent:smoke-arm64)
           compose=$(docker run --rm --platform linux/arm64 --entrypoint /usr/local/bin/docker-compose rigging-agent:smoke-arm64 version --short)
           echo "Compose on arm64, as user $user: $compose"
