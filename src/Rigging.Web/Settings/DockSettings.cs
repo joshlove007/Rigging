@@ -25,14 +25,17 @@ public static class DockSettings
 
     /// <summary>
     /// The admin's choice on Settings > Portals. Finding more gives a paired home portal more, so it always takes a confirm
-    /// made for it, whatever the setting says (Dock section 12.2); false when there is none, and nothing is saved.
+    /// made for it, whatever the setting says. Finding less only takes away, so it follows the Address group, like taking
+    /// a framing site away (Dock section 12.2). False when the confirm is missing, and nothing is saved.
     /// </summary>
     internal static async Task<bool> ChooseSearchCoverageAsync(
         RiggingDb db, IConfirmCheck confirm, string? sessionId, Search.SearchCoverage coverage, string actor, string? address,
         CancellationToken ct)
     {
-        if (coverage != await SearchCoverageAsync(db, ct) && coverage == Search.SearchCoverage.Everything
-            && !await confirm.AllowsNewAsync(sessionId, ConfirmScope.HostSearch, ct))
+        if (coverage != await SearchCoverageAsync(db, ct)
+            && !(coverage == Search.SearchCoverage.Everything
+                ? await confirm.AllowsNewAsync(sessionId, ConfirmScope.HostSearch, ct)
+                : await confirm.AllowsAsync(sessionId, ConfirmGroup.Address, ct)))
         {
             return false;
         }

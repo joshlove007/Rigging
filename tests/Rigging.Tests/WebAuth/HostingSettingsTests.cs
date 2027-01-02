@@ -221,7 +221,7 @@ public sealed partial class HostingSettingsTests
         await ConfirmFramingAsync(app, session, site);
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, true, Admin, session, Ct)).Outcome);
 
-        // Letting the portal's search find more gives it more, so it asks too. Narrowing it doesn't.
+        // Letting the portal's search find more gives it more, so it asks too. Narrowing it follows the group.
         Task<bool> SearchAsync(SearchCoverage coverage) => SearchChoiceAsync(app, stepUp, session, coverage);
         Assert.True(await SearchAsync(SearchCoverage.PagesOnly));
         await ConfirmFramingAsync(app, session, site);
@@ -237,7 +237,7 @@ public sealed partial class HostingSettingsTests
     }
 
     [Fact]
-    public async Task Taking_a_framing_site_or_its_full_app_away_asks_as_the_group_is_set()
+    public async Task Taking_something_away_from_a_framing_site_asks_as_the_group_is_set()
     {
         const string site = "https://homeport.example.com";
         await using var factory = new RiggingFactory();
@@ -253,8 +253,13 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.RemoveFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
         Assert.Equal(HostingOutcome.NeedsStepUp, (await hosting.RemoveFrameAncestorAsync(site, Admin, null, Ct)).Outcome);
         Assert.True(hosting.IsFullApp(site));
+        var stepUp = app.Services.GetRequiredService<StepUp>();
+        Assert.False(await SearchChoiceAsync(app, stepUp, session, SearchCoverage.PagesOnly));
+        // Choosing what's already chosen changes nothing, so it doesn't ask.
+        Assert.True(await SearchChoiceAsync(app, stepUp, session, SearchCoverage.Everything));
 
-        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
+        Assert.True(await stepUp.ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct));
+        Assert.True(await SearchChoiceAsync(app, stepUp, session, SearchCoverage.PagesOnly));
         Assert.Equal(HostingOutcome.Saved, (await hosting.SetFullAppAsync(site, false, Admin, session, Ct)).Outcome);
         Assert.Equal(HostingOutcome.Saved, (await hosting.RemoveFrameAncestorAsync(site, Admin, session, Ct)).Outcome);
         Assert.Equal("'none'", hosting.FrameAncestors);
