@@ -20,7 +20,7 @@ public sealed class SideDoorTests
         var other = Row("uptime", Inv.Container("uptime-kuma", networks: [Inv.Net("proxy")]));
         var gate = Row("homeport", Inv.Edge("proxy"));
 
-        var preview = SideDoor.Preview(immich, [immich, other, gate], []);
+        var preview = SideDoor.Preview(immich, [immich, other, gate], Bridges("immich_default", "proxy"));
 
         Assert.Equal(SideDoorState.Open, preview.State);
         Assert.Contains("port 2283", preview.Text, StringComparison.Ordinal);
@@ -38,7 +38,7 @@ public sealed class SideDoorTests
         var app = Row("whoami", Inv.Container("whoami", networks: [Inv.Net("proxy")]));
         var other = Row("other", Inv.Container("other", networks: [Inv.Net("proxy")]));
 
-        var preview = SideDoor.Preview(app, [app, other], []);
+        var preview = SideDoor.Preview(app, [app, other], Bridges("proxy"));
 
         Assert.Equal(SideDoorState.NoOpenPorts, preview.State);
         Assert.Contains("can still reach it", preview.Text, StringComparison.Ordinal);
@@ -61,7 +61,6 @@ public sealed class SideDoorTests
     [InlineData("ghcr.io/joshlove007/rigging-agent:1")]
     [InlineData("joshlove007/homeport")]
     [InlineData("ghcr.io/getarcaneapp/arcane:latest")]
-    [InlineData("wollomatic/socket-proxy:1")]
     public void What_Rigging_needs_is_never_closed(string image)
     {
         var app = Row("x", Inv.Container("x", image, ports: [Inv.Port("0.0.0.0", 8080, 8080)]));
@@ -109,6 +108,74 @@ public sealed class SideDoorTests
 
         Assert.Equal(SideDoorState.Unknown, SideDoor.Preview(app, [app], []).State);
     }
+
+    [Fact]
+    public void An_app_that_joined_its_own_network_keeps_its_way_to_it()
+    {
+        var immich = Row("immich", Inv.Container("immich", project: "immich", service: "server",
+            ports: [Inv.Port("0.0.0.0", 2283, 2283)], networks: [Inv.Net("immich_default")]));
+        var backup = Row("backup", Inv.Container("backup", project: "backup", service: "backup", networks: [Inv.Net("immich_default")]));
+
+        var preview = SideDoor.Preview(immich, [immich, backup], Bridges("immich_default"));
+
+        Assert.Empty(preview.Shared);
+        Assert.Equal(["backup"], Assert.Single(preview.Joined).Apps);
+        // For the app that joined it, it's a network it would lose.
+        Assert.Equal("immich_default", Assert.Single(SideDoor.Preview(backup, [immich, backup], Bridges("immich_default")).Shared).Name);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("weave")]
+    public void A_network_of_unknown_kind_is_never_called_closed(string? driver)
+    {
+        var app = Row("pi", Inv.Container("pi", networks: [Inv.Net("lan")]));
+        var open = Row("web", Inv.Container("web", ports: [Inv.Port("0.0.0.0", 80, 80)], networks: [Inv.Net("lan")]));
+        NetworkInfo[]? networks = driver is null ? null : [new("lan", [], driver)];
+
+        Assert.Equal(SideDoorState.Unknown, SideDoor.Preview(app, [app], networks).State);
+        // A published port is open whatever the network is, and the preview says what isn't known.
+        var preview = SideDoor.Preview(open, [open], networks);
+        Assert.Equal(SideDoorState.Open, preview.State);
+        Assert.Equal("lan", preview.UnclearNetwork);
+    }
+
+    [Fact]
+    public void No_open_port_warns_about_older_Docker_and_a_port_Docker_picks_is_not_port_0()
+    {
+        var quiet = Row("db", Inv.Container("db", ports: [Inv.Port("127.0.0.1", 5432, 5432)]));
+        var stopped = Row("web", Inv.Container("web", ports: [Inv.Port("0.0.0.0", 0, 80)]));
+
+        Assert.Contains("older than version 28", SideDoor.Preview(quiet, [quiet], []).Text, StringComparison.Ordinal);
+        var text = SideDoor.Preview(stopped, [stopped], []).Text;
+        Assert.Contains("a port that Docker picks", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("port 0", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_stacks_own_socket_proxy_does_not_stop_it_being_closed_but_Riggings_does()
+    {
+        var dash = Row("dash", Inv.Container("dash", project: "dash", ports: [Inv.Port("0.0.0.0", 3000, 3000)]),
+            Inv.Container("dash-proxy", "tecnativa/docker-socket-proxy", project: "dash", service: "proxy"));
+        var riggings = Row("rigging-docker-proxy", Inv.Container("rigging-docker-proxy", "wollomatic/socket-proxy:1"));
+
+        Assert.Equal(SideDoorState.Open, SideDoor.Preview(dash, [dash], []).State);
+        Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(riggings, [riggings], []).State);
+    }
+
+    [Fact]
+    public void Ids_are_matched_only_by_twelve_characters_or_more()
+    {
+        const string id = "0123456789abcdef";
+        var vpn = Row("gluetun", Inv.Container("gluetun") with { Id = id });
+        var rider = Row("torrent", Inv.Container("torrent", risk: Inv.NoRisk with { NetworkContainer = id[..12] }));
+
+        Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(vpn, [vpn, rider], []).State);
+        Assert.Equal(SideDoorState.NoOpenPorts, SideDoor.Preview(vpn, [vpn], [], id[..1]).State);
+        Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(vpn, [vpn], [], id[..12]).State);
+    }
+
+    private static NetworkInfo[] Bridges(params string[] names) => [.. names.Select(n => new NetworkInfo(n, [], "bridge"))];
 
     [Fact]
     public async Task The_panel_shows_what_would_change_with_names_as_text_only()

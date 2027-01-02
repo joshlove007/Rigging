@@ -10,9 +10,11 @@ namespace Rigging.Web.Status;
 /// </summary>
 public static class SideDoor
 {
-    /// <summary>What Rigging and HomePort need to keep working. Isolating one of these could cut off the way to undo it.</summary>
-    private static readonly string[] Needed =
-        ["rigging", "rigging-agent", "homeport", "arcane", "arcane-headless", "socket-proxy", "docker-socket-proxy"];
+    /// <summary>
+    /// What Rigging and HomePort need to keep working. Isolating one of these could cut off the way to undo it. A socket
+    /// proxy counts only when it's Rigging's own: plenty of dashboards bring one.
+    /// </summary>
+    private static readonly string[] Needed = ["rigging", "rigging-agent", "homeport", "arcane", "arcane-headless"];
 
     /// <param name="app">The app.</param>
     /// <param name="hostApps">Every app on the same host, to name who shares a network with this one.</param>
@@ -35,39 +37,72 @@ public static class SideDoor
         var others = hostApps
             .Where(a => a.Status.AppId != app.Status.AppId && !a.Containers.Any(c => IsGate(c, edgeContainer)))
             .ToList();
-        var shared = app.Containers
+        var attached = app.Containers
             .SelectMany(c => c.Networks)
             .Select(n => n.Name)
             .Where(n => n is not ("host" or "none"))
             .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        var used = attached
             .Select(network => new SideDoorNetwork(network,
                 [.. others
                     .Where(a => a.Containers.Any(c => !mine.Contains(c.Id) && c.Networks.Any(n => n.Name == network)))
                     .Select(a => a.Status.Name)
                     .Order(StringComparer.OrdinalIgnoreCase)]))
             .Where(n => n.Apps.Count > 0)
-            .OrderBy(n => n.Name, StringComparer.Ordinal)
             .ToList();
+
+        // Closing keeps the app's own Compose networks (design 2.1), so whoever joined one of those stays.
+        var project = Project(app);
+        var projects = hostApps.Select(Project).Append(project).OfType<string>().ToList();
+        bool Own(SideDoorNetwork network) => project is not null && project == projects
+            .Where(p => network.Name.StartsWith(p + "_", StringComparison.Ordinal))
+            .MaxBy(p => p.Length);
+        var shared = used.Where(n => !Own(n)).ToList();
+        var joined = used.Where(Own).ToList();
+
+        // A network Rigging can't name the kind of may be the LAN itself (macvlan), so nothing is promised about it.
+        var unclear = attached.FirstOrDefault(name =>
+            networks?.FirstOrDefault(n => n.Name == name)?.Driver is not ("bridge" or "overlay" or "macvlan" or "ipvlan"));
 
         var open = ports.Where(p => !p.HostOnly).Select(p => p.HostPort).Distinct().ToList();
         var blocker = Blocker(app, hostApps, networks, edgeContainer);
         var state = blocker is not null ? SideDoorState.CantClose
             : app.Containers.Any(c => !c.Inspected) ? SideDoorState.Unknown
             : open.Count > 0 ? SideDoorState.Open
+            : unclear is not null ? SideDoorState.Unknown
             : SideDoorState.NoOpenPorts;
 
         var text = state switch
         {
             SideDoorState.CantClose => blocker!,
-            SideDoorState.Unknown => "Docker couldn't inspect a container, so its ports and networks aren't known.",
-            SideDoorState.Open =>
-                $"Anyone on your network can open {(open.Count == 1 ? "port" : "ports")} {string.Join(", ", open)} directly, without HomePort's sign-in.",
+            SideDoorState.Unknown when app.Containers.Any(c => !c.Inspected) =>
+                "Docker couldn't inspect a container, so its ports and networks aren't known.",
+            SideDoorState.Unknown =>
+                $"Rigging doesn't know what kind of network {unclear} is, so it can't tell whether the app sits on your network directly.",
+            SideDoorState.Open => $"Anyone on your network can open {Ports(open)} directly, without HomePort's sign-in.",
             _ => "No port is published to your network."
-                + (shared.Count > 0 ? " Other apps that share a network with it can still reach it." : ""),
+                + (used.Count > 0 ? " Other apps that share a network with it can still reach it." : "")
+                + " On a Docker older than version 28, devices on your network may still reach it directly.",
         };
 
-        return new SideDoorPreview(state, text, ports, shared, app.Containers.All(c => c.Compose is not null));
+        return new SideDoorPreview(
+            state, text, ports, shared, joined, app.Containers.All(c => c.Compose is not null),
+            state == SideDoorState.Open ? unclear : null);
     }
+
+    // Docker picks the port of a stopped container that names none, which is reported as 0.
+    private static string Ports(List<int> open)
+    {
+        var named = open.Where(p => p > 0).ToList();
+        var fixedPorts = named.Count == 0 ? null : $"{(named.Count == 1 ? "port" : "ports")} {string.Join(", ", named)}";
+        return named.Count == open.Count ? fixedPorts!
+            : fixedPorts is null ? "a port that Docker picks when it starts"
+            : $"{fixedPorts} and a port that Docker picks when it starts";
+    }
+
+    private static string? Project(AppRow app) => app.Containers.Select(c => c.Compose?.Project).FirstOrDefault(p => p is not null);
 
     // Why it can't be closed at all, in words, or null (design 2.3).
     private static string? Blocker(
@@ -94,21 +129,25 @@ public static class SideDoor
             return "It uses another container's network, so its ports belong to that container.";
         }
 
-        var names = app.Containers.SelectMany(c => new[] { c.Id, Name(c) }).ToHashSet(StringComparer.Ordinal);
-        var joined = hostApps
+        var rider = hostApps
             .Where(a => a.Status.AppId != app.Status.AppId)
-            .FirstOrDefault(a => a.Containers.Any(c => c.Risk.NetworkContainer is { } used && names.Contains(used)));
-        return joined is null ? null
-            : $"{joined.Status.Name} uses one of its containers' network, and recreating it would cut {joined.Status.Name} off.";
+            .FirstOrDefault(a => a.Containers.Any(c => app.Containers.Any(mine => VpnContainers.Joins(c, mine))));
+        return rider is null ? null
+            : $"{rider.Status.Name} uses one of its containers' network, and recreating it would cut {rider.Status.Name} off.";
     }
 
     private static string Name(ContainerInfo container) => AppGrouping.ContainerName(container);
 
+    // The named container is matched as the route matching does (EndpointMatcher): an id only by 12 characters or more.
     private static bool IsGate(ContainerInfo container, string? edgeContainer) =>
-        (edgeContainer is { Length: > 0 } edge && (Name(container) == edge || container.Id.StartsWith(edge, StringComparison.Ordinal)))
+        (edgeContainer is { Length: > 0 } edge && (container.Id == edge || Name(container) == edge.TrimStart('/')
+            || (edge.Length >= 12 && container.Id.StartsWith(edge, StringComparison.Ordinal))))
         || LastPart(container) == "homeport";
 
-    private static bool IsNeeded(ContainerInfo container) => Needed.Contains(LastPart(container));
+    private static bool IsNeeded(ContainerInfo container) =>
+        Needed.Contains(LastPart(container))
+        // The proxy the Add host command makes, by its name and label.
+        || Name(container) == SocketProxyRules.Name || container.LabelKeys.Contains(SocketProxyRules.Label);
 
     private static string? LastPart(ContainerInfo container) =>
         ImageName.TryParse(container.Image.Reference)?.Path.Split('/')[^1];
@@ -120,12 +159,17 @@ public static class SideDoor
 /// </summary>
 public enum SideDoorState { Open, NoOpenPorts, CantClose, Unknown }
 
-/// <param name="HostOnly">Published on 127.0.0.1: only the host opens it, and closing the side door removes it too.</param>
+/// <param name="HostPort">0 when Docker picks it at start.</param>
+/// <param name="HostOnly">Published on 127.0.0.1, which closing the side door removes too.</param>
 public sealed record SideDoorPort(string Container, int HostPort, int ContainerPort, string Protocol, bool HostOnly);
 
-/// <summary>A network this app shares with other apps, which would lose it. The names are untrusted text.</summary>
+/// <summary>A network this app shares with other apps. The names are untrusted text.</summary>
 public sealed record SideDoorNetwork(string Name, IReadOnlyList<string> Apps);
 
+/// <param name="Shared">Networks closing would take the app off, with the apps that would lose it.</param>
+/// <param name="Joined">The app's own Compose networks that other apps joined: closing keeps those.</param>
 /// <param name="Compose">Every container belongs to a compose project, which closing it completely needs.</param>
+/// <param name="UnclearNetwork">A network whose kind isn't known, for an app with open ports.</param>
 public sealed record SideDoorPreview(
-    SideDoorState State, string Text, IReadOnlyList<SideDoorPort> Ports, IReadOnlyList<SideDoorNetwork> Shared, bool Compose);
+    SideDoorState State, string Text, IReadOnlyList<SideDoorPort> Ports, IReadOnlyList<SideDoorNetwork> Shared,
+    IReadOnlyList<SideDoorNetwork> Joined, bool Compose, string? UnclearNetwork = null);
