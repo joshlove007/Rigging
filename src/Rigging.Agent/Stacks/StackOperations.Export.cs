@@ -93,17 +93,35 @@ internal sealed partial class StackOperations
             ? new(name, redacted, note)
             : new(name, null, "Rigging couldn't read this file well enough to be sure nothing secret would be left in it, so it isn't included. Copy it yourself.");
 
-    private IReadOnlyDictionary<string, string> KeptSnapshot(string project)
+    private IReadOnlyDictionary<string, string> KeptSnapshot(string project) =>
+        Kept(project)?.Files ?? new Dictionary<string, string>();
+
+    // The copy kept at adoption, or null when there's none or it can't be read.
+    private Snapshot? Kept(string project)
     {
         try
         {
             return store.Get(SnapshotPrefix + project) is { } item
-                ? JsonSerializer.Deserialize<Snapshot>(item.Value, Json)?.Files ?? new Dictionary<string, string>()
-                : new Dictionary<string, string>();
+                && JsonSerializer.Deserialize<Snapshot>(item.Value, Json) is { Files: not null } kept
+                    ? kept
+                    : null;
         }
         catch (Exception e) when (e is AgentRefusal or JsonException or IOException or UnauthorizedAccessException)
         {
-            return new Dictionary<string, string>();
+            return null;
         }
+    }
+
+    // A file is compared line by line only when it's a compose file on both sides; anything else by variable names, which
+    // never shows a value. An older copy didn't note which is which: then today's compose files say.
+    private static HashSet<string> ComposeAmong(Snapshot kept, Snapshot now)
+    {
+        var today = now.Compose?.ToHashSet(StringComparer.Ordinal) ?? [];
+        var before = kept.Compose?.ToHashSet(StringComparer.Ordinal)
+            ?? kept.Files.Keys.Where(p => today.Contains(p) || ComposeNames.Concat(OverrideNames).Contains(Path.GetFileName(p)))
+                .ToHashSet(StringComparer.Ordinal);
+        return kept.Files.Keys.Union(now.Files.Keys, StringComparer.Ordinal)
+            .Where(p => (!kept.Files.ContainsKey(p) || before.Contains(p)) && (!now.Files.ContainsKey(p) || today.Contains(p)))
+            .ToHashSet(StringComparer.Ordinal);
     }
 }

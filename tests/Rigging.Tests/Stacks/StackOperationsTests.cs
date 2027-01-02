@@ -214,7 +214,7 @@ public sealed partial class StackOperationsTests : IDisposable
     {
         var diff = Assert.Single(ComposeDiff.Of(
             new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: one\n" },
-            new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: two\n" }));
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: two\n" }, ComposeAt));
 
         Assert.Empty(diff.Lines);
         Assert.Contains("blanked values", diff.Note, StringComparison.Ordinal);
@@ -227,7 +227,7 @@ public sealed partial class StackOperationsTests : IDisposable
             "services:\n  a:\n    image: nginx\n    ports:\n" + string.Concat(Enumerable.Range(0, ports).Select(i => $"      - \"{8000 + i}:80\"\n"));
         var diff = Assert.Single(ComposeDiff.Of(
             new Dictionary<string, string> { ["/a/compose.yaml"] = Services(20) },
-            new Dictionary<string, string> { ["/a/compose.yaml"] = Services(21) }));
+            new Dictionary<string, string> { ["/a/compose.yaml"] = Services(21) }, ComposeAt));
 
         Assert.Equal("…", diff.Lines[0]);
         Assert.Equal(3, diff.Lines.Count(l => l != "…"));
@@ -235,9 +235,90 @@ public sealed partial class StackOperationsTests : IDisposable
 
         var unreadable = Assert.Single(ComposeDiff.Of(
             new Dictionary<string, string> { ["/a/compose.yaml"] = "services: {}\n" },
-            new Dictionary<string, string> { ["/a/compose.yaml"] = "- CanaryNotACompose\n" }));
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "- CanaryNotACompose\n" }, ComposeAt));
         Assert.Empty(unreadable.Lines);
         Assert.Contains("compare it yourself", unreadable.Note, StringComparison.Ordinal);
+    }
+
+    private static readonly HashSet<string> ComposeAt = ["/a/compose.yaml", "/a/compose.conf"];
+
+    private static IReadOnlyList<StackFileDiff> Diff(string path, string before, string after) => ComposeDiff.Of(
+        new Dictionary<string, string> { [path] = before }, new Dictionary<string, string> { [path] = after }, ComposeAt);
+
+    // The same literal is secret on one side by its name, and sits in a command with nothing to mark it on the other.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void What_either_side_shows_to_be_secret_is_blanked_in_both(bool secretFirst)
+    {
+        const string AsPassword = "services:\n  a:\n    environment:\n      DB_PASSWORD: CanaryWord77x\n";
+        const string InCommand = "services:\n  a:\n    command: [\"serve\", \"CanaryWord77x\"]\n";
+
+        var diff = secretFirst ? Diff("/a/compose.yaml", AsPassword, InCommand) : Diff("/a/compose.yaml", InCommand, AsPassword);
+
+        Assert.NotEmpty(Assert.Single(diff).Lines);
+        Assert.DoesNotContain("CanaryWord77x", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("A.B=one\nC-D=one\n", "A.B=two\nC-D=one\n", "~ A.B has a new value", "Only variable names")]
+    [InlineData("FROM_SHELL\n", "OTHER_SHELL\n", null, "can't name")]
+    [InlineData("A=1\n", "A=2\nFROM_SHELL\n", "~ A has a new value", "can't name")]
+    [InlineData("A=\"x\" one\n", "A=\"x\" two\n", null, "can't name")]
+    [InlineData("A=1\n", "# now with a comment\n\nA=1\n", null, "Only comments or layout changed")]
+    public void An_environment_file_says_only_comments_changed_only_when_they_did(string before, string after, string? line, string note)
+    {
+        var diff = Assert.Single(Diff("/a/.env", before, after));
+
+        Assert.Equal(line is null ? [] : [line], diff.Lines);
+        Assert.Contains(note, diff.Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Every_variable_is_compared_however_many_there_are()
+    {
+        var before = string.Concat(Enumerable.Range(0, 600).Select(i => $"V{i}=1\n"));
+
+        var diff = Assert.Single(Diff("/a/.env", before, before.Replace("V599=1", "V599=2", StringComparison.Ordinal)));
+
+        Assert.Equal(["~ V599 has a new value"], diff.Lines);
+    }
+
+    // A file's role decides, not its name: a compose file can be called anything, and so can an environment file.
+    [Fact]
+    public void Compose_files_are_compared_by_line_and_every_other_file_by_name()
+    {
+        var compose = Assert.Single(Diff("/a/compose.conf", "services:\n  a:\n    image: nginx\n", "services:\n  a:\n    image: caddy\n"));
+        Assert.Contains(compose.Lines, l => l.Contains("caddy", StringComparison.Ordinal));
+
+        var env = Assert.Single(Diff("/a/settings.yaml", "APP_SETTING: CanaryOld\n", "APP_SETTING: CanaryNew\n"));
+        Assert.Equal(["~ APP_SETTING has a new value"], env.Lines);
+    }
+
+    [Fact]
+    public void A_service_or_volume_named_x_is_still_shown()
+    {
+        const string Before = "services:\n  x-worker:\n    image: nginx\nvolumes:\n  x-data:\n";
+
+        var diff = Assert.Single(Diff("/a/compose.yaml", Before, Before.Replace("nginx", "caddy", StringComparison.Ordinal) + "  x-note: CanaryBare\n"));
+
+        Assert.Contains(diff.Lines, l => l.Contains("caddy", StringComparison.Ordinal));
+        Assert.Contains(diff.Lines, l => l.Contains("x-note", StringComparison.Ordinal));
+        Assert.DoesNotContain("CanaryBare", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task With_the_kept_copy_gone_the_plan_says_why_it_shows_nothing()
+    {
+        await AllowFolder();
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+        _store.ChangeReserved(new Dictionary<string, SecretPut?> { [StackOperations.SnapshotPrefix + "immich"] = null });
+        _files[ComposePath] += "# changed\n";
+
+        var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
+
+        Assert.Contains("couldn't read it", Assert.Single(plan.Diffs!).Note, StringComparison.Ordinal);
     }
 
     [Fact]
