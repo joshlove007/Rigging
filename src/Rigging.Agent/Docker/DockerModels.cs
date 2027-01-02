@@ -307,8 +307,8 @@ internal sealed class DockerImageConfig
 }
 
 /// <summary>
-/// From <c>/networks</c>: a network's name and its IPAM subnets. Of its options only whether its gateway address is on the
-/// host is read, and of its labels Compose's project; neither is ever reported.
+/// From <c>/networks</c>: a network's name and its IPAM subnets. Of its options only what the firewall rule and the
+/// health check's gateway address turn on is read, and of its labels Compose's project; none is ever reported.
 /// </summary>
 internal sealed class DockerNetwork
 {
@@ -321,6 +321,7 @@ internal sealed class DockerNetwork
     public bool Internal { get; init; }
     public IReadOnlyDictionary<string, string>? Options { get; init; }
     public DockerIpam? IPAM { get; init; }
+    public bool EnableIPv6 { get; init; }
 }
 
 internal sealed class DockerIpam

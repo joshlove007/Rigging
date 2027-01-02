@@ -225,6 +225,12 @@ overlaps the LAN, a VPN or the default gateway, so it can't cut the NAS off.
 - **Synology specifics.** A DSM boot-up task (root) re-applies the script, since DSM rebuilds its firewall on boot and
   on firewall changes. A second task writes the evidence every 5 minutes.
 
+**As built (first step, narrower than the above).** The rule only stops what arrives from outside the host's Docker
+networks: for each subnet it lets Docker's bridges in and drops the rest. It doesn't tie a range to its own bridge, so
+it doesn't keep Docker networks apart (the second reason in 4.1 is not covered, and the UI says so), and it doesn't
+cover the pool ahead of time. The check accepts exactly the rules the script writes. iptables only; nftables hosts
+aren't covered yet. Per-network rules can come with Rigging's own networks, whose interface names don't change.
+
 ### 4.3 How it's explained and verified
 
 The Host page shows, in plain words: why it's needed on this host, the exact script with a copy button, "back up

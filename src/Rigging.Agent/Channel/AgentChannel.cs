@@ -302,6 +302,8 @@ internal sealed class AgentChannel(
                 return get is { IdOrName.Length: > 0 and <= 256 }
                     ? Ok(await operations.InventoryGetAsync(get.IdOrName, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.FirewallPlan:
+                return Ok(await operations.FirewallPlanAsync(ct));
             case AgentOps.InventoryWritable:
                 return ChannelMessages.ReadBody<WritableArgs>(args) is { } writable
                     && (writable.Project is null) != (writable.Container is null)

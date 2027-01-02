@@ -530,6 +530,30 @@ without an address:
   show Address "none" and Route "no route" ("No gate route"), as if HomePort had no route for them.
 - **Without the edge**, gate routes to a container name or address, `localhost` or `host.docker.internal` can't be
   matched, and the apps they might point at show "unknown" rather than a guess.
+## Container addresses (firewall helper)
+
+On Docker Engine before 28, a device on your network can add a route to a container's own address and reach any port on
+it, published or not. The host page's **Container addresses** panel says whether the host needs a rule against that and,
+if so, gives you the scripts. Rigging never changes a firewall itself (design-isolation.md section 4).
+
+The rule stops devices outside the host's Docker networks. **It doesn't keep containers on different Docker networks
+apart**, and it doesn't cover IPv6 addresses.
+
+- **Start-up script**, run as root at every boot. It adds a chain to the `raw` table that lets through what is addressed
+  to the host itself and what arrives from Docker's own bridges, and drops everything else addressed to a container. It
+  changes nothing if a range it would block is also how the host reaches something (your LAN, a VPN, the gateway), or if
+  an interface that isn't Docker's is named like one of its bridges. It can only check what's there when it runs: an
+  interface that appears later isn't checked. Set `DRY_RUN=1` in it to see the commands first.
+- **Report script**, run as root every five minutes. It writes `iptables -t raw -S` to a folder the agent mounts
+  read-only: `/path/to/docker/rigging/host-evidence:/host-evidence:ro`. Make the folder as root first (owner root, mode
+  755). The panel says **In place** only when that report is root's own, from this boot, under ten minutes old and shows
+  exactly the rule for the host's networks now. Otherwise it says **Not covered** or **Can't verify**.
+- **Undo script**, to take the rule away again. Remove the start-up task too.
+
+Make and run the scripts again after a network is added or removed. Networks with masquerading off, in routed mode or
+with trusted interfaces are left alone, and the panel lists them. On a Docker Engine of 28 or newer without those
+settings, Rigging says no rule is needed; it assumes Docker's own protection is on and can't see the daemon's settings.
+
 ## Showing Rigging inside HomePort
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:
