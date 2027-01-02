@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -15,6 +16,7 @@ using Rigging.Web.Apps;
 using Rigging.Web.Auth;
 using Rigging.Web.Data;
 using Rigging.Web.Engine;
+using Rigging.Web.Hosting;
 using Rigging.Web.Logbook;
 using Rigging.Web.Settings;
 using static Rigging.Tests.WebAuth.WebAuthSupport;
@@ -188,6 +190,8 @@ public sealed class LogbookEventsTests
         ("admin alex", "settings.homeport.url", "cleared", LogbookCatalogue.HomePortChanged, "removed"),
         ("admin alex", "settings.homeport.token", "removed", LogbookCatalogue.HomePortChanged, "removed"),
         ("system (Logbook)", "logbook.revoked", "key AAAAAAAAAAAAAAAAAAAAAA", LogbookCatalogue.LogbookChanged, "revoked"),
+        ("admin alex", "settings.confirm.weakened", "from on, every 8 hours to off; weaker: confirm-its-you on to off", LogbookEnvelope.WeakenedType, ""),
+        ("admin alex", "settings.hosting.trusted-proxy.added", "client addresses forwarded by 172.18.0.2/32 are believed", LogbookEnvelope.WeakenedType, ""),
     ];
 
     private static AuditEntry Entry(string actor, string action, string? details) =>
@@ -461,6 +465,121 @@ public sealed class LogbookEventsTests
         var draft = Assert.Single((await producer.ReadAsync(db, long.MaxValue, Ct)).Events).Draft;
 
         Assert.Equal((LogbookCatalogue.FramingChanged, "changed"), (draft.Type, (string?)Value(draft, "change")));
+    }
+
+    // One event for each setting that asks less, from the words the real writer puts in the entry.
+    [Fact]
+    public async Task Each_weakened_setting_is_one_routine_alert_with_who_did_it()
+    {
+        var before = ConfirmPolicy.Default.With(ConfirmGroup.Recovery, ConfirmChoice.EveryTime);
+        var after = before.WithSetting(true, 24).With(ConfirmGroup.Recovery, ConfirmChoice.Follow).With(ConfirmGroup.DynamicDns, ConfirmChoice.DontAsk);
+        var details = "from x to y" + StepUp.WeakerMark
+            + string.Join(", ", before.Weakenings(after).Select(w => $"{w.Setting} {w.Before} to {w.After}"));
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+
+        var drafts = await DraftsAsync(app, ("settings.confirm.weakened", details),
+            ("settings.hosting.trusted-proxy.added", "client addresses forwarded by 172.18.0.2/32 are believed" + HostingSettings.NoProxiesBefore),
+            ("settings.hosting.trusted-proxy.removed", "client addresses forwarded by 172.18.0.2/32 are no longer believed"),
+            ("settings.confirm.changed", "from off to on, every 8 hours"));
+
+        Assert.Equal(
+            [
+                ("confirm-its-you", "on", "on"), ("confirm-recovery", "every-time", "follow-setting"),
+                ("confirm-dynamic-dns", "follow-setting", "dont-ask"), ("trusted-proxies", "none", "listed"),
+            ],
+            drafts.Select(d => ((string)Value(d, "setting")!, (string)Value(d, "before")!, (string)Value(d, "after")!)));
+        Assert.All(drafts, d =>
+        {
+            Assert.Equal((LogbookEnvelope.WeakenedType, "alert", (string?)Value(d, "setting"), null, "alex"),
+                (d.Type, d.Severity, d.Subject, d.Critical, (string?)Value(d, "by")));
+            Assert.NotNull(LogbookBuilder.Build(d, "rigging://" + new string('0', 32), DateTimeOffset.UtcNow));
+        });
+    }
+
+    [Theory]
+    [InlineData("[]", "none")]
+    [InlineData("[\"10.0.0.1/32\"]", "listed")]
+    [InlineData("[\"172.18.0.0/16\"]", null)]
+    [InlineData("[\"172.16.0.0/12\"]", null)]
+    public async Task A_proxy_newly_trusted_by_Compose_is_sent_without_who(string lastSeen, string? was)
+    {
+        await using var factory = new RiggingFactory();
+        var (app, _) = Start(factory);
+        await using var __ = app;
+        await using var proxied = app.WithWebHostBuilder(b => b.UseSetting("Rigging:TrustedProxies", "172.18.0.0/16"));
+        var producer = proxied.Services.GetRequiredService<ILogbookProducer>();
+        await using var scope = proxied.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await producer.ReadAsync(db, long.MaxValue, Ct);
+        await db.SaveChangesAsync(Ct);
+        var row = await db.Settings.AsTracking().SingleAsync(s => s.Key == LogbookAuditEvents.ProxiesKey, Ct);
+        row.Value = lastSeen;
+        await db.SaveChangesAsync(Ct);
+
+        var drafts = (await producer.ReadAsync(db, long.MaxValue, Ct)).Events.Select(e => e.Draft).ToList();
+
+        if (was is null)
+        {
+            Assert.Empty(drafts);
+            return;
+        }
+
+        var draft = Assert.Single(drafts);
+        Assert.Equal(("trusted-proxies", was, null), (draft.Subject, (string?)Value(draft, "before"), (string?)Value(draft, "by")));
+    }
+
+    // C5 §8.3 and §11.2: the exact form.
+    [Theory]
+    [InlineData(true, null, null)]
+    [InlineData(true, "by", null)]
+    [InlineData(true, "delivered", "\"source\"")]
+    [InlineData(false, "subject", null)]
+    [InlineData(false, "subject", "\"confirm-its-you\"")]
+    [InlineData(false, "subject", "\"host/trusted-proxies\"")]
+    [InlineData(false, "severity", "\"warning\"")]
+    [InlineData(false, "critical", "\"tier0\"")]
+    [InlineData(false, "data.before", null)]
+    [InlineData(false, "data.extra", "\"x\"")]
+    [InlineData(false, "data.before", "\"\"")]
+    [InlineData(false, "data.before", "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")]
+    [InlineData(false, "data.before", "\"list2\"")]
+    [InlineData(false, "data.before", "\"a.b\"")]
+    [InlineData(false, "data.before", "\"a b\"")]
+    [InlineData(false, "data.before", "\"None\"")]
+    [InlineData(false, "data.before", "\"-none\"")]
+    [InlineData(false, "data.before", "\"none-\"")]
+    [InlineData(false, "data.before", "\"no--ne\"")]
+    [InlineData(false, "data.by", "\"\"")]
+    [InlineData(false, "data.by", "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"")]
+    public void A_weakened_setting_passes_only_in_its_exact_form(bool passes, string? member, string? value)
+    {
+        var body = JsonNode.Parse($$"""
+            {"specversion":"1.0","id":"{{new string('a', 32)}}","source":"rigging://{{new string('0', 32)}}",
+            "type":"{{LogbookEnvelope.WeakenedType}}","subject":"trusted-proxies","time":"2027-01-01T00:00:00.000Z",
+            "datacontenttype":"application/json","severity":"alert",
+            "data":{"setting":"trusted-proxies","by":"alex","before":"none","after":"listed"} }
+            """)!.AsObject();
+        if (member == "by")
+        {
+            body["data"]!.AsObject().Remove("by");
+        }
+        else if (member is not null)
+        {
+            var (on, name) = member.StartsWith("data.", StringComparison.Ordinal)
+                ? (body["data"]!.AsObject(), member[5..]) : (body, member);
+            if (value is null)
+            {
+                on.Remove(name);
+            }
+            else
+            {
+                on[name] = JsonNode.Parse(value);
+            }
+        }
+
+        Assert.Equal(passes, LogbookParser.Parse(Encoding.UTF8.GetBytes(body.ToJsonString()), "rigging") is not null);
     }
 
     [Theory]

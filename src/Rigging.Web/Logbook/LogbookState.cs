@@ -160,10 +160,19 @@ internal sealed class LogbookLosses
     /// <summary>No report before this, on the outbox clock.</summary>
     public double NotBefore { get; set; }
 
+    /// <summary>
+    /// Set when the latest refused report was <c>invalid-envelope</c> or <c>413</c>, to the build of Rigging that sent it:
+    /// then only an accepted report, or another build, ends the wait. Null after <c>too-old</c>, which any accepted event
+    /// ends (C5 §7.5).
+    /// </summary>
+    public string? WaitBuild { get; set; }
+
     /// <summary>How many were refused as <c>too-old</c>, for the clock warning.</summary>
     public int TooOld { get; set; }
 
     public bool Any => Info > 0 || Warning > 0 || Alert > 0;
+
+    public void EndWait() => (BackoffHours, NotBefore, WaitBuild) = (0, 0, null);
 
     public void Add(string severity, DateTimeOffset since, int count = 1)
     {

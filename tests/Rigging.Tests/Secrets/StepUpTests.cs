@@ -214,7 +214,7 @@ public sealed class StepUpTests
         Assert.Equal(ConfirmSaved.Saved, await stepUp.SetPolicyAsync(On8, actor, session, Ct));
 
         var entry = await WebAuthSupport.WithDbAsync(factory, db => db.Audit.SingleAsync(a => a.Action == StepUp.WeakenedAction, Ct));
-        Assert.Equal(("admin hal", "from on, every 8 hours to off"), (entry.Actor, entry.Details));
+        Assert.Equal(("admin hal", "from on, every 8 hours to off; weaker: confirm-its-you on to off"), (entry.Actor, entry.Details));
         Assert.Equal(AlertEvent.SignInChange, AlertWatcher.Classify(entry)?.Event);
         Assert.Contains("settings.confirm.changed from off to on, every 8 hours", await AuditAsync(factory), StringComparison.Ordinal);
     }

@@ -173,6 +173,17 @@ public sealed partial class HostingSettingsTests
         Assert.Equal(["settings.hosting.frame-ancestor.added", "settings.hosting.trusted-proxy.added", "public-url-changed"], alerts.Raised.Select(a => a.Kind));
         Assert.All(alerts.Raised, a => Assert.Equal("admin alex", a.Actor));
         Assert.Equal(["172.18.0.2/32"], hosting.TrustedProxyEntries.Select(e => e.Value));
+
+        // The first one says that none were trusted before; the next doesn't.
+        Assert.True(await app.Services.GetRequiredService<StepUp>().ConfirmCodeAsync(session, code, ConfirmGroup.Address, Admin.Address, Ct)
+            || await hosting.AddTrustedProxyAsync("172.18.0.3", Admin, session, Ct) is { Outcome: HostingOutcome.Saved });
+        await hosting.AddTrustedProxyAsync("172.18.0.4", Admin, session, Ct);
+        await using var scope = app.Services.CreateAsyncScope();
+        var details = await scope.ServiceProvider.GetRequiredService<RiggingDb>().Audit
+            .Where(a => a.Action == "settings.hosting.trusted-proxy.added").OrderBy(a => a.Id).Select(a => a.Details!).ToListAsync(Ct);
+        Assert.EndsWith(HostingSettings.NoProxiesBefore, details[0], StringComparison.Ordinal);
+        Assert.All(details.Skip(1), d => Assert.DoesNotContain(HostingSettings.NoProxiesBefore, d, StringComparison.Ordinal));
+        Assert.True(details.Count > 1);
     }
 
     [Theory]

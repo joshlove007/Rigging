@@ -427,8 +427,11 @@ internal sealed partial class LogbookService(
         if (Accepted(answer))
         {
             _backoff = 0;
-            state.Losses.BackoffHours = 0;
-            state.Losses.NotBefore = 0;
+            if (entry.Type == LogbookEnvelope.DroppedType || state.Losses.WaitBuild is null)
+            {
+                state.Losses.EndWait();
+            }
+
             state.Losses.TooOld = 0;
             pairing.LastAcceptedAt = time.GetUtcNow();
             Resume(pairing);
@@ -460,6 +463,7 @@ internal sealed partial class LogbookService(
             {
                 state.Losses.BackoffHours = state.Losses.BackoffHours == 0 ? 1 : Math.Min(24, state.Losses.BackoffHours * 2);
                 state.Losses.NotBefore = Clock + state.Losses.BackoffHours * 3600d;
+                state.Losses.WaitBuild = status == 413 || answer.Code != "too-old" ? LogbookQueue.Build : null;
             }
 
             db.LogbookOutbox.Remove(entry);
@@ -639,9 +643,12 @@ internal sealed partial class LogbookService(
         {
             _heartbeatTimeRefused = false;
             state.Losses.TooOld = 0;
-            // Any accepted event ends the wait before the next loss report (section 3). Retry-After isn't touched.
-            state.Losses.BackoffHours = 0;
-            state.Losses.NotBefore = 0;
+            // After a too-old report, this ends the wait before the next one (C5 §7.5). Retry-After isn't touched.
+            if (state.Losses.WaitBuild is null)
+            {
+                state.Losses.EndWait();
+            }
+
             pairing.LastAcceptedAt = time.GetUtcNow();
             Resume(pairing);
         }
@@ -889,7 +896,7 @@ internal sealed partial class LogbookService(
                 {
                     // The first look of a new pairing only notes how things are: what changed without one isn't news.
                     await db.Settings.Where(s => s.Key == LogbookAuditEvents.ChannelsKey || s.Key == LogbookAuditEvents.FramingKey
-                        || s.Key == LogbookAuditEvents.NetworksKey).ExecuteDeleteAsync(ct);
+                        || s.Key == LogbookAuditEvents.NetworksKey || s.Key == LogbookAuditEvents.ProxiesKey).ExecuteDeleteAsync(ct);
                 }
 
                 var (keyId, publicKey) = keys.Create();
