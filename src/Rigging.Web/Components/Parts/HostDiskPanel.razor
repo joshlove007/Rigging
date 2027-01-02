@@ -283,19 +283,21 @@
 
     private async Task CleanUpAsync(string what)
     {
-        var (title, message, yes) = Question(what, HostName);
-        if (!await Confirm.AskAsync(title, message, yes))
+        // The host the question names is the one cleaned, or none: the page can move on while it's open.
+        var (hostId, hostName) = (HostId, HostName);
+        var (title, message, yes) = Question(what, hostName);
+        if (!await Confirm.AskAsync(title, message, yes) || MovedOn(hostId))
         {
             return;
         }
 
-        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _closed.Token) is not { } actor)
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, CancellationToken.None) is not { } actor)
         {
             Navigation.NavigateTo(SignInPaths.SignInFor(Navigation.Uri), forceLoad: true);
             return;
         }
 
-        if (_cleaning)
+        if (_cleaning || MovedOn(hostId))
         {
             return;
         }
@@ -305,7 +307,7 @@
         try
         {
             // Followed to the end even if the page closes, so how it went is audited.
-            var result = await Actions.CleanUpAsync(HostId, HostName, what, actor, CancellationToken.None);
+            var result = await Actions.CleanUpAsync(hostId, hostName, what, actor, CancellationToken.None);
             Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
         }
         finally
@@ -317,6 +319,9 @@
         await FiguresChanged.InvokeAsync();
         await ShowAsync();
     }
+
+    // Nothing was asked of any host yet, so stopping here is safe.
+    private bool MovedOn(string hostId) => _closed.IsCancellationRequested || HostId != hostId;
 
     internal static (string Title, string Message, string Yes) Question(string what, string host) => what switch
     {

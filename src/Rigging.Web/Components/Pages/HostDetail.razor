@@ -126,7 +126,7 @@ else
     </div>
 
     <HostHealthPanel HostId="@host.Id" Facts="_facts" Connected="host.Connected" />
-    <HostDiskPanel HostId="@host.Id" HostName="@host.Name" Connected="host.Connected" FiguresChanged="ReadFactsAsync" />
+    <HostDiskPanel @key="host.Id" HostId="@host.Id" HostName="@host.Name" Connected="host.Connected" FiguresChanged="ReadFactsAsync" />
 
     @if (_secrets is { } store)
     {
