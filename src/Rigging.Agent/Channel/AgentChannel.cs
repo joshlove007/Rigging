@@ -305,6 +305,12 @@ internal sealed class AgentChannel(
                     && (writable.Project ?? writable.Container)!.Length is > 0 and <= 256
                     ? Ok(await WritableLayers.ForAppAsync(operations, writable, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+            case AgentOps.AppStats:
+                return ChannelMessages.ReadBody<AppStatsArgs>(args) is { } stats
+                    && (stats.Project is null) != (stats.Container is null)
+                    && (stats.Project ?? stats.Container)!.Length is > 0 and <= 256
+                    ? Ok(await operations.AppStatsAsync(stats, ct))
+                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.ImageUpdates when Images is not null:
                 // Only the images of this host's own containers: the control plane can't name a registry to call.
                 var force = ChannelMessages.ReadBody<ImageUpdatesArgs>(args)?.Force ?? false;

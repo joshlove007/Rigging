@@ -15,6 +15,9 @@ public static class AgentOps
     /// <summary>What an app's containers keep in their writable layers: lost when they're recreated or removed.</summary>
     public const string InventoryWritable = "inventory.writable";
 
+    /// <summary>CPU and memory of one app's running containers, as Docker counts them. Read only.</summary>
+    public const string AppStats = "stats.app";
+
     public const string CertStatus = "cert.status";
 
     /// <summary>
@@ -183,7 +186,7 @@ public static class AgentOps
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
-        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp,
+        AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp, AppStats,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -213,6 +216,9 @@ public interface IAgentOperations
 
     /// <summary>One container's writable layer by id or name, or null when there's no such container.</summary>
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
+
+    /// <summary>CPU and memory of the app's running containers.</summary>
+    Task<AppStatsReport> AppStatsAsync(AppStatsArgs args, CancellationToken ct) => throw new NotSupportedException();
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
 

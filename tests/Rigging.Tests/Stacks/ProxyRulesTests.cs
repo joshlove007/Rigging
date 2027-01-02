@@ -63,7 +63,9 @@ public sealed class ProxyRulesTests
         Assert.NotEmpty(paths);
         Assert.All(paths.Append("/_ping"), path =>
         {
-            var filled = Regex.Replace(path, @"\{[^}]*\}", path.StartsWith("/images/", StringComparison.Ordinal) ? "sha256:" + new string('a', 64) : "x");
+            // Images and stats are only asked for by their full id.
+            var filled = Regex.Replace(path, @"\{[^}]*\}", path.StartsWith("/images/", StringComparison.Ordinal) ? "sha256:" + new string('a', 64)
+                : path.Contains("/stats", StringComparison.Ordinal) ? new string('a', 64) : "x");
             Assert.True(Allows(SocketProxyRules.Read, HttpMethod.Get, filled), $"No read rule lets GET {path} through.");
         });
     }
@@ -80,11 +82,23 @@ public sealed class ProxyRulesTests
             await operations.InventoryGetAsync("sonarr", ct);
             await operations.WritableLayerAsync("sonarr", ct);
             await operations.ProjectNetworksAsync("arr", ct);
+            await operations.AppStatsAsync(new AppStatsArgs(Container: "sonarr"), ct);
         }
+
+        Assert.Contains(docker.Requests, r => r.PathAndQuery.Contains("/stats?", StringComparison.Ordinal));
 
         Assert.All(docker.Requests, r => Assert.True(Allows(SocketProxyRules.Read, r.Method, r.PathAndQuery),
             $"No read rule lets {r.Method} {r.PathAndQuery} through."));
     }
+
+    [Theory]
+    [InlineData("/containers/sonarr/stats")]
+    [InlineData("/containers/abc123abc123/stats")]
+    [InlineData("/containers/{id}/top")]
+    [InlineData("/containers/{id}/logs")]
+    [InlineData("/containers/{id}/stats/more")]
+    public void The_stats_rule_is_only_for_a_full_ids_stats(string path) =>
+        Assert.False(Allows([SocketProxyRules.Stats], HttpMethod.Get, path.Replace("{id}", new string('a', 64), StringComparison.Ordinal)));
 
     [Fact]
     public void Every_write_the_agent_sends_needs_and_has_a_write_rule()
