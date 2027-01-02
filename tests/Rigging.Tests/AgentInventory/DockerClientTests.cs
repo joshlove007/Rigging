@@ -148,6 +148,42 @@ public sealed class DockerClientTests
         Assert.IsAssignableFrom<IOException>(e.InnerException);
     }
 
+    // The way to the host's published ports for probe.http: only a bridge network's gateway is the host.
+    [Theory]
+    [InlineData("bridge", false, "172.20.0.1", "172.20.0.1")]
+    [InlineData("macvlan", false, "192.168.1.1", null)]
+    [InlineData("ipvlan", false, "192.168.1.1", null)]
+    [InlineData("bridge", true, "172.20.0.1", null)]
+    [InlineData("bridge", false, "", null)]
+    [InlineData("bridge", false, "203.0.113.1", null)]
+    [InlineData("bridge", false, "192.168.1.1", null, "true")]
+    [InlineData("bridge", false, "192.168.1.1", null, "1")]
+    [InlineData("bridge", false, "172.20.0.1", "172.20.0.1", "false")]
+    // Docker told to send the bridge's containers elsewhere: the gateway isn't the bridge's own address.
+    [InlineData("bridge", false, "192.168.1.254", null, null, "192.168.1.1")]
+    [InlineData("bridge", false, "172.20.0.1", null, null, "")]
+    [InlineData("bridge", false, "172.20.0.1", "172.20.0.1", null, "172.20.0.1/16")]
+    public async Task The_hosts_address_is_the_gateway_of_a_bridge_the_agent_is_on(
+        string driver, bool isolated, string gateway, string? expected, string? inhibited = null, string? bridgeAddress = null)
+    {
+        var id = "0123456789ab" + new string('0', 52);
+        var self = $$$$$"""{"Id":"{{{{{id}}}}}","NetworkSettings":{"Networks":{"mine":{"Gateway":"{{{{{gateway}}}}}"}}}}""";
+        var options = inhibited is null ? "null" : $$"""{"com.docker.network.bridge.inhibit_ipv4":"{{inhibited}}"}""";
+        var networks = $$"""[{"Name":"mine","Driver":"{{driver}}","Internal":{{(isolated ? "true" : "false")}},"Options":{{options}},"IPAM":{"Config":[{"Gateway":"{{bridgeAddress ?? gateway}}"}]} },{"Name":"other","Driver":"bridge"}]""";
+        using var client = new DockerClient(new StubHandler((request, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/networks", StringComparison.Ordinal) ? networks : self),
+        })), "fake");
+        using var operations = new AgentOperations(client, TimeProvider.System) { OwnHostName = () => id[..12], DefaultGateways = () => [] };
+        var ct = TestContext.Current.CancellationToken;
+
+        Assert.Equal(expected, await operations.HostGatewayAsync(ct));
+
+        // Not in a container Docker knows (a hostname that isn't its id): nothing is guessed.
+        using var outside = new AgentOperations(client, TimeProvider.System) { OwnHostName = () => "nas" };
+        Assert.Null(await outside.HostGatewayAsync(ct));
+    }
+
     // Answers /_ping and the container list properly, then promises a 100-byte body for the container's inspect and
     // hangs up after 10 bytes. The inventory must fail as a whole, not report the container from its list entry.
     private static async Task TruncatingServerAsync(TcpListener listener, CancellationToken ct)

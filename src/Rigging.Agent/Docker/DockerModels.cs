@@ -203,6 +203,9 @@ internal sealed class DockerNetworkEndpoint
 {
     public string? IPAddress { get; init; }
     public string? GlobalIPv6Address { get; init; }
+
+    /// <summary>The host's address on this network. Empty on an internal one.</summary>
+    public string? Gateway { get; init; }
     public IReadOnlyList<string>? Aliases { get; init; }
     public IReadOnlyList<string>? DNSNames { get; init; }
 }
@@ -256,8 +259,8 @@ internal sealed class DockerImageConfig
 }
 
 /// <summary>
-/// From <c>/networks</c>: a network's name and its IPAM subnets. Of its options only the few bridge ones the firewall
-/// helper turns on are read, and of its labels Compose's project; none is ever reported.
+/// From <c>/networks</c>: a network's name and its IPAM subnets. Of its options only what the firewall rule and the
+/// health check's gateway address turn on is read, and of its labels Compose's project; none is ever reported.
 /// </summary>
 internal sealed class DockerNetwork
 {
@@ -281,6 +284,9 @@ internal sealed class DockerIpam
 internal sealed class DockerIpamConfig
 {
     public string? Subnet { get; init; }
+
+    /// <summary>The address the bridge itself has. Some Docker versions write it with the prefix length.</summary>
+    public string? Gateway { get; init; }
 }
 
 /// <summary>A container's label keys, and the values of the allow-listed labels that passed their checks.</summary>
