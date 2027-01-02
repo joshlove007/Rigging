@@ -73,8 +73,18 @@
                         <li>@step</li>
                     }
                 </ul>
-                <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.run", RunAsync))">@Now(plan.Op)</MudButton>
-                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null" data-rg-safe>Cancel</MudButton>
+                @foreach (var file in plan.Diffs ?? [])
+                {
+                    <div class="mb-2">
+                        <p class="rg-small"><b>@file.Path</b>@(file.Note is { } note ? $": {note}" : "")</p>
+                        @if (file.Lines.Count > 0)
+                        {
+                            <pre class="rg-diff" tabindex="0" aria-label="@($"Changes to {file.Path}")">@string.Join('\n', file.Lines)</pre>
+                        }
+                    </div>
+                }
+                <MudButton Variant="Variant.Filled" Color="@(plan.Op == AgentOps.StackRemove ? Color.Error : Color.Primary)" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.run", RunAsync))">@(Accepting(plan) ? "Accept these changes" : Now(plan.Op))</MudButton>
+                <MudButton Variant="Variant.Text" Disabled="_busy" OnClick="() => _plan = null" data-rg-safe>@(Accepting(plan) ? "Leave it" : "Cancel")</MudButton>
             </MudAlert>
         }
         else
@@ -99,7 +109,7 @@
                 }
                 @if (Drifted)
                 {
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => PlanAsync(AgentOps.StackAdopt)">Accept these changes</MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="() => PlanAsync(AgentOps.StackAdopt)">See what changed</MudButton>
                 }
                 @if (_project.Adopted)
                 {
@@ -145,6 +155,9 @@
 
     private bool CanAct => _project is { Adopted: true, Executor: StackExecutors.Agent } && _writesOn && Changes.Count == 0;
 
+    // Adopting an app that's already adopted: accepting what changed since.
+    private bool Accepting(StackPlan plan) => plan.Op == AgentOps.StackAdopt && Drifted;
+
     private static string Now(string op) => op switch
     {
         AgentOps.StackStart => "Start now",
@@ -162,6 +175,8 @@
         {
             (_loaded, _project, _plan, _problem) = ($"{HostId}/{Project}", null, null, null);
             await LoadAsync();
+            // An app that changed since it was adopted shows what changed straight away.
+            await ShowDriftAsync();
         }
     }
 
@@ -182,6 +197,29 @@
             if (status is not null && _project is null)
             {
                 _problem = "The agent doesn't see this compose project.";
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // Quietly: when the agent won't make that plan (the app no longer qualifies), the warning above already says what moved.
+    private async Task ShowDriftAsync()
+    {
+        var asked = _loaded;
+        if (!Drifted || _plan is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            var reply = await Stacks.PlanAsync(HostId, Project, adopt: true, _cts.Token);
+            if (asked == _loaded && _plan is null && !_busy && reply is { Ok: true, Plan: { Diffs.Count: > 0 } plan })
+            {
+                _plan = plan;
             }
         }
         catch (OperationCanceledException)

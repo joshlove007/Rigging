@@ -50,8 +50,16 @@ public sealed record StackArgs(string Project, string? Plan = null, string? Serv
 /// <summary>A plan, as the agent made it: words for people and a hash the admin's click approves.</summary>
 /// <param name="Hash">Lower-case hex SHA-256 of the plan's canonical JSON.</param>
 /// <param name="ExpiresAt">When the agent stops accepting it, on its own clock; null for adopt and release.</param>
+/// <param name="Diffs">For accepting changes: what differs in the project's files since they were kept, values blanked.</param>
 public sealed record StackPlan(
-    string Op, string Project, string Hash, IReadOnlyList<string> Steps, DateTimeOffset MadeAt, DateTimeOffset? ExpiresAt = null);
+    string Op, string Project, string Hash, IReadOnlyList<string> Steps, DateTimeOffset MadeAt, DateTimeOffset? ExpiresAt = null,
+    IReadOnlyList<StackFileDiff>? Diffs = null);
+
+/// <summary>
+/// One changed file. <see cref="Lines"/> start with "+ " (added), "- " (gone), "~ " (a variable's new value) or two
+/// spaces, and "…" stands for lines left out. Values are never in it.
+/// </summary>
+public sealed record StackFileDiff(string Path, IReadOnlyList<string> Lines, string? Note);
 
 /// <summary>The answer to a stack op. <see cref="Code"/> is one of <see cref="StackCodes"/> when it refused.</summary>
 /// <param name="Job">The job doing an approved start, stop or restart, to follow with <c>job.status</c>.</param>

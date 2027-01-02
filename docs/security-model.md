@@ -48,6 +48,10 @@ wiring plans (design §5) come in v1.
    replaced, and gives only the names from `.env`; a file it can't parse with certainty isn't sent. A secret typed
    into a command or label with nothing to mark it gets through, which is why the export is encrypted with a
    passphrase before it's handed out, needs a fresh second factor, and is audited.
+   When an adopted project's files change, its app page shows what changed (`stack.adopt`, asked for its plan). The
+   agent compares the copy it kept with the files now and blanks both the same way first, so a value never shows; for
+   environment files only the variable names are compared and sent. It needs no second factor, and the same limit holds:
+   a secret typed into a command or label with nothing to mark it shows if that line changed or sits next to one that did.
 4. **Untrusted text stays text.** Container names, labels and image names are written by whoever made the container.
    Rigging shows them as text and never acts on them.
 5. **No secret values leave where they're kept.** The HomePort token is stored encrypted and is write-only in the UI.
@@ -198,7 +202,8 @@ on, and on a host where an admin turned it on it can start, stop, restart and re
 - **Start, stop and restart** are plans. The agent answers with the steps in plain words and a hash; the hash is
   accepted once, within 30 minutes, for that action on that project, and only if nothing it was made from has moved.
   Before doing it the agent checks, from its own state: changes are on and the alert target works; the project is in
-  the registry and its containers and files are as adopted (anything else is refused until **Accept these changes**);
+  the registry and its containers and files are as adopted (anything else is refused until **Accept these changes**,
+  shown under what changed);
   no image in it is protected; and Arcane, when set up, can be asked and doesn't list it (if it does, the project is
   marked "needs a look"). Services go in dependency order, waiting for the health or one-shot steps Compose's labels
   ask for. One-off (`compose run`) containers are left alone.

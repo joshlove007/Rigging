@@ -67,6 +67,16 @@ internal static partial class ComposeRedactor
     /// </summary>
     public static (IReadOnlyList<string> Names, IReadOnlyList<string> Secrets) Env(string text)
     {
+        var (names, secrets, _) = ReadEnv(text);
+        return (names, secrets);
+    }
+
+    /// <summary>Each variable of a <c>.env</c> file with its value, for telling which changed. The values stay on the host.</summary>
+    public static IReadOnlyDictionary<string, string> EnvValues(string text) => ReadEnv(text).Values;
+
+    private static (List<string> Names, List<string> Secrets, Dictionary<string, string> Values) ReadEnv(string text)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var names = new List<string>();
         var secrets = new List<string>();
         var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
@@ -122,6 +132,8 @@ internal static partial class ComposeRedactor
                 names.Add(name);
             }
 
+            values[name] = value;
+
             if (HoldsSecret(name, value))
             {
                 secrets.Add(value);
@@ -132,7 +144,7 @@ internal static partial class ComposeRedactor
             }
         }
 
-        return (names, secrets);
+        return (names, secrets, values);
 
         static int ClosingQuote(string text, char quote)
         {

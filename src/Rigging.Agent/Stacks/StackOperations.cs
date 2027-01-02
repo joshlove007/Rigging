@@ -121,6 +121,12 @@ internal sealed partial class StackOperations(
                 copy,
                 "Nothing in Docker changes: no container is restarted, relabelled or recreated.",
             ]);
+        // With no kept copy to read there's nothing to compare with: every file would look new.
+        if (existing is not null && KeptSnapshot(entry.Project) is { Count: > 0 } kept)
+        {
+            plan = plan with { Diffs = ComposeDiff.Of(kept, candidate.Snapshot.Files) };
+        }
+
         if (args.Plan is null)
         {
             return new(true, "Here's the plan.", Plan: plan);

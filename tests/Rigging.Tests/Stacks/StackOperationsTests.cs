@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent;
 using Rigging.Agent.Alerts;
@@ -161,6 +162,82 @@ public sealed partial class StackOperationsTests : IDisposable
         var other = await ops.ExportAsync(new("elsewhere"), TestContext.Current.CancellationToken);
         Assert.Empty(other.Files);
         Assert.Contains("isn't adopted", other.Problem, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Accepting_changes_shows_what_changed_with_the_values_blanked()
+    {
+        await AllowFolder();
+        var env = Folder + "/immich/.env";
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                environment:
+                  TOKEN: CanaryOldToken
+                  DB_PASSWORD: ${DB_PASSWORD}
+            """;
+        _files[env] = "DB_PASSWORD=CanaryOldPassword1\nTZ=CanaryZone\n";
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                environment:
+                  TOKEN: CanaryNewToken
+                  DB_PASSWORD: ${DB_PASSWORD}
+                ports:
+                  - "9999:2283"
+                command: ["--password", "CanaryOldPassword1"]
+            """;
+        _files[env] = "DB_PASSWORD=CanaryNewPassword2\nADDED=CanaryAdded\n";
+
+        var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
+
+        var compose = plan.Diffs!.Single(d => d.Path == ComposePath);
+        Assert.Contains(compose.Lines, l => l.StartsWith("+ ", StringComparison.Ordinal) && l.Contains("9999:2283", StringComparison.Ordinal));
+        var variables = plan.Diffs!.Single(d => d.Path == env);
+        Assert.Equal(["+ ADDED", "- TZ", "~ DB_PASSWORD has a new value"], variables.Lines);
+        // The old file's secrets too, and one that's now written out somewhere else.
+        Assert.DoesNotContain("Canary", JsonSerializer.Serialize(plan), StringComparison.Ordinal);
+
+        // The first adoption has nothing to compare with.
+        var release = await ops.ReleaseAsync(new("immich"));
+        Assert.True((await ops.ReleaseAsync(new("immich", release.Plan!.Hash))).Ok);
+        Assert.Null((await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!.Diffs);
+    }
+
+    [Fact]
+    public void A_change_only_to_a_blanked_value_says_so_and_shows_no_line()
+    {
+        var diff = Assert.Single(ComposeDiff.Of(
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: one\n" },
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services:\n  a:\n    environment:\n      KEY: two\n" }));
+
+        Assert.Empty(diff.Lines);
+        Assert.Contains("blanked values", diff.Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_the_lines_around_a_change_are_shown_and_a_file_that_cant_be_read_safely_shows_none()
+    {
+        static string Services(int ports) =>
+            "services:\n  a:\n    image: nginx\n    ports:\n" + string.Concat(Enumerable.Range(0, ports).Select(i => $"      - \"{8000 + i}:80\"\n"));
+        var diff = Assert.Single(ComposeDiff.Of(
+            new Dictionary<string, string> { ["/a/compose.yaml"] = Services(20) },
+            new Dictionary<string, string> { ["/a/compose.yaml"] = Services(21) }));
+
+        Assert.Equal("…", diff.Lines[0]);
+        Assert.Equal(3, diff.Lines.Count(l => l != "…"));
+        Assert.Contains("8020:80", diff.Lines[^1], StringComparison.Ordinal);
+
+        var unreadable = Assert.Single(ComposeDiff.Of(
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "services: {}\n" },
+            new Dictionary<string, string> { ["/a/compose.yaml"] = "- CanaryNotACompose\n" }));
+        Assert.Empty(unreadable.Lines);
+        Assert.Contains("compare it yourself", unreadable.Note, StringComparison.Ordinal);
     }
 
     [Fact]
