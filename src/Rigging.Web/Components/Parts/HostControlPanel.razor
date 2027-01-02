@@ -126,6 +126,17 @@
                 <p class="rg-muted rg-small">Turning it on may ask you to confirm it's you, and takes 15 minutes after your alert target is told. Turning it off is at once.</p>
             </div>
 
+            @* Only an off button: nothing here turns updates on. Off, or an agent that has none, shows nothing. A request to
+               turn them on is listed under Waiting, with its time and Cancel. *@
+            @if (status.UpdatesOn)
+            {
+                <div data-rg-submit="stack.updates" class="mb-4">
+                    <p>Updating apps is on for @HostName: Rigging may recreate the containers of adopted apps on new images.</p>
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_busy" OnClick="@(() => Guard.RunAsync("stack.updates", () => ChangeAsync(StackSettingKinds.UpdatesOff, "")))">Turn off updating apps</MudButton>
+                    <p class="rg-muted rg-small mt-1">Turning it off is at once. Turning off starting and stopping apps turns it off too.</p>
+                </div>
+            }
+
             @if (status.Pending.Count > 0)
             {
                 <MudText Typo="Typo.subtitle1" HtmlTag="h3" Class="mt-4">Waiting</MudText>
