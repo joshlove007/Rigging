@@ -1,5 +1,6 @@
 using System.Net.WebSockets;
 using System.Text;
+using System.Threading.Channels;
 
 namespace Rigging.Tests.Channel;
 
@@ -13,13 +14,12 @@ internal sealed class ScriptedWebSocket(params string[] frames) : WebSocket
     private readonly TaskCompletionSource _hangup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private WebSocketState _state = WebSocketState.Open;
 
-    private readonly TaskCompletionSource<byte[]> _later = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private bool _delivered;
+    private readonly Channel<byte[]> _later = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
 
     public List<string> Sent { get; } = [];
 
     /// <summary>One more frame to receive, for an answer that depends on what was sent.</summary>
-    public void Deliver(byte[] frame) => _later.TrySetResult(frame);
+    public void Deliver(byte[] frame) => _later.Writer.TryWrite(frame);
 
     public WebSocketCloseStatus? ClosedWith { get; private set; }
 
@@ -62,10 +62,9 @@ internal sealed class ScriptedWebSocket(params string[] frames) : WebSocket
             return new WebSocketReceiveResult(frame.Length, WebSocketMessageType.Text, true);
         }
 
-        if (!_delivered && await Task.WhenAny(_later.Task, _hangup.Task).WaitAsync(cancellationToken) == _later.Task)
+        var delivered = _later.Reader.WaitToReadAsync(cancellationToken).AsTask();
+        if (await Task.WhenAny(delivered, _hangup.Task).WaitAsync(cancellationToken) == delivered && _later.Reader.TryRead(out var answer))
         {
-            _delivered = true;
-            var answer = await _later.Task;
             answer.CopyTo(buffer.Array!, buffer.Offset);
             return new WebSocketReceiveResult(answer.Length, WebSocketMessageType.Text, true);
         }
