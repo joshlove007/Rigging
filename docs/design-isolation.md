@@ -225,6 +225,12 @@ overlaps the LAN, a VPN or the default gateway, so it can't cut the NAS off.
 - **Synology specifics.** A DSM boot-up task (root) re-applies the script, since DSM rebuilds its firewall on boot and
   on firewall changes. A second task writes the evidence every 5 minutes.
 
+**As built.** Docker gives a network a new interface name when Compose makes it again, and an exact-interface line
+would then drop the stack's own traffic until someone ran a new script. So each subnet also lets through traffic from
+its own range arriving on any Docker bridge, and where the script can't find a network's bridge (at boot, before Docker
+has started) it lets Docker's bridges in. Devices on the network arrive on neither, and Docker keeps its bridges apart
+itself. The generator is iptables only; nftables hosts aren't covered yet.
+
 ### 4.3 How it's explained and verified
 
 The Host page shows, in plain words: why it's needed on this host, the exact script with a copy button, "back up

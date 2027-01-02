@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Certificates;
 using Rigging.Agent.Docker;
+using Rigging.Agent.Network;
 using Rigging.Contracts;
 
 namespace Rigging.Agent.Inventory;
@@ -39,6 +40,17 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             Health.Read(info, await OwnMountsAsync(ct)),
             Addresses.Read());
     }
+
+    public async Task<FirewallReport> FirewallPlanAsync(System.Net.IPNetwork pool, CancellationToken ct)
+    {
+        var version = await docker.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, ct);
+        var networks = await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct) ?? [];
+        var mounts = await OwnMountsAsync(ct);
+        return FirewallPlanner.Report(version?.Version, networks, pool, Evidence.Read(), mounts.GetValueOrDefault(Evidence.Folder), time.GetUtcNow());
+    }
+
+    /// <summary>Reads the host's firewall report; a test swaps in its own folder.</summary>
+    internal FirewallEvidence Evidence { get; init; } = FirewallEvidence.Live;
 
     /// <summary>Reads host health; a test swaps in its own files.</summary>
     internal HostHealthReader Health { get; init; } = HostHealthReader.Live;

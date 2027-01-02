@@ -530,6 +530,28 @@ without an address:
   show Address "none" and Route "no route" ("No gate route"), as if HomePort had no route for them.
 - **Without the edge**, gate routes to a container name or address, `localhost` or `host.docker.internal` can't be
   matched, and the apps they might point at show "unknown" rather than a guess.
+## Container addresses (firewall helper)
+
+On Docker Engine before 28, a device on your network can add a route to a container's own address and reach any port on
+it, published or not. The host page's **Container addresses** panel says whether the host needs a rule against that and,
+if so, gives you the scripts. Rigging never changes a firewall itself (design-isolation.md section 4).
+
+- **Start-up script**, run as root at every boot. It adds a chain to the `raw` table that lets through what is addressed
+  to the host itself and each Docker network's own traffic, and drops everything else addressed to a container. It
+  changes nothing if a range it would block is also how the host reaches something (your LAN, a VPN, the gateway). Set
+  `DRY_RUN=1` in it to see the commands first.
+- **Report script**, run as root every five minutes. It writes `iptables -t raw -S` to a folder the agent mounts
+  read-only: `/path/to/docker/rigging/host-evidence:/host-evidence:ro`. The panel says **In place** only when that
+  report is root's own, from this boot, under ten minutes old and covers every network.
+- **Undo script**, to take the rule away again. Remove the start-up task too.
+
+Make and run the scripts again when the panel says a network isn't covered. The range for Rigging's own app networks is
+under **Settings > Containers** (default `10.21.0.0/18`).
+
+Not covered: IPv6 addresses, networks with masquerading off, in routed mode or with trusted interfaces (the panel lists
+them). On a Docker Engine of 28 or newer without those settings, Rigging says no rule is needed; it assumes Docker's own
+protection is on and can't see the daemon's settings.
+
 ## Showing Rigging inside HomePort
 
 HomePort can show Rigging as a tab in a frame (it calls this docking). For that:

@@ -179,11 +179,18 @@ public static class AgentOps
     /// <summary>Restarts a VPN container through Arcane, then the apps using its network.</summary>
     public const string VpnRestart = "vpn.restart";
 
+    /// <summary>
+    /// The host firewall rule this host needs, as scripts for the owner to apply, and whether the host's own report shows
+    /// it in force. Read only: the agent never changes a firewall.
+    /// </summary>
+    public const string FirewallPlan = "firewall.plan";
+
     public static readonly IReadOnlySet<string> ReadOnly = new HashSet<string>(StringComparer.Ordinal)
     {
         HostFacts, InventoryList, InventoryGet, InventoryWritable, CertStatus, DnsList, SettingsGet, SettingsTest, JobStatus, ArcaneProjects,
         ConnectionsList, ConnectionsTest, AzureSignIn, AzureStatus, AzureCancel, ProxyRules, RouterOverview, ArcaneApp, ImageUpdates,
         AlertsGet, DnsFollowList, StackStatus, StackExport, ArcaneBackups, ComposeCheck, EdgeStatus, VpnStatus, ProbeHttp,
+        FirewallPlan,
     };
 
     /// <summary>Operations that change something. The control plane audits each one.</summary>
@@ -215,6 +222,10 @@ public interface IAgentOperations
     Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct);
 
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
+
+    /// <summary>The host firewall rule for this host and whether it's in force (docs/design-isolation.md §4).</summary>
+    Task<FirewallReport> FirewallPlanAsync(System.Net.IPNetwork pool, CancellationToken ct) =>
+        throw new NotSupportedException();
 
     /// <summary>
     /// Where the agent's own mounts come from on the host, by their path inside the agent. Empty when it isn't known.

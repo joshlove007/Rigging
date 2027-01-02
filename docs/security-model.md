@@ -23,7 +23,7 @@ wiring plans (design §5) come in v1.
    [adopted project's](#the-project-registry-and-container-writes-optional) containers and networks.
 2. **Named operations only.** The agent reads (`host.facts`, `inventory.list`, `inventory.get`, `inventory.writable`,
    `cert.status`, `compose.check`, `dns.list`, `dns.follow.list`, `settings.get`, `settings.test`, `connections.list`, `connections.test`, `job.status`,
-   `arcane.projects`, `arcane.backups`, `router.overview`, `images.updates`, `stack.export`, `vpn.status`, `probe.http`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
+   `arcane.projects`, `arcane.backups`, `firewall.plan`, `router.overview`, `images.updates`, `stack.export`, `vpn.status`, `probe.http`) and changes only through `dns.upsert`, `dns.delete`, `dns.txt`, `cert.issue`, `dns.follow`, `dns.keep`, `library.deploy`,
    `compose.deploy`, `tunnel.deploy`, `arcane.action`, `vpn.restart`, `arcane.backup`, `settings.set`, `connections.save`, `connections.delete`, `azure.create`, `proxy.save`,
    `proxy.delete`, `edge.deploy`, `edge.remove`, `router.forward.save`, `router.forward.delete`, `store.recovery`, the `alerts.*` ops of its own
    alert target (below), and `stack.adopt`, `stack.release`, `stack.start`, `stack.stop`, `stack.restart`, `stack.remove`

@@ -269,6 +269,7 @@ public sealed partial class FramedSubmitTests(RiggingFactory factory) : IClassFi
         // Showing a quieted item again hides nothing.
         ["Home.razor"] = ["() => ShowAgainAsync(row)", "CheckAgainAsync"],
         // How long before a host counts as offline, and how often agents report.
+        ["HostFirewallPanel.razor"] = ["LoadAsync"],
         ["Hosts.razor"] = ["() => CopyAsync(command)", "@(() => SaveOfflineAsync(reset: false))", "@(() => SaveOfflineAsync(reset: true))", "@(() => SaveTimingAsync(reset: false))", "@(() => SaveTimingAsync(reset: true))", "StartAdding", "StopAdding"],
         ["ReverseProxy.razor"] = ["() => Add()", "() => Edit(item)", "() => _form = null", "LoadAsync"],
         // Never framed (SecurityHeaders.TopLevelOnlyPaths), and its changes are checked in HostingSettings.

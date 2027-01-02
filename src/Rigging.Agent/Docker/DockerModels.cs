@@ -212,7 +212,10 @@ internal sealed class DockerImageConfig
     public IReadOnlyList<string>? ExposedPorts { get; init; }
 }
 
-/// <summary>From <c>/networks</c>: a network's name and its IPAM subnets. Its options and labels are never read.</summary>
+/// <summary>
+/// From <c>/networks</c>: a network's name, its IPAM subnets and the few bridge options the firewall helper needs. No
+/// other option is read, and of its labels only Compose's project.
+/// </summary>
 internal sealed class DockerNetwork
 {
     public string? Id { get; init; }
@@ -222,6 +225,24 @@ internal sealed class DockerNetwork
     public IReadOnlyDictionary<string, string>? Labels { get; init; }
     public string? Driver { get; init; }
     public DockerIpam? IPAM { get; init; }
+    public bool Internal { get; init; }
+    public bool EnableIPv6 { get; init; }
+    public DockerBridgeOptions? Options { get; init; }
+}
+
+internal sealed class DockerBridgeOptions
+{
+    [JsonPropertyName("com.docker.network.bridge.name")]
+    public string? BridgeName { get; init; }
+
+    [JsonPropertyName("com.docker.network.bridge.enable_ip_masquerade")]
+    public string? Masquerade { get; init; }
+
+    [JsonPropertyName("com.docker.network.bridge.gateway_mode_ipv4")]
+    public string? GatewayMode { get; init; }
+
+    [JsonPropertyName("com.docker.network.bridge.trusted_host_interfaces")]
+    public string? TrustedInterfaces { get; init; }
 }
 
 internal sealed class DockerIpam

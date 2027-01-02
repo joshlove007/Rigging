@@ -1,0 +1,63 @@
+@using Rigging.Web.Data
+@inject IServiceScopeFactory Scopes
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+@inject Rigging.Web.Auth.CircuitClient Client
+@inject Rigging.Web.Framing.FramedSubmits Guard
+@implements IDisposable
+
+<section class="rg-panel mt-4" aria-labelledby="isolation-pool">
+    <h2 id="isolation-pool" class="rg-panel-title">Networks for isolated apps</h2>
+    <p class="rg-small rg-muted">
+        The range Rigging's own app networks come from, and what each host's firewall rule covers ahead of time. Pick one
+        nothing else uses. After changing it, run each host's new firewall script.
+    </p>
+    <div data-rg-submit="settings.isolation" class="d-flex gap-2 align-center">
+        <MudTextField T="string" @bind-Value="_pool" Label="Range" Variant="Variant.Outlined" Margin="Margin.Dense"
+                      autocomplete="off" Class="rg-grow" />
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="@(() => Guard.RunAsync("settings.isolation", SaveAsync))">Save</MudButton>
+    </div>
+    @if (_problem is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_problem</MudAlert>
+    }
+</section>
+
+@code {
+    private readonly CancellationTokenSource _cts = new();
+    private string? _pool;
+    private string? _problem;
+
+    [CascadingParameter]
+    private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var scope = Scopes.CreateAsyncScope();
+        _pool = (await IsolationSettings.PoolAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token)).ToString();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (FirewallPools.Parse(_pool) is not { } pool)
+        {
+            _problem = $"Enter a private range from /16 to /24, such as {FirewallPools.Default}.";
+            return;
+        }
+
+        _problem = null;
+        if (await Acting.ActorAsync(Scopes, AuthenticationState, Client, _cts.Token) is not { } actor)
+        {
+            Navigation.NavigateTo(SignInPaths.SignInFor("/settings/containers"), forceLoad: true);
+            return;
+        }
+
+        await using var scope = Scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
+        await IsolationSettings.SetPoolAsync(db, pool, actor.Name, actor.Address, _cts.Token);
+        _pool = pool.ToString();
+        Snackbar.Add("Saved.", Severity.Success);
+    }
+
+    public void Dispose() => _cts.Cancel();
+}

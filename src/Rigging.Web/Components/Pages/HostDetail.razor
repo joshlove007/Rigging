@@ -127,6 +127,8 @@ else
 
     <HostHealthPanel HostId="@host.Id" Facts="_facts" Connected="host.Connected" />
 
+    <HostFirewallPanel @key="host.Id" HostId="@host.Id" Connected="host.Connected" />
+
     @if (_secrets is { } store)
     {
         @* Secret names and what uses them are metadata only; connection names are untrusted text. The agent's write check

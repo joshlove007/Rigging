@@ -41,6 +41,9 @@ services:
 
       # - /var/lib/rigging-agent-secrets/azure-dns:/secrets/azure-dns:ro
 
+      # The host's report of its firewall rule, written by root (Hosts > the host > Container addresses).
+      # - /path/to/docker/rigging/host-evidence:/host-evidence:ro
+
   # The only thing here that holds Docker's socket. It has no network and serves the agent on a socket of its own.
   rigging-docker-proxy:
     image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045

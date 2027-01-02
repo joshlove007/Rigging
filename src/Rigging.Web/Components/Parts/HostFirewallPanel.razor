@@ -1,0 +1,170 @@
+@using Rigging.Contracts.Channel
+@using Rigging.Web.Agents
+@using Rigging.Web.Data
+@using Rigging.Web.Engine
+@using Rigging.Web.Settings
+@implements IDisposable
+@inject IServiceScopeFactory Scopes
+@inject AgentConnections Agents
+
+@* The firewall helper (docs/design-isolation.md §4). Rigging writes the scripts and reads the host's report; it never
+   changes a firewall. Network names are untrusted text: shown as text only. *@
+<section class="rg-panel mt-4" aria-labelledby="firewall">
+    <header class="rg-card-head">
+        <h2 id="firewall" class="rg-panel-title">Container addresses</h2>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" Disabled="_checking || !Connected" OnClick="LoadAsync">
+            @(_checking ? "Checking…" : "Check again")
+        </MudButton>
+    </header>
+    <p class="rg-small rg-muted">
+        A device on your network can add a route to a container's own address and reach any port on it, published or
+        not, unless the host drops that.
+    </p>
+    @if (_problem is not null)
+    {
+        <p class="rg-small">@_problem</p>
+    }
+    else if (_report is { } report)
+    {
+        var badge = Badge(report.State);
+        <p>
+            <StatusBadge Label="@badge.Label" Status="badge.Tone" />
+            <span class="rg-small">@report.Text</span>
+        </p>
+        @if (report.PoolProblem is { } pool)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
+                @pool <a href="/settings/containers">Change the range</a>
+            </MudAlert>
+        }
+
+        @if (report.Script is { } script)
+        {
+            <details class="rg-notes">
+                <summary>Set it up on the host</summary>
+                <p class="rg-small">
+                    A one-time step as root. Published ports, the host's own pages and SSH keep working. What stops working:
+                    anything that reaches a container by its address from outside that container's network, such as a virtual
+                    machine or VPN client on this host, or a container on another network.
+                </p>
+                <ol class="rg-small">
+                    <li>Back up the host first.</li>
+                    @if (!report.EvidenceMounted)
+                    {
+                        <li>
+                            Let the agent read the host's report: make the folder, add this line under the agent's volumes in
+                            its compose file (with <code>docker run</code>, as a <code>-v</code> option), and start it again.
+                            <CopyBox Value="- /path/to/docker/rigging/host-evidence:/host-evidence:ro" Label="Agent volume" />
+                        </li>
+                    }
+                    <li>
+                        Make a root task that runs when the host starts, with this script. On a Synology: Control Panel,
+                        Task Scheduler, Create, Triggered Task, User-defined script, user root, event Boot-up. To see what it
+                        would do first, change <code>DRY_RUN=0</code> to <code>DRY_RUN=1</code> and run it by hand. Then run it once.
+                        <CopyBox Value="@script" Label="Start-up script" Multiline="true" />
+                    </li>
+                    <li>
+                        Make a second root task that runs this every five minutes, and run it once.
+                        <CopyBox Value="@(report.EvidenceScript ?? "")" Label="Report script" Multiline="true" />
+                    </li>
+                    <li>Come back and press Check again.</li>
+                </ol>
+                <p class="rg-small">To take the rule away again, run this as root and remove the start-up task:</p>
+                <CopyBox Value="@(report.UndoScript ?? "")" Label="Undo script" Multiline="true" />
+            </details>
+        }
+
+        @if (report.Covered.Count > 0)
+        {
+            <p class="rg-small rg-muted mt-2">
+                The rule covers: @string.Join(", ", report.Covered.Select(n => $"{n.Name} ({n.Subnet})")), and new app
+                networks from @report.Pool.
+            </p>
+        }
+
+        @if (report.LeftOut.Count > 0)
+        {
+            <ul class="rg-list">
+                @foreach (var network in report.LeftOut)
+                {
+                    <li class="rg-small"><code>@network.Name</code>: @network.Reason</li>
+                }
+            </ul>
+        }
+    }
+    else if (!Connected)
+    {
+        <p class="rg-small rg-muted">The agent is offline.</p>
+    }
+    else
+    {
+        <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+    }
+</section>
+
+@code {
+    private readonly CancellationTokenSource _cts = new();
+    private FirewallReport? _report;
+    private string? _problem;
+    private bool _checking;
+    private bool _asked;
+
+    [Parameter, EditorRequired]
+    public string HostId { get; set; } = "";
+
+    [Parameter]
+    public bool Connected { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Once, and later if the agent only connects after the page opened.
+        if (!_asked && Connected)
+        {
+            await LoadAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_checking)
+        {
+            return;
+        }
+
+        (_checking, _asked) = (true, true);
+        try
+        {
+            string pool;
+            await using (var scope = Scopes.CreateAsyncScope())
+            {
+                pool = (await IsolationSettings.PoolAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token)).ToString();
+            }
+
+            _report = await Agents.AskAsync<FirewallReport>(HostId, AgentOps.FirewallPlan, new FirewallPlanArgs(pool), _cts.Token, TimeSpan.FromSeconds(30));
+            _problem = null;
+        }
+        catch (AgentCallException e)
+        {
+            _problem = e.Code == ChannelErrors.OpNotAllowed ? "Update this host's agent to check its firewall." : AgentMessages.Describe(e.Code);
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+        finally
+        {
+            _checking = false;
+        }
+    }
+
+    private static (string Label, Tone Tone) Badge(FirewallState state) => state switch
+    {
+        FirewallState.NotNeeded => ("Not needed", Tone.Neutral),
+        FirewallState.Verified => ("In place", Tone.Good),
+        FirewallState.Stale or FirewallState.Unreadable => ("Not confirmed", Tone.Warn),
+        _ => ("Not protected", Tone.Warn),
+    };
+
+    public void Dispose() => _cts.Cancel();
+}
