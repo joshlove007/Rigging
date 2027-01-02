@@ -116,6 +116,12 @@ public sealed class VpnWatchTests
     private static async Task<EngineHarness> StartReadingAsync()
     {
         var h = await EngineHarness.StartAsync();
+        // The app reads the inventory itself when the agent connects. Saved after the record below, it would replace it.
+        while (!await AgentTestHost.WithDbAsync(h.App, db => db.Inventories.AnyAsync(h.Ct)))
+        {
+            await Task.Delay(20, h.Ct);
+        }
+
         h.Docker.Containers = () => [Vpn(T0, ports: [new PortBinding("0.0.0.0", 8000, 8000, "tcp")])];
         h.Gluetun.Servers["192.168.1.10:8000"] = new();
         // The inventory record the list is made from, stored without the app's own watch looking at it.
