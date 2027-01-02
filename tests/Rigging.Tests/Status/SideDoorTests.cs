@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Rigging.Contracts;
 using Rigging.Web.Components.Parts;
+using Rigging.Web.HomePort;
 using Rigging.Web.Status;
 
 namespace Rigging.Tests.Status;
@@ -173,6 +174,37 @@ public sealed class SideDoorTests
         Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(vpn, [vpn, rider], []).State);
         Assert.Equal(SideDoorState.NoOpenPorts, SideDoor.Preview(vpn, [vpn], [], id[..1]).State);
         Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(vpn, [vpn], [], id[..12]).State);
+    }
+
+    [Theory]
+    // By the name of a container on a shared network, by a published port on the host's address, and by loopback.
+    [InlineData("http://panel:3552")]
+    [InlineData("http://192.168.1.10:8443")]
+    [InlineData("http://localhost:8443")]
+    public void Whatever_serves_an_address_Rigging_uses_is_never_closed(string address)
+    {
+        var app = Row("panel", Inv.Container("panel", "example/renamed", ports: [Inv.Port("0.0.0.0", 8443, 3552)]));
+        var needed = new SideDoorNeeded([new Uri(address)], ["192.168.1.10"]);
+
+        Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(app, [app], [], needed: needed).State);
+        var elsewhere = new SideDoorNeeded([new Uri("http://192.168.1.20:8443"), new Uri("http://other:3552")], ["192.168.1.10"]);
+        Assert.Equal(SideDoorState.Open, SideDoor.Preview(app, [app], [], needed: elsewhere).State);
+    }
+
+    [Fact]
+    public void The_app_behind_the_route_for_Riggings_own_address_is_never_closed()
+    {
+        var app = Row("panel", Inv.Container("panel", "example/renamed", ports: [Inv.Port("0.0.0.0", 8443, 3552)]));
+        var routed = app with
+        {
+            Status = app.Status with
+            {
+                Route = new(RouteState.Routed, [new GateApp("rigging.example.com", "http://192.168.1.10:8443", null, null, GateHealth.Healthy)], ""),
+            },
+        };
+        var needed = new SideDoorNeeded([new Uri("https://Rigging.example.com/")], []);
+
+        Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(routed, [routed], [], needed: needed).State);
     }
 
     private static NetworkInfo[] Bridges(params string[] names) => [.. names.Select(n => new NetworkInfo(n, [], "bridge"))];

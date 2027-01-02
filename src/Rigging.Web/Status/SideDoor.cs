@@ -20,8 +20,10 @@ public static class SideDoor
     /// <param name="hostApps">Every app on the same host, to name who shares a network with this one.</param>
     /// <param name="networks">The host's Docker networks, or null when they aren't known.</param>
     /// <param name="edgeContainer">HomePort's container on this host, by name or id, when an admin named it.</param>
+    /// <param name="needed">The addresses Rigging is set to use; whatever serves one of them is never closed.</param>
     public static SideDoorPreview Preview(
-        AppRow app, IReadOnlyList<AppRow> hostApps, IReadOnlyList<NetworkInfo>? networks, string? edgeContainer = null)
+        AppRow app, IReadOnlyList<AppRow> hostApps, IReadOnlyList<NetworkInfo>? networks, string? edgeContainer = null,
+        SideDoorNeeded? needed = null)
     {
         ArgumentNullException.ThrowIfNull(app);
         ArgumentNullException.ThrowIfNull(hostApps);
@@ -67,7 +69,7 @@ public static class SideDoor
             networks?.FirstOrDefault(n => n.Name == name)?.Driver is not ("bridge" or "overlay" or "macvlan" or "ipvlan"));
 
         var open = ports.Where(p => !p.HostOnly).Select(p => p.HostPort).Distinct().ToList();
-        var blocker = Blocker(app, hostApps, networks, edgeContainer);
+        var blocker = Blocker(app, hostApps, networks, edgeContainer, needed);
         var state = blocker is not null ? SideDoorState.CantClose
             : app.Containers.Any(c => !c.Inspected) ? SideDoorState.Unknown
             : open.Count > 0 ? SideDoorState.Open
@@ -106,11 +108,17 @@ public static class SideDoor
 
     // Why it can't be closed at all, in words, or null (design 2.3).
     private static string? Blocker(
-        AppRow app, IReadOnlyList<AppRow> hostApps, IReadOnlyList<NetworkInfo>? networks, string? edgeContainer)
+        AppRow app, IReadOnlyList<AppRow> hostApps, IReadOnlyList<NetworkInfo>? networks, string? edgeContainer,
+        SideDoorNeeded? needed)
     {
         if (app.Containers.Any(c => IsGate(c, edgeContainer) || IsNeeded(c)))
         {
             return "Rigging or HomePort need this one to be reachable, so Rigging won't close it.";
+        }
+
+        if (needed is not null && needed.Addresses.Any(address => Serves(app, address, needed.HostAddresses)))
+        {
+            return "An address Rigging is set to use (its own, HomePort's or Arcane's) leads here, so Rigging won't close it.";
         }
 
         if (app.Containers.Any(c => c.Risk.HostNetwork))
@@ -138,6 +146,20 @@ public static class SideDoor
 
     private static string Name(ContainerInfo container) => AppGrouping.ContainerName(container);
 
+    // By a route for its name, by a container's name on a network, or by a port published on this host's address.
+    private static bool Serves(AppRow app, Uri address, IReadOnlyList<string> hostAddresses)
+    {
+        var host = EndpointMatcher.NormalizeAddress(address.IdnHost);
+        bool Same(string? name) => string.Equals(name, host, StringComparison.OrdinalIgnoreCase);
+        var here = address.IsLoopback || Same("host.docker.internal")
+            || hostAddresses.Any(a => Same(EndpointMatcher.NormalizeAddress(a)));
+
+        return app.Status.Route.Routes.Any(r => Same(r.Host))
+            || app.Containers.Any(c => Same(Name(c)) || Same(c.Compose?.Service)
+                || c.Networks.Any(n => n.Aliases.Any(Same))
+                || (here && c.Ports.Any(p => p.HostPort == address.Port)));
+    }
+
     // The named container is matched as the route matching does (EndpointMatcher): an id only by 12 characters or more.
     private static bool IsGate(ContainerInfo container, string? edgeContainer) =>
         (edgeContainer is { Length: > 0 } edge && (container.Id == edge || Name(container) == edge.TrimStart('/')
@@ -158,6 +180,11 @@ public static class SideDoor
 /// address, may still reach the app.
 /// </summary>
 public enum SideDoorState { Open, NoOpenPorts, CantClose, Unknown }
+
+/// <summary>What has to stay reachable on this host (design 2.3).</summary>
+/// <param name="Addresses">Rigging's own addresses, HomePort's, and the one this host's agent reaches Arcane at.</param>
+/// <param name="HostAddresses">The host's own addresses.</param>
+public sealed record SideDoorNeeded(IReadOnlyList<Uri> Addresses, IReadOnlyList<string> HostAddresses);
 
 /// <param name="HostPort">0 when Docker picks it at start.</param>
 /// <param name="HostOnly">Published on 127.0.0.1, which closing the side door removes too.</param>

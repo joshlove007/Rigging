@@ -23,6 +23,8 @@
 @inject BackupCoverage BackupChecks
 @inject Rigging.Web.Drift.DriftWatcher Drift
 @inject Rigging.Web.Framing.FramedSubmits Guard
+@inject Rigging.Web.Connections.ConnectionsService Connections
+@inject Rigging.Web.Hosting.HostingSettings Hosting
 
 <PageTitle>@(_row?.Status.Name ?? "App") · Rigging</PageTitle>
 
@@ -754,6 +756,7 @@ else
     private AppRow? _row;
     private IReadOnlyList<string> _addresses = [];
     private SideDoorPreview? _sideDoor;
+    private (string HostId, IReadOnlyList<string?> Addresses)? _arcane;
     private WiringRecord? _wiring;
     private IReadOnlyList<Rigging.Web.Drift.DriftFinding> _drift = [];
     private AppDetails? _details;
@@ -1225,14 +1228,14 @@ else
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         var wiring = await HostWirings.GetAsync(db, HostId, Closed);
         _addresses = wiring.Addresses;
-        _sideDoor = await SideDoorAsync(db, wiring.EdgeContainer);
+        _sideDoor = await SideDoorAsync(db, wiring.EdgeContainer, wiring.Addresses);
         _wiring = await WiringStore.GetAsync(db, WiringStore.Key(HostId, AppId), Closed);
         _backups = await BackupChecks.ForAsync(HostId, Closed);
         await LoadDriftAsync();
     }
 
     // Only for an app behind HomePort's gate: without one there's no front door for a port to get around.
-    private async Task<SideDoorPreview?> SideDoorAsync(RiggingDb db, string? edgeContainer)
+    private async Task<SideDoorPreview?> SideDoorAsync(RiggingDb db, string? edgeContainer, IReadOnlyList<string> hostAddresses)
     {
         if (_row is not { Status.Route.Routes.Count: > 0 } row)
         {
@@ -1251,7 +1254,44 @@ else
             // Then the network drivers aren't known, as with an older agent.
         }
 
-        return SideDoor.Preview(row, [.. Report!.Apps.Where(a => a.Status.HostId == hostId)], networks, edgeContainer);
+        List<string?> addresses =
+        [
+            Hosting.PublicAddress?.AbsoluteUri,
+            Hosting.SavedAgentAddress?.AbsoluteUri,
+            Hosting.ComposeAgentAddress,
+            await Rigging.Web.Settings.HomePortSettings.GetUrlTextAsync(db, Closed),
+            .. await ArcaneAddressesAsync(hostId),
+        ];
+        var needed = new SideDoorNeeded(
+            [.. addresses.Select(a => Uri.TryCreate(a, UriKind.Absolute, out var uri) && uri.Host.Length > 0 ? uri : null).OfType<Uri>()],
+            hostAddresses);
+        return SideDoor.Preview(row, [.. Report!.Apps.Where(a => a.Status.HostId == hostId)], networks, edgeContainer, needed);
+    }
+
+    // Where this host's agent says Arcane is. Asked once per page; an agent that doesn't answer is asked again next time.
+    private async Task<IReadOnlyList<string?>> ArcaneAddressesAsync(string hostId)
+    {
+        if (_arcane is { } known && known.HostId == hostId)
+        {
+            return known.Addresses;
+        }
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(Closed);
+        limit.CancelAfter(TimeSpan.FromSeconds(3));
+        try
+        {
+            if ((await Connections.GetHostAsync(hostId, limit.Token)).Settings?.Arcane is not { } arcane)
+            {
+                return [];
+            }
+
+            _arcane = (hostId, [arcane.Url.Value, arcane.WebUrl?.Value]);
+            return _arcane.Value.Addresses;
+        }
+        catch (OperationCanceledException) when (!Closed.IsCancellationRequested)
+        {
+            return [];
+        }
     }
 
     private async Task LoadDriftAsync() =>
