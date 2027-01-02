@@ -175,7 +175,6 @@ public sealed class HttpProbeTests
     [Theory]
     [InlineData("0.0.0.0")]
     [InlineData("")]
-    [InlineData(Bridge)]
     public async Task Without_a_LAN_address_a_port_on_every_address_is_asked_at_the_hosts_bridge_address(string hostIp)
     {
         var requests = new ConcurrentQueue<string>();
@@ -192,6 +191,7 @@ public sealed class HttpProbeTests
     // Through the bridge, nothing says whether one of the host's other addresses is its LAN one.
     [Theory]
     [InlineData("192.168.1.10", HttpProbeOutcome.NoAddress)]
+    [InlineData(Bridge, HttpProbeOutcome.NoAddress)]
     [InlineData("::", HttpProbeOutcome.NoAddress)]
     [InlineData("127.0.0.1", HttpProbeOutcome.NotPublished)]
     public async Task Through_the_bridge_a_port_on_one_address_is_not_asked(string hostIp, HttpProbeOutcome outcome)

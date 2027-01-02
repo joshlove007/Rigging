@@ -116,8 +116,9 @@ internal sealed class HttpProbe(Func<IAgentOperations> operations, Func<IReadOnl
         }
 
         // An empty host IP is what older Docker writes for "every IPv4 address". A port on 127.0.0.1, or on some other
-        // address of the host, isn't on the LAN address.
-        if (hosts.FirstOrDefault(a => bindings.Any(b => b.HostIp is "" or "0.0.0.0" || b.HostIp == a.ToString())) is not { } address)
+        // address of the host, isn't on the LAN address. Through a bridge only ports on every address are asked.
+        if (hosts.FirstOrDefault(a => bindings.Any(b => b.HostIp is "" or "0.0.0.0" || (lan.Count > 0 && b.HostIp == a.ToString())))
+            is not { } address)
         {
             // Without the LAN address, a port published on one of the host's addresses may or may not be on it.
             return lan.Count == 0 && bindings.Any(b => !IPAddress.TryParse(b.HostIp, out var bound) || !IPAddress.IsLoopback(bound))
