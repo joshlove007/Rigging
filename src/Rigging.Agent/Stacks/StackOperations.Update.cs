@@ -789,7 +789,8 @@ internal sealed partial class StackOperations
             var back = await RecreateAsync(Config(update, project, toNew: false, plan.Hash, networks), update, toNew: false, old, Record, SentBack, [], project, ct);
             result = back is null or { Starting: true } ? "rolled back" : "failed";
             throw new AgentRefusal(back is null or { Starting: true }
-                ? $"{failure.Why} Rigging went back to the version before, which is {(back is null ? "up again" : "still starting")}."
+                // One still at work says what that is: the app itself may not have been started yet.
+                ? $"{failure.Why} Rigging went back to the version before{(back is null ? ", which is up again." : $". {back.Why}")}"
                 : $"{failure.Why} Going back to the version before didn't work either: {back.Why} Look at the app on the host.");
         }
         catch (AgentRefusal e)
@@ -1020,8 +1021,16 @@ internal sealed partial class StackOperations
                 if (answer.Outcome is not (WriteOutcome.Done or WriteOutcome.Already))
                 {
                     // Refused outright, so this one never ran. Any other failure may have started it.
-                    return new($"Docker couldn't start {next.Name}.",
-                        ranBefore || answer.Outcome is not (WriteOutcome.Blocked or WriteOutcome.Gone));
+                    var refused = answer.Outcome is WriteOutcome.Blocked or WriteOutcome.Gone;
+                    if (refused && model.IsOptional(service))
+                    {
+                        warnings.Add($"{next.Name} couldn't be started; the compose files say the rest can do without it.");
+                        startedAny = ranBefore;
+                        live.Remove(next.Id);
+                        continue;
+                    }
+
+                    return new($"Docker couldn't start {next.Name}.", ranBefore || !refused);
                 }
 
                 watched.Add((next, model.IsStep(service), model.IsOptional(service)));
@@ -1118,11 +1127,30 @@ internal sealed partial class StackOperations
         {
             var healthy = condition == "service_healthy";
             var until = time.GetUtcNow() + DependencyWait;
+            // Nothing to look at is not the same as having ended well.
+            if (ids.Count == 0)
+            {
+                if (required)
+                {
+                    return new($"{service} has no container, so {target.Name} wasn't started.", started);
+                }
+
+                warnings.Add($"{service} has no container; {target.Name} was started without it, as the compose files allow.");
+            }
+
             foreach (var id in ids)
             {
+                // The restart count, and since when it has stood there.
+                var last = (Restarts: 0, At: time.GetUtcNow());
                 while (true)
                 {
                     var needed = await operations.InventoryGetAsync(id, ct);
+                    var restarts = needed?.Runtime?.RestartCount ?? 0;
+                    if (restarts != last.Restarts)
+                    {
+                        last = (restarts, time.GetUtcNow());
+                    }
+
                     if (healthy
                         ? needed is { State: ContainerState.Running, Health: HealthState.Healthy or HealthState.None }
                         : needed is { State: ContainerState.Exited, ExitCode: 0 })
@@ -1147,7 +1175,9 @@ internal sealed partial class StackOperations
 
                     if (time.GetUtcNow() >= until)
                     {
-                        var working = needed is { State: ContainerState.Running } && (needed.Runtime?.RestartCount ?? 0) == 0
+                        // Still at it: running, and not restarting again and again. A restart long ago is no crash loop.
+                        var working = needed is { State: ContainerState.Running }
+                            && (restarts == 0 || time.GetUtcNow() - last.At >= HealthSettle)
                             && (!healthy || needed.Health == HealthState.Starting);
                         return new(
                             $"{service} {(working ? healthy ? "was still starting" : "was still running" : healthy ? "didn't become healthy" : "didn't finish")} after {DependencyWait.TotalMinutes:0} minutes, so {target.Name} wasn't started.",
@@ -1179,6 +1209,13 @@ internal sealed partial class StackOperations
             foreach (var (id, (name, step, optional)) in waiting.ToList())
             {
                 var c = await operations.InventoryGetAsync(id, ct);
+                if (c is null && optional)
+                {
+                    warnings.Add($"{name} is gone; the compose files say the rest can do without it.");
+                    waiting.Remove(id);
+                    continue;
+                }
+
                 if (c is null)
                 {
                     return new($"{name} is gone.", true);
@@ -1217,25 +1254,29 @@ internal sealed partial class StackOperations
                 {
                     since.Remove(id);
                 }
-                // One that has restarted is crashing, however often Docker sets its health back to "starting".
-                else if (restarts == 0 && (step || c.Health == HealthState.Starting))
+                else
                 {
-                    undecided.Add(id);
-                }
-                else if (!step && c.Health == HealthState.Healthy && restarts == 0)
-                {
-                    ok = true;
-                }
-                // Healthy between two crashes isn't up: one that has restarted has to hold, as one with no check does.
-                else if (!step && c.Health is HealthState.None or HealthState.Healthy)
-                {
+                    // Since when it has run without another restart.
                     if (!since.TryGetValue(id, out var up) || up.Restarts != restarts)
                     {
-                        since[id] = (now, restarts);
+                        since[id] = up = (now, restarts);
                     }
-                    else
+
+                    var settled = now - up.At >= HealthSettle;
+                    // One that keeps restarting is crashing, however often Docker sets its health back to "starting". One
+                    // that restarted once and has run since is at work.
+                    if ((step || c.Health == HealthState.Starting) && (restarts == 0 || settled))
                     {
-                        ok = now - up.At >= HealthSettle;
+                        undecided.Add(id);
+                    }
+                    else if (!step && c.Health == HealthState.Healthy && restarts == 0)
+                    {
+                        ok = true;
+                    }
+                    // Healthy between two crashes isn't up: one that has restarted has to hold, as one with no check does.
+                    else if (!step && c.Health is HealthState.None or HealthState.Healthy)
+                    {
+                        ok = settled;
                     }
                 }
 

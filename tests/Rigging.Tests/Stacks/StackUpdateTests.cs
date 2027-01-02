@@ -30,7 +30,6 @@ public sealed partial class StackOperationsTests
     private int _stepExit;
     private TimeSpan _updateLimit = TimeSpan.FromMinutes(90);
     private HealthState _stepHealth = HealthState.None;
-    private int _restarts;
 
     private static string Rendered() => $$$"""
         {
@@ -107,7 +106,7 @@ public sealed partial class StackOperationsTests
                 _containers[at] = new(c.Id, c.Name, ends ? ContainerState.Exited : ContainerState.Running,
                     ends ? _stepHealth : bad ? _newHealth : HealthState.None, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports, c.Networks, c.Mounts,
                     c.LabelKeys, c.AllowedLabels, c.Risk, ends ? _stepExit : null,
-                    Runtime: new ContainerRuntime(bad ? _restarts : 0, false, null, null));
+                    Runtime: new ContainerRuntime(0, false, null, null));
             }
         };
         arrange?.Invoke();
@@ -503,8 +502,9 @@ public sealed partial class StackOperationsTests
     public async Task A_crash_loop_behind_a_health_check_goes_back()
     {
         var ops = await UpdatableAsync();
-        (_newHealth, _restarts) = (HealthState.Starting, 4);
+        _newHealth = HealthState.Starting;
         var plan = (await UpdateAsync(ops)).Plan!;
+        KeepsRestarting("server-new");
         var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
 
         Assert.False(done.Ok);
@@ -858,6 +858,113 @@ public sealed partial class StackOperationsTests
         Assert.Equal((ContainerState.Running, "server-old"), (server.State, _docker.ImageOf(server.Id)));
     }
 
+    // The server on this image restarts again between any two looks.
+    private void KeepsRestarting(string image)
+    {
+        var restarts = 0;
+        _looking = () =>
+        {
+            if (_containers[0].State == ContainerState.Running && _docker.ImageOf(_containers[0].Id) == image)
+            {
+                _containers[0] = _containers[0] with { Runtime = new ContainerRuntime(++restarts, false, null, null) };
+            }
+        };
+    }
+
+    [Fact]
+    public async Task A_step_that_restarted_once_and_then_works_is_left_to_finish()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep();
+        _stepEnds = false;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        _looking = () =>
+        {
+            if (_containers[^1].State == ContainerState.Running)
+            {
+                _containers[^1] = _containers[^1] with { Runtime = new ContainerRuntime(1, false, null, null) };
+            }
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("migrate was still running", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose.Applied);
+    }
+
+    [Fact]
+    public async Task A_required_step_whose_container_went_away_isnt_passed_over()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep(step => step["image"] = "example.com/migrator:1");
+        var plan = (await UpdateAsync(ops)).Plan!;
+        _compose.Applying = () =>
+        {
+            _compose.Applying = null;
+            _containers.RemoveAt(_containers.Count - 1);
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("migrate has no container, so immich-server wasn't started", done.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_optional_step_that_is_refused_or_goes_away_doesnt_undo_the_update(bool goes)
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep().Replace(
+            "service_completed_successfully\",\"required\":true", "service_completed_successfully\",\"required\":false", StringComparison.Ordinal);
+        _stepEnds = false;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        if (goes)
+        {
+            // Gone once the app beside it is up.
+            _looking = () =>
+            {
+                if (_containers[0].State == ContainerState.Running && _containers[^1].Name == "immich-migrate" && _docker.ImageOf(_containers[0].Id) == "server-new")
+                {
+                    _containers.RemoveAt(_containers.Count - 1);
+                }
+            };
+        }
+        else
+        {
+            var starts = 0;
+            _writes.Answers = _ => ++starts == 1 ? new(WriteOutcome.Blocked) : new(WriteOutcome.Done);
+        }
+
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Contains("the compose files say the rest can do without it", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose.Applied);
+    }
+
+    [Fact]
+    public async Task Cancelling_updates_whose_wait_is_over_doesnt_turn_them_on()
+    {
+        await AlertsWorkAsync();
+        await WidenAsync(StackSettingKinds.WritesOn, "");
+        Assert.True(_settings.Apply(new(StackSettingKinds.UpdatesOn, "")).Ok);
+        await _alerts.Sending;
+        _time.Advance(HostControlSettings.CoolDown);
+        var cancelled = _settings.Apply(new(StackSettingKinds.UpdatesOn, "", Cancel: true));
+
+        Assert.Equal("Cancelled.", cancelled.Message);
+        Assert.False(_settings.Current().UpdatesOn);
+    }
+
+    [Fact]
+    public void A_followed_tag_may_be_as_long_as_the_registry_check_reads()
+    {
+        var long_ = "registry.example.com/" + new string('a', 200) + ":" + new string('b', 120);
+        Assert.True(LabelPolicy.Allows("io.rigging.follows", long_));
+        Assert.False(LabelPolicy.Allows("io.rigging.follows", new string('a', 513)));
+    }
+
     [Fact]
     public async Task A_first_start_the_proxy_refuses_is_undone_even_when_told_to_keep()
     {
@@ -878,14 +985,7 @@ public sealed partial class StackOperationsTests
         var ops = await UpdatableAsync();
         (_bad, _newHealth) = ("server-new", HealthState.Healthy);
         var plan = (await UpdateAsync(ops)).Plan!;
-        var restarts = 0;
-        _looking = () =>
-        {
-            if (_containers[0].State == ContainerState.Running && _docker.ImageOf(_containers[0].Id) == "server-new")
-            {
-                _containers[0] = _containers[0] with { Runtime = new ContainerRuntime(++restarts, false, null, null) };
-            }
-        };
+        KeepsRestarting("server-new");
         var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
 
         Assert.False(done.Ok);

@@ -67,8 +67,9 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
             return new(false, $"Set up this host's alert target and test it first ({AgentAlertWords.Where}): a change like this is only made after a warning there.", StackCodes.NotAllowed);
         }
 
-        // Updates need writes on, which may have come due without anything having asked since.
-        if (args.Kind == StackSettingKinds.UpdatesOn)
+        // Updates need writes on, which may have come due without anything having asked since. Not when cancelling: that
+        // would put into effect the very request being cancelled, if its wait is over and nothing has looked since.
+        if (args.Kind == StackSettingKinds.UpdatesOn && !args.Cancel)
         {
             Tick();
         }

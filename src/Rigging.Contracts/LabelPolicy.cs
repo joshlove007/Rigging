@@ -127,7 +127,8 @@ public static partial class LabelPolicy
     private static partial Regex ComposeName();
 
     // A repository with or without a registry and a tag: no digest, and so no user info.
-    [GeneratedRegex("^[a-zA-Z0-9][a-zA-Z0-9._/:-]{0,254}\\z")]
+    // As long as the agent's registry check reads one.
+    [GeneratedRegex("^[a-zA-Z0-9][a-zA-Z0-9._/:-]{0,511}\\z")]
     private static partial Regex ImageName();
 
     // Compose lowercases project names but keeps service names as written.
