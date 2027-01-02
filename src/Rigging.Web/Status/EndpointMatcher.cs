@@ -109,6 +109,38 @@ internal static class EndpointMatcher
         return result;
     }
 
+    /// <summary>
+    /// Whether an address Rigging itself uses reaches this container, by its name on a network, its address on one, or a
+    /// port it publishes on the host: yes, no, or null when the inventory can't say.
+    /// </summary>
+    internal static bool? LeadsTo(ContainerInfo container, Endpoint address, IReadOnlyList<string> hostAddresses)
+    {
+        if (!IsReservedName(address.Host) && Names(container, [.. container.Networks.Where(IsUserNetwork)]).Contains(address.Host))
+        {
+            return true;
+        }
+
+        if (IPAddress.TryParse(address.Host, out var ip) && !IPAddress.IsLoopback(ip) && container.Networks.Any(n =>
+            new[] { n.IpAddress, n.Ipv6Address }.Any(a => a is not null && NormalizeAddress(a) == address.Host)))
+        {
+            return true;
+        }
+
+        var bindings = container.Ports.Where(p => p.HostPort == address.Port && IsTcp(p)).ToList();
+        var local = IsLoopback(address.Host) || address.Host == DockerHost;
+        if (bindings.Count == 0 || (!local && !hostAddresses.Any(a => NormalizeAddress(a) == address.Host)))
+        {
+            return false;
+        }
+
+        return Coverage(bindings, address.Host, loopbackMaybe: address.Host == DockerHost) switch
+        {
+            null => false,
+            { Doubt: null } => true,
+            _ => null,
+        };
+    }
+
     /// <summary>Host (lower case, no brackets) and port of an upstream such as <c>http://sonarr:8989</c> or <c>10.0.0.5:80</c>.</summary>
     public static Endpoint? ParseUpstream(string upstream)
     {
