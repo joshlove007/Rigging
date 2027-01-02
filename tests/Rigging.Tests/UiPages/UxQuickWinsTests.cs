@@ -139,6 +139,9 @@ public sealed class UxQuickWinsTests
     [InlineData("library.install.result", "who: deploying. ", "Install not confirmed")]
     [InlineData("app.redeploy.result", "web on nas: unknown. The agent doesn't know that job.", "Redeploy not confirmed")]
     [InlineData("app.redeploy.result", "web on nas: running. ", "Redeploy not confirmed")]
+    [InlineData("disk.cleanup.result", "every unused image on agent nas (h1): succeeded. Done.", "Disk clean-up finished")]
+    [InlineData("disk.cleanup.result", "the build cache on agent nas (h1): failed. No.", "Disk clean-up failed")]
+    [InlineData("disk.cleanup.result", "leftover images on agent nas (h1): not confirmed. Measure again.", "Disk clean-up not confirmed")]
     [InlineData("app.stop", "web on nas", "App stop asked")]
     public void A_failed_action_doesnt_read_as_finished(string action, string details, string words) =>
         Assert.Equal(words, Audit.Describe(action, details));

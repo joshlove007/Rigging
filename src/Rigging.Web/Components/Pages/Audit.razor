@@ -96,6 +96,8 @@
         ["app.stop"] = "App stop asked",
         ["app.stop.result"] = "Stop finished",
         ["alerts.delivery-failed"] = "Alert not delivered",
+        ["disk.cleanup"] = "Disk clean-up asked",
+        ["disk.cleanup.result"] = "Disk clean-up finished",
         ["app.restart"] = "App restart asked",
         ["app.restart.result"] = "Restart finished",
         ["app.redeploy"] = "App redeploy asked",
@@ -225,7 +227,9 @@
     {
         var words = Describe(action);
         var install = action == "library.install.result";
-        if (details is null || !(install || (action.StartsWith("app.", StringComparison.Ordinal) && action.EndsWith(".result", StringComparison.Ordinal))))
+        var job = action == Rigging.Web.Disk.DiskActions.CleanupAction + ".result"
+            || (action.StartsWith("app.", StringComparison.Ordinal) && action.EndsWith(".result", StringComparison.Ordinal));
+        if (details is null || !(install || job))
         {
             return words;
         }
@@ -234,7 +238,7 @@
         // giving up waiting.
         bool Says(string state) => details.Contains($": {state}. ", StringComparison.Ordinal);
         var end = Says(Rigging.Contracts.JobStates.Failed) || (install && Says(Rigging.Contracts.LibraryStates.Refused)) ? "failed"
-            : Says(Rigging.Contracts.JobStates.Unknown) || Says(install ? Rigging.Contracts.LibraryStates.Deploying : Rigging.Contracts.JobStates.Running) ? "not confirmed"
+            : Says(Rigging.Web.Disk.DiskActions.NotConfirmed) || Says(Rigging.Contracts.JobStates.Unknown) || Says(install ? Rigging.Contracts.LibraryStates.Deploying : Rigging.Contracts.JobStates.Running) ? "not confirmed"
             : "finished";
         return words.Replace("finished", end, StringComparison.Ordinal);
     }

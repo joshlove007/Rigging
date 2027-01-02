@@ -67,6 +67,39 @@ public sealed class DiskCleanupTests
         Assert.Empty(arcane.Requests);
     }
 
+    [Fact]
+    public async Task Without_system_prune_only_the_build_cache_is_out_of_reach_and_the_message_says_it_is_optional()
+    {
+        var arcane = new Arcane { SystemPrune = HttpStatusCode.Forbidden };
+
+        var cache = await RunAsync(arcane, DiskCleanups.BuildCache, [Web]);
+        var images = await RunAsync(arcane, DiskCleanups.UnusedImages, [Web]);
+
+        Assert.Equal(JobStates.Failed, cache.State);
+        Assert.Contains("system:prune", cache.Message, StringComparison.Ordinal);
+        Assert.Contains("optional", cache.Message, StringComparison.Ordinal);
+        Assert.Contains("remove volumes", cache.Message, StringComparison.Ordinal);
+        Assert.Equal(JobStates.Succeeded, images.State);
+        Assert.DoesNotContain("system:prune", Rigging.Web.Apps.AppsService.ArcanePermissions);
+    }
+
+    [Theory]
+    [InlineData(DiskCleanups.UnusedImages, HttpStatusCode.OK, false)]
+    // Arcane answers at once and clears afterwards, so what's measured next isn't the last word.
+    [InlineData(DiskCleanups.BuildCache, HttpStatusCode.OK, true)]
+    [InlineData(DiskCleanups.BuildCache, HttpStatusCode.Forbidden, false)]
+    public async Task The_kept_figures_are_dropped_and_a_build_cache_clear_is_marked_as_going_on(
+        string what, HttpStatusCode prune, bool stillClearing)
+    {
+        var docker = new FakeDocker { Containers = () => [Web] };
+        using var jobs = new AgentJobs(TextWriter.Null, TimeProvider.System);
+        using var cleanup = new DiskCleanup(() => Settings("0"), () => docker, new Arcane { SystemPrune = prune }, jobs, TextWriter.Null);
+
+        await jobs.WaitAsync(cleanup.Request(new(what))!.Id!, TimeSpan.FromSeconds(10), Ct);
+
+        Assert.Equal([stillClearing], docker.DiskForgotten);
+    }
+
     [Theory]
     [InlineData("volumes")]
     [InlineData("containers")]
@@ -98,13 +131,18 @@ public sealed class DiskCleanupTests
 
         public string Answer { get; init; } = """{"data":{}}""";
 
+        public HttpStatusCode SystemPrune { get; init; } = HttpStatusCode.OK;
+
         public List<(string Method, string Path, string Body)> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = request.Content is { } content ? await content.ReadAsStringAsync(cancellationToken) : "";
             Requests.Add((request.Method.Method, request.RequestUri!.PathAndQuery, body));
-            return new HttpResponseMessage(request.Method == HttpMethod.Get ? Container : HttpStatusCode.OK)
+            var status = request.Method == HttpMethod.Get ? Container
+                : request.RequestUri.AbsolutePath.EndsWith("/system/prune", StringComparison.Ordinal) ? SystemPrune
+                : HttpStatusCode.OK;
+            return new HttpResponseMessage(status)
             {
                 Content = new StringContent(Answer, Encoding.UTF8, "application/json"),
             };

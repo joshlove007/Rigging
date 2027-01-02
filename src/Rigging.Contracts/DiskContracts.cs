@@ -10,6 +10,7 @@ public sealed record DiskUsageArgs(bool Force = false);
 /// <param name="Blocked">The host's Docker socket proxy doesn't let the agent read it (<see cref="SocketProxyRules.DiskUsage"/>).</param>
 /// <param name="Problem">Why it couldn't be measured, in words for the page.</param>
 /// <param name="Measuring">Docker is still at it: ask again in a few seconds.</param>
+/// <param name="Stale">Measured while a clean-up may still have been removing things.</param>
 public sealed record DiskUsageReport(
     DateTimeOffset? MeasuredAt,
     DiskTotal Images,
@@ -19,7 +20,8 @@ public sealed record DiskUsageReport(
     IReadOnlyList<DiskVolume> LargestVolumes,
     bool Blocked = false,
     string? Problem = null,
-    bool Measuring = false);
+    bool Measuring = false,
+    bool Stale = false);
 
 /// <summary>How many of one kind there are and what they take, and how much of that nothing uses.</summary>
 public sealed record DiskTotal(int Count, long Bytes, int UnusedCount, long UnusedBytes)

@@ -19,6 +19,7 @@ internal sealed partial class AgentOperations
     private DiskUsageReport? measured;
     private (DiskUsageReport Report, DateTimeOffset At)? failed;
     private int diskGeneration;
+    private DateTimeOffset settledAt;
 
     /// <summary>How long Docker gets to measure.</summary>
     internal TimeSpan DiskLimit { get; init; } = TimeSpan.FromMinutes(15);
@@ -35,6 +36,12 @@ internal sealed partial class AgentOperations
     /// <summary>How old a measurement may be before it's made again.</summary>
     internal static readonly TimeSpan DiskFresh = TimeSpan.FromHours(24);
 
+    /// <summary>
+    /// How long a removal that carries on by itself is given: figures measured in that time are marked as possibly out of
+    /// date, and measured again once it has passed.
+    /// </summary>
+    internal static readonly TimeSpan DiskSettle = TimeSpan.FromMinutes(10);
+
     public async Task<DiskUsageReport> DiskUsageAsync(bool force, CancellationToken ct)
     {
         Task<DiskUsageReport> task;
@@ -45,16 +52,15 @@ internal sealed partial class AgentOperations
             if (!force && idle)
             {
                 if (failed is { } bad && time.GetUtcNow() - bad.At < DiskRetry)
-                    return WithLast(bad.Report);
+                    return Marked(WithLast(bad.Report));
                 if (LastDisk() is { } last)
-                    return last;
+                    return Marked(last);
             }
 
             if (measuring is null or { IsCompleted: true })
             {
-                var generation = diskGeneration;
                 // Not the caller's token: whoever asks next gets this answer, even if the first one stopped waiting.
-                measuring = Task.Run(() => MeasureDiskAsync(generation), CancellationToken.None);
+                measuring = Task.Run(MeasureDiskAsync, CancellationToken.None);
             }
 
             task = measuring;
@@ -65,24 +71,27 @@ internal sealed partial class AgentOperations
             var report = await task.WaitAsync(DiskWait, time, ct);
             lock (diskLock)
             {
-                return WithLast(report);
+                return Marked(WithLast(report));
             }
         }
         catch (TimeoutException)
         {
             lock (diskLock)
             {
-                return (measured ?? NotMeasured(null)) with { Measuring = true };
+                return Marked((measured ?? NotMeasured(null)) with { Measuring = true });
             }
         }
     }
 
-    public void ForgetDiskUsage()
+    public void ForgetDiskUsage(bool stillClearing = false)
     {
         lock (diskLock)
         {
-            (measured, measuring, failed) = (null, null, null);
+            // A measurement that is running stays the one running, and reads again: Docker only makes one at a time.
+            (measured, failed) = (null, null);
             diskGeneration++;
+            if (stillClearing)
+                settledAt = time.GetUtcNow() + DiskSettle;
         }
     }
 
@@ -115,30 +124,45 @@ internal sealed partial class AgentOperations
     private DiskUsageReport WithLast(DiskUsageReport report) =>
         report.Problem is { } problem && measured is { } old ? old with { Problem = problem } : report;
 
-    // The last good measurement, while it's still fresh.
+    private DiskUsageReport Marked(DiskUsageReport report) =>
+        report.MeasuredAt < settledAt ? report with { Stale = true } : report;
+
+    // The last good measurement, while it's still fresh: for a day, or until a removal it was made during has had its time.
+    // The caller holds diskLock.
     private DiskUsageReport? LastDisk()
     {
-        lock (diskLock)
-        {
-            return measured is { } last && time.GetUtcNow() - last.MeasuredAt < DiskFresh ? last : null;
-        }
+        var now = time.GetUtcNow();
+        return measured is { } last && now - last.MeasuredAt < DiskFresh && !(last.MeasuredAt < settledAt && now >= settledAt)
+            ? last
+            : null;
     }
 
-    private async Task<DiskUsageReport> MeasureDiskAsync(int generation)
+    private async Task<DiskUsageReport> MeasureDiskAsync()
     {
-        var report = await ReadDiskAsync();
-        lock (diskLock)
+        while (true)
         {
-            // Something was cleaned up while this ran: it may count what's gone. A blocked proxy answers at once and may
-            // be fixed any moment, so that isn't kept.
-            if (generation == diskGeneration && !report.Blocked)
+            int generation;
+            lock (diskLock)
             {
-                failed = report.Problem is null ? null : (report, time.GetUtcNow());
-                measured = report.Problem is null ? report : measured;
+                generation = diskGeneration;
+            }
+
+            var report = await ReadDiskAsync();
+            lock (diskLock)
+            {
+                // Something was removed while this was read: it may count what's gone, so read again.
+                if (generation != diskGeneration)
+                    continue;
+                // A blocked proxy answers at once and may be fixed any moment, so that isn't kept.
+                if (!report.Blocked)
+                {
+                    failed = report.Problem is null ? null : (report, time.GetUtcNow());
+                    measured = report.Problem is null ? report : measured;
+                }
+
+                return report;
             }
         }
-
-        return report;
     }
 
     private async Task<DiskUsageReport> ReadDiskAsync()

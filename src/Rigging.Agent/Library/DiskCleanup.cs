@@ -15,6 +15,9 @@ internal sealed class DiskCleanup(
 {
     internal static readonly TimeSpan Limit = TimeSpan.FromMinutes(15);
 
+    private const string OptionalPermission =
+        "It's optional and only used to clear the build cache; in Arcane it also lets the key remove volumes.";
+
     public void Dispose() => handler.Dispose();
 
     /// <summary>Starts the clean-up as a job. Null when it isn't one of <see cref="DiskCleanups"/>.</summary>
@@ -55,11 +58,25 @@ internal sealed class DiskCleanup(
         }
 
         await log.WriteLineAsync($"disk.cleanup {what}: asking Arcane.".AsMemory(), ct);
+        var stillClearing = false;
         try
         {
             if (what == DiskCleanups.BuildCache)
             {
-                await client.PruneBuildCacheAsync(ct);
+                // Arcane carries on after it answers, and also if the answer got lost.
+                stillClearing = true;
+                try
+                {
+                    await client.PruneBuildCacheAsync(ct);
+                }
+                catch (ArcaneException e)
+                {
+                    stillClearing = false;
+                    throw e.Message.Contains("system:prune", StringComparison.Ordinal)
+                        ? new ArcaneException($"{e.Message} {OptionalPermission}", e.Detail)
+                        : e;
+                }
+
                 return "Arcane is clearing the unused build cache. Measure again in a few minutes.";
             }
 
@@ -72,7 +89,7 @@ internal sealed class DiskCleanup(
         finally
         {
             // Even after a failure some may be gone.
-            docker().ForgetDiskUsage();
+            docker().ForgetDiskUsage(stillClearing);
         }
     }
 }

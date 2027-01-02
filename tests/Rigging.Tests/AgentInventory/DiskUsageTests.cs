@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using Rigging.Tests.Channel;
 using Rigging.Agent.Docker;
 using Rigging.Agent.Inventory;
 using Rigging.Contracts;
@@ -124,6 +125,50 @@ public sealed class DiskUsageTests
         Assert.Equal(2, docker.Asked);
     }
 
+    [Fact]
+    public async Task A_clean_up_during_a_measurement_waits_for_it_and_reads_again_rather_than_asking_twice_at_once()
+    {
+        var gate = new TaskCompletionSource();
+        var docker = new Daemon { Hold = gate.Task };
+        using var operations = docker.Operations(TimeSpan.FromMilliseconds(20));
+        Assert.True((await operations.DiskUsageAsync(false, Ct)).Measuring);
+
+        operations.ForgetDiskUsage();
+        Assert.True((await operations.DiskUsageAsync(false, Ct)).Measuring);
+        Assert.True((await operations.DiskUsageAsync(true, Ct)).Measuring);
+        Assert.Equal(1, docker.Asked);
+
+        gate.SetResult();
+        var done = await operations.DiskUsageAsync(false, Ct);
+        while (done.Measuring)
+        {
+            done = await operations.DiskUsageAsync(false, Ct);
+        }
+
+        // The first answer may have counted what was removed, so it's read once more, after it.
+        Assert.Equal(2, docker.Asked);
+        Assert.Equal(1, docker.MostAtOnce);
+        Assert.NotNull(done.MeasuredAt);
+    }
+
+    [Fact]
+    public async Task Figures_taken_while_a_removal_went_on_are_marked_and_measured_again_afterwards()
+    {
+        var docker = new Daemon();
+        var time = new ManualTime();
+        using var operations = docker.Operations(time: time);
+        operations.ForgetDiskUsage(stillClearing: true);
+
+        Assert.True((await operations.DiskUsageAsync(false, Ct)).Stale);
+        time.Advance(TimeSpan.FromMinutes(5));
+        Assert.True((await operations.DiskUsageAsync(false, Ct)).Stale);
+        Assert.Equal(1, docker.Asked);
+
+        time.Advance(TimeSpan.FromMinutes(6));
+        Assert.False((await operations.DiskUsageAsync(false, Ct)).Stale);
+        Assert.Equal(2, docker.Asked);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, true)]
     [InlineData(HttpStatusCode.MethodNotAllowed, true)]
@@ -201,8 +246,12 @@ public sealed class DiskUsageTests
 
         public int Asked => Volatile.Read(ref _asked);
 
-        public AgentOperations Operations(TimeSpan? wait = null) =>
-            new(new DockerClient(this, "fake"), TimeProvider.System) { DiskWait = wait ?? TimeSpan.FromSeconds(10) };
+        private int _now;
+
+        public int MostAtOnce { get; private set; }
+
+        public AgentOperations Operations(TimeSpan? wait = null, TimeProvider? time = null) =>
+            new(new DockerClient(this, "fake"), time ?? TimeProvider.System) { DiskWait = wait ?? TimeSpan.FromSeconds(10) };
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -214,7 +263,9 @@ public sealed class DiskUsageTests
                 Assert.EndsWith("/system/df?type=image&type=volume&type=build-cache", path, StringComparison.Ordinal);
                 Assert.Equal(HttpMethod.Get, request.Method);
                 Interlocked.Increment(ref _asked);
+                MostAtOnce = Math.Max(MostAtOnce, Interlocked.Increment(ref _now));
                 await Hold;
+                Interlocked.Decrement(ref _now);
                 (status, body) = (Status, Status == HttpStatusCode.OK ? Usage : "");
             }
 

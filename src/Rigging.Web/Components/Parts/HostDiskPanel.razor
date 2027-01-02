@@ -48,6 +48,11 @@
             </div>
         }
 
+        if (_report.Stale)
+        {
+            <p class="rg-small">Arcane may still have been clearing when this was measured. Measure again in a few minutes.</p>
+        }
+
         if (_report.MeasuredAt is { } measuredAt)
         {
             <div class="rg-table-scroll">
@@ -93,7 +98,9 @@
                 </div>
             }
             <p class="rg-small rg-muted mt-2">
-                Cleaning up goes through Arcane. Rigging never removes volumes: their data can't be brought back.
+                Cleaning up goes through Arcane. Rigging never removes volumes: their data can't be brought back. Clearing the
+                build cache needs the API key's optional <code>system:prune</code> permission, which in Arcane would also let
+                the key remove volumes.
             </p>
 
             @if (_report.UnusedImages.Count > 0)
@@ -150,6 +157,10 @@
     [Parameter]
     public bool Connected { get; set; }
 
+    /// <summary>The agent's figures changed, so what it says about the host's health may have too.</summary>
+    [Parameter]
+    public EventCallback FiguresChanged { get; set; }
+
     [CascadingParameter]
     private Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
@@ -157,6 +168,7 @@
     private DiskUsageReport? _report;
     private string? _problem;
     private string? _for;
+    private DateTimeOffset? _told;
     private bool _asking, _cleaning, _polling, _live;
 
     // Another host can be opened on the same page, and an agent comes and goes.
@@ -165,7 +177,7 @@
         var key = $"{HostId}/{Connected}";
         if (_for != key)
         {
-            (_for, _report, _problem) = (key, null, null);
+            (_for, _report, _problem, _told) = (key, null, null, null);
             if (_live)
             {
                 _ = ShowAsync();
@@ -262,6 +274,11 @@
         }
 
         (_report, _problem) = (report, problem);
+        if (report is { Measuring: false, MeasuredAt: { } at } && at != _told)
+        {
+            _told = at;
+            await FiguresChanged.InvokeAsync();
+        }
     }
 
     private async Task CleanUpAsync(string what)
@@ -296,7 +313,8 @@
             _cleaning = false;
         }
 
-        // The agent forgot what it had measured, so this measures again.
+        // The agent forgot what it had measured: drop the old warning now, and measure again.
+        await FiguresChanged.InvokeAsync();
         await ShowAsync();
     }
 

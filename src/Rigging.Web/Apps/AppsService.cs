@@ -68,7 +68,7 @@ public sealed partial class AppsService(
         "projects:list", "projects:read", "projects:create", "projects:deploy",
         "containers:start", "containers:stop", "containers:restart", "containers:redeploy",
         "projects:down", "projects:backup", "volumes:read", "volumes:backup",
-        "containers:read", "images:prune", "system:prune",
+        "containers:read", "images:prune",
     ];
 
     private static readonly IReadOnlyList<AppAction> AllActions =

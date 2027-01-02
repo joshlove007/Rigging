@@ -229,8 +229,11 @@ public interface IAgentOperations
     /// <summary>What Docker uses on disk; without <paramref name="force"/> a measurement from the last day does.</summary>
     Task<DiskUsageReport> DiskUsageAsync(bool force, CancellationToken ct) => throw new NotSupportedException();
 
-    /// <summary>Drops the kept measurement, after something was removed.</summary>
-    void ForgetDiskUsage()
+    /// <summary>
+    /// Drops the kept measurement, after something was removed; <paramref name="stillClearing"/> when the removing may go
+    /// on after this.
+    /// </summary>
+    void ForgetDiskUsage(bool stillClearing = false)
     {
     }
 

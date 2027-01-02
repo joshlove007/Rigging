@@ -941,8 +941,14 @@ hold 10 GB or more, the host's **Health** and **Home > Attention** say so.
 | Clear build cache | Build cache nothing uses |
 
 Nothing here removes a volume, a container or a network. Before it removes anything, the agent checks that Arcane's
-environment has one of this host's containers, so a wrong environment doesn't get another host cleaned. It needs the
-`images:prune`, `system:prune` and `containers:read` permissions.
+environment has one of this host's containers, so a wrong environment doesn't get another host cleaned.
+
+The image buttons need the `images:prune` and `containers:read` permissions. **Clear build cache** also needs
+`system:prune`, which is optional: Arcane 3 has no permission for the build cache alone, and this one also lets whoever
+holds the key remove volumes. Without it the other two buttons work and this one says what's missing. Arcane clears the
+build cache after it has answered, so figures measured in the next ten minutes are marked as possibly out of date.
+
+The audit log records each clean-up, and says **not confirmed** when Rigging lost the answer or stopped waiting.
 
 A host added with **Add host** from this release on has the socket proxy rule for the measuring. A host added earlier
 doesn't, and the page says so:
@@ -1121,7 +1127,8 @@ runs.
    | `volumes:read` | Showing when each volume was last backed up |
    | `projects:backup`, `volumes:backup` | **Back up now** |
    | `projects:down` | **Back up now** on a running project, which Arcane stops for the copy |
-   | `images:prune`, `system:prune`, `containers:read` | Cleaning up [disk use](#disk-use): unused images, the build cache, and checking first that it's this host |
+   | `images:prune`, `containers:read` | Removing unused images ([disk use](#disk-use)), and checking first that it's this host |
+   | `system:prune` (optional) | Only **Clear build cache**. In Arcane it also lets the key remove volumes, so leave it out unless you want that button |
 2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was
