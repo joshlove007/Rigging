@@ -38,6 +38,8 @@ internal sealed class DockerUpdateClient : IUpdateDocker, IDisposable
     /// <summary>The most of a pull's progress read; a pull that says more is taken as failed.</summary>
     private const long MaxProgress = 64 * 1024 * 1024;
 
+    private const int MaxLine = 1024 * 1024;
+
     private static readonly TimeSpan PullTimeout = TimeSpan.FromMinutes(30);
 
     private readonly DockerClient _reads;
@@ -133,33 +135,55 @@ internal sealed class DockerUpdateClient : IUpdateDocker, IDisposable
 
             // The answer is a line of JSON per step; a failure part way is a line with "error", not a status.
             await using var stream = await response.Content.ReadAsStreamAsync(limit.Token);
-            using var lines = new StreamReader(stream, Encoding.UTF8);
+            using var text = new StreamReader(stream, Encoding.UTF8);
+            // Read in pieces, so a line that never ends is refused before it's all in memory.
+            var chunk = new char[16 * 1024];
+            var line = new StringBuilder();
             long read = 0;
-            while (await lines.ReadLineAsync(limit.Token) is { } line)
+            int got;
+            while ((got = await text.ReadAsync(chunk.AsMemory(), limit.Token)) > 0)
             {
-                read += line.Length;
-                if (read > MaxProgress)
+                read += got;
+                for (var i = 0; i < got; i++)
+                {
+                    if (chunk[i] != '\n')
+                    {
+                        line.Append(chunk[i]);
+                        continue;
+                    }
+
+                    if (PullError(line.ToString()) is { } why)
+                    {
+                        return new(WriteOutcome.Failed, why);
+                    }
+
+                    line.Clear();
+                }
+
+                if (read > MaxProgress || line.Length > MaxLine)
                 {
                     return new(WriteOutcome.Failed, "The pull said too much.");
                 }
-
-                if (line.Contains("\"error", StringComparison.Ordinal))
-                {
-                    using var step = JsonDocument.Parse(line);
-                    if (step.RootElement.TryGetProperty("error", out var error))
-                    {
-                        return new(WriteOutcome.Failed, error.GetString());
-                    }
-                }
             }
 
-            return new(WriteOutcome.Done);
+            return PullError(line.ToString()) is { } last ? new(WriteOutcome.Failed, last) : new(WriteOutcome.Done);
         }
         catch (Exception e) when (e is HttpRequestException or IOException or JsonException or InvalidOperationException
             || (e is OperationCanceledException && !ct.IsCancellationRequested))
         {
             return new(WriteOutcome.Failed, e.Message);
         }
+    }
+
+    private static string? PullError(string line)
+    {
+        if (!line.Contains("\"error", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        using var step = JsonDocument.Parse(line);
+        return step.RootElement.TryGetProperty("error", out var error) ? error.GetString() ?? "The pull failed." : null;
     }
 
     private static readonly SearchValues<char> Hex = SearchValues.Create("0123456789abcdef");

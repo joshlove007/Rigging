@@ -726,6 +726,73 @@ public sealed partial class StackOperationsTests
     }
 
     [Fact]
+    public async Task A_step_doesnt_run_the_new_version_under_a_service_that_stays()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        var doc = JsonNode.Parse(RenderedWithStep())!;
+        doc["services"]!["server"]!["deploy"] = JsonNode.Parse("{\"replicas\":2}");
+        _compose!.Rendered = doc.ToJsonString();
+        var reply = await UpdateAsync(ops);
+
+        Assert.False(reply.Ok);
+        Assert.Contains("migrate would run the new version while server", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_first_start_the_proxy_refuses_is_undone_even_when_told_to_keep()
+    {
+        var ops = await UpdatableAsync();
+        var plan = (await UpdateAsync(ops, keep: true)).Plan!;
+        var starts = 0;
+        _writes.Answers = _ => ++starts == 1 ? new(WriteOutcome.Blocked) : new(WriteOutcome.Done);
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, keep: true));
+
+        Assert.False(done.Ok);
+        Assert.Contains("went back to the version before", done.Message, StringComparison.Ordinal);
+        Assert.Equal(2, _compose!.Applied.Count);
+    }
+
+    [Fact]
+    public async Task One_thats_healthy_between_crashes_goes_back()
+    {
+        var ops = await UpdatableAsync();
+        (_bad, _newHealth) = ("server-new", HealthState.Healthy);
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var restarts = 0;
+        _looking = () =>
+        {
+            if (_containers[0].State == ContainerState.Running && _docker.ImageOf(_containers[0].Id) == "server-new")
+            {
+                _containers[0] = _containers[0] with { Runtime = new ContainerRuntime(++restarts, false, null, null) };
+            }
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("didn't come up healthy", done.Message, StringComparison.Ordinal);
+        Assert.Equal(2, _compose!.Applied.Count);
+    }
+
+    [Theory]
+    [InlineData(2 * 1024 * 1024, "", "too much")]
+    [InlineData(0, "{\"status\":\"Pulling\"}\n{\"error\":\"no such digest\"}", "no such digest")]
+    public async Task A_pulls_progress_is_read_in_pieces_and_its_error_found(int endless, string progress, string why)
+    {
+        var body = endless > 0 ? new string('x', endless) : progress;
+        using var client = new DockerUpdateClient(DockerClient.FromEnvironment(), new Answers(body));
+        var answer = await client.PullAsync(ServerRepo, NewDigest, null, TestContext.Current.CancellationToken);
+
+        Assert.Equal(WriteOutcome.Failed, answer.Outcome);
+        Assert.Contains(why, answer.Detail, StringComparison.Ordinal);
+    }
+
+    private sealed class Answers(string body) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
+    }
+
+    [Fact]
     public async Task What_a_service_says_it_can_do_without_doesnt_stop_it()
     {
         var ops = await UpdatableAsync();
@@ -872,6 +939,10 @@ public sealed partial class StackOperationsTests
         Assert.Single(_compose!.Applied);
         var entry = Immich().Services.Single(s => s.Name == "server");
         Assert.Equal((NewDigest, OldDigest), (entry.Digest, entry.PreviousDigest));
+
+        var back = await UpdateAsync(ops, op: AgentOps.StackRollback);
+        Assert.Null(back.Plan);
+        Assert.Contains("the same image as the one it runs", back.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -911,6 +982,7 @@ public sealed partial class StackOperationsTests
     [InlineData("\"volumes\": [{\"type\": \"npipe\", \"source\": \"x\", \"target\": \"/s\"}]", "kind of mount")]
     [InlineData("\"networks\": {\"lan\": null}", "which this host doesn't have")]
     [InlineData("\"annotations\": {\"a\": \"b\"}", "annotations")]
+    [InlineData("\"platform\": \"linux/arm64\"", "platform")]
     [InlineData("\"volumes\": [{\"type\": \"volume\", \"source\": \"data\", \"target\": \"/s\", \"volume\": {\"subpath\": \"other\"}}]", "volumes.volume.subpath")]
     [InlineData("\"volumes\": [{\"type\": \"volume\", \"source\": \"data\", \"target\": \"/s\", \"driver_config\": {\"name\": \"x\"}}]", "volumes.driver_config")]
     [InlineData("\"volumes\": [{\"type\": \"bind\", \"source\": \"/path/to/docker/immich/data\", \"target\": \"/s\", \"bind\": {\"recursive\": \"writable\"}}]", "volumes.bind.recursive")]

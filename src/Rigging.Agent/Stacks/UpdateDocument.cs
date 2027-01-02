@@ -41,15 +41,16 @@ internal static partial class UpdateDocument
     private const long MaxTmpfs = 1024L * 1024 * 1024;
     private const int MaxBytes = 2 * 1024 * 1024;
 
-    // A service may use these. Anything else (privileged, devices, added capabilities, host namespaces, build, and any
-    // key a newer Compose adds) is refused until it's looked at.
+    // A service may use these. Anything else (privileged, devices, added capabilities, host namespaces, build, another
+    // platform than the host's own, which pulls don't ask for, and any key a newer Compose adds) is refused until it's
+    // looked at.
     private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal)
     {
         "attach", "cap_drop", "command", "container_name", "cpu_count", "cpu_percent", "cpu_period",
         "cpu_quota", "cpu_shares", "cpus", "cpuset", "depends_on", "deploy", "dns", "dns_opt", "dns_search", "domainname",
         "entrypoint", "environment", "expose", "extra_hosts", "healthcheck", "hostname", "image", "init", "ipc", "labels",
         "links", "logging", "mac_address", "mem_limit", "mem_reservation", "mem_swappiness", "memswap_limit",
-        "network_mode", "networks", "pids_limit", "platform", "ports", "privileged", "profiles", "pull_policy", "read_only",
+        "network_mode", "networks", "pids_limit", "ports", "privileged", "profiles", "pull_policy", "read_only",
         "restart", "scale", "security_opt", "shm_size", "stdin_open", "stop_grace_period", "stop_signal", "tmpfs", "tty",
         "ulimits", "user", "volumes", "working_dir",
     };

@@ -366,6 +366,15 @@ internal sealed partial class StackOperations
                 target = answer.Remote;
             }
 
+            // One image can be known by two digests. Going between them would run the very same thing.
+            if (rollback && target != Current(service, running) && running.Contains(target!, StringComparer.Ordinal))
+            {
+                var same = $"{service}: the version before is the same image as the one it runs, so there's nothing to go back to.";
+                left.Add(same);
+                cannot[service] = same;
+                continue;
+            }
+
             if (DockerUpdateClient.IsDigest(target) && !running.Contains(target, StringComparer.Ordinal))
             {
                 swaps[service] = new Swap(service, image, Current(service, running), target!, ofService[service]);
@@ -511,6 +520,16 @@ internal sealed partial class StackOperations
                 && model.Find(step)?.Image == swap.Image) is { } step)
             {
                 return No(cant + $"{swap.Service} waits for {step} to finish, and {step} can't be updated with it. {cannot[step]}");
+            }
+        }
+
+        // Nor may a step change what it works on under something that stays as it is and waits for it.
+        foreach (var swap in ordered.Where(s => s.From != s.To && starting.Contains(s.Service) && model.IsStep(s.Service)))
+        {
+            if (cannot.Keys.FirstOrDefault(c => up.Contains(c) && model.Find(c)?.Image == swap.Image
+                && model.StepsBefore(c).Contains(swap.Service)) is { } stays)
+            {
+                return No(cant + $"{swap.Service} would run the new version while {stays}, which waits for it, stays as it is. {cannot[stays]}");
             }
         }
 
@@ -963,12 +982,15 @@ internal sealed partial class StackOperations
                 StopIfUpdateWithdrawn(project);
                 record("step-start", [next.Name], "start");
                 sent();
+                var ranBefore = startedAny;
                 startedAny = true;
                 var answer = await Writes!.WriteAsync(ContainerWrite.Start, next.Id, ct);
                 record("step-end", [next.Name], answer.Outcome.ToString());
                 if (answer.Outcome is not (WriteOutcome.Done or WriteOutcome.Already))
                 {
-                    return new($"Docker couldn't start {next.Name}.", true);
+                    // Refused outright, so this one never ran. Any other failure may have started it.
+                    return new($"Docker couldn't start {next.Name}.",
+                        ranBefore || answer.Outcome is not (WriteOutcome.Blocked or WriteOutcome.Gone));
                 }
 
                 watched.Add((next, model.IsStep(service), model.IsOptional(service)));
@@ -1169,11 +1191,12 @@ internal sealed partial class StackOperations
                 {
                     undecided.Add(id);
                 }
-                else if (!step && c.Health == HealthState.Healthy)
+                else if (!step && c.Health == HealthState.Healthy && restarts == 0)
                 {
                     ok = true;
                 }
-                else if (!step && c.Health == HealthState.None)
+                // Healthy between two crashes isn't up: one that has restarted has to hold, as one with no check does.
+                else if (!step && c.Health is HealthState.None or HealthState.Healthy)
                 {
                     if (!since.TryGetValue(id, out var up) || up.Restarts != restarts)
                     {
