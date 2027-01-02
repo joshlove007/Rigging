@@ -30,7 +30,8 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
     internal sealed record Change(string Kind, string Value, DateTimeOffset RequestedAt, string? Warning = null);
 
     internal sealed record State(
-        IReadOnlyList<string> Folders, IReadOnlyList<string> Protected, IReadOnlyList<Change> Pending, bool WritesOn = false)
+        IReadOnlyList<string> Folders, IReadOnlyList<string> Protected, IReadOnlyList<Change> Pending, bool WritesOn = false,
+        bool UpdatesOn = false)
     {
         public static State Empty { get; } = new([], [], []);
     }
@@ -45,11 +46,12 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
     public static IReadOnlyList<StackPendingChange> PendingOf(State state) =>
         [.. state.Pending.Select(c => new StackPendingChange(c.Kind, c.Value, c.RequestedAt, c.RequestedAt + CoolDown, c.Warning))];
 
-    /// <summary><c>stack.settings</c>: the writes switch, the allowed folders and the protected images.</summary>
+    /// <summary><c>stack.settings</c>: the writes and updates switches, the allowed folders and the protected images.</summary>
     public StackReply Apply(StackSettingsArgs args)
     {
-        // The writes switch has no value.
-        var value = args.Kind is StackSettingKinds.WritesOn or StackSettingKinds.WritesOff ? "" : Normalize(args.Kind, args.Value);
+        // The switches have no value.
+        var value = args.Kind is StackSettingKinds.WritesOn or StackSettingKinds.WritesOff
+            or StackSettingKinds.UpdatesOn or StackSettingKinds.UpdatesOff ? "" : Normalize(args.Kind, args.Value);
         if (value is null)
         {
             return new(false, args.Kind is StackSettingKinds.AddFolder or StackSettingKinds.RemoveFolder
@@ -63,6 +65,13 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
         if (widening && !alerts.IsWorking)
         {
             return new(false, $"Set up this host's alert target and test it first ({AgentAlertWords.Where}): a change like this is only made after a warning there.", StackCodes.NotAllowed);
+        }
+
+        // Updates need writes on, which may have come due without anything having asked since. Not when cancelling: that
+        // would put into effect the very request being cancelled, if its wait is over and nothing has looked since.
+        if (args.Kind == StackSettingKinds.UpdatesOn && !args.Cancel)
+        {
+            Tick();
         }
 
         AgentAlert alert;
@@ -92,6 +101,14 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
                 else if (args.Kind == StackSettingKinds.WritesOn && state.WritesOn)
                 {
                     return new(true, "Rigging can already change containers on this host.");
+                }
+                else if (args.Kind == StackSettingKinds.UpdatesOn && state.UpdatesOn)
+                {
+                    return new(true, "Rigging can already update apps on this host.");
+                }
+                else if (args.Kind == StackSettingKinds.UpdatesOn && !state.WritesOn)
+                {
+                    return new(false, "Turn on container changes for this host first: updating an app starts and stops its containers too.", StackCodes.NotAllowed);
                 }
                 else if (args.Kind == StackSettingKinds.RemoveProtected && !state.Protected.Contains(value))
                 {
@@ -267,14 +284,22 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
         StackSettingKinds.AddProtected => state with { Protected = [.. state.Protected.Append(value).Distinct().Order(StringComparer.Ordinal)] },
         StackSettingKinds.RemoveProtected => state with { Protected = [.. state.Protected.Where(p => p != value)] },
         StackSettingKinds.WritesOn => state with { WritesOn = true },
-        StackSettingKinds.WritesOff => state with { WritesOn = false },
+        // Updates need writes, and don't come back by themselves when writes are turned on again.
+        StackSettingKinds.WritesOff => state with
+        {
+            WritesOn = false,
+            UpdatesOn = false,
+            Pending = [.. state.Pending.Where(c => c.Kind != StackSettingKinds.UpdatesOn)],
+        },
+        StackSettingKinds.UpdatesOn => state with { UpdatesOn = state.WritesOn },
+        StackSettingKinds.UpdatesOff => state with { UpdatesOn = false },
         _ => state,
     };
 
     // A narrowing change also drops the waiting widening it undoes (removing a folder still waiting to be added).
     private static bool Opposes(string waiting, string asked) => (waiting, asked) is
         (StackSettingKinds.AddFolder, StackSettingKinds.RemoveFolder) or (StackSettingKinds.RemoveProtected, StackSettingKinds.AddProtected)
-        or (StackSettingKinds.WritesOn, StackSettingKinds.WritesOff);
+        or (StackSettingKinds.WritesOn, StackSettingKinds.WritesOff) or (StackSettingKinds.UpdatesOn, StackSettingKinds.UpdatesOff);
 
     private static string Words(string kind, string value) => kind switch
     {
@@ -283,6 +308,8 @@ internal sealed partial class HostControlSettings(SecretStore store, AgentAlerts
         StackSettingKinds.AddProtected => $"Protect {value}",
         StackSettingKinds.WritesOn => "Let Rigging start, stop and restart adopted apps on this host",
         StackSettingKinds.WritesOff => "Stop Rigging changing containers on this host",
+        StackSettingKinds.UpdatesOn => "Let Rigging update adopted apps on this host, which creates containers",
+        StackSettingKinds.UpdatesOff => "Stop Rigging updating apps on this host",
         _ => $"Stop protecting {value}",
     };
 

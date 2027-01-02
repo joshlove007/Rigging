@@ -177,6 +177,37 @@ internal sealed partial class RegistryChecker(HttpMessageHandler handler, TimePr
         }
     }
 
+    /// <summary>
+    /// One image, for an update: asked again unless the last answer is under ten minutes old. Unlike
+    /// <see cref="CheckAsync"/> it forgets nothing about the others.
+    /// </summary>
+    public async Task<ImageUpdate> LookAsync(ImageInfo image, CancellationToken ct)
+    {
+        await _one.WaitAsync(ct);
+        try
+        {
+            var key = image.Reference + "|" + image.Digest;
+            if (_cache.TryGetValue(key, out var cached) && time.GetUtcNow() - cached.CheckedAt < ForcedFresh)
+            {
+                return cached;
+            }
+
+            using var limit = new CancellationTokenSource(Limit);
+            using var run = CancellationTokenSource.CreateLinkedTokenSource(ct, limit.Token);
+            var result = await CheckOneAsync(image, new(StringComparer.Ordinal), new(StringComparer.Ordinal), run.Token, ct);
+            if (result.State is not (ImageUpdateStates.Limited or ImageUpdateStates.Unreachable or ImageUpdateStates.SignIn))
+            {
+                _cache[key] = result;
+            }
+
+            return result;
+        }
+        finally
+        {
+            _one.Release();
+        }
+    }
+
     private async Task<ImageUpdate> CheckOneAsync(
         ImageInfo image, HashSet<string> unreachable, HashSet<string> refused, CancellationToken ct, CancellationToken caller)
     {

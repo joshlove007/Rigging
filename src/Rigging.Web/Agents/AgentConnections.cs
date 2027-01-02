@@ -161,7 +161,7 @@ public sealed partial class AgentConnections(
     private static bool OnlyAsks(string op, object? args) => args switch
     {
         StackArgs { Plan: null } => op is AgentOps.StackAdopt or AgentOps.StackRelease or AgentOps.StackStart
-            or AgentOps.StackStop or AgentOps.StackRestart or AgentOps.StackRemove,
+            or AgentOps.StackStop or AgentOps.StackRestart or AgentOps.StackRemove or AgentOps.StackApply or AgentOps.StackRollback,
         LibraryDeployArgs { Compose: null } => op == AgentOps.LibraryDeploy,
         _ => false,
     };

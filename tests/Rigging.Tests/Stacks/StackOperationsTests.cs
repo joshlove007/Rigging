@@ -825,11 +825,31 @@ public sealed partial class StackOperationsTests : IDisposable
     {
         public Task<HostFacts> HostFactsAsync(CancellationToken ct) => throw new NotSupportedException();
 
-        public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct) =>
-            Task.FromResult(new InventorySnapshot(DateTimeOffset.UnixEpoch, [.. containers()]));
+        public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct)
+        {
+            var partial = Read?.Invoke("list") == true;
+            return Task.FromResult(new InventorySnapshot(
+                DateTimeOffset.UnixEpoch, [.. containers().Select(c => partial ? Partial(c) : c)], HostNetworks));
+        }
 
-        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct) =>
-            Task.FromResult(containers().FirstOrDefault(c => c.Id == idOrName));
+        public IReadOnlyList<NetworkInfo>? HostNetworks { get; init; }
+
+        public Action? Asked { get; init; }
+
+        /// <summary>Told of each read of containers ("list", "get:id"): throws to fail it, true to answer without an inspect.</summary>
+        public Func<string, bool>? Read { get; init; }
+
+        public Task<ContainerInfo?> InventoryGetAsync(string idOrName, CancellationToken ct)
+        {
+            Asked?.Invoke();
+            var partial = Read?.Invoke("get:" + idOrName) == true;
+            var found = containers().FirstOrDefault(c => c.Id == idOrName);
+            return Task.FromResult(partial && found is not null ? Partial(found) : found);
+        }
+
+        // As the mapper reports one whose volume couldn't be inspected: what only the inspect says is missing.
+        private static ContainerInfo Partial(ContainerInfo c) => new(c.Id, c.Name, c.State, HealthState.Unknown, "unknown",
+            c.Created, c.Image, c.Compose, [], [], [], c.LabelKeys, c.AllowedLabels, c.Risk, Inspected: false);
 
         public Task<WritableLayer?> WritableLayerAsync(string idOrName, CancellationToken ct) =>
             Task.FromResult<WritableLayer?>(containers().FirstOrDefault(c => c.Id == idOrName) is not { } c ? null

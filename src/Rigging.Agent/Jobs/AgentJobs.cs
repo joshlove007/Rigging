@@ -33,6 +33,9 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
         public Task Task { get; set; } = Task.CompletedTask;
     }
 
+    /// <summary>Cancelled when the agent stops: for the part of a job its time limit mustn't cut off.</summary>
+    public CancellationToken Stopping => _stop.Token;
+
     /// <summary>
     /// Starts <paramref name="work"/>, which returns what to say when it succeeds. While a job with the same
     /// <paramref name="key"/> runs, the same request gets that job back and a different one is refused.

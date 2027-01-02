@@ -307,12 +307,18 @@ internal static class ChannelCommands
             edge.Alert = alerts.Send;
             var edgeLoop = edge.RunAsync(stop.Token);
             using var dockerWrites = DockerWriteClient.FromEnvironment();
+            using var dockerUpdates = DockerUpdateClient.FromEnvironment();
             var stacks = new StackOperations(operations, ct => apps.ProjectsAsync(ct), new ProjectRegistry(state.Directory, secrets),
                 hostControl, secrets, alerts, dockerWrites.ProbeAsync, TimeProvider.System)
             {
                 Writes = dockerWrites,
                 Jobs = jobs,
                 ArcaneCompose = apps.RawComposeAsync,
+                Compose = ComposeRunner.FromEnvironment(),
+                Docker = dockerUpdates,
+                Registries = images,
+                RegistryLogins = connections.RegistryLogin,
+                HostId = pairing.HostId,
             };
             using var router = new RouterOperations(
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);

@@ -165,6 +165,15 @@ public static class AgentOps
     /// <summary>Stops and deletes an adopted project's containers and networks, by a plan. Volumes stay.</summary>
     public const string StackRemove = "stack.remove";
 
+    /// <summary>
+    /// Updates an adopted project: pulls the image its tag points at now and recreates the services that changed, by a
+    /// plan. Goes back to the version before if they don't come up.
+    /// </summary>
+    public const string StackApply = "stack.apply";
+
+    /// <summary>Recreates an adopted project's services on the version they had before the last update, by a plan.</summary>
+    public const string StackRollback = "stack.rollback";
+
     /// <summary>Changes the agent's container settings: allowed folders and protected images.</summary>
     public const string StackSettings = "stack.settings";
 
@@ -201,7 +210,7 @@ public static class AgentOps
         DnsUpsert, DnsDelete, DnsTxt, CertIssue, CertIssueTest, DnsFollow, DnsKeep, SettingsSet, LibraryDeploy, ComposeDeploy, TunnelDeploy, ArcaneAction, ArcaneBackup, ConnectionsSave, ConnectionsDelete, AzureCreate,
         ProxySave, ProxyDelete, RouterForwardSave, RouterForwardDelete, StoreRecovery,
         AlertsSave, AlertsTest, AlertsConfirm, AlertsRemove, AlertsCancel, StackAdopt, StackRelease, StackSettings,
-        StackStart, StackStop, StackRestart, StackRemove, EdgeDeploy, EdgeRemove, VpnRestart, DiskCleanup,
+        StackStart, StackStop, StackRestart, StackRemove, StackApply, StackRollback, EdgeDeploy, EdgeRemove, VpnRestart, DiskCleanup,
     };
 
     public static bool IsCallable(string op) => ReadOnly.Contains(op) || Changes.Contains(op);

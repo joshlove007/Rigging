@@ -17,6 +17,19 @@ internal static class ContainerMapper
     private const string ComposeConfigFiles = "com.docker.compose.project.config_files";
     private const string ComposeConfigHash = "com.docker.compose.config-hash";
 
+    // Rigging's own note of the files and dependencies, for containers it recreated from a config it piped to Compose.
+    private const string RiggingFiles = "io.rigging.files";
+    private const string RiggingDependsOn = "io.rigging.depends_on";
+
+    /// <summary>
+    /// The labels, with the dependencies put back on a container Rigging recreated: Compose, told not to touch a
+    /// service's dependencies, drops those it wasn't recreating from its own label.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string> Restored(IReadOnlyDictionary<string, string> allowed) =>
+        !allowed.ContainsKey(ComposeConfigFiles) && allowed.TryGetValue(RiggingDependsOn, out var all)
+            ? new Dictionary<string, string>(allowed, StringComparer.Ordinal) { ["com.docker.compose.depends_on"] = all }
+            : allowed;
+
     /// <param name="container">The container inspect answer.</param>
     /// <param name="volumes">Inspected <c>local</c> volumes by name; missing ones are reported without type and device.</param>
     /// <param name="imageDigest">The image's digest when known (from its <c>RepoDigests</c>).</param>
@@ -32,6 +45,7 @@ internal static class ContainerMapper
         var labels = container.Config?.Labels ?? new ContainerLabels([], new Dictionary<string, string>());
         var reference = container.Config?.Image ?? container.Image ?? "";
         var mounts = container.Mounts ?? [];
+        var allowed = Restored(labels.Allowed);
 
         return new ContainerInfo(
             container.Id,
@@ -41,12 +55,12 @@ internal static class ContainerMapper
             MapRestartPolicy(container.HostConfig?.RestartPolicy),
             ParseCreated(container.Created),
             new ImageInfo(reference, ImageDigests.FromReference(reference) ?? imageDigest),
-            MapCompose(labels.Allowed),
+            MapCompose(allowed),
             MapPorts(container),
             MapNetworks(container.NetworkSettings?.Networks),
             [.. mounts.OrderBy(m => m.Destination, StringComparer.Ordinal).Select(m => MapMount(m, volumes))],
             labels.Keys,
-            labels.Allowed,
+            allowed,
             MapRisk(container.HostConfig, mounts, volumes, daemonSockets ?? DefaultDaemonSockets, cgroupHostIsDefault),
             container.State?.ExitCode,
             ExposedPorts: MapExposedPorts(container.Config?.ExposedPorts is { Count: > 0 } own ? own : imageExposedPorts),
@@ -86,7 +100,7 @@ internal static class ContainerMapper
         labels ??= new ContainerLabels([], new Dictionary<string, string>());
         return new(id, name, MapState(state), health, "unknown", created,
             new ImageInfo(image ?? "", ImageDigests.FromReference(image ?? "")),
-            MapCompose(labels.Allowed), [], [], [], labels.Keys, labels.Allowed,
+            MapCompose(labels.Allowed), [], [], [], labels.Keys, Restored(labels.Allowed),
             new RiskFlags(false, false, false, false, false, []),
             Inspected: false);
     }
@@ -144,7 +158,7 @@ internal static class ContainerMapper
             project,
             service,
             allowed.GetValueOrDefault(ComposeWorkingDir),
-            allowed.TryGetValue(ComposeConfigFiles, out var files) ? files.Split(',') : [],
+            allowed.TryGetValue(ComposeConfigFiles, out var files) || allowed.TryGetValue(RiggingFiles, out files) ? files.Split(',') : [],
             allowed.GetValueOrDefault(ComposeConfigHash));
     }
 

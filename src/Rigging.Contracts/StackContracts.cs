@@ -39,21 +39,31 @@ public static class StackExecutors
 }
 
 /// <summary>
-/// <c>stack.adopt</c>, <c>stack.release</c>, <c>stack.start</c>, <c>stack.stop</c> and <c>stack.restart</c>. Without
-/// <see cref="Plan"/> the agent answers with the plan (what it would do, in words, and its hash) and changes nothing;
-/// with the hash it was shown, it does it, if nothing moved.
+/// <c>stack.adopt</c>, <c>stack.release</c>, <c>stack.start</c>, <c>stack.stop</c>, <c>stack.restart</c>,
+/// <c>stack.remove</c>, <c>stack.apply</c> and <c>stack.rollback</c>. Without <see cref="Plan"/> the agent answers with
+/// the plan (what it would do, in words, and its hash) and changes nothing; with the hash it was shown, it does it, if
+/// nothing moved. The control plane never says which image: the agent asks the registry what the compose file's tag
+/// points at, or takes the version it kept from before.
 /// </summary>
-/// <param name="Service">For start, stop and restart: only this service; null for the whole project.</param>
+/// <param name="Service">For start, stop, restart, apply and rollback: only this service; null for the whole project.</param>
 /// <param name="By">Who approved it, for the host's alert; the control plane's word, so it decides nothing.</param>
-public sealed record StackArgs(string Project, string? Plan = null, string? Service = null, string? By = null);
+/// <param name="Anyway">For apply and rollback: update although a container keeps files outside its volumes.</param>
+/// <param name="KeepOnFailure">
+/// For apply: the new version changes the app's data, so don't go back by itself if it doesn't come up.
+/// </param>
+public sealed record StackArgs(
+    string Project, string? Plan = null, string? Service = null, string? By = null, bool Anyway = false, bool KeepOnFailure = false);
 
 /// <summary>A plan, as the agent made it: words for people and a hash the admin's click approves.</summary>
 /// <param name="Hash">Lower-case hex SHA-256 of the plan's canonical JSON.</param>
 /// <param name="ExpiresAt">When the agent stops accepting it, on its own clock; null for adopt and release.</param>
 /// <param name="Diffs">For accepting changes: what differs in the project's files since they were kept, values blanked.</param>
+/// <param name="NeedsAnyway">
+/// For apply and rollback: files would be lost, so it's only done when approved with <see cref="StackArgs.Anyway"/>.
+/// </param>
 public sealed record StackPlan(
     string Op, string Project, string Hash, IReadOnlyList<string> Steps, DateTimeOffset MadeAt, DateTimeOffset? ExpiresAt = null,
-    IReadOnlyList<StackFileDiff>? Diffs = null);
+    IReadOnlyList<StackFileDiff>? Diffs = null, bool NeedsAnyway = false);
 
 /// <summary>
 /// One changed file. <see cref="Lines"/> start with "+ " (added), "- " (gone), "~ " (a variable's new value) or two
@@ -117,8 +127,12 @@ public static class StackSettingKinds
     public const string WritesOn = "writes-on";
     public const string WritesOff = "writes-off";
 
+    /// <summary>Lets Rigging recreate adopted apps' containers on new images (updates). Needs writes on too.</summary>
+    public const string UpdatesOn = "updates-on";
+    public const string UpdatesOff = "updates-off";
+
     /// <summary>Changes that give Rigging more power, so they wait 15 minutes and warn the alert target.</summary>
-    public static bool IsWidening(string kind) => kind is AddFolder or RemoveProtected or WritesOn;
+    public static bool IsWidening(string kind) => kind is AddFolder or RemoveProtected or WritesOn or UpdatesOn;
 }
 
 /// <summary><c>stack.settings</c>: one change to the agent's container settings, or cancelling a waiting one.</summary>
@@ -143,7 +157,8 @@ public sealed record StackStatus(
     bool AlertsWorking,
     DateTimeOffset Now,
     string? RegistryProblem = null,
-    bool WritesOn = false);
+    bool WritesOn = false,
+    bool UpdatesOn = false);
 
 /// <summary>What the disaster recovery export leaves where a value was.</summary>
 public static class ComposeExport

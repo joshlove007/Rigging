@@ -25,6 +25,12 @@ public static partial class LabelPolicy
         ["io.rigging.managed"] = v => v == "true",
         ["io.rigging.app"] = v => RiggingAppId().IsMatch(v),
         ["io.rigging.plan"] = v => PlanHash().IsMatch(v),
+        // The compose files of a container Rigging recreated: Compose itself only records "-" for those.
+        ["io.rigging.files"] = IsSafePathList,
+        // Everything such a container depends on: Compose's label lists only what was recreated along with it.
+        ["io.rigging.depends_on"] = IsDependsOn,
+        // The tag a container Rigging pinned to a digest still follows.
+        ["io.rigging.follows"] = v => ImageName().IsMatch(v),
     };
 
     public static IReadOnlyCollection<string> AllowedKeys => Checks.Keys;
@@ -119,6 +125,11 @@ public static partial class LabelPolicy
 
     [GeneratedRegex("^[a-z0-9][a-z0-9_.-]{0,127}\\z")]
     private static partial Regex ComposeName();
+
+    // A repository with or without a registry and a tag: no digest, and so no user info.
+    // As long as the agent's registry check reads one.
+    [GeneratedRegex("^[a-zA-Z0-9][a-zA-Z0-9._/:-]{0,511}\\z")]
+    private static partial Regex ImageName();
 
     // Compose lowercases project names but keeps service names as written.
     [GeneratedRegex("^[a-zA-Z0-9._-]{1,128}\\z")]

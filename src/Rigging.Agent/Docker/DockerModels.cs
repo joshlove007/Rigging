@@ -10,6 +10,7 @@ namespace Rigging.Agent.Docker;
 internal sealed class DockerVersionInfo
 {
     public string? Version { get; init; }
+    public string? ApiVersion { get; init; }
 }
 
 /// <summary>From <c>/info</c>: the host's operating system and architecture, as the daemon sees them.</summary>
@@ -295,6 +296,7 @@ internal sealed class DockerVolumeOptions
 
 internal sealed class DockerImage
 {
+    public string? Id { get; init; }
     public IReadOnlyList<string>? RepoDigests { get; init; }
     public DockerImageConfig? Config { get; init; }
 }
