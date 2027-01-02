@@ -78,6 +78,18 @@
             </details>
         }
 
+        @if (report.Script is null && report.UndoScript is { } undo)
+        {
+            <details class="rg-notes">
+                <summary>Set it up before?</summary>
+                <p class="rg-small">
+                    A rule set up while this host ran an older Docker is still there. To take it away, run this as root and
+                    remove its two tasks.
+                </p>
+                <CopyBox Value="@undo" Label="Undo script" Multiline="true" />
+            </details>
+        }
+
         @if (report.Covered.Count > 0)
         {
             <p class="rg-small rg-muted mt-2">

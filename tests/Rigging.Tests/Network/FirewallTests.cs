@@ -207,6 +207,16 @@ public sealed class FirewallTests
         Assert.Equal(needed, FirewallPlanner.Build(engine, [Net("app", "172.30.0.0/16", options: Options(gatewayMode: mode))]).Needed);
 
     [Fact]
+    public void A_host_that_no_longer_needs_the_rule_can_still_take_it_away()
+    {
+        var report = FirewallPlanner.Report("28.1.0", Nas(), FirewallEvidence.Reading.Failed(FirewallState.NotMounted, ""), null, Now);
+
+        Assert.Equal(FirewallState.NotNeeded, report.State);
+        Assert.Null(report.Script);
+        Assert.Equal(FirewallPlanner.UndoScript, report.UndoScript);
+    }
+
+    [Fact]
     public async Task Only_the_report_of_exactly_the_scripts_rules_is_verified()
     {
         var plan = FirewallPlanner.Build("24.0.2", Nas());

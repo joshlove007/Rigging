@@ -51,7 +51,7 @@ internal static partial class FirewallPlanner
         {
             return new FirewallReport(FirewallState.NotNeeded,
                 $"Docker Engine {version} drops direct routes to containers itself, so this host should need no rule. Rigging assumes that; it can't see Docker's own settings.",
-                version, [], plan.LeftOut, null, null, null, mounted);
+                version, [], plan.LeftOut, null, null, UndoScript, mounted);
         }
 
         var (state, text) = FirewallCheck.Check(plan, evidence, now);
