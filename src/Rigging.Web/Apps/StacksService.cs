@@ -31,6 +31,9 @@ internal sealed class StacksService(
 
     internal TimeSpan PollEvery { get; set; } = TimeSpan.FromSeconds(1.5);
 
+    /// <summary>How long a job is followed before Rigging stops asking.</summary>
+    internal TimeSpan FollowFor { get; set; } = TimeSpan.FromMinutes(35);
+
     public async Task<(StackStatus? Status, string? Problem)> StatusAsync(string hostId, CancellationToken ct)
     {
         try
@@ -89,7 +92,7 @@ internal sealed class StacksService(
         var message = string.Empty;
         try
         {
-            var deadline = time.GetUtcNow() + TimeSpan.FromMinutes(35);
+            var deadline = time.GetUtcNow() + FollowFor;
             while (job.State == JobStates.Running && time.GetUtcNow() < deadline)
             {
                 await Task.Delay(PollEvery, lifetime.ApplicationStopping);
@@ -104,7 +107,8 @@ internal sealed class StacksService(
             }
 
             message = job.Message ?? "It's still running. Check again in a while.";
-            ended = $"{job.State}. {message}";
+            // Still running when Rigging stops asking: how it ended isn't known.
+            ended = job.State == JobStates.Running ? NotConfirmed : $"{job.State}. {message}";
         }
         finally
         {

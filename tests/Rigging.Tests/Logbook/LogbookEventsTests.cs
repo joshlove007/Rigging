@@ -356,6 +356,7 @@ public sealed class LogbookEventsTests
     [InlineData("waited", "succeeded. Done.")]
     [InlineData("page-closed", "succeeded. Done.")]
     [InlineData("restarted", "not confirmed")]
+    [InlineData("gave-up", "not confirmed")]
     public async Task A_started_job_records_how_it_ended(string how, string outcome)
     {
         await using var factory = new RiggingFactory();
@@ -376,6 +377,11 @@ public sealed class LogbookEventsTests
 
         var stacks = app.Services.GetRequiredService<StacksService>();
         stacks.PollEvery = TimeSpan.FromMilliseconds(20);
+        if (how == "gave-up")
+        {
+            stacks.FollowFor = TimeSpan.FromMilliseconds(500);
+        }
+
         var call = stacks.RunActionAsync(HostId, AgentOps.StackRestart, "blog", "0123456789", new Actor("admin alex"), null, page.Token);
 
         async Task AnswerAsync<T>(string op, T result)
@@ -403,13 +409,21 @@ public sealed class LogbookEventsTests
             await stacks.SettleOpenChangesAsync(patience.Token);
         }
 
-        if (how != "waited")
+        if (how is "page-closed" or "restarted")
         {
             await page.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
         }
 
-        await AnswerAsync(AgentOps.JobStatus, new JobResult("job-1", JobStates.Succeeded, "Done."));
+        var last = new JobResult("job-1", JobStates.Succeeded, "Done.");
+        if (how == "gave-up")
+        {
+            // Still running once Rigging has followed it as long as it does.
+            await Task.Delay(700, patience.Token);
+            last = new JobResult("job-1", JobStates.Running);
+        }
+
+        await AnswerAsync(AgentOps.JobStatus, last);
         await using var scope = app.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
         while (await db.Settings.AsNoTracking().AnyAsync(s => s.Key.StartsWith("audit.open."), patience.Token))
@@ -419,9 +433,9 @@ public sealed class LogbookEventsTests
 
         // Nothing answers the inventory read that follows, so the connection ends.
         socket.Hangup();
-        if (how == "waited")
+        if (how is "waited" or "gave-up")
         {
-            Assert.True((await call).Ok);
+            Assert.Equal(how == "waited", (await call).Ok);
         }
 
         await session.WaitAsync(patience.Token);
